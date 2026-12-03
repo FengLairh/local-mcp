@@ -9,7 +9,7 @@ const ROOT_DIR = path.resolve(__dirname, "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.4.0";
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.1";
 
 function copyFileChecked(src, dest) {
   if (!fs.existsSync(src)) {
