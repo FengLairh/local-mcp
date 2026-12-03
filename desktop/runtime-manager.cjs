@@ -116,8 +116,8 @@ class RuntimeManager extends EventEmitter {
   pickPlatformDownloadUrl(downloads, fallbackPage) {
     if (!downloads || typeof downloads !== "object") return fallbackPage;
     if (process.platform === "darwin") return downloads.macDmg || fallbackPage;
-    if (this.mode === "portable") return downloads.winPortable || downloads.winMsi || fallbackPage;
-    return downloads.winMsi || downloads.winPortable || fallbackPage;
+    if (this.mode === "portable") return downloads.winPortable || downloads.winSetup || downloads.winMsi || fallbackPage;
+    return downloads.winSetup || downloads.winMsi || downloads.winPortable || fallbackPage;
   }
 
   async checkForUpdates({ silent = false } = {}) {

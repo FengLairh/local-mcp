@@ -1,16 +1,16 @@
 {
-  "version": "0.0.1",
+  "version": "0.0.2",
   "releasedAt": "2026-12-03",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "全新独立品牌 LocalMCP（本地智控）首个正式版，完成无状态 MCP 2026-07-28 协议层与 20 个工具模块化重构",
-    "用户数据目录切换为纯英文无空格路径（%APPDATA%\\local-mcp / ~/Library/Application Support/local-mcp），首次启动自动安全复制迁移旧版配置",
-    "内置 5 渠道智能隧道路由（Cloudflare 自定义 / 自定义 FRP / Tunnl.gg / localhost.run / Cloudflare Quick）与 5 个跨智能体协同工具（优先 agy CLI，自动回退桌面 agentapi）",
-    "Windows 可执行文件与双端安装包统一为 LocalMCP 英文命名，macOS DMG 同步内置 arm64 版 cloudflared 与 frpc"
+    "Windows 安装程序升级为中英自适应 NSIS 向导（LocalMCP-0.0.2-win-x64-setup.exe），中文系统自动全中文界面，替换自定义应用图标与中文「本地智控」快捷方式",
+    "保留自定义安装目录与个人/全机安装模式选择，卸载或覆盖安装时不清除 %APPDATA%\\local-mcp 用户数据",
+    "兼容旧版桌面端在线检查更新并自动指向新版 NSIS 安装包"
   ],
   "downloads": {
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.1/LocalMCP-0.0.1-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.1/LocalMCP-0.0.1-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.1/LocalMCP-0.0.1-mac-arm64.dmg"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-mac-arm64.dmg"
   }
 }

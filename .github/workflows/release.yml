@@ -28,7 +28,7 @@ env:
 
 jobs:
   build-windows:
-    name: Build Windows x64 (MSI + Portable ZIP)
+    name: Build Windows x64 (NSIS Setup + Portable ZIP)
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -51,7 +51,7 @@ jobs:
           npm run check
           npm test
 
-      - name: Build Windows MSI and Portable ZIP
+      - name: Build Windows NSIS Setup and Portable ZIP
         run: npm run desktop:release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -61,11 +61,11 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $msiPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
+          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-setup.exe"
           $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
           $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
 
-          foreach ($p in @($msiPath, $zipPath)) {
+          foreach ($p in @($setupPath, $zipPath)) {
             if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
             $size = (Get-Item $p).Length
             if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
@@ -106,7 +106,7 @@ jobs:
           }
 
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
-          Copy-Item $msiPath -Destination "release-out/"
+          Copy-Item $setupPath -Destination "release-out/"
           Copy-Item $zipPath -Destination "release-out/"
           Get-FileHash "release-out/*" -Algorithm SHA256 | Format-Table -AutoSize
 
@@ -219,7 +219,7 @@ jobs:
           set -euo pipefail
           VER="$(node -p "require('./package.json').version")"
           EXPECTED=(
-            "LocalMCP-${VER}-win-x64.msi"
+            "LocalMCP-${VER}-win-x64-setup.exe"
             "LocalMCP-${VER}-win-x64-portable.zip"
             "LocalMCP-${VER}-mac-arm64.dmg"
           )

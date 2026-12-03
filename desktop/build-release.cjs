@@ -18,7 +18,7 @@ const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
 const EXE_NAME = `${ASCII_NAME}.exe`;
-const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.1";
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")).version || "0.0.2";
 
 function copyFileChecked(src, dest) {
   if (!fs.existsSync(src)) {
@@ -145,7 +145,7 @@ async function main() {
     throw new Error("Windows release build must run on Windows.");
   }
 
-  const skipMsi = process.argv.includes("--portable-only");
+  const skipSetup = process.argv.includes("--portable-only");
 
   console.log("[release] Building renderer UI and Windows icon...");
   execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit" });
@@ -179,47 +179,59 @@ async function main() {
     }
   );
 
-  if (!skipMsi) {
-    const msiStageDir = path.join(RELEASE_DIR, "_msi-unpacked");
-    fs.rmSync(msiStageDir, { recursive: true, force: true });
-    fs.cpSync(portableDir, msiStageDir, { recursive: true });
-    fs.rmSync(path.join(msiStageDir, "portable.flag"), { force: true });
-    fs.rmSync(path.join(msiStageDir, "data"), { recursive: true, force: true });
+  if (!skipSetup) {
+    const setupStageDir = path.join(RELEASE_DIR, "_nsis-unpacked");
+    fs.rmSync(setupStageDir, { recursive: true, force: true });
+    fs.cpSync(portableDir, setupStageDir, { recursive: true });
+    fs.rmSync(path.join(setupStageDir, "portable.flag"), { force: true });
+    fs.rmSync(path.join(setupStageDir, "data"), { recursive: true, force: true });
 
-    const asciiMsiName = `${ASCII_NAME}-${PKG_VERSION}-win-x64.msi`;
-    const ebConfigPath = path.join(RELEASE_DIR, "_eb-msi.json");
+    const setupExeName = `${ASCII_NAME}-${PKG_VERSION}-win-x64-setup.exe`;
+    const ebConfigPath = path.join(RELEASE_DIR, "_eb-nsis.json");
     const ebConfig = {
       appId: "dev.localmcp.desktop",
-      productName: ASCII_NAME,
+      productName: DISPLAY_NAME,
       publish: null,
       copyright: "Copyright (c) 2026 Tong Li (ssesweb)",
       directories: {
         output: RELEASE_DIR,
       },
       win: {
-        target: [{ target: "msi", arch: ["x64"] }],
+        target: [{ target: "nsis", arch: ["x64"] }],
         icon: icoPath,
         executableName: ASCII_NAME,
       },
-      msi: {
+      nsis: {
         oneClick: false,
         perMachine: false,
+        allowElevation: true,
+        allowToChangeInstallationDirectory: true,
+        unicode: true,
+        multiLanguageInstaller: true,
+        installerLanguages: ["zh_CN", "en_US"],
+        language: "2052",
+        displayLanguageSelector: false,
+        installerIcon: icoPath,
+        uninstallerIcon: icoPath,
         createDesktopShortcut: true,
         createStartMenuShortcut: true,
-        shortcutName: ASCII_NAME,
-        artifactName: asciiMsiName,
+        shortcutName: DISPLAY_NAME,
+        uninstallDisplayName: `${DISPLAY_NAME} (${ASCII_NAME})`,
+        deleteAppDataOnUninstall: false,
+        differentialPackage: false,
+        artifactName: setupExeName,
       },
     };
     fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2), "utf8");
 
-    console.log("[release] Building Windows MSI installer via electron-builder...");
+    console.log("[release] Building bilingual Windows NSIS installer via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder.cmd");
-    execSync(`"${ebBin}" --win msi --x64 --publish never --prepackaged "${msiStageDir}" --config "${ebConfigPath}"`, {
+    execSync(`"${ebBin}" --win nsis --x64 --publish never --prepackaged "${setupStageDir}" --config "${ebConfigPath}"`, {
       cwd: ROOT_DIR,
       stdio: "inherit",
     });
 
-    fs.rmSync(msiStageDir, { recursive: true, force: true });
+    fs.rmSync(setupStageDir, { recursive: true, force: true });
     fs.rmSync(ebConfigPath, { force: true });
   }
 

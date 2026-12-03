@@ -28,7 +28,7 @@
 
 | 平台 | 类型 | 产物命名 |
 | :--- | :--- | :--- |
-| Windows x64 | 安装版（MSI） | `LocalMCP-<version>-win-x64.msi` |
+| Windows x64 | 安装版（NSIS，中英自适应） | `LocalMCP-<version>-win-x64-setup.exe` |
 | Windows x64 | 绿色便携版（ZIP） | `LocalMCP-<version>-win-x64-portable.zip`（内置 `LocalMCP.exe`） |
 | macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | `LocalMCP-<version>-mac-arm64.dmg` |
 
@@ -83,7 +83,7 @@ npm run desktop
 
 - **主干 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）**：`push` / `PR` 到 `main` 时运行 `npm ci`、`npm run check`、`npm test` 与 `npm run desktop:ui`。
 - **双端打包与发版（[.github/workflows/release.yml](.github/workflows/release.yml)）**：
-  - `windows-latest` 构建 `LocalMCP-<ver>-win-x64.msi` 与便携 ZIP；`macos-15`（Apple Silicon `arm64`）构建 `LocalMCP-<ver>-mac-arm64.dmg`；自动拉取固定版本 `cloudflared`（`2026.11.2`）与 `frpc`（`v0.72.0`）并执行原生可执行校验与隐私文件拦截（禁止打包本地 `GUIDE.md` / `.env`）。
+  - `windows-latest` 构建中英自适应 `LocalMCP-<ver>-win-x64-setup.exe` 与便携 ZIP；`macos-15`（Apple Silicon `arm64`）构建 `LocalMCP-<ver>-mac-arm64.dmg`；自动拉取固定版本 `cloudflared`（`2026.11.2`）与 `frpc`（`v0.72.0`）并执行原生可执行校验与隐私文件拦截（禁止打包本地 `GUIDE.md` / `.env`）。
   - 推送 `v*` 标签自动创建/更新 GitHub Release 并附带统一 `SHA256SUMS.txt`；手动执行 **Release -> Run workflow** 默认 `dry_run=true`，仅上传 Actions Artifact 供演练验收。
 
 <br>
