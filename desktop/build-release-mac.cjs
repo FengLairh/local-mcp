@@ -93,6 +93,7 @@ async function main() {
     const ebConfig = {
       appId: "dev.localmcp.desktop",
       productName: DISPLAY_NAME,
+      publish: null,
       asar: false,
       directories: {
         app: stageDir,
@@ -111,7 +112,7 @@ async function main() {
 
     console.log("[mac-release] Packaging arm64 DMG via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder");
-    execFileSync(ebBin, ["--mac", "--arm64", "--config", ebConfigPath], {
+    execFileSync(ebBin, ["--mac", "--arm64", "--publish", "never", "--config", ebConfigPath], {
       cwd: ROOT_DIR,
       stdio: "inherit",
       env: {

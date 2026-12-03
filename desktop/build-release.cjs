@@ -191,6 +191,7 @@ async function main() {
     const ebConfig = {
       appId: "dev.localmcp.desktop",
       productName: ASCII_NAME,
+      publish: null,
       copyright: "Copyright (c) 2026 Tong Li (ssesweb)",
       directories: {
         output: RELEASE_DIR,
@@ -213,7 +214,7 @@ async function main() {
 
     console.log("[release] Building Windows MSI installer via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder.cmd");
-    execSync(`"${ebBin}" --win msi --x64 --prepackaged "${msiStageDir}" --config "${ebConfigPath}"`, {
+    execSync(`"${ebBin}" --win msi --x64 --publish never --prepackaged "${msiStageDir}" --config "${ebConfigPath}"`, {
       cwd: ROOT_DIR,
       stdio: "inherit",
     });
