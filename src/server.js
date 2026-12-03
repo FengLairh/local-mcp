@@ -1,0 +1,252 @@
+import { createServer } from "node:http";
+import path from "node:path";
+import { existsSync } from "node:fs";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createAgentHub } from "./agents/hub.js";
+import { createAuditLogger } from "./core/audit.js";
+import { createAuthService } from "./core/auth.js";
+import { createRuntimeConfig } from "./core/config.js";
+import { corsHeaders, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
+import { createToolRegistry } from "./tools/registry.js";
+
+const config = createRuntimeConfig();
+const audit = createAuditLogger({ auditDir: config.state.auditDir });
+const auth = createAuthService({ config });
+
+const legacyHubBase = path.join(config.state.artifactDir, "agent-hub");
+const agentHub = createAgentHub({
+  baseDir: existsSync(path.join(legacyHubBase, "agent-hub", "tasks")) ? legacyHubBase : config.state.artifactDir,
+  defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
+  resolveAllowedCwd: async (candidate) =>
+    config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: true }),
+});
+
+const registry = createToolRegistry({ config, auth, audit, agentHub });
+
+function handleLocalAdmin(req, res, url) {
+  if (!auth.isDirectLoopback(req)) {
+    res.writeHead(404).end("Not Found");
+    return true;
+  }
+  if (!auth.hasValidSecretKey(req, url)) {
+    sendJson(res, 401, { error: "Local admin requires a valid secret key." });
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/__local_admin/reload") {
+    const reloaded = config.reload({ force: true });
+    sendJson(res, 200, {
+      ok: true,
+      reloaded,
+      name: config.state.serverName,
+      port: config.state.port,
+      allowedRoots: config.state.allowedRoots,
+      publicMcpUrl: config.state.publicMcpUrl,
+      quickTunnel: config.state.quickTunnel,
+      capabilities: config.getCapabilities(),
+    });
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/__local_admin/state") {
+    sendJson(res, 200, {
+      ok: true,
+      pid: process.pid,
+      name: config.state.serverName,
+      version: config.state.version,
+      port: config.state.port,
+      host: config.state.host,
+      mcpPath: config.state.mcpPath,
+      startedAt: config.state.startedAt.toISOString(),
+      uptimeSeconds: Math.round(process.uptime()),
+      allowedRoots: config.state.allowedRoots,
+      publicMcpUrl: config.state.publicMcpUrl,
+      quickTunnel: config.state.quickTunnel,
+      capabilities: config.getCapabilities(),
+      recentEvents: audit.recent(100),
+    });
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/__local_admin/events") {
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
+    });
+    res.write(`data: ${JSON.stringify({ type: "connected", time: new Date().toISOString() })}\n\n`);
+    audit.addSseClient(res);
+    req.on("close", () => audit.removeSseClient(res));
+    return true;
+  }
+
+  res.writeHead(404).end("Not Found");
+  return true;
+}
+
+async function route(req, res) {
+  if (!req.url) {
+    res.writeHead(400).end("Missing URL");
+    return;
+  }
+
+  config.reload();
+  const { mcpPath, port, quickTunnel } = config.state;
+  const url = new URL(req.url, "http://localhost");
+  if (req.headers.origin) {
+    const allowed = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+    if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin);
+    if (!allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
+  }
+
+  if (url.pathname.startsWith("/__local_admin/")) {
+    handleLocalAdmin(req, res, url);
+    return;
+  }
+
+  if (
+    req.method === "OPTIONS" &&
+    (url.pathname.startsWith(mcpPath) || url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/"))
+  ) {
+    res.writeHead(204, corsHeaders()).end();
+    return;
+  }
+
+  if (quickTunnel && url.pathname !== "/health" && !auth.hasValidSecretKey(req, url)) {
+    sendJson(res, 401, { error: "A valid secret key is required in quick tunnel mode." });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/") {
+    if (auth.authenticateRequest(req, url).kind === "anonymous") return sendJson(res, 401, { error: "Authorization required" });
+    sendJson(res, 200, {
+      name: config.state.serverName,
+      version: config.state.version,
+      ok: true,
+      mcp: mcpPath,
+      allowedRoots: config.state.allowedRoots,
+      capabilities: config.getCapabilities(),
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/health") {
+    sendJson(res, 200, {
+      ok: true,
+      name: config.state.serverName,
+      version: config.state.version,
+      mcpPath,
+
+      quickTunnelProtected: quickTunnel,
+      oauth: !quickTunnel,
+    });
+    return;
+  }
+
+  if (
+    req.method === "GET" &&
+    (url.pathname === "/.well-known/oauth-protected-resource" ||
+      url.pathname === `/.well-known/oauth-protected-resource${mcpPath}`)
+  ) {
+    sendJson(res, 200, auth.protectedResourceMetadata(req));
+    return;
+  }
+
+  if (
+    req.method === "GET" &&
+    (url.pathname === "/.well-known/oauth-authorization-server" ||
+      url.pathname === "/.well-known/openid-configuration")
+  ) {
+    sendJson(res, 200, auth.oauthMetadata(req));
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/oauth/register") {
+    await auth.handleRegister(req, res);
+    return;
+  }
+  if (["GET", "POST"].includes(req.method) && url.pathname === "/oauth/authorize") {
+    await auth.handleAuthorize(req, res, url);
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/oauth/token") {
+    await auth.handleToken(req, res);
+    return;
+  }
+
+  // Stateless MCP 2026-07-28: reject standalone GET SSE stream immediately with 405
+  if (url.pathname === mcpPath && req.method === "GET") {
+    sendJson(
+      res,
+      405,
+      {
+        jsonrpc: "2.0",
+        error: {
+          code: -32000,
+          message: "Method Not Allowed: LocalMCP runs in stateless JSON POST mode and does not expose GET SSE streams.",
+        },
+        id: null,
+      },
+      { Allow: "POST, DELETE, OPTIONS" }
+    );
+    return;
+  }
+
+  if (url.pathname === mcpPath && (req.method === "POST" || req.method === "DELETE")) {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
+
+    const authContext = auth.authenticateRequest(req, url);
+    let body;
+    if (req.method === "POST") {
+      if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") return sendJson(res, 415, { error: "Expected JSON" });
+      try { body = await readRpcBody(req); } catch (error) {
+        return sendJson(res, error instanceof RangeError ? 413 : 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid request body" } });
+      }
+      if (await handleModernRpc(req, res, body, registry, authContext, config.state)) return;
+    }
+    const server = registry.createStatelessMcpServer(authContext);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+
+    res.on("close", () => {
+      transport.close().catch(() => {});
+      server.close().catch(() => {});
+    });
+
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+    } catch (error) {
+
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: "Internal server error" });
+      }
+    }
+    return;
+  }
+
+  res.writeHead(404).end("Not Found");
+}
+
+const httpServer = createServer((req, res) => {
+  route(req, res).catch(() => {
+    if (res.headersSent) res.end();
+    else sendJson(res, 500, { error: "Internal server error" });
+  });
+});
+
+httpServer.listen(config.state.port, config.state.host, () => {
+  console.log("LocalMCP ready.");
+});
+
+const shutdown = () => {
+  httpServer.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+
+export { httpServer, config, agentHub };

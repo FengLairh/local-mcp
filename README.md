@@ -1,0 +1,93 @@
+# LocalMCP · 本地智控
+
+安全可控的本地无状态 MCP（Model Context Protocol）服务端与跨平台桌面客户端，让 ChatGPT、Gemini、Claude、Codex、Antigravity 等 AI 客户端通过细粒度权限可控访问本机文件、终端、桌面与本地多智能体。
+
+[![CI](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml) · **MIT License** · [下载安装包](#下载) · [快速使用](#快速使用) · [CI 与发版](#ci-与自动发版)
+
+<br>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-win-connected.jpg" width="820" alt="Windows 已连接状态" />
+</p>
+<p align="center"><sub>Windows · 智能隧道路由已连接（连接密钥默认掩码保护）</sub></p>
+
+<br>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS 桌面端与菜单栏常驻" />
+</p>
+<p align="center"><sub>macOS · 原生 Apple Silicon 桌面端与菜单栏常驻</sub></p>
+
+<br>
+
+## 下载
+
+安装包由 GitHub Actions 自动构建并附带统一 `SHA256SUMS.txt`，内置 Electron Node 运行时与隧道组件（`cloudflared` / `frpc` / `ssh`），无需额外配置运行环境。
+
+前往 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) 下载对应安装包：
+
+| 平台 | 类型 | 产物命名 |
+| :--- | :--- | :--- |
+| Windows x64 | 安装版（MSI） | `LocalMCP-<version>-win-x64.msi` |
+| Windows x64 | 绿色便携版（ZIP） | `LocalMCP-<version>-win-x64-portable.zip`（内置 `LocalMCP.exe`） |
+| macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | `LocalMCP-<version>-mac-arm64.dmg` |
+
+### 数据目录与旧配置无感迁移
+
+- **纯英文无空格数据目录**：
+  - Windows 安装版：`%APPDATA%\local-mcp`（便携版保存于同级 `data/`）
+  - macOS：`~/Library/Application Support/local-mcp`
+- **自动无感迁移**：首次启动若检测到新目录尚无配置、而旧目录（如 `%APPDATA%\MCP 本地控制` 或 macOS 旧目录）存在配置，将自动把 `.env`、FRP 配置、目录白名单与 `GUIDE.md` **只复制不删除**地迁移到新目录，老目录完整保留。
+- **macOS 首次启动**：打开 DMG 拖入「应用程序」；如遇未签名提示，在「系统设置 → 隐私与安全性」中点击「仍要打开」。
+
+<br>
+
+## 快速使用
+
+1. 启动 **本地智控（LocalMCP）**，点击中心圆环一键建立连接。默认「智能路由」自动择优建隧道并在断线时切备重连。
+2. 点击 **复制完整地址**，粘贴到 ChatGPT、Gemini 或其他支持 Streamable HTTP 的 MCP 客户端（认证选 `No authentication`，密钥已附带在连接地址中）。
+3. 关闭主窗口默认进入轻量模式：释放前端内存，后台保持 MCP 服务、公网隧道与托盘/菜单栏常驻在线。
+
+<br>
+
+## 核心能力
+
+- **模块化无状态 MCP 2026-07-28 架构**：服务端拆分为 `src/core/`（配置热载、鉴权与审计、无状态协议封装）、`src/tools/`（20 个固定顺序工具注册中心）与 `src/agents/`，原生以无状态 JSON POST 响应并对孤立 `GET /mcp` 立即返回 `405`。
+- **智能 5 渠道路由**：支持 Cloudflare 授权固定域名、自定义 FRP（`frpc`，免手写 TOML 且支持一键导入本机 `Frpc-Desktop` 配置）、Tunnl.gg、localhost.run 与 Cloudflare Quick，自动择优并指数退避重连。
+- **跨智能体协同中枢（5 个 `agent_*` 工具）**：内置 `agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，支持 Antigravity（优先 `agy` CLI，自动回退桌面 `agentapi`）、Codex CLI、Claude Code 与 Gemini CLI，支持多实例互调、五态任务句柄（`working` / `input_required` / `completed` / `failed` / `cancelled`）与 push/inbox 双模通知。
+- **细粒度热控与代码诊断**：文件读写、终端命令、`code_diagnostics`（`tsc` / `ESLint` / `ruff`）、截屏、打开应用、Windows 键鼠自动化、macOS AppleScript 与智能体调度开关实时热生效，高权限调用全量写入本地审计日志。
+- **设备名定制与本地引导**：支持自定义客户端展示设备名（默认 `LocalMCP (<主机名>)`）与本地 `GUIDE.md` 实时引导（参考 [GUIDE.example.md](GUIDE.example.md)）。
+
+<br>
+
+## 从源码运行
+
+命令行服务需要 Node.js 20+；桌面端开发与打包（Electron 45）需要 Node.js 22.12+。
+
+```bash
+npm ci
+npx install-electron
+npm run desktop:ui
+npm run desktop
+```
+
+- 语法与自动化测试：`npm run check && npm test`
+- 仅运行无状态命令行服务端：`npm start`（配置项见 [.env.example](.env.example)）
+- 本地构建安装包：Windows 执行 `npm run desktop:release`，macOS 执行 `npm run desktop:release-mac`（缺 `electron` / `cloudflared` / `frpc` 时自动按固定版本拉取）
+
+<br>
+
+## CI 与自动发版
+
+全程严格使用公开仓库免费的标准托管 Runner（`ubuntu-latest`、`windows-latest`、`macos-15`）：
+
+- **主干 CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）**：`push` / `PR` 到 `main` 时运行 `npm ci`、`npm run check`、`npm test` 与 `npm run desktop:ui`。
+- **双端打包与发版（[.github/workflows/release.yml](.github/workflows/release.yml)）**：
+  - `windows-latest` 构建 `LocalMCP-<ver>-win-x64.msi` 与便携 ZIP；`macos-15`（Apple Silicon `arm64`）构建 `LocalMCP-<ver>-mac-arm64.dmg`；自动拉取固定版本 `cloudflared`（`2026.11.2`）与 `frpc`（`v0.72.0`）并执行原生可执行校验与隐私文件拦截（禁止打包本地 `GUIDE.md` / `.env`）。
+  - 推送 `v*` 标签自动创建/更新 GitHub Release 并附带统一 `SHA256SUMS.txt`；手动执行 **Release -> Run workflow** 默认 `dry_run=true`，仅上传 Actions Artifact 供演练验收。
+
+<br>
+
+## 安全与许可
+
+带 `secret-key` 的地址等同本机控制权限，仅限本人可信客户端使用。本项目采用 [MIT License](LICENSE) 开源（Copyright © 2026 Tong Li / ssesweb）。

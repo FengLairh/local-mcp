@@ -1,0 +1,16 @@
+{
+  "version": "0.4.0",
+  "releasedAt": "2026-12-03",
+  "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
+  "notes": [
+    "全新独立品牌 LocalMCP（本地智控）与完全模块化的无状态 MCP 2026-07-28 服务端重构",
+    "用户数据目录切换为纯英文无空格路径（%APPDATA%\\local-mcp / ~/Library/Application Support/local-mcp），首次启动自动安全复制迁移旧版配置",
+    "内置 5 渠道智能隧道路由（Cloudflare 自定义 / 自定义 FRP / Tunnl.gg / localhost.run / Cloudflare Quick）与 5 个跨智能体协同工具",
+    "Windows 可执行文件与双端安装包全面统一为 LocalMCP 英文命名，macOS DMG 同步内置 arm64 版 cloudflared 与 frpc"
+  ],
+  "downloads": {
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.4.0/LocalMCP-0.4.0-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.4.0/LocalMCP-0.4.0-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.4.0/LocalMCP-0.4.0-mac-arm64.dmg"
+  }
+}

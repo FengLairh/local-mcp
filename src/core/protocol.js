@@ -1,0 +1,112 @@
+export function corsHeaders() {
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-secret-key",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id",
+  };
+}
+
+export function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  res.writeHead(statusCode, {
+    ...corsHeaders(),
+    "content-type": "application/json; charset=utf-8",
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(payload));
+}
+
+export function truncateText(text, maxChars = 20000) {
+  const str = String(text ?? "");
+  if (str.length <= maxChars) {
+    return { text: str, truncated: false, originalLength: str.length };
+  }
+  return {
+    text: `${str.slice(0, maxChars)}\n... [truncated ${str.length - maxChars} chars]`,
+    truncated: true,
+    originalLength: str.length,
+  };
+}
+
+export function okResult(text, structuredContent = undefined) {
+  return {
+    content: [{ type: "text", text: String(text ?? "") }],
+    ...(structuredContent !== undefined ? { structuredContent } : {}),
+  };
+}
+
+export function errorResult(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return {
+    isError: true,
+    content: [{ type: "text", text: message }],
+  };
+}
+
+export function toolMeta(invoking, invoked, securitySchemes = undefined) {
+  return {
+    "openai/toolInvocation/invoking": invoking,
+    "openai/toolInvocation/invoked": invoked,
+    ...(securitySchemes ? { securitySchemes } : {}),
+  };
+}
+
+export const CONTROL_SECURITY_SCHEMES = [
+  { type: "noauth" },
+  { type: "oauth2", scopes: ["local.control"] },
+];
+
+export async function readRpcBody(req) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > 4 * 1024 * 1024) throw new RangeError("Request too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+const MODERN = "2026-07-28";
+const supportedVersions = [MODERN, "2025-11-25", "2025-06-18", "2025-03-26"];
+
+export async function handleModernRpc(req, res, body, registry, authContext, state) {
+  const meta = body?.params?._meta;
+  const version = meta?.["io.modelcontextprotocol/protocolVersion"];
+  const headers = req.headers;
+  if (version === undefined && !headers["mcp-method"] && headers["mcp-protocol-version"] !== MODERN && body?.method !== "server/discover") return false;
+  const fail = (status, code, message, data) => {
+    sendJson(res, status, { jsonrpc: "2.0", id: body?.id ?? null, error: { code, message, data } });
+    return true;
+  };
+  if (body?.jsonrpc !== "2.0" || !["number", "string"].includes(typeof body.id) || typeof body.method !== "string") {
+    return fail(400, -32600, "Invalid request");
+  }
+  const nameHeader = headers["mcp-name"];
+  const encoded = /^=\?base64\?([A-Za-z0-9+/]+={0,2})\?=$/.exec(nameHeader || "");
+  const name = encoded ? Buffer.from(encoded[1], "base64").toString("utf8") : nameHeader;
+  if (!version || headers["mcp-protocol-version"] !== version || headers["mcp-method"] !== body.method ||
+      (body.method === "tools/call" && (!body.params.name || name !== body.params.name))) {
+    return fail(400, -32020, "Invalid request headers");
+  }
+  if (version !== MODERN) return fail(400, -32022, "Unsupported protocol version", { supported: supportedVersions, requested: version });
+  const caps = meta["io.modelcontextprotocol/clientCapabilities"];
+  if (!caps || typeof caps !== "object" || Array.isArray(caps)) return fail(400, -32602, "Missing client capabilities");
+  let result;
+  switch (body.method) {
+    case "server/discover":
+      result = { supportedVersions, capabilities: { tools: {} } };
+      break;
+    case "tools/list":
+      result = { tools: registry.descriptors };
+      break;
+    case "tools/call":
+      result = await registry.callTool(body, authContext);
+      break;
+    default:
+      return fail(200, -32601, "Method not found");
+  }
+  result._meta = { ...result._meta, "io.modelcontextprotocol/serverInfo": { name: state.serverName, version: state.version } };
+  sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result });
+  return true;
+}

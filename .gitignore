@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+GUIDE.md
+.bin/
+.mcp-logs/
+.mcp-audit/
+.mcp-artifacts/
+.desktop-runtime/
+dist-release/
+desktop/renderer-dist/
+desktop/.generated/
+npm-debug.log*
+.DS_Store
+Thumbs.db
