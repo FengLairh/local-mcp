@@ -23,6 +23,7 @@ const MAX_LINE_READ_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_STAT_HASH_BYTES = 50 * 1024 * 1024;
 const MAX_TRANSFER_CHUNK_BYTES = 1048576;
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "__pycache__"]);
 
@@ -211,17 +212,32 @@ export function createFilesystemTools({ config, auth }) {
       name: "read_file",
       title: "Read file",
       description:
-        "Read a UTF-8 or base64 file from LOCAL_CONTROL_ROOTS with optional byte offset chunking or 1-based line range slicing and line numbers.",
+        "Read a UTF-8 or base64 file from LOCAL_CONTROL_ROOTS. Supports DSH/Codex 1-based line pagination (offset/limit or startLine/endLine/maxLines with line numbers) and byte-offset chunking (byteOffset/maxBytes).",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", minLength: 1 },
           encoding: { type: "string", enum: ["utf8", "base64"] },
           maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
-          offset: { type: "integer", minimum: 0, description: "Byte offset for chunked reads." },
+          offset: {
+            type: "integer",
+            minimum: 0,
+            description: "1-based start line in utf8 line mode (DSH/Codex style), or byte offset in base64 mode.",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            maximum: 2000,
+            description: "Maximum lines to return in line mode (default 400, DSH/Codex style).",
+          },
+          byteOffset: {
+            type: "integer",
+            minimum: 0,
+            description: "Explicit byte offset for chunked reads in utf8 or base64 mode.",
+          },
           startLine: { type: "integer", minimum: 1, description: "1-based inclusive start line (UTF-8 only)." },
           endLine: { type: "integer", minimum: 1, description: "1-based inclusive end line (UTF-8 only)." },
-          maxLines: { type: "integer", minimum: 1, maximum: 2000, description: "Maximum lines to return in line-range mode." },
+          maxLines: { type: "integer", minimum: 1, maximum: 2000, description: "Alias for limit in line mode." },
           withLineNumbers: { type: "boolean", description: "Prefix returned UTF-8 lines with 1-based line numbers." },
         },
         required: ["path"],
@@ -236,7 +252,7 @@ export function createFilesystemTools({ config, auth }) {
         }
         const filePath = await config.resolveAllowedPath(args.path, { mustExist: true });
         const encoding = args.encoding === "base64" ? "base64" : "utf8";
-        const limit = Math.min(
+        const byteLimit = Math.min(
           Math.max(Number(args.maxBytes ?? config.state.maxReadBytes) || config.state.maxReadBytes, 1),
           config.state.maxReadBytes,
           1048576
@@ -247,19 +263,20 @@ export function createFilesystemTools({ config, auth }) {
           throw new Error(`Target "${filePath}" is not a regular file.`);
         }
 
-        const lineMode =
+        const explicitLineArgs =
           args.startLine !== undefined ||
           args.endLine !== undefined ||
           args.maxLines !== undefined ||
-          args.withLineNumbers === true;
+          args.limit !== undefined ||
+          args.withLineNumbers !== undefined;
+
+        const dshLineOffset = encoding === "utf8" && args.byteOffset === undefined && args.offset !== undefined;
+        const lineMode = encoding === "utf8" && args.byteOffset === undefined && (explicitLineArgs || dshLineOffset);
 
         if (lineMode) {
-          if (encoding === "base64") {
-            throw new Error("Line-range reading is only supported with utf8 encoding.");
-          }
           if (info.size > MAX_LINE_READ_FILE_BYTES) {
             throw new Error(
-              `File size (${info.size} bytes) exceeds line-range read limit (${MAX_LINE_READ_FILE_BYTES} bytes). Use byte offset or transfer_file read_chunk instead.`
+              `File size (${info.size} bytes) exceeds line-range read limit (${MAX_LINE_READ_FILE_BYTES} bytes). Use byteOffset or transfer_file read_chunk instead.`
             );
           }
           const raw = await readFile(filePath, "utf8");
@@ -268,18 +285,22 @@ export function createFilesystemTools({ config, auth }) {
           if (allLines.length > 0 && normalized.endsWith("\n")) allLines.pop();
           const totalLines = allLines.length;
 
-          const startLine = Math.max(1, Number(args.startLine ?? 1) || 1);
+          const startLine = Math.max(1, Number(args.startLine ?? args.offset ?? 1) || 1);
+          const requestedMaxLines = args.limit ?? args.maxLines;
+          const defaultLineCount = requestedMaxLines !== undefined ? Number(requestedMaxLines) : 400;
           const defaultEnd =
             args.endLine !== undefined
               ? Number(args.endLine)
-              : args.maxLines !== undefined
-                ? startLine + Number(args.maxLines) - 1
-                : args.startLine !== undefined
-                  ? startLine + 199
-                  : totalLines;
-          const maxLineCap = args.maxLines !== undefined ? Math.min(2000, Math.max(1, Number(args.maxLines))) : 2000;
+              : startLine + defaultLineCount - 1;
+          const maxLineCap = Math.min(2000, Math.max(1, requestedMaxLines !== undefined ? Number(requestedMaxLines) : 2000));
           const requestedEnd = Math.min(totalLines, Math.max(startLine - 1, defaultEnd));
           const cappedEnd = Math.min(requestedEnd, startLine + maxLineCap - 1);
+
+          // Default to numbered lines when using DSH/Codex offset/limit pagination unless explicitly disabled.
+          const useLineNumbers =
+            args.withLineNumbers !== undefined
+              ? Boolean(args.withLineNumbers)
+              : args.offset !== undefined || args.limit !== undefined;
 
           const selected = [];
           let byteCount = 0;
@@ -288,9 +309,9 @@ export function createFilesystemTools({ config, auth }) {
 
           for (let lineNum = startLine; lineNum <= cappedEnd; lineNum += 1) {
             const lineText = allLines[lineNum - 1] ?? "";
-            const formatted = args.withLineNumbers ? `${lineNum}: ${lineText}` : lineText;
+            const formatted = useLineNumbers ? `${lineNum}: ${lineText}` : lineText;
             const additionBytes = Buffer.byteLength(selected.length > 0 ? `\n${formatted}` : formatted, "utf8");
-            if (byteCount + additionBytes > limit && selected.length > 0) {
+            if (byteCount + additionBytes > byteLimit && selected.length > 0) {
               truncatedByBytes = true;
               break;
             }
@@ -318,13 +339,13 @@ export function createFilesystemTools({ config, auth }) {
           return okResult(content, payload);
         }
 
-        const offset = Math.max(0, Number(args.offset ?? 0) || 0);
-        if (offset >= info.size) {
+        const byteOffset = Math.max(0, Number(args.byteOffset ?? args.offset ?? 0) || 0);
+        if (byteOffset >= info.size) {
           const payload = {
             path: filePath,
             encoding,
             size: info.size,
-            offset,
+            byteOffset,
             bytesRead: 0,
             nextOffset: info.size,
             eof: true,
@@ -334,24 +355,24 @@ export function createFilesystemTools({ config, auth }) {
           return okResult("", payload);
         }
 
-        const readSize = Math.min(info.size - offset, limit);
+        const readSize = Math.min(info.size - byteOffset, byteLimit);
         const handle = await open(filePath, "r");
         let buf;
         try {
           buf = Buffer.alloc(readSize);
-          const { bytesRead } = await handle.read(buf, 0, readSize, offset);
+          const { bytesRead } = await handle.read(buf, 0, readSize, byteOffset);
           buf = buf.subarray(0, bytesRead);
         } finally {
           await handle.close();
         }
         const content = buf.toString(encoding);
-        const nextOffset = offset + buf.length;
+        const nextOffset = byteOffset + buf.length;
         const eof = nextOffset >= info.size;
         const payload = {
           path: filePath,
           encoding,
           size: info.size,
-          offset,
+          byteOffset,
           bytesRead: buf.length,
           nextOffset,
           eof,
@@ -417,7 +438,7 @@ export function createFilesystemTools({ config, auth }) {
       name: "edit_file",
       title: "Edit file (partial replace)",
       description:
-        "Atomically apply exact search-and-replace edits or 1-based line-range partial replacement to a UTF-8 file while preserving line endings.",
+        "Atomically apply exact search-and-replace edits (DSH/Codex old_string -> new_string) or 1-based line-range partial replacement to a UTF-8 file while preserving line endings.",
       inputSchema: {
         type: "object",
         properties: {
@@ -604,16 +625,16 @@ export function createFilesystemTools({ config, auth }) {
       name: "transfer_file",
       title: "Transfer and manage files",
       description:
-        "Inspect metadata, transfer binary/large files via verified base64 chunks (read_chunk/write_chunk), copy/move/delete local files, or download from an HTTP(S) URL into LOCAL_CONTROL_ROOTS.",
+        "Inspect metadata, transfer binary/large files via verified base64 chunks (read_chunk/write_chunk), copy/move/delete local files, download from an HTTP(S) URL, or upload a local file to an HTTP(S) URL.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
-            enum: ["stat", "read_chunk", "write_chunk", "copy", "move", "delete", "download_url"],
+            enum: ["stat", "read_chunk", "write_chunk", "copy", "move", "delete", "download_url", "upload_url"],
             description: "File transfer or management operation.",
           },
-          path: { type: "string", minLength: 1, description: "Target path (or source path for copy/move)." },
+          path: { type: "string", minLength: 1, description: "Target path (or source path for copy/move/upload_url)." },
           destination: { type: "string", minLength: 1, description: "Destination path for copy/move." },
           offset: { type: "integer", minimum: 0, description: "Byte offset for read_chunk or write_chunk." },
           length: { type: "integer", minimum: 1, maximum: MAX_TRANSFER_CHUNK_BYTES, description: "Chunk size in bytes for read_chunk (default 262144)." },
@@ -624,14 +645,17 @@ export function createFilesystemTools({ config, auth }) {
           expectedFileSha256: { type: "string", description: "Optional SHA-256 hex digest to verify full file on eof or download_url." },
           overwrite: { type: "boolean", description: "Allow overwriting existing destination for copy/move/download_url." },
           recursive: { type: "boolean", description: "Allow recursive copy or directory deletion." },
-          url: { type: "string", minLength: 1, description: "HTTP(S) URL for download_url." },
+          url: { type: "string", minLength: 1, description: "HTTP(S) URL for download_url or upload_url." },
+          method: { type: "string", enum: ["PUT", "POST"], description: "HTTP method for upload_url (default PUT, or POST when multipartField is set)." },
+          multipartField: { type: "string", minLength: 1, description: "Form field name for multipart/form-data upload_url (e.g. 'file')." },
+          contentType: { type: "string", description: "Optional Content-Type for raw upload_url (default application/octet-stream)." },
           headers: {
             type: "object",
             additionalProperties: { type: "string" },
-            description: "Optional HTTP request headers for download_url.",
+            description: "Optional HTTP request headers for download_url or upload_url.",
           },
-          timeoutMs: { type: "integer", minimum: 1000, maximum: 120000, description: "Timeout for download_url (default 30000)." },
-          control_pin: { type: "string", description: "Optional fallback PIN for write/mutate actions." },
+          timeoutMs: { type: "integer", minimum: 1000, maximum: 120000, description: "Timeout for download_url or upload_url (default 30000)." },
+          control_pin: { type: "string", description: "Optional fallback PIN for write/mutate/upload actions." },
         },
         required: ["action", "path"],
         additionalProperties: false,
@@ -716,7 +740,7 @@ export function createFilesystemTools({ config, auth }) {
           return okResult(JSON.stringify(payload, null, 2), payload);
         }
 
-        // All remaining actions mutate the filesystem.
+        // All remaining actions mutate the filesystem or transfer data externally.
         auth.requireCapability("ALLOW_WRITES", config.state.allowWrites, args.control_pin, authContext);
 
         if (action === "write_chunk") {
@@ -888,6 +912,74 @@ export function createFilesystemTools({ config, auth }) {
               contentType: response.headers.get("content-type") || "",
               bytesWritten: totalBytes,
               sha256: fileSha256,
+            };
+            return okResult(JSON.stringify(payload, null, 2), payload);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        if (action === "upload_url") {
+          if (!args.url) {
+            throw new Error("url is required for upload_url.");
+          }
+          const parsedUrl = new URL(args.url);
+          if (!["http:", "https:"].includes(parsedUrl.protocol)) {
+            throw new Error(`Unsupported URL protocol "${parsedUrl.protocol}". Only http and https are allowed.`);
+          }
+          const srcPath = await config.resolveAllowedPath(args.path, { mustExist: true });
+          const info = await stat(srcPath);
+          if (!info.isFile()) {
+            throw new Error(`Source "${srcPath}" is not a regular file.`);
+          }
+          if (info.size > MAX_UPLOAD_BYTES) {
+            throw new Error(`File size (${info.size} bytes) exceeds upload_url limit (${MAX_UPLOAD_BYTES} bytes).`);
+          }
+
+          const fileBuf = await readFile(srcPath);
+          const fileSha256 = sha256Buffer(fileBuf);
+          const method = args.method || (args.multipartField ? "POST" : "PUT");
+          const headers = { ...(args.headers || {}) };
+          let body;
+
+          if (args.multipartField) {
+            const form = new FormData();
+            const blob = new Blob([fileBuf], { type: args.contentType || "application/octet-stream" });
+            form.append(args.multipartField, blob, path.basename(srcPath));
+            body = form;
+          } else {
+            if (!Object.keys(headers).some(k => k.toLowerCase() === "content-type")) {
+              headers["content-type"] = args.contentType || "application/octet-stream";
+            }
+            body = fileBuf;
+          }
+
+          const timeoutMs = Math.min(Math.max(Number(args.timeoutMs ?? 30000) || 30000, 1000), 120000);
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            const response = await fetch(parsedUrl, {
+              method,
+              headers,
+              body,
+              redirect: "follow",
+              signal: controller.signal,
+            });
+            const responseTextRaw = await response.text().catch(() => "");
+            if (!response.ok) {
+              throw new Error(`Upload failed with HTTP ${response.status} ${response.statusText}: ${responseTextRaw.slice(0, 300)}`);
+            }
+            const responseText = responseTextRaw.length > 2000 ? `${responseTextRaw.slice(0, 2000)}... [truncated]` : responseTextRaw;
+            const payload = {
+              ok: true,
+              action,
+              url: response.url || args.url,
+              method,
+              path: srcPath,
+              status: response.status,
+              bytesSent: fileBuf.length,
+              sha256: fileSha256,
+              responseText,
             };
             return okResult(JSON.stringify(payload, null, 2), payload);
           } finally {

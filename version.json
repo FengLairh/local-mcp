@@ -1,16 +1,16 @@
 {
-  "version": "0.0.2",
-  "releasedAt": "2026-12-03",
+  "version": "0.0.3",
+  "releasedAt": "2026-12-04",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "Windows 安装程序升级为中英自适应 NSIS 向导（LocalMCP-0.0.2-win-x64-setup.exe），中文系统自动全中文界面，替换自定义应用图标与中文「本地智控」快捷方式",
-    "保留自定义安装目录与个人/全机安装模式选择，卸载或覆盖安装时不清除 %APPDATA%\\local-mcp 用户数据",
-    "兼容旧版桌面端在线检查更新并自动指向新版 NSIS 安装包"
+    "对标 Codex / DeepSeek Harness（DSH）补齐核心文件工具层：升级 read_file（支持 offset/limit 行号分页与 byteOffset 字节分片）、升级 write_file（新增 base64 二进制写入与追加）",
+    "新增 edit_file（精确局部替换、批量原子编辑、行范围局部填充、保留 CRLF/LF 与 dryRun 预览）与 apply_patch（原生兼容 Codex Begin/End Patch 与标准 Unified Diff）",
+    "新增 transfer_file（支持 stat、带 SHA-256 校验的分片读写 read_chunk/write_chunk、本地 copy/move/delete、HTTP(S) 下载 download_url 与上传 upload_url）与 search_files（Glob 文件查找与内容正则检索）"
   ],
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-win-x64-setup.exe",
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.2/LocalMCP-0.0.2-mac-arm64.dmg"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.3/LocalMCP-0.0.3-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.3/LocalMCP-0.0.3-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.3/LocalMCP-0.0.3-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.3/LocalMCP-0.0.3-mac-arm64.dmg"
   }
 }

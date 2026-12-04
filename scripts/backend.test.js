@@ -279,8 +279,10 @@ test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and 
   assert.equal(lineSlice.endLine, 4);
   assert.equal(lineSlice.content, "2: beta\n3: gamma\n4: delta");
 
-  const chunk1 = await callOk("read_file", { path: "notes.txt", offset: 0, maxBytes: 7 });
-  const chunk2 = await callOk("read_file", { path: "notes.txt", offset: chunk1.nextOffset, maxBytes: 100 });
+  const dshSlice = await callOk("read_file", { path: "notes.txt", offset: 2, limit: 3 });
+  assert.equal(dshSlice.content, "2: beta\n3: gamma\n4: delta");
+  const chunk1 = await callOk("read_file", { path: "notes.txt", byteOffset: 0, maxBytes: 7 });
+  const chunk2 = await callOk("read_file", { path: "notes.txt", byteOffset: chunk1.nextOffset, maxBytes: 100 });
   assert.equal(chunk1.content + chunk2.content, sampleText);
   assert.equal(chunk2.eof, true);
 
@@ -414,6 +416,30 @@ test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and 
   });
   assert.equal(dlRes.bytesWritten, downloadBytes.length);
   assert.deepEqual(await readFile(path.join(dir, "xfer/from-http.bin")), downloadBytes);
+
+  // upload_url (raw PUT + multipart POST) via local ephemeral HTTP server
+  let putReceived = null;
+  let multipartReceived = "";
+  const ulServer = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", c => chunks.push(c));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks);
+      if (req.method === "PUT") putReceived = body;
+      else multipartReceived = body.toString("utf8");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, size: body.length }));
+    });
+  });
+  await new Promise(resolve => ulServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => ulServer.close());
+  const ulPort = ulServer.address().port;
+  const putRes = await callOk("transfer_file", { action: "upload_url", path: "xfer/from-http.bin", url: "http://127.0.0.1:" + ulPort + "/put" });
+  assert.equal(putRes.bytesSent, downloadBytes.length);
+  assert.deepEqual(putReceived, downloadBytes);
+  const postRes = await callOk("transfer_file", { action: "upload_url", path: "xfer/from-http.bin", url: "http://127.0.0.1:" + ulPort + "/form", multipartField: "file" });
+  assert.equal(postRes.method, "POST");
+  assert.ok(multipartReceived.includes('filename="from-http.bin"'));
 
   // 6. search_files: glob and content regex
   const globRes = await callOk("search_files", { path: ".", pattern: "*.js" });
