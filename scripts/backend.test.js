@@ -68,13 +68,13 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
-      assert.equal((await client.listTools()).tools.length, 25);
+      assert.equal((await client.listTools()).tools.length, 26);
       assert.equal((await client.callTool({ name: "computer_status", arguments: {} })).structuredContent.platform, process.platform);
     } finally {
       await client.close();
     }
     const tools = (await rpc("tools/list")).tools.map(tool => tool.name);
-    assert.equal(tools.length, 25);
+    assert.equal(tools.length, 26);
     assert.deepEqual((await rpc("tools/list", {}, true)).tools.map(tool => tool.name), tools);
     const invalidRoute = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } }, { "mcp-method": "server/discover" });
     assert.equal(invalidRoute.status, 400);
@@ -648,6 +648,165 @@ test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node
 
     const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
     assert.equal(health.version, "9.9.9");
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("MCP self_update tool checks remote version and performs lossless post-response live hot-swap", async t => {
+  const outDir = await temporary(t);
+  const dataDir = await temporary(t);
+
+  // Build a real hot-patch bundle and rewrite its staged version to 9.9.9
+  const { patchPath, manifest } = buildHotPatchBundle({ outDir });
+  const tempExtract = await temporary(t);
+  hotUpdater.stageHotPatch({
+    zipBuffer: await readFile(patchPath),
+    expectedSha256: manifest.patchSha256,
+    targetVersion: "9.9.9",
+    expectedRuntimeAbi: manifest.runtimeAbi,
+    currentVersion: "0.0.10",
+    currentRuntimeAbi: manifest.runtimeAbi,
+    dataDir: tempExtract,
+    bundledAppDir: root,
+  });
+  const act999 = hotUpdater.activateStagedHotPatch({ dataDir: tempExtract, currentVersion: "0.0.10" });
+  const pkg999Path = path.join(act999.appDir, "package.json");
+  const pkg999 = JSON.parse(await readFile(pkg999Path, "utf8"));
+  pkg999.version = "9.9.9";
+  await writeFile(pkg999Path, JSON.stringify(pkg999, null, 2) + "\n", "utf8");
+
+  // Re-zip 9.9.9 appDir or serve original verified zip + update package.json via buildHotPatchBundle trick:
+  // Even better: serve original verified zip as 9.9.9 (stageHotPatch sets staged.version = manifest.version = "9.9.9",
+  // and let's also build zip with package.json 9.9.9 so server.js readPackageVersion() returns "9.9.9"!)
+  const { execFileSync } = await import("node:child_process");
+  const patch999Zip = path.join(outDir, "LocalMCP-9.9.9-app-patch.zip");
+  // Remove linked node_modules junction/symlink before re-packing lightweight patch zip
+  await rm(path.join(act999.appDir, "node_modules"), { recursive: true, force: true });
+  if (process.platform === "win32") {
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-Command",
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:SRC999, $env:DST999)",
+      ],
+      { env: { ...process.env, SRC999: act999.appDir, DST999: patch999Zip }, windowsHide: true }
+    );
+  } else {
+    try {
+      execFileSync("zip", ["-qr", patch999Zip, "."], { cwd: act999.appDir });
+    } catch {
+      execFileSync("python3", [
+        "-c",
+        "import os,sys,zipfile; src,dst=sys.argv[1],sys.argv[2];\nwith zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as z:\n  for r,_,fs in os.walk(src):\n    for f in fs:\n      fp=os.path.join(r,f); z.write(fp, os.path.relpath(fp,src).replace('\\\\','/'))",
+        act999.appDir,
+        patch999Zip,
+      ]);
+    }
+  }
+  const zip999Bytes = await readFile(patch999Zip);
+  const sha999 = createHash("sha256").update(zip999Bytes).digest("hex");
+
+  let serverOrigin = "";
+  const updateSrv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        version: "9.9.9",
+        notes: ["MCP self_update E2E verified"],
+        releasePage: serverOrigin + "/release",
+        downloads: {
+          patch: serverOrigin + "/LocalMCP-9.9.9-app-patch.zip",
+          patchManifest: serverOrigin + "/patch-manifest.json",
+        },
+      }));
+      return;
+    }
+    if (req.url === "/patch-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        version: "9.9.9",
+        runtimeAbi: manifest.runtimeAbi,
+        patchFile: "LocalMCP-9.9.9-app-patch.zip",
+        patchSize: zip999Bytes.length,
+        patchSha256: sha999,
+      }));
+      return;
+    }
+    if (req.url === "/LocalMCP-9.9.9-app-patch.zip") {
+      res.writeHead(200, { "content-type": "application/zip" });
+      res.end(zip999Bytes);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => updateSrv.listen(0, "127.0.0.1", resolve));
+  t.after(() => updateSrv.close());
+  serverOrigin = `http://127.0.0.1:${updateSrv.address().port}`;
+
+  const manager = new RuntimeManager(root, {
+    dataDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [serverOrigin + "/version.json"],
+    allowLoopbackPatchForTests: true,
+  });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dataDir];
+  const port = await manager.pickFreePort();
+  manager.sessionPort = port;
+  manager.sessionSecret = manager.settings.persistedSecretKey;
+  manager.publicOrigin = "https://self-update-keep-alive.trycloudflare.com";
+  manager.phase = "connected";
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+    const headers = {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const callMcp = async (name, args = {}) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.error, undefined);
+      assert.equal(body.result.isError, undefined);
+      return body.result.structuredContent;
+    };
+
+    const checkRes = await callMcp("self_update", { action: "check" });
+    assert.equal(checkRes.hasUpdate, true);
+    assert.equal(checkRes.latestVersion, "9.9.9");
+    assert.equal(checkRes.liveHotSwapSupported, true);
+
+    const applyRes = await callMcp("self_update", { action: "apply" });
+    assert.equal(applyRes.ok, true);
+    assert.equal(applyRes.updated, true);
+    assert.equal(applyRes.targetVersion, "9.9.9");
+    assert.equal(applyRes.tunnelPreserved, true);
+    assert.equal(applyRes.connectorUrlUnchanged, true);
+
+    // Wait for the 300ms post-response deferred hot-swap to complete
+    const deadline = Date.now() + 8000;
+    let statusAfter = null;
+    while (Date.now() < deadline) {
+      await delay(200);
+      try {
+        statusAfter = await callMcp("computer_status", {});
+        if (statusAfter.version === "9.9.9") break;
+      } catch {}
+    }
+    assert.equal(statusAfter?.version, "9.9.9");
+    assert.equal(manager.publicOrigin, "https://self-update-keep-alive.trycloudflare.com");
+    assert.equal(manager.getConnectorUrl(), `https://self-update-keep-alive.trycloudflare.com/mcp?secret-key=${manager.sessionSecret}`);
   } finally {
     await manager.dispose();
   }

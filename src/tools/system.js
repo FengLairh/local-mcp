@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { childEnvironment, platformLabel } from "../core/config.js";
 import { buildDefaultHints, discoverLocalSkills, loadGuideState } from "../core/context-discovery.js";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../core/protocol.js";
+import { invokeSelfUpdate } from "../core/updater-client.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -217,10 +218,12 @@ export async function runPosixShell(script, { config, cwd, timeoutMs, env = {} }
     ...baseEnv,
     LANG: baseEnv.LANG || "en_US.UTF-8",
     PYTHONIOENCODING: "utf-8",
+    LOCAL_MCP_WORKDIR: workDir,
     ...env,
   };
 
-  const res = await spawnCollected(bin, ["-lc", String(script ?? "")], {
+  const wrappedScript = `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${String(script ?? "")}`;
+  const res = await spawnCollected(bin, ["-lc", wrappedScript], {
     cwd: workDir,
     env: mergedEnv,
     timeoutMs: effectiveTimeout,
@@ -271,6 +274,46 @@ export function createSystemTools({ config, auth }) {
           hints,
           uptimeSeconds: Math.round(process.uptime()),
         };
+        return okResult(JSON.stringify(payload, null, 2), payload);
+      },
+    },
+    {
+      name: "self_update",
+      title: "Self update LocalMCP",
+      description:
+        "Check for new LocalMCP releases or trigger an in-place zero-drop hot-update (~270 KB) directly over MCP without disconnecting active temporary tunnels or rotating the secret key.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: {
+            type: "string",
+            enum: ["check", "apply"],
+            description: "'check' queries latest version metadata; 'apply' verifies SHA-256 & ABI, replies 200 OK firyô, then hot-swaps LocalMCP in ~300ms without dropping the tunnel.",
+          },
+          force: {
+            type: "boolean",
+            description: "Re-apply hot patch even if version matches (optional, default false).",
+          },
+          control_pin: {
+            type: "string",
+            description: "Optional fallback PIN when not authenticated by secret-key or OAuth.",
+          },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: true },
+      _meta: toolMeta("Managing LocalMCP self-update", "LocalMCP self-update handled", CONTROL_SECURITY_SCHEMES),
+      async handler(args, { authContext }) {
+        const action = args.action === "apply" ? "apply" : "check";
+        if (action === "apply") {
+          auth.requireControlAuth(args.control_pin, authContext);
+        } else {
+          auth.requireReadAuth(authContext);
+        }
+        const payload = await invokeSelfUpdate(action, {
+          currentVersion: config.state.version,
+          force: Boolean(args.force),
+        });
         return okResult(JSON.stringify(payload, null, 2), payload);
       },
     },

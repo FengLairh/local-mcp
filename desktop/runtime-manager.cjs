@@ -22,6 +22,7 @@ const {
   resolveFrpcBinary,
 } = require("./frp-helper.cjs");
 const {
+  activateStagedHotPatch,
   computeRuntimeAbi,
   getHotUpdatePaths,
   stageHotPatch,
@@ -60,6 +61,8 @@ class RuntimeManager extends EventEmitter {
     this.binDir = options.binDir || "";
     this.isBundled = Boolean(options.isBundled);
     this.mode = options.mode || "dev";
+    this.updateSources = Array.isArray(options.updateSources) && options.updateSources.length > 0 ? options.updateSources : UPDATE_SOURCES;
+    this.allowLoopbackPatchForTests = Boolean(options.allowLoopbackPatchForTests);
     this.appVersion = this.readCurrentVersion();
     this.updateInfo = {
       currentVersion: this.appVersion,
@@ -130,11 +133,24 @@ class RuntimeManager extends EventEmitter {
   }
 
   getRuntimeAbi() {
+    const bundledDir = this.getBundledAppDir();
+    let electronVer = process.versions.electron;
+    if (!electronVer) {
+      try {
+        const elPkg = JSON.parse(
+          fs.readFileSync(path.join(bundledDir, "node_modules", "electron", "package.json"), "utf8")
+        );
+        if (elPkg?.version) electronVer = elPkg.version;
+      } catch {}
+    }
     try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(this.getBundledAppDir(), "package.json"), "utf8"));
-      return computeRuntimeAbi(pkg, process.versions.electron);
+      const pkg = JSON.parse(fs.readFileSync(path.join(bundledDir, "package.json"), "utf8"));
+      if (!electronVer && pkg?.devDependencies?.electron) {
+        electronVer = String(pkg.devDependencies.electron).replace(/^[^\d]*/, "");
+      }
+      return computeRuntimeAbi(pkg, electronVer);
     } catch {
-      return computeRuntimeAbi({}, process.versions.electron);
+      return computeRuntimeAbi({}, electronVer);
     }
   }
 
@@ -162,7 +178,7 @@ class RuntimeManager extends EventEmitter {
     this.emitState();
 
     let lastErr = "";
-    for (const url of UPDATE_SOURCES) {
+    for (const url of this.updateSources || UPDATE_SOURCES) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 6000);
       try {
@@ -263,8 +279,9 @@ class RuntimeManager extends EventEmitter {
       return { mode: "hot", alreadyStaged: true };
     }
 
-    const trustedHostRe =
-      /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+    const trustedHostRe = this.allowLoopbackPatchForTests
+      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
+      : /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
     const manifestUrl = String(this.updateInfo.patchManifestUrl || "").trim();
     const patchUrl = String(this.updateInfo.patchUrl || "").trim();
     if (!trustedHostRe.test(manifestUrl) || !trustedHostRe.test(patchUrl)) {
@@ -953,11 +970,14 @@ class RuntimeManager extends EventEmitter {
     const child = spawn(bin, [path.join(this.rootDir, "src", "server.js")], {
       cwd: this.dataDir,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
       windowsHide: true,
     });
     this.backendChild = child;
     this.pipeChildLogs("backend", gen, child, this.serverLogPath);
+    child.on("message", (msg) => {
+      void this.handleBackendIpcMessage(child, msg);
+    });
 
     child.once("exit", (code) => {
       if (this.generation !== gen || this.backendHotSwapping) return;
@@ -975,6 +995,108 @@ class RuntimeManager extends EventEmitter {
     const ready = await this.waitForHttpReady(`http://127.0.0.1:${port}/health`, 8000, gen);
     if (!ready) {
       throw new Error("本地 MCP 服务启动超时");
+    }
+  }
+
+  async handleBackendIpcMessage(child, msg) {
+    if (!msg || msg.type !== "mcp-supervisor-req" || !msg.requestId) return;
+    const reply = (ok, payload) => {
+      try {
+        if (child.connected) {
+          child.send({
+            type: "mcp-supervisor-res",
+            requestId: msg.requestId,
+            ok,
+            ...(ok ? { result: payload } : { error: payload }),
+          });
+        }
+      } catch {}
+    };
+
+    try {
+      const action = msg.action === "apply" ? "apply" : "check";
+      const info = await this.checkForUpdates({ silent: false });
+      if (action === "check") {
+        reply(true, {
+          ok: !info.error,
+          mode: "desktop-ipc",
+          liveHotSwapSupported: Boolean(this.isBundled && this.mode !== "dev"),
+          currentVersion: this.appVersion,
+          latestVersion: info.latestVersion || this.appVersion,
+          hasUpdate: Boolean(info.hasUpdate),
+          readyToApply: Boolean(info.readyToApply),
+          notes: info.notes || [],
+          releasePage: info.releasePage,
+          checkedAt: info.checkedAt,
+          ...(info.error ? { error: info.error } : {}),
+        });
+        return;
+      }
+
+      if (!info.hasUpdate && !msg.force) {
+        reply(true, {
+          ok: true,
+          updated: false,
+          alreadyLatest: true,
+          mode: "desktop-ipc",
+          currentVersion: this.appVersion,
+          latestVersion: info.latestVersion || this.appVersion,
+        });
+        return;
+      }
+
+      const stageRes = await this.stageHotUpdateIfCompatible({ silent: false });
+      if (stageRes?.mode !== "hot") {
+        reply(true, {
+          ok: false,
+          updated: false,
+          requiresFullInstaller: true,
+          reason: stageRes?.reason || "full_installer_required",
+          currentVersion: this.appVersion,
+          latestVersion: info.latestVersion,
+          downloadUrl: info.downloadUrl,
+          releasePage: info.releasePage,
+          message: "该版本涉及底层运行时变更，无法增量热替换，请在桌面端或发布页下载完整安装包更新。",
+        });
+        return;
+      }
+
+      const previousVersion = this.appVersion;
+      const targetVersion = info.latestVersion;
+      const tunnelPreserved = this.phase === "connected";
+
+      // Reply 200 OK to MCP client FIRST, then hot-swap backend 300ms later so HTTP response flushes cleanly!
+      reply(true, {
+        ok: true,
+        updated: true,
+        mode: "live-hot-swap",
+        previousVersion,
+        targetVersion,
+        swapDelayMs: 300,
+        tunnelPreserved,
+        connectorUrlUnchanged: true,
+        notes: info.notes || [],
+        message: `已校验 v${targetVersion} 增量包，将在 300ms 后无损热切换后端（隧道域名与连接密钥保持不变）。`,
+      });
+
+      setTimeout(() => {
+        if (this.disposed) return;
+        if (this.listenerCount("request-hot-apply") > 0) {
+          this.emit("request-hot-apply");
+          return;
+        }
+        const activated = activateStagedHotPatch({
+          dataDir: this.dataDir,
+          currentVersion: this.appVersion,
+        });
+        if (activated) {
+          void this.hotSwapBackendAndVersion(activated).catch((err) => {
+            this.writeAppLog("error", `Fallback hotSwapBackendAndVersion failed: ${err?.message || err}`);
+          });
+        }
+      }, 300).unref?.();
+    } catch (err) {
+      reply(false, err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -998,6 +1120,10 @@ class RuntimeManager extends EventEmitter {
         const NextRuntimeManager = require(nextModulePath)?.RuntimeManager;
         if (NextRuntimeManager?.prototype) {
           for (const methodName of [
+            "spawnBackend",
+            "handleBackendIpcMessage",
+            "checkForUpdates",
+            "stageHotUpdateIfCompatible",
             "readLogs",
             "clearLog",
             "ensureBackendSse",
@@ -1018,8 +1144,12 @@ class RuntimeManager extends EventEmitter {
       this.backendHotSwapping = true;
       try {
         this.stopBackendSse();
-        const oldPid = this.backendChild?.pid;
+        const oldChild = this.backendChild;
+        const oldPid = oldChild?.pid;
         this.backendChild = null;
+        try {
+          if (oldChild?.connected) oldChild.disconnect();
+        } catch {}
         if (oldPid) {
           await this.killProcessTree(oldPid);
         }

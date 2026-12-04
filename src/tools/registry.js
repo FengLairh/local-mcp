@@ -24,6 +24,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
   // Deterministic ordering keeps LLM prompt caches stable across stateless requests.
   const orderedNames = [
     "computer_status",
+    "self_update",
     "code_diagnostics",
     "list_directory",
     "read_file",

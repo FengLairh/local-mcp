@@ -1,18 +1,18 @@
 {
-  "version": "0.0.9",
+  "version": "0.0.10",
   "releasedAt": "2026-12-05",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "修复「日志 -> 调用」面板无记录的问题：对齐后端 actions.jsonl 审计文件与实时 SSE 落盘顺序，补全耗时、鉴权方式与失败状态展示",
-    "兼容 v0.0.8 不断连无损热更新后即刻回显全部历史与实时调用记录，无需重启客户端或断开隧道",
-    "增强本地审计 SSE 自动重连，并优化切换页面时的状态保活"
+    "新增 MCP 内置自更新工具 self_update（支持 check 检查版本与 apply 一键无感自更新）：先完整返回 MCP 响应再延迟 300ms 原址热切换，全程不断隧道、不变密钥、不报断流",
+    "打通桌面守护进程与 MCP 后端的安全父子进程 IPC 管理通道，隔离外部子命令句柄继承",
+    "包含 v0.0.9「日志 -> 调用」面板修复及不断连热更新历史记录回显"
   ],
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.9/LocalMCP-0.0.9-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.9/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.9/LocalMCP-0.0.9-win-x64-setup.exe",
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.9/LocalMCP-0.0.9-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.9/LocalMCP-0.0.9-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.9/LocalMCP-0.0.9-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-mac-arm64.dmg"
   }
 }

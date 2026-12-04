@@ -456,6 +456,12 @@ class McpDesktopApplication {
         this.win.webContents.send("mcp-desktop:log-line", entry);
       }
     });
+    this.runtime.on("request-hot-apply", () => {
+      const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
+      void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible }).catch((err) => {
+        this.runtime.writeAppLog("error", `MCP self_update hot-apply failed: ${err?.message || err}`);
+      });
+    });
   }
 
   applyAutoLaunchSetting(launchAtStartup, silentStartup) {

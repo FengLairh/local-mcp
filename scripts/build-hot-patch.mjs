@@ -101,7 +101,20 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
         }
       );
     } else {
-      execFileSync("zip", ["-qr", patchPath, "."], { cwd: stageDir, stdio: "inherit" });
+      try {
+        execFileSync("zip", ["-qr", patchPath, "."], { cwd: stageDir, stdio: "inherit" });
+      } catch {
+        execFileSync(
+          "python3",
+          [
+            "-c",
+            "import os,sys,zipfile; src,dst=sys.argv[1],sys.argv[2];\nwith zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as z:\n  for r,_,fs in os.walk(src):\n    for f in fs:\n      fp=os.path.join(r,f); z.write(fp, os.path.relpath(fp,src).replace('\\\\','/'))",
+            stageDir,
+            patchPath,
+          ],
+          { stdio: "inherit" }
+        );
+      }
     }
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
