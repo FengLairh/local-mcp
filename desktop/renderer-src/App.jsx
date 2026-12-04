@@ -1041,39 +1041,16 @@ export default function App() {
                     + 添加目录
                   </Button>
                 </div>
-                <div className="hg-panel flex items-center justify-between gap-3 px-4 py-3">
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-[13px] font-medium text-foreground">自动扫描并授权全部本地磁盘</span>
-                    <span className="truncate font-mono text-[11px] text-muted-foreground">
-                      {state.settings.autoScanDrives
-                        ? `已自动挂载驱动器: ${(state.detectedDrives || []).join(" · ") || "默认目录"}（关闭后可手动指定文件夹）`
-                        : "已关闭自动全盘挂载，仅允许访问下方手动添加的目录"}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    {state.settings.autoScanDrives && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        onClick={async () => {
-                          const next = await api.invoke("rescanDrives");
-                          setState(next);
-                          pushToast("已刷新本地驱动器列表");
-                        }}
-                      >
-                        刷新磁盘
-                      </Button>
-                    )}
-                    <Switch
-                      checked={Boolean(state.settings.autoScanDrives)}
-                      onCheckedChange={async (checked) => {
-                        const next = await api.invoke("setAutoScanDrives", { enabled: checked });
-                        setState(next);
-                        pushToast(checked ? "已开启全盘自动挂载" : "已切换为手动目录授权");
-                      }}
-                    />
-                  </div>
+                <div className="hg-panel flex h-12 items-center justify-between px-4">
+                  <span className="text-[13px] text-foreground">自动授权全部磁盘</span>
+                  <Switch
+                    checked={Boolean(state.settings.autoScanDrives)}
+                    onCheckedChange={async (checked) => {
+                      const next = await api.invoke("setAutoScanDrives", { enabled: checked });
+                      setState(next);
+                      pushToast(checked ? "已开启自动全盘授权" : "已切换为手动目录");
+                    }}
+                  />
                 </div>
                 <div className="hg-panel flex flex-col divide-y divide-border px-4">
                   {state.allowedRoots.map((dir) => {
@@ -1174,71 +1151,12 @@ export default function App() {
                   />
                 </div>
 
-                {discoveredSources.length > 0 && (
-                  <div className="hg-panel flex flex-wrap items-center gap-2 px-3 py-2">
-                    <span className="font-mono text-[11px] font-medium text-muted-foreground">SKILLS 发现</span>
-                    <Select value={selectedSourceId} onValueChange={setSelectedSourceId}>
-                      <SelectTrigger size="sm" className="h-7 w-[170px] rounded-[2px] bg-card text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent className="rounded-[2px]">
-                        <SelectItem value="all">全部来源 ({discoveredSources.length})</SelectItem>
-                        {discoveredSources.map((src) => (
-                          <SelectItem key={src.id} value={src.id}>
-                            {src.label} ({src.skillCount})
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        const targets =
-                          selectedSourceId === "all"
-                            ? discoveredSources
-                            : discoveredSources.filter((s) => s.id === selectedSourceId);
-                        const lines = targets.map(
-                          (s) => `- 本机已发现 ${s.label} Skills (${s.skillCount} 个): ${s.path}`
-                        );
-                        setGuideText((prev) => {
-                          const existing = prev.trim();
-                          const toAdd = lines.filter((l) => !existing.includes(l));
-                          if (toAdd.length === 0) return prev;
-                          return existing ? `${existing}\n${toAdd.join("\n")}` : toAdd.join("\n");
-                        });
-                        pushToast("已追加到引导词，记得点保存");
-                      }}
-                    >
-                      写入引导
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={async () => {
-                        const targets =
-                          selectedSourceId === "all"
-                            ? discoveredSources
-                            : discoveredSources.filter((s) => s.id === selectedSourceId);
-                        const merged = Array.from(new Set([...state.allowedRoots, ...targets.map((s) => s.path)]));
-                        const next = await api.invoke("updateAllowedRoots", { roots: merged });
-                        setState(next);
-                        pushToast("已加入授权目录");
-                      }}
-                    >
-                      加入授权目录
-                    </Button>
-                  </div>
-                )}
-
                 <Textarea
                   className="hg-panel min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed"
                   spellCheck={false}
                   value={guideText}
                   onChange={(e) => setGuideText(e.target.value)}
-                  placeholder="留空即零配置可用：连接时会自动下发内置基础规范，并将本机发现的 Skills 目录及最近更新的主力技能名自动暴露给 Agent（Agent 也可直接读写维护此 GUIDE.md）"
+                  placeholder="选填：每行一条偏好规则（留空即可默认使用）"
                 />
 
                 <div className="flex flex-wrap items-center gap-1.5">

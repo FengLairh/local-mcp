@@ -1,5 +1,7 @@
-import { execFile } from "node:child_process";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,32 +11,226 @@ import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../c
 
 const execFileAsync = promisify(execFile);
 
-export async function runPowerShell(script, { config, timeoutMs, env = {}, sta = false } = {}) {
+let cachedPwshBinary = null;
+
+function resolvePowerShellBinary() {
+  if (cachedPwshBinary) return cachedPwshBinary;
+  const candidates = [
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe"),
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Microsoft", "WindowsApps", "pwsh.exe")
+      : "",
+  ].filter(Boolean);
+
+  for (const bin of candidates) {
+    if (existsSync(bin)) {
+      const check = spawnSync(bin, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
+        timeout: 3000,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      if (check.status === 0) {
+        cachedPwshBinary = { bin, edition: "pwsh" };
+        return cachedPwshBinary;
+      }
+    }
+  }
+
+  const wherePwsh = spawnSync("where.exe", ["pwsh.exe"], {
+    timeout: 2000,
+    windowsHide: true,
+    encoding: "utf8",
+  });
+  if (wherePwsh.status === 0 && wherePwsh.stdout) {
+    const first = wherePwsh.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+    if (first && existsSync(first)) {
+      cachedPwshBinary = { bin: first, edition: "pwsh" };
+      return cachedPwshBinary;
+    }
+  }
+
+  cachedPwshBinary = { bin: "powershell.exe", edition: "powershell" };
+  return cachedPwshBinary;
+}
+
+function resolvePosixShellBinary() {
+  for (const candidate of ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/sh"]) {
+    if (existsSync(candidate)) {
+      return { bin: candidate, shell: path.basename(candidate) };
+    }
+  }
+  return { bin: "sh", shell: "sh" };
+}
+
+function killSpawnedTree(child, platform) {
+  const pid = child?.pid;
+  if (!pid) return;
+  if (platform === "win32") {
+    try {
+      spawnSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 4000,
+      });
+    } catch {
+      try { child.kill("SIGKILL"); } catch {}
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    try { child.kill("SIGKILL"); } catch {}
+  }
+}
+
+function spawnCollected(bin, args, { cwd, env, timeoutMs, maxOutputChars, platform }) {
+  return new Promise((resolve, reject) => {
+    const maxBytes = Math.max(maxOutputChars * 4, 1024 * 1024);
+    const detached = platform !== "win32";
+    const child = spawn(bin, args, {
+      cwd,
+      env,
+      detached,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    const outChunks = [];
+    const errChunks = [];
+    let outLen = 0;
+    let errLen = 0;
+    let timedOut = false;
+
+    child.stdout?.on("data", (chunk) => {
+      if (outLen < maxBytes) {
+        outChunks.push(chunk);
+        outLen += chunk.length;
+      }
+    });
+    child.stderr?.on("data", (chunk) => {
+      if (errLen < maxBytes) {
+        errChunks.push(chunk);
+        errLen += chunk.length;
+      }
+    });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killSpawnedTree(child, platform);
+    }, timeoutMs);
+
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      const stdoutRaw = Buffer.concat(outChunks).toString("utf8");
+      const stderrRaw = Buffer.concat(errChunks).toString("utf8");
+      resolve({
+        exitCode: timedOut ? 124 : typeof code === "number" ? code : 1,
+        timedOut,
+        stdout: truncateText(stdoutRaw, maxOutputChars),
+        stderr: truncateText(
+          timedOut && !stderrRaw ? `Command timed out after ${timeoutMs}ms.` : stderrRaw,
+          maxOutputChars
+        ),
+      });
+    });
+  });
+}
+
+export async function runPowerShell(script, { config, cwd, timeoutMs, env = {}, sta = false } = {}) {
   if (config.state.platform !== "win32") {
-    throw new Error("PowerShell automation is only supported on Windows.");
+    throw new Error("PowerShell automation is only supported on Windows. Use run_shell on macOS/Linux.");
   }
   const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 120000);
+  const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
+  const { bin, edition } = resolvePowerShellBinary();
+
+  const mergedEnv = {
+    ...childEnvironment(),
+    PYTHONIOENCODING: "utf-8",
+    ...env,
+  };
+
+  // Append GNU coreutils bin path as fallback if installed on Windows (per Codex powershell-windows skill).
+  const coreutilsBin = "C:\\Program Files\\coreutils\\bin";
+  if (existsSync(coreutilsBin)) {
+    const pathKey = Object.keys(mergedEnv).find((k) => k.toLowerCase() === "path") || "Path";
+    const curPath = String(mergedEnv[pathKey] || "");
+    if (!curPath.toLowerCase().includes(coreutilsBin.toLowerCase())) {
+      mergedEnv[pathKey] = curPath ? `${curPath};${coreutilsBin}` : coreutilsBin;
+    }
+  }
+
+  // Write script to a temporary UTF-8 BOM .ps1 file so both pwsh 7 and powershell 5.1 parse Unicode/Chinese
+  // losslessly without command-line length limits, quote mangling, or premature $variable expansion.
+  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-ps-${randomUUID()}.ps1`);
+  mergedEnv.__LOCAL_MCP_PS1 = tempScriptPath;
+  const bomScript = `\uFEFF${String(script ?? "")}\r\n`;
+  await writeFile(tempScriptPath, bomScript, "utf8");
+
+  const bootstrap =
+    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.Encoding]::UTF8; " +
+    "$global:LASTEXITCODE = 0; " +
+    "& $env:__LOCAL_MCP_PS1; " +
+    "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
+
   const args = [
     ...(sta ? ["-STA"] : []),
+    "-NoLogo",
     "-NoProfile",
     "-NonInteractive",
     "-ExecutionPolicy",
     "Bypass",
     "-Command",
-    script,
+    bootstrap,
   ];
-  const result = await execFileAsync("powershell.exe", args, {
-    timeout: effectiveTimeout,
-    maxBuffer: Math.max(config.state.maxCommandOutputChars * 4, 1024 * 1024),
-    env: {
-      ...childEnvironment(),
-      ...env,
-    },
+
+  try {
+    const res = await spawnCollected(bin, args, {
+      cwd: workDir,
+      env: mergedEnv,
+      timeoutMs: effectiveTimeout,
+      maxOutputChars: config.state.maxCommandOutputChars,
+      platform: "win32",
+    });
+    return {
+      shell: edition,
+      cwd: workDir,
+      ...res,
+    };
+  } finally {
+    await rm(tempScriptPath, { force: true }).catch(() => {});
+  }
+}
+
+export async function runPosixShell(script, { config, cwd, timeoutMs, env = {} } = {}) {
+  const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 120000);
+  const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
+  const { bin, shell } = resolvePosixShellBinary();
+  const baseEnv = childEnvironment();
+  const mergedEnv = {
+    ...baseEnv,
+    LANG: baseEnv.LANG || "en_US.UTF-8",
+    PYTHONIOENCODING: "utf-8",
+    ...env,
+  };
+
+  const res = await spawnCollected(bin, ["-lc", String(script ?? "")], {
+    cwd: workDir,
+    env: mergedEnv,
+    timeoutMs: effectiveTimeout,
+    maxOutputChars: config.state.maxCommandOutputChars,
+    platform: config.state.platform,
   });
   return {
-    exitCode: 0,
-    stdout: truncateText(result.stdout ?? "", config.state.maxCommandOutputChars),
-    stderr: truncateText(result.stderr ?? "", config.state.maxCommandOutputChars),
+    shell,
+    cwd: workDir,
+    ...res,
   };
 }
 
@@ -75,6 +271,41 @@ export function createSystemTools({ config, auth }) {
           hints,
           uptimeSeconds: Math.round(process.uptime()),
         };
+        return okResult(JSON.stringify(payload, null, 2), payload);
+      },
+    },
+    {
+      name: "run_shell",
+      title: "Run shell",
+      description:
+        "Run a shell command or script inside LOCAL_CONTROL_ROOTS (Codex/DSH style): automatically uses native bash/zsh on macOS/Linux and UTF-8 PowerShell (pwsh 7 preferred) on Windows.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string", minLength: 1, description: "Shell command or multi-line script to execute." },
+          cwd: { type: "string", description: "Working directory inside LOCAL_CONTROL_ROOTS." },
+          workdir: { type: "string", description: "Alias for cwd (Codex/DSH compatibility)." },
+          timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+          control_pin: { type: "string", description: "Optional fallback PIN." },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true, idempotentHint: false },
+      _meta: toolMeta("Running shell command", "Shell command finished", CONTROL_SECURITY_SCHEMES),
+      async handler(args, { authContext }) {
+        auth.requireCapability(
+          "ALLOW_SHELL + ALLOW_UNSAFE_SHELL",
+          config.state.allowShell && config.state.allowUnsafeShell,
+          args.control_pin,
+          authContext
+        );
+        const rawCwd = args.cwd || args.workdir || config.state.allowedRoots[0] || ".";
+        const workDir = await config.resolveAllowedPath(rawCwd, { mustExist: true });
+        const payload =
+          config.state.platform === "win32"
+            ? await runPowerShell(String(args.command || ""), { config, cwd: workDir, timeoutMs: args.timeoutMs })
+            : await runPosixShell(String(args.command || ""), { config, cwd: workDir, timeoutMs: args.timeoutMs });
         return okResult(JSON.stringify(payload, null, 2), payload);
       },
     },
@@ -164,8 +395,9 @@ export function createSystemTools({ config, auth }) {
           if (config.state.platform === "darwin") {
             await execFileAsync("screencapture", ["-x", outFile], { timeout: 15000 });
           } else if (config.state.platform === "win32") {
-            await runPowerShell(
+            const capRes = await runPowerShell(
               `
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -178,6 +410,9 @@ $bitmap.Dispose()
 `,
               { config, timeoutMs: 15000, sta: true, env: { LOCAL_MCP_SCREENSHOT_PATH: outFile } }
             );
+            if (capRes.exitCode !== 0) {
+              throw new Error(capRes.stderr.text || "Screenshot PowerShell script failed.");
+            }
           } else {
             throw new Error(`Screenshot capture is not supported on ${config.state.platform}.`);
           }
@@ -223,11 +458,14 @@ $bitmap.Dispose()
         if (config.state.platform === "darwin") {
           await execFileAsync("open", [resolvedTarget], { timeout: 10000 });
         } else if (config.state.platform === "win32") {
-          await runPowerShell("Start-Process -FilePath $env:LOCAL_MCP_OPEN_TARGET", {
+          const openRes = await runPowerShell("$ErrorActionPreference = 'Stop'; Start-Process -FilePath $env:LOCAL_MCP_OPEN_TARGET", {
             config,
             timeoutMs: 10000,
             env: { LOCAL_MCP_OPEN_TARGET: resolvedTarget },
           });
+          if (openRes.exitCode !== 0) {
+            throw new Error(openRes.stderr.text || "Failed to open target.");
+          }
         } else {
           await execFileAsync("xdg-open", [resolvedTarget], { timeout: 10000 });
         }
@@ -273,11 +511,13 @@ $bitmap.Dispose()
     {
       name: "run_powershell",
       title: "Run PowerShell",
-      description: "Run a Windows PowerShell script when ALLOW_SHELL=1 and ALLOW_UNSAFE_SHELL=1.",
+      description:
+        "Run a Windows PowerShell script (pwsh 7 preferred, UTF-8 .ps1 execution). Avoid Bash <<EOF heredocs or \\\" escaping; use @'...'@ here-strings, & $exe @argList, -LiteralPath, and curl.exe.",
       inputSchema: {
         type: "object",
         properties: {
           script: { type: "string", minLength: 1 },
+          cwd: { type: "string", description: "Optional working directory inside LOCAL_CONTROL_ROOTS." },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
           control_pin: { type: "string", description: "Optional fallback PIN." },
         },
@@ -293,20 +533,15 @@ $bitmap.Dispose()
           args.control_pin,
           authContext
         );
-        try {
-          const payload = await runPowerShell(String(args.script || ""), { config, timeoutMs: args.timeoutMs });
-          return okResult(JSON.stringify(payload, null, 2), payload);
-        } catch (error) {
-          if (error && typeof error === "object" && "stdout" in error && "stderr" in error) {
-            const payload = {
-              exitCode: typeof error.code === "number" ? error.code : 1,
-              stdout: truncateText(error.stdout ?? "", config.state.maxCommandOutputChars),
-              stderr: truncateText(error.stderr ?? String(error.message ?? ""), config.state.maxCommandOutputChars),
-            };
-            return okResult(JSON.stringify(payload, null, 2), payload);
-          }
-          throw error;
-        }
+        const workDir = args.cwd
+          ? await config.resolveAllowedPath(args.cwd, { mustExist: true })
+          : await config.resolveAllowedPath(config.state.allowedRoots[0] || ".", { mustExist: true });
+        const payload = await runPowerShell(String(args.script || ""), {
+          config,
+          cwd: workDir,
+          timeoutMs: args.timeoutMs,
+        });
+        return okResult(JSON.stringify(payload, null, 2), payload);
       },
     },
   ];

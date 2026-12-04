@@ -32,6 +32,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
     "apply_patch",
     "transfer_file",
     "search_files",
+    "run_shell",
     "run_command",
     "take_screenshot",
     "open_target",

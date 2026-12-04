@@ -1,16 +1,16 @@
 {
-  "version": "0.0.5",
+  "version": "0.0.6",
   "releasedAt": "2026-12-04",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "授权目录页新增「自动扫描并授权全部本地磁盘」开关（默认开启，自动识别挂载所有盘符/外置卷，关闭后可切换为手动目录白名单）",
-    "打通连接引导与零配置内置规范：握手 instructions 与 computer_status 直接暴露 GUIDE.md 内容与路径，允许连接的 Agent 直接读写维护专属引导",
-    "自动扫描本机 Skills 目录（默认放行只读权限），按最后更新时间排序暴露目录列表、最近活跃主力库技能名速览与最新修改技能入口"
+    "新增对标 Codex/DSH 的跨平台统一 run_shell 工具：macOS/Linux 原生运行 bash/zsh，Windows 自动优选 pwsh 7 并采用 UTF-8 .ps1 脚本执行（彻底消除中文乱码与引号吞字，内置 coreutils 兜底）",
+    "极简化用户界面：仅保留单一「命令执行」与「自动授权全部磁盘」开关，移除繁琐手动配置，开箱零配置即用",
+    "自动向连接的 Agent 暴露 GUIDE.md 读写维护能力及本机最近活跃 Skills 目录索引"
   ],
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-win-x64-setup.exe",
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-mac-arm64.dmg"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.6/LocalMCP-0.0.6-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.6/LocalMCP-0.0.6-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.6/LocalMCP-0.0.6-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.6/LocalMCP-0.0.6-mac-arm64.dmg"
   }
 }

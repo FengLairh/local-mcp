@@ -66,13 +66,13 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
-      assert.equal((await client.listTools()).tools.length, 24);
+      assert.equal((await client.listTools()).tools.length, 25);
       assert.equal((await client.callTool({ name: "computer_status", arguments: {} })).structuredContent.platform, process.platform);
     } finally {
       await client.close();
     }
     const tools = (await rpc("tools/list")).tools.map(tool => tool.name);
-    assert.equal(tools.length, 24);
+    assert.equal(tools.length, 25);
     assert.deepEqual((await rpc("tools/list", {}, true)).tools.map(tool => tool.name), tools);
     const invalidRoute = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } }, { "mcp-method": "server/discover" });
     assert.equal(invalidRoute.status, 400);
@@ -483,4 +483,34 @@ test("skill directory discovery picks most recently updated library and autoScan
   const reenabledSnap = await manager.setAutoScanDrives(true);
   assert.equal(reenabledSnap.settings.autoScanDrives, true);
   assert.ok(manager.detectSystemDrives().every((d) => reenabledSnap.allowedRoots.includes(d)));
+});
+
+test("run_shell executes cross-platform scripts with lossless UTF-8 and workdir support", async t => {
+  const dir = await temporary(t);
+  const sub = path.join(dir, "sub");
+  await mkdir(sub, { recursive: true });
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_SHELL: "1", ALLOW_UNSAFE_SHELL: "1" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+
+  const cmd =
+    process.platform === "win32"
+      ? '$msg = "中文UTF8无损输出"; Write-Output "$msg|$((Get-Location).Path)"'
+      : 'msg="中文UTF8无损输出"; printf "%s|%s\\n" "$msg" "$(pwd)"';
+
+  const res = await registry.callTool(
+    { params: { name: "run_shell", arguments: { command: cmd, workdir: sub } } },
+    { kind: "secret-key" }
+  );
+  assert.ok(!res.isError, res.content[0].text);
+  assert.equal(res.structuredContent.exitCode, 0);
+  assert.ok(res.structuredContent.stdout.text.includes("中文UTF8无损输出|"));
+  assert.ok(res.structuredContent.stdout.text.includes("sub"));
 });

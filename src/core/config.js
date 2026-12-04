@@ -70,9 +70,9 @@ export function expandHome(inputPath) {
 export function readPackageVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"));
-    return String(pkg.version || "0.0.5").trim() || "0.0.5";
+    return String(pkg.version || "0.0.6").trim() || "0.0.6";
   } catch {
-    return "0.0.5";
+    return "0.0.6";
   }
 }
 
