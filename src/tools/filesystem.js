@@ -195,7 +195,7 @@ export function createFilesystemTools({ config, auth }) {
       _meta: toolMeta("Listing local directory", "Local directory listing ready"),
       async handler(args, { authContext }) {
         auth.requireReadAuth(authContext);
-        const dirPath = await config.resolveAllowedPath(args.path || ".", { mustExist: true });
+        const dirPath = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
         const depth = Math.min(Math.max(Number(args.depth ?? 1) || 1, 1), 3);
         const includeHidden = Boolean(args.includeHidden);
         const { entries, truncated } = await walkDirectory(dirPath, {
@@ -250,7 +250,7 @@ export function createFilesystemTools({ config, auth }) {
         if (!args.path || typeof args.path !== "string") {
           throw new Error("path is required.");
         }
-        const filePath = await config.resolveAllowedPath(args.path, { mustExist: true });
+        const filePath = await config.resolveAllowedPath(args.path, { mustExist: true, accessMode: "read" });
         const encoding = args.encoding === "base64" ? "base64" : "utf8";
         const byteLimit = Math.min(
           Math.max(Number(args.maxBytes ?? config.state.maxReadBytes) || config.state.maxReadBytes, 1),
@@ -667,12 +667,12 @@ export function createFilesystemTools({ config, auth }) {
 
         if (action === "stat") {
           auth.requireReadAuth(authContext);
-          const resolved = await config.resolveAllowedPath(args.path, { mustExist: false });
+          const resolved = await config.resolveAllowedPath(args.path, { mustExist: false, accessMode: "read" });
           if (!(await pathExists(resolved))) {
             const payload = { ok: true, action, path: resolved, exists: false };
             return okResult(JSON.stringify(payload, null, 2), payload);
           }
-          const real = await config.resolveAllowedPath(args.path, { mustExist: true });
+          const real = await config.resolveAllowedPath(args.path, { mustExist: true, accessMode: "read" });
           const info = await stat(real);
           const type = info.isDirectory() ? "directory" : info.isFile() ? "file" : "other";
           const payload = {
@@ -691,7 +691,7 @@ export function createFilesystemTools({ config, auth }) {
 
         if (action === "read_chunk") {
           auth.requireReadAuth(authContext);
-          const filePath = await config.resolveAllowedPath(args.path, { mustExist: true });
+          const filePath = await config.resolveAllowedPath(args.path, { mustExist: true, accessMode: "read" });
           const info = await stat(filePath);
           if (!info.isFile()) {
             throw new Error(`Target "${filePath}" is not a regular file.`);
@@ -1015,7 +1015,7 @@ export function createFilesystemTools({ config, auth }) {
         if (!args.pattern && !args.query) {
           throw new Error("Provide at least one of pattern or query.");
         }
-        const rootDir = await config.resolveAllowedPath(args.path || ".", { mustExist: true });
+        const rootDir = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
         const maxResults = Math.min(Math.max(Number(args.maxResults ?? 50) || 50, 1), 200);
         const includeHidden = Boolean(args.includeHidden);
         const caseSensitive = Boolean(args.caseSensitive);

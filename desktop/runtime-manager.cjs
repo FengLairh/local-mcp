@@ -344,12 +344,51 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  detectSystemDrives() {
+    const found = [];
+    if (process.platform === "win32") {
+      for (let code = 67; code <= 90; code += 1) {
+        const drive = `${String.fromCharCode(code)}:\\`;
+        try {
+          if (fs.existsSync(drive)) found.push(drive);
+        } catch {}
+      }
+    } else if (process.platform === "darwin") {
+      found.push("/");
+      try {
+        if (fs.existsSync("/Volumes")) {
+          for (const entry of fs.readdirSync("/Volumes", { withFileTypes: true })) {
+            if (entry.isDirectory() && !entry.isSymbolicLink() && !entry.name.startsWith(".")) {
+              found.push(path.join("/Volumes", entry.name));
+            }
+          }
+        }
+      } catch {}
+    } else {
+      found.push(os.homedir());
+      for (const mountParent of ["/mnt", "/media"]) {
+        try {
+          if (fs.existsSync(mountParent)) {
+            for (const entry of fs.readdirSync(mountParent, { withFileTypes: true })) {
+              if (entry.isDirectory() && !entry.name.startsWith(".")) {
+                found.push(path.join(mountParent, entry.name));
+              }
+            }
+          }
+        } catch {}
+      }
+    }
+    return found.length > 0 ? Array.from(new Set(found)) : [os.homedir()];
+  }
+
   loadSettings() {
     const seed = this.readInitialSeedFromDotEnv();
     const seedRoots = String(seed.LOCAL_CONTROL_ROOTS || "")
       .split(path.delimiter)
       .map((s) => s.trim())
       .filter((s) => s && fs.existsSync(s));
+    const detectedDrives = this.detectSystemDrives();
+    const defaultManualRoots = seedRoots.length > 0 ? seedRoots : [os.homedir()];
 
     let seedCfHost = "";
     try {
@@ -374,6 +413,7 @@ class RuntimeManager extends EventEmitter {
       frpSubdomain: "",
       frpPublicUrl: "",
       autoConnect: false,
+      autoScanDrives: true,
       launchAtStartup: false,
       silentStartup: false,
       lightweightModeOnClose: true,
@@ -391,12 +431,29 @@ class RuntimeManager extends EventEmitter {
             : process.platform === "darwin",
         ALLOW_AGENTS: seed.ALLOW_AGENTS !== undefined ? seed.ALLOW_AGENTS === "1" : true,
       },
-      allowedRoots: seedRoots.length > 0 ? seedRoots : [os.homedir()],
+      manualAllowedRoots: defaultManualRoots,
+      allowedRoots: Array.from(new Set([...detectedDrives, ...seedRoots])),
     };
 
     try {
       if (fs.existsSync(this.settingsPath)) {
         const saved = JSON.parse(fs.readFileSync(this.settingsPath, "utf8"));
+        const autoScanDrives = saved.autoScanDrives !== undefined ? Boolean(saved.autoScanDrives) : true;
+        const savedValidRoots =
+          Array.isArray(saved.allowedRoots) && saved.allowedRoots.length > 0
+            ? saved.allowedRoots.filter((p) => p && fs.existsSync(p))
+            : [];
+        const savedManualRoots =
+          Array.isArray(saved.manualAllowedRoots) && saved.manualAllowedRoots.length > 0
+            ? saved.manualAllowedRoots.filter((p) => p && fs.existsSync(p))
+            : savedValidRoots.filter((p) => !detectedDrives.includes(p));
+        const manualAllowedRoots = savedManualRoots.length > 0 ? savedManualRoots : defaultManualRoots;
+        const effectiveRoots = autoScanDrives
+          ? Array.from(new Set([...detectedDrives, ...savedValidRoots]))
+          : savedValidRoots.length > 0
+          ? savedValidRoots
+          : manualAllowedRoots;
+
         return {
           ...defaults,
           ...saved,
@@ -404,14 +461,13 @@ class RuntimeManager extends EventEmitter {
             saved.autoConnect !== undefined
               ? Boolean(saved.autoConnect)
               : Boolean(saved.autoStartServices),
+          autoScanDrives,
+          manualAllowedRoots,
           permissions: {
             ...defaults.permissions,
             ...(saved.permissions || {}),
           },
-          allowedRoots:
-            Array.isArray(saved.allowedRoots) && saved.allowedRoots.length > 0
-              ? saved.allowedRoots.filter((p) => p && fs.existsSync(p))
-              : defaults.allowedRoots,
+          allowedRoots: effectiveRoots,
         };
       }
     } catch {}
@@ -528,6 +584,7 @@ class RuntimeManager extends EventEmitter {
       hasConnectorUrl: Boolean(this.phase === "connected" && this.publicOrigin && this.sessionSecret),
       permissions: { ...this.settings.permissions },
       allowedRoots: [...this.settings.allowedRoots],
+      detectedDrives: this.detectSystemDrives(),
       updateInfo: { ...this.updateInfo },
       settings: {
         theme: this.settings.theme,
@@ -550,6 +607,7 @@ class RuntimeManager extends EventEmitter {
         frpConfigured: isFrpConfigReady(this.settings),
         frpBinaryReady: Boolean(resolveFrpcBinary({ binDir: this.binDir, dataDir: this.dataDir })),
         autoConnect: Boolean(this.settings.autoConnect),
+        autoScanDrives: Boolean(this.settings.autoScanDrives),
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
@@ -615,6 +673,12 @@ class RuntimeManager extends EventEmitter {
         permissions: options.permissions,
         allowedRoots: options.allowedRoots,
       });
+    } else if (this.settings.autoScanDrives) {
+      const drives = this.detectSystemDrives();
+      const merged = Array.from(new Set([...drives, ...this.settings.allowedRoots]));
+      if (merged.length !== this.settings.allowedRoots.length) {
+        this.saveSettings({ allowedRoots: merged });
+      }
     }
 
     this.generation += 1;
@@ -1609,8 +1673,51 @@ class RuntimeManager extends EventEmitter {
   }
 
   async updateAllowedRoots(roots) {
-    this.saveSettings({ allowedRoots: roots });
+    const drives = this.detectSystemDrives();
+    const cleaned = Array.isArray(roots) ? roots.filter((p) => p && fs.existsSync(p)) : [];
+    const manualOnly = cleaned.filter((p) => !drives.includes(p));
+    const nextRoots = this.settings.autoScanDrives
+      ? Array.from(new Set([...drives, ...cleaned]))
+      : cleaned;
+    this.saveSettings({
+      allowedRoots: nextRoots,
+      manualAllowedRoots: this.settings.autoScanDrives
+        ? manualOnly.length > 0
+          ? manualOnly
+          : this.settings.manualAllowedRoots
+        : cleaned,
+    });
     await this.notifyActiveBackendReload();
+    this.emitState();
+    return this.getSnapshot();
+  }
+
+  async setAutoScanDrives(enabled) {
+    const on = Boolean(enabled);
+    const drives = this.detectSystemDrives();
+    if (on) {
+      const extra = (this.settings.allowedRoots || []).filter((p) => p && fs.existsSync(p));
+      const merged = Array.from(new Set([...drives, ...extra]));
+      this.saveSettings({ autoScanDrives: true, allowedRoots: merged });
+    } else {
+      const manual = Array.isArray(this.settings.manualAllowedRoots)
+        ? this.settings.manualAllowedRoots.filter((p) => p && fs.existsSync(p) && !drives.includes(p))
+        : [];
+      const fallback = manual.length > 0 ? manual : [os.homedir()];
+      this.saveSettings({ autoScanDrives: false, allowedRoots: fallback, manualAllowedRoots: fallback });
+    }
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return this.getSnapshot();
+  }
+
+  async rescanDrives() {
+    const drives = this.detectSystemDrives();
+    if (this.settings.autoScanDrives) {
+      const extra = (this.settings.allowedRoots || []).filter((p) => p && fs.existsSync(p) && !drives.includes(p));
+      this.saveSettings({ allowedRoots: Array.from(new Set([...drives, ...extra])) });
+      await this.notifyActiveBackendReload();
+    }
     this.emitState();
     return this.getSnapshot();
   }

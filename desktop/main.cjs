@@ -457,6 +457,10 @@ class McpDesktopApplication {
         }
         case "updateAllowedRoots":
           return await this.runtime.updateAllowedRoots(payload.roots);
+        case "setAutoScanDrives":
+          return await this.runtime.setAutoScanDrives(Boolean(payload.enabled));
+        case "rescanDrives":
+          return await this.runtime.rescanDrives();
         case "updateDesktopSettings": {
           const updated = this.runtime.saveSettings(payload);
           if (payload.launchAtStartup !== undefined || payload.silentStartup !== undefined) {

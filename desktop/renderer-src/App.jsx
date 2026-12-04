@@ -1041,39 +1041,84 @@ export default function App() {
                     + 添加目录
                   </Button>
                 </div>
+                <div className="hg-panel flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-[13px] font-medium text-foreground">自动扫描并授权全部本地磁盘</span>
+                    <span className="truncate font-mono text-[11px] text-muted-foreground">
+                      {state.settings.autoScanDrives
+                        ? `已自动挂载驱动器: ${(state.detectedDrives || []).join(" · ") || "默认目录"}（关闭后可手动指定文件夹）`
+                        : "已关闭自动全盘挂载，仅允许访问下方手动添加的目录"}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {state.settings.autoScanDrives && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          const next = await api.invoke("rescanDrives");
+                          setState(next);
+                          pushToast("已刷新本地驱动器列表");
+                        }}
+                      >
+                        刷新磁盘
+                      </Button>
+                    )}
+                    <Switch
+                      checked={Boolean(state.settings.autoScanDrives)}
+                      onCheckedChange={async (checked) => {
+                        const next = await api.invoke("setAutoScanDrives", { enabled: checked });
+                        setState(next);
+                        pushToast(checked ? "已开启全盘自动挂载" : "已切换为手动目录授权");
+                      }}
+                    />
+                  </div>
+                </div>
                 <div className="hg-panel flex flex-col divide-y divide-border px-4">
-                  {state.allowedRoots.map((dir) => (
-                    <div key={dir} className="flex h-12 items-center justify-between gap-3">
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={dir}>
-                        {dir}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          onClick={() => api.invoke("openPath", { path: dir })}
-                        >
-                          打开
-                        </Button>
-                        {state.allowedRoots.length > 1 && (
+                  {state.allowedRoots.map((dir) => {
+                    const isAutoDrive =
+                      Boolean(state.settings.autoScanDrives) && (state.detectedDrives || []).includes(dir);
+                    return (
+                      <div key={dir} className="flex h-12 items-center justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <span className="min-w-0 truncate font-mono text-xs text-foreground" title={dir}>
+                            {dir}
+                          </span>
+                          {isAutoDrive && (
+                            <span className="shrink-0 border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              AUTO DRIVE
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
                           <Button
                             type="button"
-                            variant="destructive"
+                            variant="ghost"
                             size="xs"
-                            onClick={async () => {
-                              const next = await api.invoke("updateAllowedRoots", {
-                                roots: state.allowedRoots.filter((r) => r !== dir),
-                              });
-                              setState(next);
-                            }}
+                            onClick={() => api.invoke("openPath", { path: dir })}
                           >
-                            移除
+                            打开
                           </Button>
-                        )}
+                          {!isAutoDrive && state.allowedRoots.length > 1 && (
+                            <Button
+                              type="button"
+                              variant="destructive"
+                              size="xs"
+                              onClick={async () => {
+                                const next = await api.invoke("updateAllowedRoots", {
+                                  roots: state.allowedRoots.filter((r) => r !== dir),
+                                });
+                                setState(next);
+                              }}
+                            >
+                              移除
+                            </Button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </motion.section>
             )}
@@ -1193,7 +1238,7 @@ export default function App() {
                   spellCheck={false}
                   value={guideText}
                   onChange={(e) => setGuideText(e.target.value)}
-                  placeholder="每行一条连接后自动下发给模型的引导规则"
+                  placeholder="留空即零配置可用：连接时会自动下发内置基础规范，并将本机发现的 Skills 目录及最近更新的主力技能名自动暴露给 Agent（Agent 也可直接读写维护此 GUIDE.md）"
                 />
 
                 <div className="flex flex-wrap items-center gap-1.5">

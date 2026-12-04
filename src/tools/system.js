@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { childEnvironment, platformLabel } from "../core/config.js";
+import { buildDefaultHints, discoverLocalSkills, loadGuideState } from "../core/context-discovery.js";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../core/protocol.js";
 
 const execFileAsync = promisify(execFile);
@@ -42,12 +43,19 @@ export function createSystemTools({ config, auth }) {
     {
       name: "computer_status",
       title: "Computer status",
-      description: "Return status for this LocalMCP server, including device name, allowed roots, enabled capabilities,.",
+      description:
+        "Return status for this LocalMCP server, including device name, allowed roots, enabled capabilities, GUIDE.md instructions, and discovered local skill directories.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
       _meta: toolMeta("Checking LocalMCP status", "LocalMCP status ready"),
       async handler(_args, { authContext }) {
         auth.requireReadAuth(authContext);
+        const guide = loadGuideState(config.state.guideFilePath);
+        const localSkills = discoverLocalSkills();
+        const hints = [
+          ...guide.rules.map((line) => `[用户引导] ${line}`),
+          ...buildDefaultHints(config.state.platform),
+        ];
         const payload = {
           name: config.state.serverName,
           version: config.state.version,
@@ -58,6 +66,13 @@ export function createSystemTools({ config, auth }) {
           cwd: config.state.cwd,
           allowedRoots: config.state.allowedRoots,
           capabilities: config.getCapabilities(),
+          guide: {
+            path: guide.path,
+            exists: guide.exists,
+            rules: guide.rules,
+          },
+          localSkills,
+          hints,
           uptimeSeconds: Math.round(process.uptime()),
         };
         return okResult(JSON.stringify(payload, null, 2), payload);

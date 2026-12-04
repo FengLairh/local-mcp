@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import { getStandardSkillCandidates } from "./context-discovery.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
@@ -69,9 +70,9 @@ export function expandHome(inputPath) {
 export function readPackageVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"));
-    return String(pkg.version || "0.0.4").trim() || "0.0.4";
+    return String(pkg.version || "0.0.5").trim() || "0.0.5";
   } catch {
-    return "0.0.4";
+    return "0.0.5";
   }
 }
 
@@ -228,9 +229,31 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     };
   }
 
-  async function assertAllowedRealPath(candidateRealPath) {
+  async function canonicalizeGuidePath() {
+    if (!state.guideFilePath) return "";
+    try {
+      const parentReal = await realpath(path.dirname(state.guideFilePath));
+      return path.join(parentReal, path.basename(state.guideFilePath));
+    } catch {
+      return path.resolve(state.guideFilePath);
+    }
+  }
+
+  async function assertAllowedRealPath(candidateRealPath, { accessMode = "write" } = {}) {
+    const guideReal = await canonicalizeGuidePath();
+    if (guideReal && path.relative(guideReal, candidateRealPath) === "") {
+      return;
+    }
+
+    const extraReadRoots =
+      accessMode === "read"
+        ? getStandardSkillCandidates()
+            .map((item) => item.dir)
+            .filter((dir) => dir && existsSync(dir))
+        : [];
+
     const resolvedRoots = await Promise.all(
-      state.allowedRoots.map(async (root) => {
+      [...state.allowedRoots, ...extraReadRoots].map(async (root) => {
         try {
           return await realpath(root);
         } catch {
@@ -245,19 +268,19 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
 
   function assertPublicPath(candidate) {
     const parts = candidate.split(path.sep);
-    if (parts.some(part => /^(?:\.env(?:\..*)?|guide\.md|\.mcp-(?:audit|artifacts|logs))$/i.test(part)) ||
-        [state.envFilePath, state.guideFilePath].some(file => path.relative(file, candidate) === "")) {
+    if (parts.some(part => /^(?:\.env(?:\..*)?|\.mcp-(?:audit|artifacts|logs))$/i.test(part)) ||
+        path.relative(state.envFilePath, candidate) === "") {
       throw new Error("Private runtime path.");
     }
   }
 
-  async function resolveAllowedPath(inputPath, { mustExist = true } = {}) {
+  async function resolveAllowedPath(inputPath, { mustExist = true, accessMode = "write" } = {}) {
     const candidate = path.resolve(cwd, expandHome(inputPath || "."));
     assertPublicPath(candidate);
     if (mustExist) {
       const real = await realpath(candidate);
       assertPublicPath(real);
-      await assertAllowedRealPath(real);
+      await assertAllowedRealPath(real, { accessMode });
       return real;
     }
 
@@ -273,7 +296,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     const realBase = await realpath(probe);
     const finalPath = path.join(realBase, path.relative(probe, candidate));
     assertPublicPath(finalPath);
-    await assertAllowedRealPath(finalPath);
+    await assertAllowedRealPath(finalPath, { accessMode });
     return finalPath;
   }
 

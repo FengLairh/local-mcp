@@ -17,6 +17,7 @@ import { migrateLegacyUserData } from "../desktop/migration.cjs";
 import { createAgentHub } from "../src/agents/hub.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
+import { discoverLocalSkills } from "../src/core/context-discovery.js";
 import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
 
@@ -91,9 +92,14 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.equal(await readFile(path.join(dir, "fixture.txt"), "utf8"), marker);
     const read = await rpc("tools/call", { name: "read_file", arguments: { path: "fixture.txt", maxBytes: 2 } });
     assert.equal(read.structuredContent.bytesRead, 2);
-    for (const file of [manager.sessionEnvPath, manager.guidePath, path.dirname(dir)]) {
+    for (const file of [manager.sessionEnvPath, path.dirname(dir)]) {
       assert.equal((await rpc("tools/call", { name: "read_file", arguments: { path: file } })).isError, true);
     }
+    // GUIDE.md is intentionally exposed to connected agents and surfaced in computer_status & instructions
+    assert.equal((await rpc("tools/call", { name: "write_file", arguments: { path: manager.guidePath, content: "- 优先使用中文简洁回复\n" } })).isError, undefined);
+    const statusWithGuide = (await rpc("tools/call", { name: "computer_status", arguments: {} })).structuredContent;
+    assert.ok(statusWithGuide.guide.rules.includes("优先使用中文简洁回复"));
+    assert.ok((await rpc("server/discover", {}, true)).instructions.includes("优先使用中文简洁回复"));
     assert.equal((await rpc("tools/call", { name: "computer_status", arguments: { extra: true } })).isError, true);
     const audit = await readFile(path.join(manager.auditDir, "actions.jsonl"), "utf8");
     for (const value of [manager.sessionSecret, marker, manager.sessionEnvPath]) assert.ok(!audit.includes(value));
@@ -449,4 +455,32 @@ test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and 
   assert.equal(grepRes.matches.length, 1);
   assert.equal(grepRes.matches[0].path, "src/hello.js");
   assert.equal(grepRes.matches[0].line, 2);
+});
+
+test("skill directory discovery picks most recently updated library and autoScanDrives toggles cleanly", async t => {
+  const fakeHome = await temporary(t);
+  const oldSkillDir = path.join(fakeHome, ".claude", "skills", "legacy-helper");
+  const newSkillDir = path.join(fakeHome, ".codex", "skills", "fresh-builder");
+  await mkdir(oldSkillDir, { recursive: true });
+  await writeFile(path.join(oldSkillDir, "SKILL.md"), "---\nname: legacy-helper\n---\n");
+  await delay(30);
+  await mkdir(newSkillDir, { recursive: true });
+  await writeFile(path.join(newSkillDir, "SKILL.md"), "---\nname: fresh-builder\n---\n");
+
+  const discovered = discoverLocalSkills({ homedir: fakeHome });
+  assert.equal(discovered.directories.length, 2);
+  assert.equal(discovered.activeDirectory.id, "codex");
+  assert.deepEqual(discovered.activeDirectory.skills, ["fresh-builder"]);
+  assert.equal(discovered.mostRecentSkill.name, "fresh-builder");
+
+  const dataDir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir });
+  assert.equal(manager.settings.autoScanDrives, true);
+  assert.ok(manager.detectSystemDrives().every((d) => manager.settings.allowedRoots.includes(d)));
+
+  const manualSnap = await manager.setAutoScanDrives(false);
+  assert.equal(manualSnap.settings.autoScanDrives, false);
+  const reenabledSnap = await manager.setAutoScanDrives(true);
+  assert.equal(reenabledSnap.settings.autoScanDrives, true);
+  assert.ok(manager.detectSystemDrives().every((d) => reenabledSnap.allowedRoots.includes(d)));
 });

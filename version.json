@@ -1,16 +1,16 @@
 {
-  "version": "0.0.4",
+  "version": "0.0.5",
   "releasedAt": "2026-12-04",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "新增「启动时自动建立连接」开关并兼容旧版配置自动开启，重启或覆盖更新后自动重连原有固定隧道与密钥，AI 客户端无需重配",
-    "新增桌面端「立即更新」应用内一键下载安装（显示实时进度、下载完成后自动拉起安装向导并释放进程锁）",
-    "对标 Codex / DSH 补齐核心文件工具层：升级 read_file（offset/limit 行号分页与 byteOffset 分片）、write_file（base64 二进制写入），新增 edit_file、apply_patch、transfer_file（含双向分片与 HTTP 上传/下载）及 search_files"
+    "授权目录页新增「自动扫描并授权全部本地磁盘」开关（默认开启，自动识别挂载所有盘符/外置卷，关闭后可切换为手动目录白名单）",
+    "打通连接引导与零配置内置规范：握手 instructions 与 computer_status 直接暴露 GUIDE.md 内容与路径，允许连接的 Agent 直接读写维护专属引导",
+    "自动扫描本机 Skills 目录（默认放行只读权限），按最后更新时间排序暴露目录列表、最近活跃主力库技能名速览与最新修改技能入口"
   ],
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.4/LocalMCP-0.0.4-win-x64-setup.exe",
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.4/LocalMCP-0.0.4-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.4/LocalMCP-0.0.4-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.4/LocalMCP-0.0.4-mac-arm64.dmg"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.5/LocalMCP-0.0.5-mac-arm64.dmg"
   }
 }

@@ -95,7 +95,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   let result;
   switch (body.method) {
     case "server/discover":
-      result = { supportedVersions, capabilities: { tools: {} } };
+      result = { supportedVersions, capabilities: { tools: {} }, instructions: registry.getInstructions() };
       break;
     case "tools/list":
       result = { tools: registry.descriptors };

@@ -2,6 +2,7 @@ import Ajv from "ajv";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { errorResult } from "../core/protocol.js";
+import { buildServerInstructions } from "../core/context-discovery.js";
 import { createAgentTools } from "./agents.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
 import { createFilesystemTools } from "./filesystem.js";
@@ -56,10 +57,14 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
 
   const descriptors = orderedTools.map(({ handler: _handler, ...descriptor }) => descriptor);
 
+  function getInstructions() {
+    return buildServerInstructions({ config });
+  }
+
   function createStatelessMcpServer(authContext) {
     const server = new Server(
       { name: config.state.serverName, version: config.state.version },
-      { capabilities: { tools: {} } }
+      { capabilities: { tools: {} }, instructions: getInstructions() }
     );
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: descriptors }));
@@ -106,6 +111,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
   return {
     callTool,
     descriptors,
+    getInstructions,
     createStatelessMcpServer,
   };
 }
