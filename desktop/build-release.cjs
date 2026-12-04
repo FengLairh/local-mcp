@@ -217,6 +217,7 @@ async function main() {
         createStartMenuShortcut: true,
         shortcutName: DISPLAY_NAME,
         uninstallDisplayName: `${DISPLAY_NAME} (${ASCII_NAME})`,
+        runAfterFinish: true,
         deleteAppDataOnUninstall: false,
         differentialPackage: false,
         artifactName: setupExeName,

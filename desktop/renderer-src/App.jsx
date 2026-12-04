@@ -1388,14 +1388,26 @@ export default function App() {
                           <Button
                             type="button"
                             size="xs"
+                            disabled={Boolean(state.updateInfo?.downloading)}
                             className="hg-accent-chip border border-foreground/20 font-semibold hover:opacity-90"
-                            onClick={() =>
-                              api.invoke("openExternalUrl", {
-                                url: state.updateInfo.downloadUrl || state.updateInfo.releasePage,
-                              })
-                            }
+                            onClick={async () => {
+                              try {
+                                const res = await api.invoke("installUpdate");
+                                if (res?.launchedInstaller) {
+                                  pushToast("更新包下载完成，正在启动安装向导...");
+                                } else {
+                                  pushToast("更新包已下载并打开");
+                                }
+                              } catch {
+                                void api.invoke("openExternalUrl", {
+                                  url: state.updateInfo.downloadUrl || state.updateInfo.releasePage,
+                                });
+                              }
+                            }}
                           >
-                            下载新版
+                            {state.updateInfo?.downloading
+                              ? `下载中 ${state.updateInfo.downloadProgress || 0}%`
+                              : "立即更新"}
                           </Button>
                         )}
                         <Button
@@ -1509,6 +1521,13 @@ export default function App() {
                           pushToast("绑定域名已保存");
                         }
                       }}
+                    />
+                  </div>
+                  <div className="flex h-12 items-center justify-between">
+                    <span className="text-[13px] text-foreground">启动时自动建立连接</span>
+                    <Switch
+                      checked={Boolean(state.settings.autoConnect)}
+                      onCheckedChange={(checked) => updateSetting({ autoConnect: checked })}
                     />
                   </div>
                   <div className="flex h-12 items-center justify-between">

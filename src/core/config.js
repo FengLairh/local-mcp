@@ -46,7 +46,7 @@ const DEFAULT_SAFE_EXECUTABLES = [
 export function childEnvironment() {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH)$/i.test(key)) delete env[key];
+    if (/^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key)) delete env[key];
   }
   return env;
 }
@@ -69,9 +69,9 @@ export function expandHome(inputPath) {
 export function readPackageVersion() {
   try {
     const pkg = JSON.parse(readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"));
-    return String(pkg.version || "0.0.3").trim() || "0.0.3";
+    return String(pkg.version || "0.0.4").trim() || "0.0.4";
   } catch {
-    return "0.0.3";
+    return "0.0.4";
   }
 }
 

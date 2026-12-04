@@ -12,6 +12,7 @@ const {
   shell,
   Tray,
 } = require("electron");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs");
@@ -170,6 +171,9 @@ class McpDesktopApplication {
     await this.runtime.initialize();
     this.updateTray(this.runtime.getSnapshot());
     if (!IS_SMOKE_TEST) {
+      if (this.runtime.settings.autoConnect) {
+        void this.runtime.startSession();
+      }
       setTimeout(() => {
         void this.runtime.checkForUpdates({ silent: true });
       }, 3000);
@@ -472,6 +476,23 @@ class McpDesktopApplication {
           return this.runtime.importLocalFrpcConfig();
         case "checkUpdates":
           return await this.runtime.checkForUpdates({ silent: false });
+        case "installUpdate": {
+          const prep = await this.runtime.downloadAndPrepareUpdate();
+          if (process.platform === "win32" && prep.ext === ".exe" && this.runtimePaths.mode === "installed") {
+            const child = spawn(prep.installerPath, [], {
+              detached: true,
+              stdio: "ignore",
+            });
+            child.unref();
+            setTimeout(() => {
+              this.quitting = true;
+              app.quit();
+            }, 450);
+            return { ok: true, launchedInstaller: true, installerPath: prep.installerPath };
+          }
+          await shell.openPath(prep.installerPath);
+          return { ok: true, launchedInstaller: false, installerPath: prep.installerPath };
+        }
         case "openExternalUrl": {
           const rawUrl = String(payload?.url || "").trim();
           if (!/^https:\/\/[a-zA-Z0-9.-]+/.test(rawUrl)) {

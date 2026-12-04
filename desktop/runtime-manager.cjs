@@ -64,6 +64,8 @@ class RuntimeManager extends EventEmitter {
       releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
       downloadUrl: "",
       checking: false,
+      downloading: false,
+      downloadProgress: 0,
       checkedAt: "",
       error: "",
     };
@@ -167,6 +169,7 @@ class RuntimeManager extends EventEmitter {
         if (!latestVersion) continue;
         const hasUpdate = compareSemver(latestVersion, this.appVersion) > 0;
         this.updateInfo = {
+          ...this.updateInfo,
           currentVersion: this.appVersion,
           latestVersion,
           hasUpdate,
@@ -174,6 +177,7 @@ class RuntimeManager extends EventEmitter {
           releasePage,
           downloadUrl,
           checking: false,
+          downloading: false,
           checkedAt: new Date().toISOString(),
           error: "",
         };
@@ -193,6 +197,76 @@ class RuntimeManager extends EventEmitter {
     };
     this.emitState();
     return this.updateInfo;
+  }
+
+  async downloadAndPrepareUpdate() {
+    if (this.updateInfo.downloading) {
+      throw new Error("更新包正在下载中，请稍候");
+    }
+    if (!this.updateInfo.downloadUrl) {
+      await this.checkForUpdates({ silent: false });
+    }
+    const rawUrl = String(this.updateInfo.downloadUrl || "").trim();
+    if (
+      !rawUrl ||
+      !/^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i.test(rawUrl)
+    ) {
+      throw new Error("未获取到直连安装包地址，请在浏览器打开下载页");
+    }
+    const parsed = new URL(rawUrl);
+    const baseName =
+      path.basename(parsed.pathname) || `LocalMCP-${this.updateInfo.latestVersion || "latest"}-setup.exe`;
+    const ext = path.extname(baseName).toLowerCase();
+    if (![".exe", ".dmg", ".zip", ".msi"].includes(ext)) {
+      throw new Error("当前更新链接为网页地址，请在浏览器打开下载");
+    }
+    const destPath = path.join(os.tmpdir(), baseName);
+
+    this.updateInfo = { ...this.updateInfo, downloading: true, downloadProgress: 0, error: "" };
+    this.emitState();
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 180000);
+    try {
+      const res = await fetch(rawUrl, {
+        redirect: "follow",
+        signal: ctrl.signal,
+        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`下载失败 (HTTP ${res.status})`);
+      }
+      const total = Number(res.headers.get("content-length") || 0);
+      let received = 0;
+      let lastPct = -1;
+      const ws = fs.createWriteStream(destPath);
+      for await (const chunk of res.body) {
+        ws.write(chunk);
+        received += chunk.length;
+        if (total > 0) {
+          const pct = Math.min(99, Math.floor((received / total) * 100));
+          if (pct !== lastPct && (pct - lastPct >= 3 || pct === 99)) {
+            lastPct = pct;
+            this.updateInfo = { ...this.updateInfo, downloadProgress: pct };
+            this.emitState();
+          }
+        }
+      }
+      await new Promise((resolve, reject) => {
+        ws.end(() => resolve());
+        ws.on("error", reject);
+      });
+      this.updateInfo = { ...this.updateInfo, downloading: false, downloadProgress: 100 };
+      this.emitState();
+      return { ok: true, installerPath: destPath, ext };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.updateInfo = { ...this.updateInfo, downloading: false, error: `下载失败: ${msg}` };
+      this.emitState();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   writeAppLog(level, message) {
@@ -299,6 +373,7 @@ class RuntimeManager extends EventEmitter {
       frpCustomDomain: "",
       frpSubdomain: "",
       frpPublicUrl: "",
+      autoConnect: false,
       launchAtStartup: false,
       silentStartup: false,
       lightweightModeOnClose: true,
@@ -325,6 +400,10 @@ class RuntimeManager extends EventEmitter {
         return {
           ...defaults,
           ...saved,
+          autoConnect:
+            saved.autoConnect !== undefined
+              ? Boolean(saved.autoConnect)
+              : Boolean(saved.autoStartServices),
           permissions: {
             ...defaults.permissions,
             ...(saved.permissions || {}),
@@ -470,6 +549,7 @@ class RuntimeManager extends EventEmitter {
         frpPublicUrl: this.settings.frpPublicUrl || "",
         frpConfigured: isFrpConfigReady(this.settings),
         frpBinaryReady: Boolean(resolveFrpcBinary({ binDir: this.binDir, dataDir: this.dataDir })),
+        autoConnect: Boolean(this.settings.autoConnect),
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
