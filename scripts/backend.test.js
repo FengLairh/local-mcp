@@ -1,6 +1,7 @@
-import assert from "node:assert/strict";
+﻿import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -64,13 +65,13 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
-      assert.equal((await client.listTools()).tools.length, 20);
+      assert.equal((await client.listTools()).tools.length, 24);
       assert.equal((await client.callTool({ name: "computer_status", arguments: {} })).structuredContent.platform, process.platform);
     } finally {
       await client.close();
     }
     const tools = (await rpc("tools/list")).tools.map(tool => tool.name);
-    assert.equal(tools.length, 20);
+    assert.equal(tools.length, 24);
     assert.deepEqual((await rpc("tools/list", {}, true)).tools.map(tool => tool.name), tools);
     const invalidRoute = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } }, { "mcp-method": "server/discover" });
     assert.equal(invalidRoute.status, 400);
@@ -241,4 +242,185 @@ test("OAuth requires local approval and exchanges a bound S256 code once", async
   const replay = response();
   await auth.handleToken(request(payload.toString()), replay);
   assert.equal(replay.status, 400);
+});
+
+test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and search_files work end to end", async t => {
+  const dir = await temporary(t);
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_WRITES: "1" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+
+  async function callOk(name, args) {
+    const res = await registry.callTool({ params: { name, arguments: args } }, { kind: "secret-key" });
+    assert.ok(!res.isError, name + " failed: " + res.content[0].text);
+    return res.structuredContent;
+  }
+
+  async function callErr(name, args) {
+    const res = await registry.callTool({ params: { name, arguments: args } }, { kind: "secret-key" });
+    assert.equal(res.isError, true, name + " should have failed");
+    return res.content[0].text;
+  }
+
+  // 1. write_file utf8 + read_file line-range & line numbers & byte offset
+  const sampleText = ["alpha", "beta", "gamma", "delta", "epsilon"].join("\r\n") + "\r\n";
+  await callOk("write_file", { path: "notes.txt", content: sampleText, mode: "create" });
+
+  const lineSlice = await callOk("read_file", { path: "notes.txt", startLine: 2, endLine: 4, withLineNumbers: true });
+  assert.equal(lineSlice.totalLines, 5);
+  assert.equal(lineSlice.startLine, 2);
+  assert.equal(lineSlice.endLine, 4);
+  assert.equal(lineSlice.content, "2: beta\n3: gamma\n4: delta");
+
+  const chunk1 = await callOk("read_file", { path: "notes.txt", offset: 0, maxBytes: 7 });
+  const chunk2 = await callOk("read_file", { path: "notes.txt", offset: chunk1.nextOffset, maxBytes: 100 });
+  assert.equal(chunk1.content + chunk2.content, sampleText);
+  assert.equal(chunk2.eof, true);
+
+  // 2. write_file base64 binary + append
+  const binA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  const binB = Buffer.from([0x1a, 0x0a, 0x00, 0x01]);
+  await callOk("write_file", { path: "bin/img.bin", content: binA.toString("base64"), encoding: "base64", mode: "create" });
+  const binAppend = await callOk("write_file", { path: "bin/img.bin", content: binB.toString("base64"), encoding: "base64", mode: "append" });
+  assert.equal(binAppend.totalSize, binA.length + binB.length);
+  assert.deepEqual(await readFile(path.join(dir, "bin/img.bin")), Buffer.concat([binA, binB]));
+
+  // 3. edit_file: exact replace, CRLF preservation, atomic rollback on failure, line-range partial fill, dryRun
+  const editPreview = await callOk("edit_file", { path: "notes.txt", old_string: "beta\ngamma", new_string: "BETA\nGAMMA", dryRun: true });
+  assert.equal(editPreview.dryRun, true);
+  assert.ok(editPreview.diff.includes("-beta"));
+  assert.equal(await readFile(path.join(dir, "notes.txt"), "utf8"), sampleText);
+
+  await callOk("edit_file", { path: "notes.txt", old_string: "beta\ngamma", new_string: "BETA\nGAMMA" });
+  const afterEdit = await readFile(path.join(dir, "notes.txt"), "utf8");
+  assert.ok(afterEdit.includes("BETA\r\nGAMMA\r\n"), "CRLF should be preserved");
+
+  // Atomic failure: second edit does not exist -> first edit must NOT be written
+  await callErr("edit_file", {
+    path: "notes.txt",
+    edits: [
+      { old_string: "alpha", new_string: "SHOULD_NOT_COMMIT" },
+      { old_string: "nonexistent-needle", new_string: "x" },
+    ],
+  });
+  assert.ok((await readFile(path.join(dir, "notes.txt"), "utf8")).startsWith("alpha\r\n"));
+
+  // Line-range partial fill
+  await callOk("edit_file", { path: "notes.txt", startLine: 4, endLine: 4, content: "DELTA_NEW" });
+  assert.ok((await readFile(path.join(dir, "notes.txt"), "utf8")).includes("DELTA_NEW\r\n"));
+
+  // 4. apply_patch: Codex Begin/End Patch (Add + Update + Move + Delete) and unified diff
+  const codexPatch = [
+    "*** Begin Patch",
+    "*** Add File: src/hello.js",
+    "+export function greet(name) {",
+    "+  return 'hi ' + name;",
+    "+}",
+    "*** Update File: notes.txt",
+    "*** Move to: docs/notes-renamed.txt",
+    "@@",
+    " alpha",
+    "-BETA",
+    "+BETA_PATCHED",
+    " GAMMA",
+    "*** End Patch",
+  ].join("\n");
+  const patchRes = await callOk("apply_patch", { patch: codexPatch });
+  assert.equal(patchRes.format, "codex");
+  assert.equal(patchRes.summary.added, 1);
+  assert.equal(patchRes.summary.moved, 1);
+  assert.ok((await readFile(path.join(dir, "docs/notes-renamed.txt"), "utf8")).includes("BETA_PATCHED\r\n"));
+
+  const unifiedDiff = [
+    "--- a/src/hello.js",
+    "+++ b/src/hello.js",
+    "@@ -1,3 +1,3 @@",
+    " export function greet(name) {",
+    "-  return 'hi ' + name;",
+    "+  return 'hello ' + name;",
+    " }",
+  ].join("\n");
+  const uniRes = await callOk("apply_patch", { patch: unifiedDiff });
+  assert.equal(uniRes.format, "unified");
+  assert.ok((await readFile(path.join(dir, "src/hello.js"), "utf8")).includes("hello "));
+
+  // Reject path escape in apply_patch
+  await callErr("apply_patch", {
+    patch: "*** Begin Patch\n*** Add File: ../escape.txt\n+bad\n*** End Patch",
+  });
+
+  // 5. transfer_file: write_chunk + read_chunk with SHA-256, stat, copy, move, delete, download_url
+  const payloadBuf = Buffer.from("0123456789abcdefghijklmnopqrstuvwxyz".repeat(50));
+  const fullSha = createHash("sha256").update(payloadBuf).digest("hex");
+  const part1 = payloadBuf.subarray(0, 700);
+  const part2 = payloadBuf.subarray(700);
+
+  const w1 = await callOk("transfer_file", {
+    action: "write_chunk",
+    path: "xfer/blob.dat",
+    offset: 0,
+    truncate: true,
+    dataBase64: part1.toString("base64"),
+    expectedChunkSha256: createHash("sha256").update(part1).digest("hex"),
+  });
+  assert.equal(w1.nextOffset, 700);
+
+  const w2 = await callOk("transfer_file", {
+    action: "write_chunk",
+    path: "xfer/blob.dat",
+    offset: w1.nextOffset,
+    eof: true,
+    dataBase64: part2.toString("base64"),
+    expectedFileSha256: fullSha,
+  });
+  assert.equal(w2.fileSha256, fullSha);
+
+  const r1 = await callOk("transfer_file", { action: "read_chunk", path: "xfer/blob.dat", offset: 0, length: 900 });
+  const r2 = await callOk("transfer_file", { action: "read_chunk", path: "xfer/blob.dat", offset: r1.nextOffset, length: 2000 });
+  assert.equal(r2.eof, true);
+  const reassembled = Buffer.concat([Buffer.from(r1.dataBase64, "base64"), Buffer.from(r2.dataBase64, "base64")]);
+  assert.deepEqual(reassembled, payloadBuf);
+
+  const st = await callOk("transfer_file", { action: "stat", path: "xfer/blob.dat" });
+  assert.equal(st.exists, true);
+  assert.equal(st.sha256, fullSha);
+
+  await callOk("transfer_file", { action: "copy", path: "xfer/blob.dat", destination: "xfer/blob-copy.dat" });
+  await callOk("transfer_file", { action: "move", path: "xfer/blob-copy.dat", destination: "xfer/blob-moved.dat" });
+  await callOk("transfer_file", { action: "delete", path: "xfer/blob-moved.dat" });
+  assert.equal((await callOk("transfer_file", { action: "stat", path: "xfer/blob-moved.dat" })).exists, false);
+
+  // download_url via local ephemeral HTTP server
+  const downloadBytes = Buffer.from("downloaded-payload-" + randomUUID());
+  const dlServer = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    res.end(downloadBytes);
+  });
+  await new Promise(resolve => dlServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => dlServer.close());
+  const dlPort = dlServer.address().port;
+  const dlRes = await callOk("transfer_file", {
+    action: "download_url",
+    path: "xfer/from-http.bin",
+    url: "http://127.0.0.1:" + dlPort + "/file.bin",
+    expectedFileSha256: createHash("sha256").update(downloadBytes).digest("hex"),
+  });
+  assert.equal(dlRes.bytesWritten, downloadBytes.length);
+  assert.deepEqual(await readFile(path.join(dir, "xfer/from-http.bin")), downloadBytes);
+
+  // 6. search_files: glob and content regex
+  const globRes = await callOk("search_files", { path: ".", pattern: "*.js" });
+  assert.ok(globRes.matches.some(m => m.path === "src/hello.js"));
+
+  const grepRes = await callOk("search_files", { path: ".", query: "hello ' \\+", isRegex: true });
+  assert.equal(grepRes.matches.length, 1);
+  assert.equal(grepRes.matches[0].path, "src/hello.js");
+  assert.equal(grepRes.matches[0].line, 2);
 });
