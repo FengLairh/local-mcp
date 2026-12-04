@@ -54,6 +54,42 @@ function formatShortTime(iso) {
   return d.toTimeString().slice(0, 8);
 }
 
+function formatAuditEntry(rec, idx = 0) {
+  if (!rec || typeof rec !== "object") return rec;
+  if (rec.raw && String(rec.raw).trim().startsWith("{")) {
+    try {
+      const obj = JSON.parse(rec.raw);
+      if (obj && obj.tool) {
+        const isError =
+          obj.ok === false ||
+          obj.status === "error" ||
+          (typeof obj.exitCode === "number" && obj.exitCode !== 0);
+        const parts = [];
+        if (isError) parts.push("调用失败");
+        if (typeof obj.durationMs === "number") parts.push(`${obj.durationMs}ms`);
+        if (obj.authKind) {
+          parts.push(
+            obj.authKind === "secret-key"
+              ? "密钥鉴权"
+              : obj.authKind === "oauth"
+              ? "OAuth"
+              : String(obj.authKind)
+          );
+        }
+        return {
+          ...rec,
+          id: rec.id || `${obj.time || idx}-${idx}`,
+          time: obj.time || rec.time || "",
+          level: isError ? "error" : "info",
+          tool: obj.tool,
+          message: parts.length > 0 ? `[${obj.tool}]  ${parts.join(" · ")}` : `[${obj.tool}]`,
+        };
+      }
+    } catch {}
+  }
+  return rec;
+}
+
 function getPermDefs(platform) {
   const list = [
     { key: "ALLOW_WRITES", title: "文件写入", code: "FS.WRITE" },
@@ -272,6 +308,13 @@ export default function App() {
       }
     });
 
+    return () => {
+      mounted = false;
+      offState?.();
+    };
+  }, []);
+
+  useEffect(() => {
     const offAudit = api.onAuditEvent(() => {
       if (view === "logs" && logSource === "audit") {
         void loadLogs("audit");
@@ -294,8 +337,6 @@ export default function App() {
     });
 
     return () => {
-      mounted = false;
-      offState?.();
       offAudit?.();
       offLog?.();
     };
@@ -326,7 +367,8 @@ export default function App() {
   const loadLogs = async (src = logSource) => {
     try {
       const { records } = await api.invoke("getLogs", { source: src, limit: 300 });
-      setLogRecords(records || []);
+      const list = Array.isArray(records) ? records : [];
+      setLogRecords(src === "audit" ? list.map(formatAuditEntry) : list);
     } catch (err) {
       pushToast(err.message || String(err), true);
     }
@@ -350,7 +392,12 @@ export default function App() {
   const filteredLogs = useMemo(() => {
     const kw = logKeyword.trim().toLowerCase();
     if (!kw) return logRecords;
-    return logRecords.filter((r) => String(r.message || "").toLowerCase().includes(kw));
+    return logRecords.filter(
+      (r) =>
+        String(r.message || "").toLowerCase().includes(kw) ||
+        String(r.tool || "").toLowerCase().includes(kw) ||
+        String(r.level || "").toLowerCase().includes(kw)
+    );
   }, [logRecords, logKeyword]);
 
   if (!state) return null;

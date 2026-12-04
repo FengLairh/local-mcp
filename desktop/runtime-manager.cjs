@@ -114,6 +114,7 @@ class RuntimeManager extends EventEmitter {
     this.sseRequest = null;
     this.sseResponse = null;
     this.sseReadline = null;
+    this.sseReconnectTimer = null;
   }
 
   readCurrentVersion() {
@@ -847,6 +848,7 @@ class RuntimeManager extends EventEmitter {
 
       await this.spawnBackend(gen, port);
       if (this.generation !== gen) return this.getSnapshot();
+      this.ensureBackendSse(port, secret);
 
       const provider = this.settings.tunnelProvider || "auto";
       this.activeProvider = "";
@@ -988,6 +990,29 @@ class RuntimeManager extends EventEmitter {
       downloading: false,
       error: "",
     };
+
+    try {
+      const nextModulePath = path.join(activated.appDir, "desktop", "runtime-manager.cjs");
+      if (fs.existsSync(nextModulePath)) {
+        delete require.cache[require.resolve(nextModulePath)];
+        const NextRuntimeManager = require(nextModulePath)?.RuntimeManager;
+        if (NextRuntimeManager?.prototype) {
+          for (const methodName of [
+            "readLogs",
+            "clearLog",
+            "ensureBackendSse",
+            "stopBackendSse",
+            "discoverLocalTools",
+            "readGuideContent",
+            "saveGuideContent",
+          ]) {
+            if (typeof NextRuntimeManager.prototype[methodName] === "function") {
+              this[methodName] = NextRuntimeManager.prototype[methodName].bind(this);
+            }
+          }
+        }
+      }
+    } catch {}
 
     if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
       this.backendHotSwapping = true;
@@ -1750,7 +1775,20 @@ class RuntimeManager extends EventEmitter {
 
   ensureBackendSse(port, secret) {
     this.stopBackendSse();
-    if (!port || !secret) return;
+    if (!port || !secret || this.disposed) return;
+
+    const scheduleReconnect = () => {
+      if (this.disposed || this.backendHotSwapping) return;
+      if (this.sessionPort !== port || this.sessionSecret !== secret || !this.backendChild) return;
+      clearTimeout(this.sseReconnectTimer);
+      this.sseReconnectTimer = setTimeout(() => {
+        this.sseReconnectTimer = null;
+        if (!this.disposed && !this.backendHotSwapping && this.sessionPort === port && this.backendChild) {
+          this.ensureBackendSse(port, secret);
+        }
+      }, 1500);
+      this.sseReconnectTimer.unref?.();
+    };
 
     const req = http.request(
       {
@@ -1765,11 +1803,17 @@ class RuntimeManager extends EventEmitter {
       },
       (res) => {
         res.on("error", () => {
-          if (this.sseRequest === req) this.stopBackendSse();
+          if (this.sseRequest === req) {
+            this.stopBackendSse();
+            scheduleReconnect();
+          }
         });
         if (res.statusCode !== 200) {
           res.resume();
-          if (this.sseRequest === req) this.stopBackendSse();
+          if (this.sseRequest === req) {
+            this.stopBackendSse();
+            scheduleReconnect();
+          }
           return;
         }
         this.sseResponse = res;
@@ -1788,19 +1832,27 @@ class RuntimeManager extends EventEmitter {
           } catch {}
         });
         res.on("close", () => {
-          if (this.sseRequest === req) this.stopBackendSse();
+          if (this.sseRequest === req) {
+            this.stopBackendSse();
+            scheduleReconnect();
+          }
         });
       }
     );
 
     this.sseRequest = req;
     req.on("error", () => {
-      if (this.sseRequest === req) this.stopBackendSse();
+      if (this.sseRequest === req) {
+        this.stopBackendSse();
+        scheduleReconnect();
+      }
     });
     req.end();
   }
 
   stopBackendSse() {
+    clearTimeout(this.sseReconnectTimer);
+    this.sseReconnectTimer = null;
     const rl = this.sseReadline;
     const res = this.sseResponse;
     const req = this.sseRequest;
@@ -1964,7 +2016,14 @@ class RuntimeManager extends EventEmitter {
       String(text || "").replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]");
 
     if (source === "audit") {
-      const file = path.join(this.auditDir, "events.jsonl");
+      const actionsPath = path.join(this.auditDir, "actions.jsonl");
+      const legacyPath = path.join(this.auditDir, "events.jsonl");
+      const file =
+        fs.existsSync(actionsPath) && fs.statSync(actionsPath).size > 0
+          ? actionsPath
+          : fs.existsSync(legacyPath)
+          ? legacyPath
+          : actionsPath;
       if (!fs.existsSync(file)) return [];
       const lines = fs
         .readFileSync(file, "utf8")
@@ -1974,18 +2033,34 @@ class RuntimeManager extends EventEmitter {
       return lines.map((line, idx) => {
         try {
           const obj = JSON.parse(line);
+          const isError =
+            obj.ok === false ||
+            obj.status === "error" ||
+            (typeof obj.exitCode === "number" && obj.exitCode !== 0);
           const parts = [];
+          if (isError) parts.push("调用失败");
+          if (typeof obj.durationMs === "number") parts.push(`${obj.durationMs}ms`);
+          if (obj.authKind) {
+            parts.push(
+              obj.authKind === "secret-key"
+                ? "密钥鉴权"
+                : obj.authKind === "oauth"
+                ? "OAuth"
+                : String(obj.authKind)
+            );
+          }
           if (obj.path) parts.push(obj.path);
           if (Array.isArray(obj.command)) parts.push(obj.command.join(" "));
-          if (obj.target) parts.push(obj.target);
+          if (obj.target && parts.length === 0) parts.push(obj.target);
           if (obj.x !== undefined && obj.y !== undefined) parts.push(`(${obj.x}, ${obj.y})`);
           if (Array.isArray(obj.keys)) parts.push(obj.keys.join("+"));
+          const toolName = obj.tool || "call";
           return {
             id: `${obj.time || idx}-${idx}`,
             time: obj.time || "",
-            level: obj.status === "error" || (obj.exitCode && obj.exitCode !== 0) ? "error" : "info",
-            tool: obj.tool || "call",
-            message: `[${obj.tool || "call"}] ${parts.join("  ")}`.trim(),
+            level: isError ? "error" : "info",
+            tool: toolName,
+            message: parts.length > 0 ? `[${toolName}]  ${parts.join(" · ")}` : `[${toolName}]`,
             raw: redact(line),
           };
         } catch {
@@ -2025,10 +2100,17 @@ class RuntimeManager extends EventEmitter {
   }
 
   async clearLog(source = "audit") {
+    if (source === "audit") {
+      for (const name of ["actions.jsonl", "events.jsonl"]) {
+        const f = path.join(this.auditDir, name);
+        if (fs.existsSync(f)) {
+          await fsp.writeFile(f, "", "utf8").catch(() => {});
+        }
+      }
+      return { ok: true };
+    }
     const file =
-      source === "audit"
-        ? path.join(this.auditDir, "events.jsonl")
-        : source === "tunnel"
+      source === "tunnel"
         ? this.tunnelLogPath
         : source === "backend"
         ? this.serverLogPath

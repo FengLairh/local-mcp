@@ -106,6 +106,27 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     const audit = await readFile(path.join(manager.auditDir, "actions.jsonl"), "utf8");
     for (const value of [manager.sessionSecret, marker, manager.sessionEnvPath]) assert.ok(!audit.includes(value));
     assert.ok(audit.includes("write_file"));
+
+    // Desktop invocation log reader & live SSE audit stream must surface actions.jsonl entries cleanly
+    const initialRecords = manager.readLogs("audit", 100);
+    assert.ok(initialRecords.length >= 5, "readLogs('audit') should return recorded tool invocations");
+    assert.ok(initialRecords.some(r => r.tool === "write_file" && r.level === "info" && r.message.includes("密钥鉴权")));
+    assert.ok(initialRecords.some(r => r.tool === "read_file" && r.level === "error" && r.message.includes("调用失败")));
+
+    manager.sessionPort = port;
+    manager.ensureBackendSse(port, manager.sessionSecret);
+    await delay(120);
+    const liveEventPromise = once(manager, "audit-event");
+    await rpc("tools/call", { name: "computer_status", arguments: {} });
+    const [liveEvent] = await liveEventPromise;
+    assert.equal(liveEvent.tool, "computer_status");
+    assert.equal(liveEvent.ok, true);
+    const afterLiveRecords = manager.readLogs("audit", 100);
+    assert.equal(afterLiveRecords.at(-1).tool, "computer_status");
+
+    await manager.clearLog("audit");
+    assert.deepEqual(manager.readLogs("audit", 100), []);
+    manager.stopBackendSse();
   } finally {
     if (manager.backendChild) {
       const exited = once(manager.backendChild, "exit");
