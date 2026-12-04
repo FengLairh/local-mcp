@@ -597,4 +597,37 @@ test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node
     }).safe,
     false
   );
+
+  // Default rotateKeyEachSession is false & live hot-swap preserves ephemeral tunnel URL, port, and secret key!
+  const manager = new RuntimeManager(root, { dataDir });
+  assert.equal(manager.settings.rotateKeyEachSession, false);
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dataDir];
+  const port = await manager.pickFreePort();
+  manager.sessionPort = port;
+  manager.sessionSecret = manager.settings.persistedSecretKey;
+  manager.publicOrigin = "https://keep-same-temp-domain.trycloudflare.com";
+  manager.activeProvider = "cloudflare_quick";
+  manager.phase = "connected";
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+
+  // Modify staged v9.9.9 package.json version so we can verify backendChild swaps to 9.9.9 live
+  const pkg999Path = path.join(activated.appDir, "package.json");
+  const pkg999 = JSON.parse(await readFile(pkg999Path, "utf8"));
+  pkg999.version = "9.9.9";
+  await writeFile(pkg999Path, JSON.stringify(pkg999, null, 2) + "\n", "utf8");
+
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const snapAfterSwap = await manager.hotSwapBackendAndVersion(activated);
+    assert.equal(snapAfterSwap.phase, "connected");
+    assert.equal(snapAfterSwap.publicOrigin, "https://keep-same-temp-domain.trycloudflare.com");
+    assert.equal(snapAfterSwap.sessionPort, port);
+    assert.equal(snapAfterSwap.connectorUrl, `https://keep-same-temp-domain.trycloudflare.com/mcp?secret-key=${manager.sessionSecret}`);
+
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.version, "9.9.9");
+  } finally {
+    await manager.dispose();
+  }
 });

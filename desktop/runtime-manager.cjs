@@ -109,6 +109,7 @@ class RuntimeManager extends EventEmitter {
     this.generation = 0;
 
     this.backendChild = null;
+    this.backendHotSwapping = false;
     this.tunnelChild = null;
     this.sseRequest = null;
     this.sseResponse = null;
@@ -554,8 +555,8 @@ class RuntimeManager extends EventEmitter {
       launchAtStartup: false,
       silentStartup: false,
       lightweightModeOnClose: true,
-      rotateKeyEachSession: true,
-      persistedSecretKey: seed.SECRET_KEY?.trim() || crypto.randomUUID(),
+      rotateKeyEachSession: false,
+      persistedSecretKey: seed.SECRET_KEY?.trim() || this.generateShortSecret(),
       permissions: {
         ALLOW_WRITES: seed.ALLOW_WRITES !== undefined ? seed.ALLOW_WRITES === "1" : true,
         ALLOW_SHELL: seed.ALLOW_SHELL !== undefined ? seed.ALLOW_SHELL === "1" : true,
@@ -957,8 +958,10 @@ class RuntimeManager extends EventEmitter {
     this.pipeChildLogs("backend", gen, child, this.serverLogPath);
 
     child.once("exit", (code) => {
-      if (this.generation !== gen) return;
-      this.backendChild = null;
+      if (this.generation !== gen || this.backendHotSwapping) return;
+      if (this.backendChild === child) {
+        this.backendChild = null;
+      }
       if (this.phase === "connected") {
         this.phase = "error";
         this.errorMessage = `本地 MCP 服务意外退出 (code=${code ?? 0})`;
@@ -971,6 +974,42 @@ class RuntimeManager extends EventEmitter {
     if (!ready) {
       throw new Error("本地 MCP 服务启动超时");
     }
+  }
+
+  async hotSwapBackendAndVersion(activated) {
+    this.rootDir = activated.appDir;
+    this.appVersion = activated.version;
+    this.updateInfo = {
+      ...this.updateInfo,
+      currentVersion: activated.version,
+      latestVersion: activated.version,
+      hasUpdate: false,
+      readyToApply: false,
+      downloading: false,
+      error: "",
+    };
+
+    if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+      this.backendHotSwapping = true;
+      try {
+        this.stopBackendSse();
+        const oldPid = this.backendChild?.pid;
+        this.backendChild = null;
+        if (oldPid) {
+          await this.killProcessTree(oldPid);
+        }
+        await this.spawnBackend(this.generation, this.sessionPort);
+        this.ensureBackendSse(this.sessionPort, this.sessionSecret);
+        this.writeAppLog(
+          "info",
+          `Live hot-swapped MCP backend to v${activated.version} on port ${this.sessionPort} preserving tunnel ${this.publicOrigin}`
+        );
+      } finally {
+        this.backendHotSwapping = false;
+      }
+    }
+    this.emitState();
+    return this.getSnapshot();
   }
 
   hasCloudflareCert() {

@@ -1356,7 +1356,9 @@ export default function App() {
                             onClick={async () => {
                               try {
                                 const res = await api.invoke("installUpdate");
-                                if (res?.hotApplied) {
+                                if (res?.inPlace) {
+                                  pushToast(`已无损热更新至 v${res.version}（连接与域名未中断）`);
+                                } else if (res?.hotApplied) {
                                   pushToast("增量更新就绪，正在秒级重启生效...");
                                 } else if (res?.launchedInstaller) {
                                   pushToast("更新包下载完成，正在启动安装向导...");

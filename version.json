@@ -1,18 +1,18 @@
 {
-  "version": "0.0.7",
+  "version": "0.0.8",
   "releasedAt": "2026-12-04",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "新增 ~200KB 秒级增量热更新引擎（免管理员弹窗、免安装向导、SHA-256 与运行底座 ABI 双重校验，底座升级自动回退完整安装包）",
-    "新增后台低峰/空闲时段自动无感更新（避开近期 MCP 调用、运行中子任务与前台活跃窗口，托盘静默重启自动重连）",
-    "内置跨平台统一 run_shell（macOS/Linux 原生 bash/zsh + Windows pwsh 7 UTF-8 无损执行）与极简零配置全盘/引导/Skills 暴露"
+    "支持「不断连无损热更新」：即使使用临时隧道（trycloudflare / tunnl.gg / localhost.run），增量升级也保持隧道进程不断开、随机域名与连接地址 100% 不变，AI 客户端无需重新绑定",
+    "默认关闭「每次重连刷新随机密钥」（首次安装自动生成并持久化保存密钥，重启或重连后地址始终固定不变）",
+    "新增 ~260KB 免弹窗秒级增量热更新、低峰/空闲时段静默自动升级、跨平台统一 run_shell（macOS bash/zsh + Windows pwsh 7 UTF-8）及全盘/引导/Skills 自动暴露"
   ],
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.7/LocalMCP-0.0.7-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.7/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.7/LocalMCP-0.0.7-win-x64-setup.exe",
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.7/LocalMCP-0.0.7-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.7/LocalMCP-0.0.7-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.7/LocalMCP-0.0.7-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.8/LocalMCP-0.0.8-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.8/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.8/LocalMCP-0.0.8-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.8/LocalMCP-0.0.8-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.8/LocalMCP-0.0.8-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.8/LocalMCP-0.0.8-mac-arm64.dmg"
   }
 }

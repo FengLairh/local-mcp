@@ -115,6 +115,7 @@ class McpDesktopApplication {
     this.startedAtMs = Date.now();
     this.updatePollTimer = null;
     this.idleUpdateTimer = null;
+    this.overrideRendererIndex = "";
     this.lastTrayLevel = "";
     this.rendererWatcher = null;
     const paths = resolveRuntimePaths();
@@ -224,7 +225,7 @@ class McpDesktopApplication {
             "info",
             `Auto-applying staged hot-update v${this.runtime.updateInfo.latestVersion} during idle window`
           );
-          void this.relaunchWithHotUpdate({ forceSilent: !wasVisible });
+          void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible });
         }
       }, 3 * 60 * 1000);
       this.idleUpdateTimer.unref?.();
@@ -258,6 +259,9 @@ class McpDesktopApplication {
   }
 
   resolveRendererIndex() {
+    if (this.overrideRendererIndex && fs.existsSync(this.overrideRendererIndex)) {
+      return this.overrideRendererIndex;
+    }
     return path.join(__dirname, "renderer-dist", "index.html");
   }
 
@@ -464,7 +468,7 @@ class McpDesktopApplication {
     } catch {}
   }
 
-  async relaunchWithHotUpdate({ forceSilent = false } = {}) {
+  async applyOrRelaunchHotUpdate({ forceSilent = false } = {}) {
     const activated = activateStagedHotPatch({
       dataDir: this.runtimePaths.dataDir,
       currentVersion: this.runtime.appVersion,
@@ -472,6 +476,17 @@ class McpDesktopApplication {
     if (!activated) {
       throw new Error("No staged hot update available to activate.");
     }
+
+    // Preserve active tunnel (especially ephemeral temporary domains!) and secret key by hot-swapping backend + UI in place!
+    if (this.runtime.phase === "connected") {
+      await this.runtime.hotSwapBackendAndVersion(activated);
+      this.overrideRendererIndex = path.join(activated.appDir, "desktop", "renderer-dist", "index.html");
+      if (this.win && !this.win.isDestroyed()) {
+        void this.win.loadFile(this.resolveRendererIndex());
+      }
+      return { ok: true, inPlace: true, version: activated.version };
+    }
+
     const relaunchArgs = ["--hot-relaunch"];
     if (forceSilent) relaunchArgs.push("--silent");
 
@@ -484,7 +499,7 @@ class McpDesktopApplication {
     try { app.releaseSingleInstanceLock(); } catch {}
     app.relaunch({ args: relaunchArgs });
     app.exit(0);
-    return activated;
+    return { ok: true, inPlace: false, version: activated.version };
   }
 
   registerIpcHandlers() {
@@ -557,10 +572,14 @@ class McpDesktopApplication {
         case "installUpdate": {
           const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
           if (hotRes?.mode === "hot") {
+            if (this.runtime.phase === "connected") {
+              const swapRes = await this.applyOrRelaunchHotUpdate({ forceSilent: false });
+              return { ok: true, hotApplied: true, inPlace: swapRes.inPlace, version: swapRes.version };
+            }
             setTimeout(() => {
-              void this.relaunchWithHotUpdate({ forceSilent: false });
+              void this.applyOrRelaunchHotUpdate({ forceSilent: false });
             }, 250);
-            return { ok: true, hotApplied: true };
+            return { ok: true, hotApplied: true, inPlace: false };
           }
           const prep = await this.runtime.downloadAndPrepareUpdate();
           if (process.platform === "win32" && prep.ext === ".exe" && this.runtimePaths.mode === "installed") {

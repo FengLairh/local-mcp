@@ -28,9 +28,11 @@ env:
 
 jobs:
   build-windows:
-    name: Build Windows x64 (NSIS Setup + Portable ZIP)
+    name: Build Windows x64 + Hot-Patch & Publish Release
     runs-on: windows-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,12 +53,12 @@ jobs:
           npm run check
           npm test
 
-      - name: Build Windows NSIS Setup and Portable ZIP
+      - name: Build Windows NSIS Setup, Portable ZIP, and Hot-Patch Bundle
         run: npm run desktop:release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Windows release artifacts
+      - name: Verify Windows and Hot-Patch release artifacts
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -64,12 +66,17 @@ jobs:
           $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-setup.exe"
           $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
           $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
+          $patchZip = Join-Path "dist-release" "LocalMCP-$ver-app-patch.zip"
+          $patchManifest = Join-Path "dist-release" "patch-manifest.json"
 
           foreach ($p in @($setupPath, $zipPath)) {
             if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
             $size = (Get-Item $p).Length
             if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
             Write-Host "OK: $p ($([math]::Round($size / 1MB, 2)) MB)"
+          }
+          if (-not (Test-Path $patchZip) -or -not (Test-Path $patchManifest)) {
+            throw "Missing hot-patch artifacts: $patchZip or $patchManifest"
           }
 
           $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
@@ -89,6 +96,7 @@ jobs:
               "resources/bin/cloudflared.exe",
               "resources/bin/frpc.exe",
               "resources/app/desktop/migration.cjs",
+              "resources/app/desktop/hot-updater.cjs",
               "resources/app/src/server.js"
             )
             foreach ($suffix in $required) {
@@ -108,14 +116,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item $setupPath -Destination "release-out/"
           Copy-Item $zipPath -Destination "release-out/"
-          $patchZip = Join-Path "dist-release" "LocalMCP-$ver-app-patch.zip"
-          $patchManifest = Join-Path "dist-release" "patch-manifest.json"
-          if (-not (Test-Path $patchZip) -or -not (Test-Path $patchManifest)) {
-            throw "Missing hot-patch artifacts: $patchZip or $patchManifest"
-          }
           Copy-Item $patchZip -Destination "release-out/"
           Copy-Item $patchManifest -Destination "release-out/"
-          Get-FileHash "release-out/*" -Algorithm SHA256 | Format-Table -AutoSize
+          $hashes = Get-FileHash "release-out/*" -Algorithm SHA256
+          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS.txt" -Encoding UTF8
+          Get-Content "release-out/SHA256SUMS.txt"
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -125,10 +130,47 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Publish Windows & Hot-Patch to GitHub Release immediately
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_EVENT_NAME -eq "push") {
+            $tagName = $env:GITHUB_REF_NAME
+          } elseif ($env:INPUT_TAG) {
+            $tagName = $env:INPUT_TAG
+          } else {
+            $tagName = "v$pkgVer"
+          }
+
+          $v = Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          $noteLines = @("## LocalMCP $tagName", "")
+          if ($v.notes) {
+            foreach ($line in $v.notes) { $noteLines += "- $line" }
+          }
+          $noteLines += @("", "### SHA-256 Checksums", '```text')
+          $noteLines += (Get-Content "release-out/SHA256SUMS.txt")
+          $noteLines += '```'
+          [System.IO.File]::WriteAllLines("release-notes.md", $noteLines, [System.Text.UTF8Encoding]::new($false))
+
+          $files = Get-ChildItem "release-out/*" -File | ForEach-Object { $_.FullName }
+          gh release view $tagName *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tagName $files --clobber
+          } else {
+            gh release create $tagName $files --title "LocalMCP $tagName" --notes-file "release-notes.md"
+          }
+
   build-macos:
-    name: Build macOS arm64 (DMG)
-    runs-on: macos-15
+    name: Build macOS arm64 (DMG) & Attach to Release
+    runs-on: macos-14
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -174,6 +216,7 @@ jobs:
           APP_DIR="$(find dist-release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -n 1)"
           test -n "$APP_DIR"
           test -f "$APP_DIR/Contents/Resources/app/desktop/migration.cjs"
+          test -f "$APP_DIR/Contents/Resources/app/desktop/hot-updater.cjs"
           BIN_DIR="$APP_DIR/Contents/Resources/bin"
           for bin in cloudflared frpc; do
             test -x "$BIN_DIR/$bin"
@@ -202,64 +245,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  publish:
-    name: Checksums & Publish GitHub Release
-    needs: [build-windows, build-macos]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Download built platform artifacts
-        uses: actions/download-artifact@v4
-        with:
-          pattern: release-*
-          path: final-assets
-          merge-multiple: true
-
-      - name: Generate unified SHA256SUMS.txt and summary
-        shell: bash
-        run: |
-          set -euo pipefail
-          VER="$(node -p "require('./package.json').version")"
-          EXPECTED=(
-            "LocalMCP-${VER}-win-x64-setup.exe"
-            "LocalMCP-${VER}-win-x64-portable.zip"
-            "LocalMCP-${VER}-mac-arm64.dmg"
-            "LocalMCP-${VER}-app-patch.zip"
-            "patch-manifest.json"
-          )
-          for f in "${EXPECTED[@]}"; do
-            test -f "final-assets/$f"
-          done
-
-          (cd final-assets && sha256sum "${EXPECTED[@]}" > SHA256SUMS.txt)
-          cat final-assets/SHA256SUMS.txt
-
-          {
-            echo "## LocalMCP Build & Checksum Summary (v${VER})"
-            echo ""
-            echo "| Artifact | Size | SHA-256 |"
-            echo "| :--- | ---: | :--- |"
-            while read -r hash fname; do
-              bytes="$(stat -c%s "final-assets/$fname")"
-              mb="$(awk "BEGIN { printf \"%.2f MB\", $bytes / 1048576 }")"
-              echo "| \`$fname\` | $mb | \`$hash\` |"
-            done < final-assets/SHA256SUMS.txt
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload combined release bundle artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-bundle-all
-          path: final-assets/*
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Publish or update GitHub Release
+      - name: Attach macOS DMG to GitHub Release
         if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -276,30 +262,11 @@ jobs:
             TAG_NAME="v${PKG_VER}"
           fi
 
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            echo "Updating existing release $TAG_NAME..."
-            gh release upload "$TAG_NAME" final-assets/* --clobber
-          else
-            echo "Creating new release $TAG_NAME..."
-            {
-              echo "## LocalMCP ${TAG_NAME}"
-              echo ""
-              node -e '
-                const fs = require("node:fs");
-                try {
-                  const v = JSON.parse(fs.readFileSync("version.json", "utf8"));
-                  if (Array.isArray(v.notes) && v.notes.length) {
-                    for (const line of v.notes) console.log("- " + line);
-                  }
-                } catch {}
-              '
-              echo ""
-              echo "### SHA-256 Checksums"
-              echo '```text'
-              cat final-assets/SHA256SUMS.txt
-              echo '```'
-            } > release-notes.md
-            gh release create "$TAG_NAME" final-assets/* \
-              --title "LocalMCP ${TAG_NAME}" \
-              --notes-file release-notes.md
-          fi
+          for i in $(seq 1 24); do
+            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+              gh release upload "$TAG_NAME" release-out/* --clobber
+              exit 0
+            fi
+            sleep 10
+          done
+          gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
