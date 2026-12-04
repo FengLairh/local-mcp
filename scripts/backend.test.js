@@ -14,6 +14,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import frp from "../desktop/frp-helper.cjs";
 import { migrateLegacyUserData } from "../desktop/migration.cjs";
+import hotUpdater from "../desktop/hot-updater.cjs";
+import { buildHotPatchBundle } from "./build-hot-patch.mjs";
 import { createAgentHub } from "../src/agents/hub.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
@@ -513,4 +515,86 @@ test("run_shell executes cross-platform scripts with lossless UTF-8 and workdir 
   assert.equal(res.structuredContent.exitCode, 0);
   assert.ok(res.structuredContent.stdout.text.includes("中文UTF8无损输出|"));
   assert.ok(res.structuredContent.stdout.text.includes("sub"));
+});
+
+test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node_modules, and respects idle safety", async t => {
+  const outDir = await temporary(t);
+  const dataDir = await temporary(t);
+  const { patchPath, manifest } = buildHotPatchBundle({ outDir });
+  const zipBuffer = await readFile(patchPath);
+  assert.ok(zipBuffer.length > 50_000 && zipBuffer.length < 2_000_000, "hot patch should be lightweight");
+
+  // Reject wrong SHA-256
+  assert.throws(() =>
+    hotUpdater.stageHotPatch({
+      zipBuffer,
+      expectedSha256: "0".repeat(64),
+      targetVersion: "9.9.9",
+      expectedRuntimeAbi: manifest.runtimeAbi,
+      currentVersion: "0.0.1",
+      currentRuntimeAbi: manifest.runtimeAbi,
+      dataDir,
+      bundledAppDir: root,
+    })
+  );
+
+  // Reject mismatched runtime ABI
+  assert.throws(() =>
+    hotUpdater.stageHotPatch({
+      zipBuffer,
+      expectedSha256: manifest.patchSha256,
+      targetVersion: "9.9.9",
+      expectedRuntimeAbi: "abi-e99-different",
+      currentVersion: "0.0.1",
+      currentRuntimeAbi: manifest.runtimeAbi,
+      dataDir,
+      bundledAppDir: root,
+    })
+  );
+
+  // Valid stage & activate + node_modules link check
+  const staged = hotUpdater.stageHotPatch({
+    zipBuffer,
+    expectedSha256: manifest.patchSha256,
+    targetVersion: "9.9.9",
+    expectedRuntimeAbi: manifest.runtimeAbi,
+    currentVersion: "0.0.1",
+    currentRuntimeAbi: manifest.runtimeAbi,
+    dataDir,
+    bundledAppDir: root,
+  });
+  assert.equal(staged.version, "9.9.9");
+  const activated = hotUpdater.activateStagedHotPatch({ dataDir, currentVersion: "0.0.1" });
+  assert.equal(activated.version, "9.9.9");
+  await readFile(path.join(activated.appDir, "node_modules", "@modelcontextprotocol", "sdk", "package.json"), "utf8");
+
+  // Idle safety checks (window active, recent MCP call, active agent task, off-peak quiet window)
+  const tenMinAgo = Date.now() - 10 * 60 * 1000;
+  assert.equal(
+    hotUpdater.isSafeIdleWindow({ dataDir, startedAtMs: tenMinAgo, isWindowActive: true }).safe,
+    false
+  );
+  const offPeakNow = new Date(2026, 11, 5, 3, 30, 0);
+  assert.equal(
+    hotUpdater.isSafeIdleWindow({
+      dataDir,
+      startedAtMs: offPeakNow.getTime() - 10 * 60 * 1000,
+      isWindowActive: false,
+      now: offPeakNow,
+    }).safe,
+    true
+  );
+
+  // Recent audit write blocks idle update
+  const auditDir = path.join(dataDir, ".mcp-audit");
+  await mkdir(auditDir, { recursive: true });
+  await writeFile(path.join(auditDir, "actions.jsonl"), '{"tool":"read_file"}\n');
+  assert.equal(
+    hotUpdater.isSafeIdleWindow({
+      dataDir,
+      startedAtMs: Date.now() - 30 * 60 * 1000,
+      isWindowActive: false,
+    }).safe,
+    false
+  );
 });

@@ -1,0 +1,129 @@
+import { execFileSync, execSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const { computeRuntimeAbi } = require("../desktop/hot-updater.cjs");
+
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
+const DISPLAY_NAME = "本地智控";
+const ASCII_NAME = "LocalMCP";
+
+function resolveElectronVersion(rootPkg) {
+  try {
+    const elPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "node_modules", "electron", "package.json"), "utf8"));
+    if (elPkg.version) return elPkg.version;
+  } catch {}
+  return String(rootPkg?.devDependencies?.electron || "45.0.0").replace(/^[^\d]*/, "");
+}
+
+export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
+  const version = String(rootPkg.version || "0.0.7").trim();
+  const rendererIndex = path.join(ROOT_DIR, "desktop", "renderer-dist", "index.html");
+  if (!fs.existsSync(rendererIndex)) {
+    execSync("npm run desktop:ui", { cwd: ROOT_DIR, stdio: "inherit" });
+  }
+
+  fs.mkdirSync(outDir, { recursive: true });
+  const stageDir = path.join(outDir, "_hot-patch-stage");
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(stageDir, "desktop"), { recursive: true });
+
+  const prodPkg = {
+    name: "local-mcp",
+    productName: DISPLAY_NAME,
+    version,
+    type: "module",
+    main: "desktop/main.cjs",
+    dependencies: { ...rootPkg.dependencies },
+  };
+  delete prodPkg.dependencies.cloudflared;
+  fs.writeFileSync(path.join(stageDir, "package.json"), JSON.stringify(prodPkg, null, 2) + "\n", "utf8");
+
+  const desktopFiles = [
+    "desktop/main.cjs",
+    "desktop/hot-updater.cjs",
+    "desktop/migration.cjs",
+    "desktop/preload.cjs",
+    "desktop/runtime-manager.cjs",
+    "desktop/frp-helper.cjs",
+    "desktop/icon-gen.cjs",
+  ];
+  for (const rel of desktopFiles) {
+    const src = path.join(ROOT_DIR, rel);
+    if (!fs.existsSync(src)) {
+      throw new Error(`Missing required desktop file for hot-patch: ${rel}`);
+    }
+    fs.copyFileSync(src, path.join(stageDir, rel));
+  }
+
+  fs.cpSync(path.join(ROOT_DIR, "desktop", "renderer-dist"), path.join(stageDir, "desktop", "renderer-dist"), {
+    recursive: true,
+  });
+  fs.cpSync(path.join(ROOT_DIR, "src"), path.join(stageDir, "src"), { recursive: true });
+
+  for (const forbidden of ["GUIDE.md", ".env"]) {
+    if (fs.existsSync(path.join(stageDir, forbidden))) {
+      throw new Error(`Refusing to include private file in hot-patch: ${forbidden}`);
+    }
+  }
+
+  const patchFile = `${ASCII_NAME}-${version}-app-patch.zip`;
+  const patchPath = path.join(outDir, patchFile);
+  fs.rmSync(patchPath, { force: true });
+
+  try {
+    if (process.platform === "win32") {
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:PATCH_SRC, $env:PATCH_DST, [System.IO.Compression.CompressionLevel]::Optimal, $false, [System.Text.Encoding]::UTF8)",
+        ],
+        {
+          stdio: "inherit",
+          windowsHide: true,
+          env: {
+            ...process.env,
+            PATCH_SRC: stageDir,
+            PATCH_DST: patchPath,
+          },
+        }
+      );
+    } else {
+      execFileSync("zip", ["-qr", patchPath, "."], { cwd: stageDir, stdio: "inherit" });
+    }
+  } finally {
+    fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+
+  const zipBytes = fs.readFileSync(patchPath);
+  const patchSha256 = createHash("sha256").update(zipBytes).digest("hex");
+  const runtimeAbi = computeRuntimeAbi(prodPkg, resolveElectronVersion(rootPkg));
+  const manifest = {
+    version,
+    runtimeAbi,
+    patchFile,
+    patchSize: zipBytes.length,
+    patchSha256,
+  };
+  const manifestPath = path.join(outDir, "patch-manifest.json");
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+
+  return { patchPath, manifestPath, manifest };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const { manifest } = buildHotPatchBundle();
+  console.log("[hot-patch] Built:", JSON.stringify(manifest));
+}

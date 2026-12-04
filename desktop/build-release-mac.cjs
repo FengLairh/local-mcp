@@ -53,6 +53,7 @@ async function main() {
 
     for (const rel of [
       "desktop/main.cjs",
+      "desktop/hot-updater.cjs",
       "desktop/migration.cjs",
       "desktop/preload.cjs",
       "desktop/runtime-manager.cjs",

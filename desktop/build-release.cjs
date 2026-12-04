@@ -86,6 +86,7 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
 
   for (const rel of [
     "desktop/main.cjs",
+    "desktop/hot-updater.cjs",
     "desktop/migration.cjs",
     "desktop/preload.cjs",
     "desktop/runtime-manager.cjs",
@@ -219,7 +220,7 @@ async function main() {
         uninstallDisplayName: `${DISPLAY_NAME} (${ASCII_NAME})`,
         runAfterFinish: true,
         deleteAppDataOnUninstall: false,
-        differentialPackage: false,
+        differentialPackage: true,
         artifactName: setupExeName,
       },
     };
@@ -235,6 +236,12 @@ async function main() {
     fs.rmSync(setupStageDir, { recursive: true, force: true });
     fs.rmSync(ebConfigPath, { force: true });
   }
+
+  console.log("[release] Building lightweight hot-patch bundle...");
+  execFileSync(process.execPath, [path.join(ROOT_DIR, "scripts", "build-hot-patch.mjs")], {
+    cwd: ROOT_DIR,
+    stdio: "inherit",
+  });
 
   console.log("[release] Done! Output directory:", RELEASE_DIR);
 }

@@ -108,6 +108,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item $setupPath -Destination "release-out/"
           Copy-Item $zipPath -Destination "release-out/"
+          $patchZip = Join-Path "dist-release" "LocalMCP-$ver-app-patch.zip"
+          $patchManifest = Join-Path "dist-release" "patch-manifest.json"
+          if (-not (Test-Path $patchZip) -or -not (Test-Path $patchManifest)) {
+            throw "Missing hot-patch artifacts: $patchZip or $patchManifest"
+          }
+          Copy-Item $patchZip -Destination "release-out/"
+          Copy-Item $patchManifest -Destination "release-out/"
           Get-FileHash "release-out/*" -Algorithm SHA256 | Format-Table -AutoSize
 
       - name: Upload Windows release artifacts
@@ -222,6 +229,8 @@ jobs:
             "LocalMCP-${VER}-win-x64-setup.exe"
             "LocalMCP-${VER}-win-x64-portable.zip"
             "LocalMCP-${VER}-mac-arm64.dmg"
+            "LocalMCP-${VER}-app-patch.zip"
+            "patch-manifest.json"
           )
           for f in "${EXPECTED[@]}"; do
             test -f "final-assets/$f"

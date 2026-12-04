@@ -1356,7 +1356,9 @@ export default function App() {
                             onClick={async () => {
                               try {
                                 const res = await api.invoke("installUpdate");
-                                if (res?.launchedInstaller) {
+                                if (res?.hotApplied) {
+                                  pushToast("增量更新就绪，正在秒级重启生效...");
+                                } else if (res?.launchedInstaller) {
                                   pushToast("更新包下载完成，正在启动安装向导...");
                                 } else {
                                   pushToast("更新包已下载并打开");
@@ -1484,6 +1486,13 @@ export default function App() {
                           pushToast("绑定域名已保存");
                         }
                       }}
+                    />
+                  </div>
+                  <div className="flex h-12 items-center justify-between">
+                    <span className="text-[13px] text-foreground">空闲时静默增量更新</span>
+                    <Switch
+                      checked={state.settings.autoUpdate !== false}
+                      onCheckedChange={(checked) => updateSetting({ autoUpdate: checked })}
                     />
                   </div>
                   <div className="flex h-12 items-center justify-between">

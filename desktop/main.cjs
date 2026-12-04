@@ -15,6 +15,12 @@ const {
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { activateStagedHotPatch, isSafeIdleWindow, tryBootHotOverride } = require("./hot-updater.cjs");
+
+if (tryBootHotOverride(__dirname)) {
+  return;
+}
+
 const { createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs");
 const { migrateLegacyUserData } = require("./migration.cjs");
 const { RuntimeManager } = require("./runtime-manager.cjs");
@@ -27,6 +33,7 @@ const IS_PORTABLE_MODE = fs.existsSync(path.join(EXE_DIR, "portable.flag"));
 const IS_DEV_REPO = fs.existsSync(path.join(APP_DIR, ".git")) && !IS_PORTABLE_MODE;
 const IS_SILENT_LAUNCH = process.argv.includes("--silent");
 const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
+const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
 
 // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
 app.setName(APP_DISPLAY_NAME);
@@ -87,7 +94,14 @@ process.on("unhandledRejection", (reason) => {
   activeRuntimeForErrors?.writeAppLog("error", `unhandledRejection: ${msg}`);
 });
 
-const gotSingleInstanceLock = IS_SMOKE_TEST ? true : app.requestSingleInstanceLock();
+let gotSingleInstanceLock = IS_SMOKE_TEST ? true : app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock && IS_HOT_RELAUNCH) {
+  const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 20 && !gotSingleInstanceLock; i += 1) {
+    Atomics.wait(waitBuf, 0, 0, 150);
+    gotSingleInstanceLock = app.requestSingleInstanceLock();
+  }
+}
 if (!gotSingleInstanceLock) {
   app.quit();
 }
@@ -98,6 +112,9 @@ class McpDesktopApplication {
     this.tray = null;
     this.quitting = false;
     this.disposedDone = false;
+    this.startedAtMs = Date.now();
+    this.updatePollTimer = null;
+    this.idleUpdateTimer = null;
     this.lastTrayLevel = "";
     this.rendererWatcher = null;
     const paths = resolveRuntimePaths();
@@ -174,9 +191,43 @@ class McpDesktopApplication {
       if (this.runtime.settings.autoConnect) {
         void this.runtime.startSession();
       }
+      const pollAndStage = async () => {
+        try {
+          const info = await this.runtime.checkForUpdates({ silent: true });
+          if (info?.hasUpdate && this.runtime.settings.autoUpdate !== false && !info.readyToApply) {
+            await this.runtime.stageHotUpdateIfCompatible({ silent: true });
+          }
+        } catch {}
+      };
       setTimeout(() => {
-        void this.runtime.checkForUpdates({ silent: true });
-      }, 3000);
+        void pollAndStage();
+      }, 4000);
+      this.updatePollTimer = setInterval(() => {
+        void pollAndStage();
+      }, 90 * 60 * 1000);
+      this.updatePollTimer.unref?.();
+
+      this.idleUpdateTimer = setInterval(() => {
+        if (this.quitting || this.runtime.settings.autoUpdate === false) return;
+        if (!this.runtime.updateInfo?.readyToApply) return;
+        const isWindowActive = Boolean(
+          this.win && !this.win.isDestroyed() && this.win.isVisible() && this.win.isFocused()
+        );
+        const check = isSafeIdleWindow({
+          dataDir: this.runtimePaths.dataDir,
+          startedAtMs: this.startedAtMs,
+          isWindowActive,
+        });
+        if (check.safe) {
+          const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
+          this.runtime.writeAppLog(
+            "info",
+            `Auto-applying staged hot-update v${this.runtime.updateInfo.latestVersion} during idle window`
+          );
+          void this.relaunchWithHotUpdate({ forceSilent: !wasVisible });
+        }
+      }, 3 * 60 * 1000);
+      this.idleUpdateTimer.unref?.();
     }
 
     nativeTheme.on("updated", () => {
@@ -413,6 +464,29 @@ class McpDesktopApplication {
     } catch {}
   }
 
+  async relaunchWithHotUpdate({ forceSilent = false } = {}) {
+    const activated = activateStagedHotPatch({
+      dataDir: this.runtimePaths.dataDir,
+      currentVersion: this.runtime.appVersion,
+    });
+    if (!activated) {
+      throw new Error("No staged hot update available to activate.");
+    }
+    const relaunchArgs = ["--hot-relaunch"];
+    if (forceSilent) relaunchArgs.push("--silent");
+
+    this.quitting = true;
+    this.disposedDone = true;
+    clearInterval(this.updatePollTimer);
+    clearInterval(this.idleUpdateTimer);
+    this.rendererWatcher?.close?.();
+    await this.runtime.dispose().catch(() => {});
+    try { app.releaseSingleInstanceLock(); } catch {}
+    app.relaunch({ args: relaunchArgs });
+    app.exit(0);
+    return activated;
+  }
+
   registerIpcHandlers() {
     ipcMain.handle("mcp-desktop:invoke", async (_event, action, payload = {}) => {
       switch (action) {
@@ -481,6 +555,13 @@ class McpDesktopApplication {
         case "checkUpdates":
           return await this.runtime.checkForUpdates({ silent: false });
         case "installUpdate": {
+          const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
+          if (hotRes?.mode === "hot") {
+            setTimeout(() => {
+              void this.relaunchWithHotUpdate({ forceSilent: false });
+            }, 250);
+            return { ok: true, hotApplied: true };
+          }
           const prep = await this.runtime.downloadAndPrepareUpdate();
           if (process.platform === "win32" && prep.ext === ".exe" && this.runtimePaths.mode === "installed") {
             const child = spawn(prep.installerPath, [], {

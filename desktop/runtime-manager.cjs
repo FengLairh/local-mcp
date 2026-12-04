@@ -21,6 +21,11 @@ const {
   normalizePublicOrigin,
   resolveFrpcBinary,
 } = require("./frp-helper.cjs");
+const {
+  computeRuntimeAbi,
+  getHotUpdatePaths,
+  stageHotPatch,
+} = require("./hot-updater.cjs");
 
 const execFileAsync = promisify(execFile);
 
@@ -60,9 +65,12 @@ class RuntimeManager extends EventEmitter {
       currentVersion: this.appVersion,
       latestVersion: this.appVersion,
       hasUpdate: false,
+      readyToApply: false,
       notes: [],
       releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
       downloadUrl: "",
+      patchUrl: "",
+      patchManifestUrl: "",
       checking: false,
       downloading: false,
       downloadProgress: 0,
@@ -115,6 +123,30 @@ class RuntimeManager extends EventEmitter {
     return "0.2.0";
   }
 
+  getBundledAppDir() {
+    return process.env.LOCAL_MCP_BUNDLED_APP_DIR || this.rootDir;
+  }
+
+  getRuntimeAbi() {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(this.getBundledAppDir(), "package.json"), "utf8"));
+      return computeRuntimeAbi(pkg, process.versions.electron);
+    } catch {
+      return computeRuntimeAbi({}, process.versions.electron);
+    }
+  }
+
+  hasStagedHotVersion(targetVer) {
+    try {
+      const { stagedFile } = getHotUpdatePaths(this.dataDir);
+      if (!fs.existsSync(stagedFile)) return false;
+      const staged = JSON.parse(fs.readFileSync(stagedFile, "utf8"));
+      return staged?.version === targetVer && staged?.runtimeAbi === this.getRuntimeAbi();
+    } catch {
+      return false;
+    }
+  }
+
   pickPlatformDownloadUrl(downloads, fallbackPage) {
     if (!downloads || typeof downloads !== "object") return fallbackPage;
     if (process.platform === "darwin") return downloads.macDmg || fallbackPage;
@@ -149,12 +181,20 @@ class RuntimeManager extends EventEmitter {
         let notes = [];
         let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
         let downloadUrl = releasePage;
+        let patchUrl = "";
+        let patchManifestUrl = "";
 
         if (data?.version) {
           latestVersion = String(data.version).replace(/^v/i, "").trim();
           notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
           releasePage = data.releasePage || releasePage;
           downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
+          patchUrl =
+            data.downloads?.patch ||
+            `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+          patchManifestUrl =
+            data.downloads?.patchManifest ||
+            `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
         } else if (data?.tag_name) {
           latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
           notes = String(data.body || "")
@@ -164,18 +204,24 @@ class RuntimeManager extends EventEmitter {
             .slice(0, 6);
           releasePage = data.html_url || releasePage;
           downloadUrl = releasePage;
+          patchUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+          patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
         }
 
         if (!latestVersion) continue;
         const hasUpdate = compareSemver(latestVersion, this.appVersion) > 0;
+        const readyToApply = hasUpdate && this.hasStagedHotVersion(latestVersion);
         this.updateInfo = {
           ...this.updateInfo,
           currentVersion: this.appVersion,
           latestVersion,
           hasUpdate,
+          readyToApply,
           notes,
           releasePage,
           downloadUrl,
+          patchUrl,
+          patchManifestUrl,
           checking: false,
           downloading: false,
           checkedAt: new Date().toISOString(),
@@ -197,6 +243,96 @@ class RuntimeManager extends EventEmitter {
     };
     this.emitState();
     return this.updateInfo;
+  }
+
+  async stageHotUpdateIfCompatible({ silent = false } = {}) {
+    if (!this.isBundled || this.mode === "dev") {
+      return { mode: "full", reason: "dev_mode" };
+    }
+    if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
+      await this.checkForUpdates({ silent: true });
+    }
+    if (!this.updateInfo.hasUpdate) {
+      return { mode: "none" };
+    }
+    if (this.hasStagedHotVersion(this.updateInfo.latestVersion)) {
+      this.updateInfo = { ...this.updateInfo, readyToApply: true };
+      this.emitState();
+      return { mode: "hot", alreadyStaged: true };
+    }
+
+    const trustedHostRe =
+      /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+    const manifestUrl = String(this.updateInfo.patchManifestUrl || "").trim();
+    const patchUrl = String(this.updateInfo.patchUrl || "").trim();
+    if (!trustedHostRe.test(manifestUrl) || !trustedHostRe.test(patchUrl)) {
+      return { mode: "full", reason: "untrusted_or_missing_patch_url" };
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const mRes = await fetch(manifestUrl, {
+        redirect: "follow",
+        signal: ctrl.signal,
+        headers: { Accept: "application/json", "User-Agent": `LocalMCP/${this.appVersion}` },
+      });
+      if (!mRes.ok) {
+        return { mode: "full", reason: `manifest_http_${mRes.status}` };
+      }
+      const manifest = await mRes.json();
+      const currentAbi = this.getRuntimeAbi();
+      if (!manifest || manifest.runtimeAbi !== currentAbi) {
+        return { mode: "full", reason: "runtime_abi_changed" };
+      }
+
+      if (!silent) {
+        this.updateInfo = { ...this.updateInfo, downloading: true, downloadProgress: 10, error: "" };
+        this.emitState();
+      }
+
+      const pRes = await fetch(patchUrl, {
+        redirect: "follow",
+        signal: ctrl.signal,
+        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+      });
+      if (!pRes.ok) {
+        return { mode: "full", reason: `patch_http_${pRes.status}` };
+      }
+      const arrayBuf = await pRes.arrayBuffer();
+      const zipBuffer = Buffer.from(arrayBuf);
+
+      const staged = stageHotPatch({
+        zipBuffer,
+        expectedSha256: manifest.patchSha256,
+        targetVersion: manifest.version || this.updateInfo.latestVersion,
+        expectedRuntimeAbi: manifest.runtimeAbi,
+        currentVersion: this.appVersion,
+        currentRuntimeAbi: currentAbi,
+        dataDir: this.dataDir,
+        bundledAppDir: this.getBundledAppDir(),
+      });
+
+      this.updateInfo = {
+        ...this.updateInfo,
+        downloading: false,
+        downloadProgress: 100,
+        readyToApply: true,
+        error: "",
+      };
+      this.writeAppLog("info", `Staged lightweight hot-update v${staged.version} (${zipBuffer.length} bytes)`);
+      this.emitState();
+      return { mode: "hot", staged };
+    } catch (err) {
+      if (!silent) {
+        this.updateInfo = { ...this.updateInfo, downloading: false };
+        this.emitState();
+      }
+      this.writeAppLog("warn", `Hot-update stage skipped, falling back to full installer: ${err?.message || err}`);
+      return { mode: "full", reason: err?.message || String(err) };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async downloadAndPrepareUpdate() {
@@ -413,6 +549,7 @@ class RuntimeManager extends EventEmitter {
       frpSubdomain: "",
       frpPublicUrl: "",
       autoConnect: false,
+      autoUpdate: true,
       autoScanDrives: true,
       launchAtStartup: false,
       silentStartup: false,
@@ -461,6 +598,7 @@ class RuntimeManager extends EventEmitter {
             saved.autoConnect !== undefined
               ? Boolean(saved.autoConnect)
               : Boolean(saved.autoStartServices),
+          autoUpdate: saved.autoUpdate !== false,
           autoScanDrives,
           manualAllowedRoots,
           permissions: {
@@ -607,6 +745,7 @@ class RuntimeManager extends EventEmitter {
         frpConfigured: isFrpConfigReady(this.settings),
         frpBinaryReady: Boolean(resolveFrpcBinary({ binDir: this.binDir, dataDir: this.dataDir })),
         autoConnect: Boolean(this.settings.autoConnect),
+        autoUpdate: this.settings.autoUpdate !== false,
         autoScanDrives: Boolean(this.settings.autoScanDrives),
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
