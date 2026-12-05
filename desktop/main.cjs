@@ -615,7 +615,7 @@ class McpDesktopApplication {
         case "respondCommunityPrompt":
           return this.runtime.respondCommunityPrompt(payload?.action);
         case "checkUpdates":
-          return await this.runtime.checkForUpdates({ silent: false });
+          return await this.runtime.checkForUpdates({ silent: Boolean(payload?.silent) });
         case "installUpdate": {
           const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
           if (hotRes?.mode === "hot") {

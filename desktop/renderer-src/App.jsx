@@ -315,7 +315,6 @@ export default function App() {
   const [showUrlSecret, setShowUrlSecret] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
-  const [aboutOpen, setAboutOpen] = useState(false);
   const [agentsOnly, setAgentsOnly] = useState(false);
 
   const [logSource, setLogSource] = useState("audit");
@@ -517,6 +516,15 @@ export default function App() {
   }, [view, logSource]);
 
   useEffect(() => {
+    if (view !== "settings" || !state) return;
+    if (state.updateInfo?.checking) return;
+    const lastTs = state.updateInfo?.checkedAt ? Date.parse(state.updateInfo.checkedAt) : 0;
+    if (!lastTs || Date.now() - lastTs > 60_000) {
+      void api.invoke("checkUpdates", { silent: true });
+    }
+  }, [view]);
+
+  useEffect(() => {
     if (followTail && logBodyRef.current) {
       logBodyRef.current.scrollTop = logBodyRef.current.scrollHeight;
     }
@@ -691,122 +699,6 @@ export default function App() {
             [ {statusTag} ]
           </span>
 
-          <Popover open={aboutOpen} onOpenChange={setAboutOpen}>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                className={`win-no-drag inline-flex h-6 cursor-pointer items-center gap-1 rounded-[2px] border border-border bg-background/70 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground ${
-                  state.platform === "darwin" ? "" : "mr-0.5"
-                }`}
-                title="关于软件与联系作者"
-              >
-                <span>关于</span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="end" side="bottom" sideOffset={6} className="win-no-drag w-[332px] overflow-hidden p-0">
-              <div className="border-b border-border bg-muted/35 px-3.5 py-2.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[13px] font-semibold text-foreground">本地智控 · LocalMCP</span>
-                  <span className="font-mono text-[10.5px] text-muted-foreground">
-                    v{state.updateInfo?.currentVersion || "0.0.13"} · MIT
-                  </span>
-                </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
-                  由 <span className="font-medium text-foreground">Tong Li (QuietPhoenix)</span> 独立设计与维护。定制开发、企业接入、技术交流或团队机会欢迎联系。
-                </p>
-              </div>
-              <div className="divide-y divide-border px-3.5 text-xs">
-                <div className="flex h-9 items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-baseline gap-2">
-                    <span className="w-9 shrink-0 text-muted-foreground">微信</span>
-                    <span className="truncate font-mono text-[11.5px] text-foreground">{AUTHOR_WECHAT}</span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={async () => {
-                      await api.invoke("copyText", { text: AUTHOR_WECHAT });
-                      pushToast(`已复制微信号: ${AUTHOR_WECHAT}`);
-                    }}
-                  >
-                    复制
-                  </Button>
-                </div>
-                <div className="flex h-9 items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-baseline gap-2">
-                    <span className="w-9 shrink-0 text-muted-foreground">邮箱</span>
-                    <span className="truncate font-mono text-[11.5px] text-foreground">{getAuthorEmail()}</span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={async () => {
-                      await api.invoke("copyText", { text: getAuthorEmail() });
-                      pushToast("已复制联系邮箱");
-                    }}
-                  >
-                    复制
-                  </Button>
-                </div>
-                <div className="flex h-9 items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-baseline gap-2">
-                    <span className="w-9 shrink-0 text-muted-foreground">QQ群</span>
-                    <span className="truncate font-mono text-[11.5px] text-foreground">{AUTHOR_QQ_GROUP}</span>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    className="h-6 px-2 text-[11px]"
-                    onClick={async () => {
-                      await api.invoke("copyText", { text: AUTHOR_QQ_GROUP });
-                      pushToast(`已复制 QQ 群号: ${AUTHOR_QQ_GROUP}`);
-                    }}
-                  >
-                    复制
-                  </Button>
-                </div>
-                <div className="flex h-10 items-center justify-between gap-2">
-                  <span className="shrink-0 text-muted-foreground">主页</span>
-                  <div className="flex items-center gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      className="h-6 gap-1 px-2 text-[11px]"
-                      onClick={() =>
-                        api.invoke("openExternalUrl", {
-                          url: "https://www.quietphoenix.top",
-                        })
-                      }
-                    >
-                      <span>个人博客</span>
-                      <ArrowUpRight size={11} strokeWidth={2} />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      className="h-6 gap-1 px-2 text-[11px]"
-                      onClick={() =>
-                        api.invoke("openExternalUrl", {
-                          url: "https://github.com/ssesweb",
-                        })
-                      }
-                    >
-                      <span>GitHub</span>
-                      <ArrowUpRight size={11} strokeWidth={2} />
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
-
           {state.platform !== "darwin" && (
             <div className="win-controls">
               <button type="button" className="win-btn" aria-label="最小化" onClick={() => api.invoke("winMinimize")}>
@@ -977,7 +869,7 @@ export default function App() {
                       variant="outline"
                       size="xs"
                       className="h-6 px-2 text-[11px]"
-                      onClick={() => setAboutOpen(true)}
+                      onClick={() => setView("settings")}
                     >
                       关于作者
                     </Button>
@@ -987,7 +879,7 @@ export default function App() {
                       onClick={async () => {
                         const next = await api.invoke("respondCommunityPrompt", { action: "dismiss" });
                         if (next) setState(next);
-                        pushToast("已关闭提示，随时可在顶栏「关于」查看");
+                        pushToast("已关闭提示，随时可在「系统设置」查看");
                       }}
                     >
                       已加群/不再提示
@@ -1750,7 +1642,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.0.13"}
+                          v{state.updateInfo?.currentVersion || "0.0.14"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -1759,15 +1651,6 @@ export default function App() {
                         )}
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="text-muted-foreground hover:text-foreground"
-                          onClick={() => setAboutOpen(true)}
-                        >
-                          关于作者
-                        </Button>
                         <Button
                           type="button"
                           variant="outline"
@@ -1979,6 +1862,103 @@ export default function App() {
                           {t.label}
                         </Button>
                       ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="hg-panel flex flex-col divide-y divide-border px-4">
+                  <div className="flex flex-col gap-2 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-[13px] font-medium text-foreground">关于与联系</span>
+                        <span className="font-mono text-[10.5px] text-muted-foreground">
+                          Tong Li (QuietPhoenix) · MIT
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="gap-1 text-muted-foreground hover:text-foreground"
+                          onClick={() =>
+                            api.invoke("openExternalUrl", {
+                              url: "https://www.quietphoenix.top",
+                            })
+                          }
+                        >
+                          <span>个人博客</span>
+                          <ArrowUpRight size={12} strokeWidth={2} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="gap-1 text-muted-foreground hover:text-foreground"
+                          onClick={() =>
+                            api.invoke("openExternalUrl", {
+                              url: "https://github.com/ssesweb",
+                            })
+                          }
+                        >
+                          <span>GitHub</span>
+                          <ArrowUpRight size={12} strokeWidth={2} />
+                        </Button>
+                      </div>
+                    </div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      由 Tong Li 独立设计与维护。定制开发、企业接入、技术交流或团队机会，欢迎直接联系或进群沟通。
+                    </p>
+                  </div>
+                  <div className="flex h-11 items-center justify-between gap-3">
+                    <span className="text-[13px] text-foreground">QQ 交流群</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-muted-foreground">{AUTHOR_QQ_GROUP}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          await api.invoke("copyText", { text: AUTHOR_QQ_GROUP });
+                          pushToast(`已复制 QQ 群号: ${AUTHOR_QQ_GROUP}`);
+                        }}
+                      >
+                        复制
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex h-11 items-center justify-between gap-3">
+                    <span className="text-[13px] text-foreground">作者微信</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-muted-foreground">{AUTHOR_WECHAT}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          await api.invoke("copyText", { text: AUTHOR_WECHAT });
+                          pushToast(`已复制微信号: ${AUTHOR_WECHAT}`);
+                        }}
+                      >
+                        复制
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="flex h-11 items-center justify-between gap-3">
+                    <span className="text-[13px] text-foreground">联系邮箱</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-muted-foreground">{getAuthorEmail()}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          await api.invoke("copyText", { text: getAuthorEmail() });
+                          pushToast("已复制联系邮箱");
+                        }}
+                      >
+                        复制
+                      </Button>
                     </div>
                   </div>
                 </div>

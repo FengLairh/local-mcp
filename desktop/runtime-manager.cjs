@@ -31,9 +31,9 @@ const {
 const execFileAsync = promisify(execFile);
 
 const UPDATE_SOURCES = [
-  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
-  "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
+  "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
+  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
 ];
 
 const COMMUNITY_QQ_GROUP = "801123215";
@@ -181,85 +181,119 @@ class RuntimeManager extends EventEmitter {
     return downloads.winSetup || downloads.winMsi || downloads.winPortable || fallbackPage;
   }
 
+  async fetchSingleUpdateSource(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: {
+          Accept: "application/json",
+          "Cache-Control": "no-cache",
+          "User-Agent": `LocalMCP/${this.appVersion}`,
+        },
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      let latestVersion = "";
+      let notes = [];
+      let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
+      let downloadUrl = releasePage;
+      let patchUrl = "";
+      let patchManifestUrl = "";
+      let hasManifestDownloads = false;
+
+      if (data?.version) {
+        latestVersion = String(data.version).replace(/^v/i, "").trim();
+        notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
+        releasePage = data.releasePage || releasePage;
+        downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
+        patchUrl =
+          data.downloads?.patch ||
+          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+        patchManifestUrl =
+          data.downloads?.patchManifest ||
+          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+        hasManifestDownloads = Boolean(data.downloads);
+      } else if (data?.tag_name) {
+        latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
+        notes = String(data.body || "")
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^[-*]\s*/, "").trim())
+          .filter(Boolean)
+          .slice(0, 6);
+        releasePage = data.html_url || releasePage;
+        downloadUrl = releasePage;
+        patchUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+        patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+      }
+
+      if (!latestVersion) {
+        throw new Error("Empty version");
+      }
+      return {
+        latestVersion,
+        notes,
+        releasePage,
+        downloadUrl,
+        patchUrl,
+        patchManifestUrl,
+        hasManifestDownloads,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async checkForUpdates({ silent = false } = {}) {
     if (this.updateInfo.checking) return this.updateInfo;
     this.updateInfo = { ...this.updateInfo, checking: true, error: "" };
     this.emitState();
 
+    const sources = this.updateSources || UPDATE_SOURCES;
+    const settled = await Promise.allSettled(sources.map((url) => this.fetchSingleUpdateSource(url)));
+
+    let best = null;
     let lastErr = "";
-    for (const url of this.updateSources || UPDATE_SOURCES) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 6000);
-      try {
-        const res = await fetch(url, {
-          signal: ctrl.signal,
-          headers: {
-            Accept: "application/json",
-            "User-Agent": `LocalMCP/${this.appVersion}`,
-          },
-        });
-        clearTimeout(timer);
-        if (!res.ok) {
-          lastErr = `HTTP ${res.status}`;
-          continue;
-        }
-        const data = await res.json();
-        let latestVersion = "";
-        let notes = [];
-        let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
-        let downloadUrl = releasePage;
-        let patchUrl = "";
-        let patchManifestUrl = "";
-
-        if (data?.version) {
-          latestVersion = String(data.version).replace(/^v/i, "").trim();
-          notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
-          releasePage = data.releasePage || releasePage;
-          downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
-          patchUrl =
-            data.downloads?.patch ||
-            `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
-          patchManifestUrl =
-            data.downloads?.patchManifest ||
-            `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
-        } else if (data?.tag_name) {
-          latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
-          notes = String(data.body || "")
-            .split(/\r?\n/)
-            .map((l) => l.replace(/^[-*]\s*/, "").trim())
-            .filter(Boolean)
-            .slice(0, 6);
-          releasePage = data.html_url || releasePage;
-          downloadUrl = releasePage;
-          patchUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
-          patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
-        }
-
-        if (!latestVersion) continue;
-        const hasUpdate = compareSemver(latestVersion, this.appVersion) > 0;
-        const readyToApply = hasUpdate && this.hasStagedHotVersion(latestVersion);
-        this.updateInfo = {
-          ...this.updateInfo,
-          currentVersion: this.appVersion,
-          latestVersion,
-          hasUpdate,
-          readyToApply,
-          notes,
-          releasePage,
-          downloadUrl,
-          patchUrl,
-          patchManifestUrl,
-          checking: false,
-          downloading: false,
-          checkedAt: new Date().toISOString(),
-          error: "",
-        };
-        this.emitState();
-        return this.updateInfo;
-      } catch (err) {
-        clearTimeout(timer);
-        lastErr = err instanceof Error ? err.message : String(err);
+    for (const item of settled) {
+      if (item.status === "rejected") {
+        lastErr = item.reason instanceof Error ? item.reason.message : String(item.reason);
+        continue;
       }
+      const cand = item.value;
+      if (!best) {
+        best = cand;
+        continue;
+      }
+      const cmp = compareSemver(cand.latestVersion, best.latestVersion);
+      if (cmp > 0 || (cmp === 0 && cand.hasManifestDownloads && !best.hasManifestDownloads)) {
+        best = cand;
+      }
+    }
+
+    if (best) {
+      const hasUpdate = compareSemver(best.latestVersion, this.appVersion) > 0;
+      const readyToApply = hasUpdate && this.hasStagedHotVersion(best.latestVersion);
+      this.updateInfo = {
+        ...this.updateInfo,
+        currentVersion: this.appVersion,
+        latestVersion: best.latestVersion,
+        hasUpdate,
+        readyToApply,
+        notes: best.notes,
+        releasePage: best.releasePage,
+        downloadUrl: best.downloadUrl,
+        patchUrl: best.patchUrl,
+        patchManifestUrl: best.patchManifestUrl,
+        checking: false,
+        downloading: false,
+        checkedAt: new Date().toISOString(),
+        error: "",
+      };
+      this.emitState();
+      return this.updateInfo;
     }
 
     this.updateInfo = {

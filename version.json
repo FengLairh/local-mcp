@@ -1,18 +1,18 @@
 ﻿{
-    "version":  "0.0.13",
+    "version":  "0.0.14",
     "releasedAt":  "2026-12-06",
     "releasePage":  "https://github.com/ssesweb/local-mcp/releases/latest",
     "notes":  [
-                  "桌面端顶栏新增「关于」浮层（微信 / 邮箱 / QQ 交流群 801123215 / 博客 / GitHub）",
-                  "新增纯本地使用计数与舞台顶部 38px 交流群引导条（零联网上报、全页面 0 遮挡；5 次调用或 2 次启动触发，忽略/复制后 3 天冷却，50 次调用立即提醒并随重启提示，点「已加群/不再提示」永久关闭）",
-                  "README、CLI --help 与 npm 包（localmcp-cli@0.0.13）同步补全作者信息与 QQ 交流群"
+                  "检查更新改为多源并发查询并自动取最高版本，不再受单个 CDN 缓存滞后影响",
+                  "进入「系统设置」时自动静默检查更新（60 秒节流防抖）",
+                  "「关于与联系」移入「系统设置」内平铺展示（QQ 群 801123215 / 微信 / 邮箱一键复制，个人博客与 GitHub 直达），顶栏恢复极简"
               ],
     "downloads":  {
-                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.13/LocalMCP-0.0.13-app-patch.zip",
-                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.13/patch-manifest.json",
-                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.13/LocalMCP-0.0.13-win-x64-setup.exe",
-                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.13/LocalMCP-0.0.13-win-x64-setup.exe",
-                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.13/LocalMCP-0.0.13-win-x64-portable.zip",
-                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.13/LocalMCP-0.0.13-mac-arm64.dmg"
+                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.14/LocalMCP-0.0.14-app-patch.zip",
+                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.14/patch-manifest.json",
+                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.14/LocalMCP-0.0.14-win-x64-setup.exe",
+                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.14/LocalMCP-0.0.14-win-x64-setup.exe",
+                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.14/LocalMCP-0.0.14-win-x64-portable.zip",
+                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.14/LocalMCP-0.0.14-mac-arm64.dmg"
                   }
 }
