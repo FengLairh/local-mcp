@@ -58,12 +58,8 @@ export async function start(config, lang, t) {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   if (await state()) throw Error(t("Already running", "已有实例运行中"));
   if (config.daemon && !process.send) {
-    const fd = fs.openSync(file("cli.log"), "a", 0o600);
-    let child;
-    try {
-      child = spawn(process.execPath, [entry, "--lang", lang], { cwd: process.cwd(), detached: true, windowsHide: true,
-        stdio: ["ignore", fd, fd, "ipc"] });
-    } finally { fs.closeSync(fd); }
+    const child = spawn(process.execPath, [entry, "--lang", lang], { cwd: process.cwd(), detached: true, windowsHide: true,
+        stdio: ["ignore", "ignore", "ignore", "ipc"] });
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { child.kill(); reject(Error(t("Startup timed out", "启动超时"))); }, 30000);
       child.once("error", error => { clearTimeout(timer); reject(error); });

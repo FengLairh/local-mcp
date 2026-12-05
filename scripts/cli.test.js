@@ -62,3 +62,51 @@ test("npm tarball allowlist and manifest", t => {
   assert.deepEqual(pkg.bin, { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" });
   assert.ok(paths.includes("src/server.js") && paths.includes("bin/cli.js"));
 });
+test("help and version aliases work in both locales", () => {
+  const cli = (...args) => execFileSync(process.execPath, ["bin/cli.js", ...args], { encoding: "utf8" });
+  for (const flag of ["-h", "--help"]) {
+    assert.match(cli(flag, "--lang", "zh"), /用法:/);
+    assert.match(cli(flag, "--lang", "en"), /Usage:/);
+  }
+  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  for (const flag of ["-v", "--version"]) assert.equal(cli(flag).trim(), pkg.version);
+});
+
+test("zero exits and backs out of each custom menu including the path prompt", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-menu-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const menu = input => execFileSync(process.execPath, ["bin/cli.js", "--lang", "en"], {
+    input, encoding: "utf8", env: { ...process.env, HOME: dir, USERPROFILE: dir }, timeout: 5000,
+  });
+  assert.equal(menu("0\n").match(/LocalMCP CLI/g).length, 1);
+  const output = menu("2\n3\n3\n0\n2\n1\n0\n0\n0\n0\n0\n");
+  assert.deepEqual(output.match(/LocalMCP CLI|Permissions|Directory\n|Path: |Tunnel\n|Run\n/g),
+    ["LocalMCP CLI", "Permissions", "Directory\n", "Path: ", "Directory\n", "Tunnel\n", "Run\n", "Tunnel\n", "Directory\n", "Permissions", "LocalMCP CLI"]);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test("audit and daemon files rotate at five MiB and replace the previous backup", async t => {
+  const { createAuditLogger } = await import("../src/core/audit.js");
+  const { logLimit } = await import("../src/core/bounded-log.js");
+  assert.equal(logLimit, 5 * 1024 * 1024);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-rotation-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const logger = createAuditLogger({ auditDir: dir });
+  for (const marker of ["a", "b"]) {
+    for (const name of ["actions.jsonl", "events.jsonl", "cli.log"])
+      fs.writeFileSync(path.join(dir, name), Buffer.alloc(logLimit, marker));
+    await logger.record({ tool: "example", ok: true });
+    execFileSync(process.execPath, ["--input-type=module", "-e",
+      'import { redirectDaemonLog } from "./src/core/bounded-log.js"; redirectDaemonLog(process.argv[1]); console.error("daemon");',
+      path.join(dir, "cli.log")]);
+    for (const name of ["actions.jsonl", "events.jsonl", "cli.log"]) {
+      const file = path.join(dir, name);
+      assert.equal(fs.statSync(file + ".1").size, logLimit);
+      assert.equal(fs.readFileSync(file + ".1")[0], marker.charCodeAt(0));
+      assert.ok(fs.statSync(file).size < logLimit);
+      if (name === "cli.log") assert.equal(fs.readFileSync(file, "utf8").trim(), "daemon");
+      else assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).tool, "example");
+    }
+  }
+  assert.equal(fs.readdirSync(dir).length, 6);
+});
