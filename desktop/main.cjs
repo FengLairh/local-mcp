@@ -528,7 +528,9 @@ class McpDesktopApplication {
         case "stopSession":
           return await this.runtime.stopSession();
         case "authorizeCloudflare":
-          return await this.runtime.authorizeCloudflareLogin();
+          return await this.runtime.authorizeCloudflareLogin({ reset: Boolean(payload?.reset) });
+        case "cancelCloudflareAuth":
+          return this.runtime.cancelCloudflareAuth();
         case "copyConnectorUrl": {
           const full = this.runtime.getConnectorUrl({ masked: false });
           if (!full) throw new Error("当前尚未建立连接");
@@ -612,6 +614,20 @@ class McpDesktopApplication {
           return this.runtime.discoverLocalTools();
         case "importLocalFrpcConfig":
           return this.runtime.importLocalFrpcConfig();
+        case "importFrpConfigFile": {
+          const res = await dialog.showOpenDialog(this.win, {
+            title: "选择 frpc 配置文件",
+            properties: ["openFile"],
+            filters: [
+              { name: "FRP 配置文件", extensions: ["toml", "ini", "conf", "txt"] },
+              { name: "所有文件", extensions: ["*"] },
+            ],
+          });
+          if (res.canceled || !res.filePaths?.[0]) return { canceled: true, found: false };
+          return this.runtime.importFrpConfigFromFile(res.filePaths[0]);
+        }
+        case "testFrpConnection":
+          return await this.runtime.testFrpConnection(payload || {});
         case "respondCommunityPrompt":
           return this.runtime.respondCommunityPrompt(payload?.action);
         case "checkUpdates":

@@ -168,10 +168,13 @@ function parseSimpleFrpToml(content) {
     if (eq < 0) continue;
     const key = line.slice(0, eq).trim();
     const val = unquote(line.slice(eq + 1).trim());
-    if (!section) {
-      if (key === "serverAddr") out.serverAddr = val;
-      else if (key === "serverPort") out.serverPort = Number(val) || 7000;
+    if (!section || section === "common") {
+      if (key === "serverAddr" || key === "server_addr") out.serverAddr = val;
+      else if (key === "serverPort" || key === "server_port") out.serverPort = Number(val) || 7000;
       else if (key === "user") out.user = val;
+      else if (key === "token") out.authToken = val;
+      else if (key === "protocol") out.protocol = val || "tcp";
+      else if (key === "tls_enable") out.tlsEnable = val === "true";
     } else if (section === "auth" && key === "token") {
       out.authToken = val;
     } else if (section === "transport" && key === "protocol") {

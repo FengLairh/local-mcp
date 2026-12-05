@@ -298,7 +298,9 @@ export default function App() {
   const [guideText, setGuideText] = useState("");
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [cfHostDraft, setCfHostDraft] = useState("");
+  const [cfPrefixDraft, setCfPrefixDraft] = useState("mcp");
   const [secretDraft, setSecretDraft] = useState("");
+  const [frpTesting, setFrpTesting] = useState(false);
   const [frpDraft, setFrpDraft] = useState({
     frpServerAddr: "",
     frpServerPort: "7000",
@@ -416,6 +418,7 @@ export default function App() {
       lastPhaseRef.current = initState.phase;
       setDeviceNameDraft(initState.settings?.deviceName || "");
       setCfHostDraft(initState.settings?.cfAuthHostname || "");
+      setCfPrefixDraft(initState.settings?.cfAuthPrefix ?? "mcp");
       setSecretDraft(initState.settings?.customSecretKey || "");
       setFrpDraft({
         frpServerAddr: initState.settings?.frpServerAddr || "",
@@ -612,6 +615,74 @@ export default function App() {
     }
     const ok = await updateSetting({ customSecretKey: cleaned });
     if (ok) pushToast("自定义密钥已保存");
+  };
+
+  const commitCfPrefix = async (overridePrefix) => {
+    const raw = overridePrefix !== undefined ? overridePrefix : cfPrefixDraft;
+    const cleaned = String(raw || "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9.-]+/g, "")
+      .replace(/^\.+|\.+$/g, "");
+    setCfPrefixDraft(cleaned);
+    const next = await updateSetting({ cfAuthPrefix: cleaned });
+    if (next?.settings?.cfAuthHostname !== undefined) {
+      setCfHostDraft(next.settings.cfAuthHostname);
+    }
+    if (next) {
+      pushToast(next.settings?.cfAuthHostname ? `已绑定 ${next.settings.cfAuthHostname}` : "域名前缀已保存");
+    }
+  };
+
+  const randomizeCfPrefix = async () => {
+    const slug = "mcp-" + Math.random().toString(36).slice(2, 6);
+    await commitCfPrefix(slug);
+  };
+
+  const startCfAuth = async (reset = false) => {
+    setCfAuthorizing(true);
+    try {
+      const res = await api.invoke("authorizeCloudflare", { reset });
+      const next = await api.invoke("getState");
+      setState(next);
+      if (next?.settings?.cfAuthHostname) {
+        setCfHostDraft(next.settings.cfAuthHostname);
+      }
+      if (res?.zoneName) {
+        pushToast(`已授权 ${res.zoneName}，绑定 ${res.hostname || next?.settings?.cfAuthHostname}`);
+      } else {
+        pushToast("Cloudflare 授权成功");
+      }
+    } catch (err) {
+      pushToast(err.message || String(err), true);
+    } finally {
+      setCfAuthorizing(false);
+    }
+  };
+
+  const applyImportedFrp = async (found, label) => {
+    if (!found?.found) {
+      if (!found?.canceled) {
+        pushToast(found?.error || "未识别到有效的 FRP 服务端配置", true);
+      }
+      return;
+    }
+    const nextPatch = {
+      frpServerAddr: found.serverAddr || "",
+      frpServerPort: Number(found.serverPort) || 7000,
+      frpAuthToken: found.authToken || "",
+      frpUser: found.user || "",
+      frpProtocol: found.protocol || "tcp",
+      frpTlsEnable: Boolean(found.tlsEnable),
+    };
+    setFrpDraft((prev) => ({
+      ...prev,
+      frpServerAddr: nextPatch.frpServerAddr,
+      frpServerPort: String(nextPatch.frpServerPort),
+      frpAuthToken: nextPatch.frpAuthToken,
+    }));
+    await updateSetting(nextPatch);
+    pushToast(label || `已导入 ${found.sourceName || "FRP 配置"}`);
   };
 
   const coreFrameClass =
@@ -1184,6 +1255,105 @@ export default function App() {
                       </Popover>
                     )}
 
+                    {!local && state.phase !== "connected" && curProvider === "cloudflare_auth" && (
+                      <div className="mt-2.5 flex flex-col gap-2 border border-border bg-muted/35 p-2.5">
+                        <div className="flex items-center gap-1">
+                          <Input
+                            type="text"
+                            className="h-7 w-[92px] px-2 font-mono text-xs"
+                            placeholder="mcp"
+                            title="子域名前缀（留空则直接使用主域名）"
+                            value={cfPrefixDraft}
+                            onChange={(e) => setCfPrefixDraft(e.target.value)}
+                            onBlur={() => {
+                              if (cfPrefixDraft.trim() !== (state.settings.cfAuthPrefix ?? "mcp")) {
+                                void commitCfPrefix();
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") e.currentTarget.blur();
+                            }}
+                          />
+                          <span
+                            className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+                            title={state.settings.cfAuthZoneName || "授权后自动读取你的 Cloudflare 主域名"}
+                          >
+                            .{state.settings.cfAuthZoneName || "授权后自动获取域名"}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="h-7 shrink-0 px-2 text-[11px]"
+                            onClick={() => void randomizeCfPrefix()}
+                          >
+                            随机
+                          </Button>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="truncate text-muted-foreground">
+                            {cfAuthorizing
+                              ? "请在浏览器选择域名并点授权"
+                              : state.settings.cfAuthAuthorized
+                              ? state.settings.cfAuthHostname
+                                ? `已就绪 · ${state.settings.cfAuthHostname}`
+                                : "已授权 · 填写前缀后即可连接"
+                              : "需先授权你的 Cloudflare 域名"}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {cfAuthorizing && state.settings.cfAuthLoginUrl && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() =>
+                                  api.invoke("openExternalUrl", { url: state.settings.cfAuthLoginUrl })
+                                }
+                              >
+                                打开链接
+                              </Button>
+                            )}
+                            {cfAuthorizing ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() => void api.invoke("cancelCloudflareAuth")}
+                              >
+                                取消
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant={state.settings.cfAuthAuthorized ? "outline" : "default"}
+                                size="xs"
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() => void startCfAuth(Boolean(state.settings.cfAuthAuthorized))}
+                              >
+                                {state.settings.cfAuthAuthorized ? "换域名" : "去 Cloudflare 授权"}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {!local && state.phase !== "connected" && curProvider === "frp_custom" && !state.settings.frpConfigured && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 border border-border bg-muted/35 px-2.5 py-2 text-[11.5px]">
+                        <span className="truncate text-muted-foreground">尚未完成 FRP 服务器配置</span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          className="h-6 shrink-0 px-2 text-[11px]"
+                          onClick={() => setView("settings")}
+                        >
+                          去配置 FRP
+                        </Button>
+                      </div>
+                    )}
+
                     <Separator className="mt-3" />
 
                     <div className="flex h-10 items-center justify-between">
@@ -1642,7 +1812,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.0.14"}
+                          v{state.updateInfo?.currentVersion || "0.0.15"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -1764,50 +1934,104 @@ export default function App() {
                       </Button>
                     </div>
                   </div>
-                  <div className="flex h-12 items-center justify-between gap-3">
-                    <span className="text-[13px] text-foreground">Cloudflare 浏览器授权</span>
-                    <div className="flex items-center gap-2.5">
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {state.settings.cfAuthAuthorized ? "AUTHORIZED" : "UNAUTH"}
-                      </span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={cfAuthorizing}
-                        onClick={async () => {
-                          setCfAuthorizing(true);
-                          try {
-                            await api.invoke("authorizeCloudflare");
-                            const next = await api.invoke("getState");
-                            setState(next);
-                            pushToast("Cloudflare 授权成功");
-                          } catch (err) {
-                            pushToast(err.message || String(err), true);
-                          } finally {
-                            setCfAuthorizing(false);
-                          }
-                        }}
-                      >
-                        {cfAuthorizing ? "授权中..." : "授权登录"}
-                      </Button>
+                  <div className="flex flex-col gap-2 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-[13px] text-foreground">Cloudflare 固定域名</span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {state.settings.cfAuthAuthorized
+                            ? state.settings.cfAuthZoneName
+                              ? `AUTHORIZED · ${state.settings.cfAuthZoneName}`
+                              : "AUTHORIZED"
+                            : "UNAUTH"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {cfAuthorizing && state.settings.cfAuthLoginUrl && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() =>
+                              api.invoke("openExternalUrl", { url: state.settings.cfAuthLoginUrl })
+                            }
+                          >
+                            打开授权页
+                          </Button>
+                        )}
+                        {cfAuthorizing ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => void api.invoke("cancelCloudflareAuth")}
+                          >
+                            取消
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => void startCfAuth(Boolean(state.settings.cfAuthAuthorized))}
+                          >
+                            {state.settings.cfAuthAuthorized ? "重新授权 / 换域名" : "去授权登录"}
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex h-12 items-center justify-between gap-3">
-                    <span className="text-[13px] text-foreground">Cloudflare 绑定域名</span>
-                    <Input
-                      type="text"
-                      className="h-7 w-[220px] font-mono text-xs"
-                      placeholder="mcp.你的域名.com"
-                      value={cfHostDraft}
-                      onChange={(e) => setCfHostDraft(e.target.value)}
-                      onBlur={() => {
-                        if (cfHostDraft.trim() !== (state.settings.cfAuthHostname || "")) {
-                          void updateSetting({ cfAuthHostname: cfHostDraft.trim() });
-                          pushToast("绑定域名已保存");
-                        }
-                      }}
-                    />
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs text-muted-foreground">域名前缀（留空即根域名，无需手动配 DNS）</span>
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          type="text"
+                          className="h-7 w-[96px] font-mono text-xs"
+                          placeholder="mcp"
+                          value={cfPrefixDraft}
+                          onChange={(e) => setCfPrefixDraft(e.target.value)}
+                          onBlur={() => {
+                            if (cfPrefixDraft.trim() !== (state.settings.cfAuthPrefix ?? "mcp")) {
+                              void commitCfPrefix();
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") e.currentTarget.blur();
+                          }}
+                        />
+                        {state.settings.cfAuthZoneName && (
+                          <span className="font-mono text-xs text-muted-foreground">
+                            .{state.settings.cfAuthZoneName}
+                          </span>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="h-7 shrink-0"
+                          onClick={() => void randomizeCfPrefix()}
+                        >
+                          随机
+                        </Button>
+                      </div>
+                    </div>
+                    {!state.settings.cfAuthZoneName && (
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-xs text-muted-foreground">或手动填写完整域名</span>
+                        <Input
+                          type="text"
+                          className="h-7 w-[220px] font-mono text-xs"
+                          placeholder="mcp.你的域名.com"
+                          value={cfHostDraft}
+                          onChange={(e) => setCfHostDraft(e.target.value)}
+                          onBlur={() => {
+                            if (cfHostDraft.trim() !== (state.settings.cfAuthHostname || "")) {
+                              void updateSetting({ cfAuthHostname: cfHostDraft.trim() });
+                              pushToast("绑定域名已保存");
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
                   <div className="flex h-12 items-center justify-between">
                     <span className="text-[13px] text-foreground">空闲时静默增量更新</span>
@@ -1971,40 +2195,64 @@ export default function App() {
                         {state.settings.frpConfigured ? "READY" : "UNSET"}
                       </span>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={async () => {
-                        try {
-                          const found = await api.invoke("importLocalFrpcConfig");
-                          if (!found?.found) {
-                            pushToast("未检测到本机 Frpc-Desktop 配置", true);
-                            return;
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={frpTesting}
+                        onClick={async () => {
+                          setFrpTesting(true);
+                          try {
+                            const res = await api.invoke("testFrpConnection", {
+                              serverAddr: frpDraft.frpServerAddr.trim(),
+                              serverPort: parseInt(frpDraft.frpServerPort, 10) || 7000,
+                            });
+                            if (res?.ok) {
+                              pushToast(`FRP 服务器连通正常 (${res.latencyMs}ms)`);
+                            } else {
+                              pushToast(res?.error || "FRP 服务器无法连通", true);
+                            }
+                          } catch (err) {
+                            pushToast(err.message || String(err), true);
+                          } finally {
+                            setFrpTesting(false);
                           }
-                          const nextPatch = {
-                            frpServerAddr: found.serverAddr || "",
-                            frpServerPort: Number(found.serverPort) || 7000,
-                            frpAuthToken: found.authToken || "",
-                            frpUser: found.user || "",
-                            frpProtocol: found.protocol || "tcp",
-                            frpTlsEnable: Boolean(found.tlsEnable),
-                          };
-                          setFrpDraft((prev) => ({
-                            ...prev,
-                            frpServerAddr: nextPatch.frpServerAddr,
-                            frpServerPort: String(nextPatch.frpServerPort),
-                            frpAuthToken: nextPatch.frpAuthToken,
-                          }));
-                          await updateSetting(nextPatch);
-                          pushToast("已导入本机 Frpc 服务端配置");
-                        } catch (err) {
-                          pushToast(err.message || String(err), true);
-                        }
-                      }}
-                    >
-                      导入本机 Frpc
-                    </Button>
+                        }}
+                      >
+                        {frpTesting ? "测试中..." : "测试连通"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          try {
+                            const found = await api.invoke("importFrpConfigFile");
+                            await applyImportedFrp(found);
+                          } catch (err) {
+                            pushToast(err.message || String(err), true);
+                          }
+                        }}
+                      >
+                        导入配置文件
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={async () => {
+                          try {
+                            const found = await api.invoke("importLocalFrpcConfig");
+                            await applyImportedFrp(found, "已导入本机 Frpc 服务端配置");
+                          } catch (err) {
+                            pushToast(err.message || String(err), true);
+                          }
+                        }}
+                      >
+                        导入本机 Frpc
+                      </Button>
+                    </div>
                   </div>
                   <div className="flex h-12 items-center justify-between gap-3">
                     <span className="text-[13px] text-foreground">FRP 服务器与端口</span>
