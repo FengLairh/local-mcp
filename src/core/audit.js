@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { appendFile, mkdir } from "node:fs/promises";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendLog, boundExistingLog } from "./bounded-log.js";
 import path from "node:path";
 
 function auditFields({ time, tool, ok, authKind, durationMs }) {
@@ -31,9 +31,11 @@ export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {
   const sseClients = new Set();
 
   mkdirSync(auditDir, { recursive: true });
-  if (existsSync(actionsFile)) {
+  for (const file of [actionsFile, legacyEventsFile]) boundExistingLog(file);
+  if (existsSync(actionsFile) || existsSync(actionsFile + ".1")) {
     try {
-      const lines = readFileSync(actionsFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
+      const lines = [actionsFile + ".1", actionsFile].filter(file => existsSync(file))
+        .flatMap(file => readFileSync(file, "utf8").trim().split(/\r?\n/).filter(Boolean));
       const parsedTail = [];
       for (const line of lines.slice(-Math.max(maxMemoryEvents, 300))) {
         try {
@@ -45,11 +47,7 @@ export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {
       memoryEvents.push(...parsedTail.slice(-maxMemoryEvents));
       // Bridge for <= v0.0.8 in-memory RuntimeManager during zero-drop in-place hot-updates
       if (!existsSync(legacyEventsFile) && parsedTail.length > 0) {
-        writeFileSync(
-          legacyEventsFile,
-          `${parsedTail.map(formatLegacyBridgeLine).join("\n")}\n`,
-          "utf8"
-        );
+        for (const entry of parsedTail) appendLog(legacyEventsFile, formatLegacyBridgeLine(entry) + "\n", { wholeRecord: true });
       }
     } catch {
       // Non-fatal startup read error
@@ -77,9 +75,9 @@ export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {
       ...entry,
     });
     try {
-      await mkdir(auditDir, { recursive: true });
-      await appendFile(actionsFile, `${JSON.stringify(safeEntry)}\n`, "utf8");
-      await appendFile(legacyEventsFile, `${formatLegacyBridgeLine(safeEntry)}\n`, "utf8");
+      mkdirSync(auditDir, { recursive: true });
+      appendLog(actionsFile, `${JSON.stringify(safeEntry)}\n`, { wholeRecord: true });
+      appendLog(legacyEventsFile, `${formatLegacyBridgeLine(safeEntry)}\n`, { wholeRecord: true });
     } catch {
       // Keep tool calls resilient if disk logging fails transiently
     }

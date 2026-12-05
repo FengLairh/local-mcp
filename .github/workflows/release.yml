@@ -27,6 +27,27 @@ env:
   RELEASE_FORCE_PINNED_BINS: "1"
 
 jobs:
+  publish-npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - name: Prepare CLI package
+        id: cli
+        run: echo "dir=$(node scripts/pack-npm.js)" >> "$GITHUB_OUTPUT"
+      - name: Verify package
+        working-directory: ${{ steps.cli.outputs.dir }}
+        run: npm pack --dry-run
+      - name: Publish CLI
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+        working-directory: ${{ steps.cli.outputs.dir }}
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
   build-windows:
     name: Build Windows x64 + Hot-Patch & Publish Release
     runs-on: windows-latest
