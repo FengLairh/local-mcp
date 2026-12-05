@@ -816,12 +816,25 @@ function createGeminiCliAdapter() {
   };
 }
 
+function discoveryProvider(name, dataDir, candidates = []) {
+  return {
+    name,
+    probe() {
+      const executable = findExecutable([name], candidates);
+      return { engine: name, installed: Boolean(executable || existsSync(dataDir)), running: false,
+        available: false, supportsPush: false, detail: "Discovery only; use a registered inbox for dispatch", dataDir, executable };
+    },
+  };
+}
+
 export function createDefaultProviders() {
   const list = [
     createAntigravityAdapter(),
     createCodexAdapter(),
     createClaudeAdapter(),
     createGeminiCliAdapter(),
+    discoveryProvider("dsh", path.join(os.homedir(), ".dsh", "sessions"), process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd")] : []),
+    discoveryProvider("workbuddy", path.join(os.homedir(), ".workbuddy")),
   ];
   return new Map(list.map((p) => [p.name, p]));
 }

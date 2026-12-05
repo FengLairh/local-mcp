@@ -128,7 +128,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       .map((entry) => entry.trim())
       .filter(Boolean)
       .map((entry) => path.resolve(cwd, expandHome(entry)));
-    return Array.from(new Set(items.length > 0 ? items : [path.resolve(cwd)]));
+    return Array.from(new Set(items));
   };
 
   const parseSafeExecutables = (rawValue) => {
@@ -146,11 +146,13 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     auditDir,
     guideFilePath,
     port: Number(env.PORT ?? 8787),
-    host: String(env.HOST ?? "127.0.0.1").trim() || "127.0.0.1",
+    connectionMode: env.CONNECTION_MODE === "local" ? "local" : "tunnel",
+    primarySkillDir: expandHome(env.PRIMARY_SKILL_DIR || ""),
+    host: env.CONNECTION_MODE === "local" ? "127.0.0.1" : String(env.HOST ?? "127.0.0.1").trim() || "127.0.0.1",
     mcpPath: String(env.MCP_PATH ?? "/mcp").trim() || "/mcp",
     secretKey: resolveOrCreateSecretKey(),
     publicMcpUrl: String(env.PUBLIC_MCP_URL ?? "").trim(),
-    quickTunnel: env.TUNNEL_MODE === "cloudflare",
+    quickTunnel: env.CONNECTION_MODE !== "local" && env.TUNNEL_MODE === "cloudflare",
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
     allowWrites: env.ALLOW_WRITES === "1",
@@ -193,7 +195,10 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.controlPin = String(pick("LOCAL_CONTROL_PIN") ?? "");
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
-      state.quickTunnel = pick("TUNNEL_MODE") === "cloudflare";
+      state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
+      if (parsed.DESKTOP_PRIMARY_SKILL_DIR !== undefined) state.primarySkillDir = Buffer.from(parsed.DESKTOP_PRIMARY_SKILL_DIR, "base64").toString("utf8");
+      state.secretKey = pick("SECRET_KEY") || state.secretKey;
+      state.quickTunnel = state.connectionMode !== "local" && pick("TUNNEL_MODE") === "cloudflare";
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
 
       if (pick("LOCAL_CONTROL_ROOTS") !== undefined) {
@@ -223,8 +228,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       gui: state.allowGui,
       agents: state.allowAgents,
       powerShell: platform === "win32",
-      readToolsRequireAuth: true,
-      oauth: !state.quickTunnel,
+      readToolsRequireAuth: state.connectionMode !== "local",
+      oauth: state.connectionMode !== "local" && !state.quickTunnel,
       pinFallbackForControl: hasConfiguredControlPin(),
     };
   }
@@ -247,7 +252,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
 
     const extraReadRoots =
       accessMode === "read"
-        ? getStandardSkillCandidates()
+        ? [...getStandardSkillCandidates(), { dir: state.primarySkillDir }]
             .map((item) => item.dir)
             .filter((dir) => dir && existsSync(dir))
         : [];

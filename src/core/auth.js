@@ -78,6 +78,7 @@ export function createAuthService({ config }) {
   }
 
   function authenticateRequest(req, url) {
+    if (config.state.connectionMode === "local" && isDirectLoopback(req)) return { kind: "local", scope: "local.control" };
     if (hasValidSecretKey(req, url)) {
       return { kind: "secret-key", scope: "local.control" };
     }
@@ -98,7 +99,7 @@ export function createAuthService({ config }) {
   }
 
   function requireControlAuth(controlPin, authContext) {
-    if (authContext.kind === "secret-key") return;
+    if (authContext.kind === "secret-key" || authContext.kind === "local") return;
     if (authContext.kind === "oauth" && String(authContext.scope || "").split(/\s+/).includes("local.control")) {
       return;
     }

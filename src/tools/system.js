@@ -250,7 +250,7 @@ export function createSystemTools({ config, auth }) {
       async handler(_args, { authContext }) {
         auth.requireReadAuth(authContext);
         const guide = loadGuideState(config.state.guideFilePath);
-        const localSkills = discoverLocalSkills();
+        const localSkills = discoverLocalSkills({ primarySkillDir: config.state.primarySkillDir });
         const hints = [
           ...guide.rules.map((line) => `[用户引导] ${line}`),
           ...buildDefaultHints(config.state.platform),

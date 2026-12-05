@@ -93,7 +93,15 @@ async function route(req, res) {
   config.reload();
   const { mcpPath, port, quickTunnel } = config.state;
   const url = new URL(req.url, "http://localhost");
-  if (req.headers.origin) {
+  if (config.state.connectionMode === "local") {
+    const hosts = ["localhost", "127.0.0.1"].map(host => port === 80 ? host : host + ":" + port);
+    const host = req.headers.host?.toLowerCase();
+    const origins = hosts.map(value => "http://" + value);
+    if (!auth.isDirectLoopback(req) || !hosts.includes(host) ||
+        (req.headers.origin !== undefined && !origins.includes(req.headers.origin)) ||
+        req.headers["sec-fetch-site"] === "cross-site") return res.writeHead(403).end();
+    if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) return res.writeHead(404).end();
+  } else if (req.headers.origin) {
     const allowed = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
     if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin);
     if (!allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
@@ -138,7 +146,7 @@ async function route(req, res) {
       mcpPath,
 
       quickTunnelProtected: quickTunnel,
-      oauth: !quickTunnel,
+      oauth: config.state.connectionMode !== "local" && !quickTunnel,
     });
     return;
   }

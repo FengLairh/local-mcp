@@ -551,6 +551,8 @@ class RuntimeManager extends EventEmitter {
     } catch {}
 
     const defaults = {
+      connectionMode: seed.CONNECTION_MODE === "local" ? "local" : "tunnel",
+      primarySkillDir: seed.PRIMARY_SKILL_DIR || "",
       theme: "auto",
       tunnelProvider: "auto",
       deviceName: String(seed.MCP_SERVER_NAME || "").trim(),
@@ -604,7 +606,7 @@ class RuntimeManager extends EventEmitter {
             ? saved.manualAllowedRoots.filter((p) => p && fs.existsSync(p))
             : savedValidRoots.filter((p) => !detectedDrives.includes(p));
         const manualAllowedRoots = savedManualRoots.length > 0 ? savedManualRoots : defaultManualRoots;
-        const effectiveRoots = autoScanDrives
+        const effectiveRoots = !autoScanDrives && Array.isArray(saved.allowedRoots) ? savedValidRoots : autoScanDrives
           ? Array.from(new Set([...detectedDrives, ...savedValidRoots]))
           : savedValidRoots.length > 0
           ? savedValidRoots
@@ -644,6 +646,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   saveSettings(partial = {}) {
+    if (partial.connectionMode !== undefined && (!["local", "tunnel"].includes(partial.connectionMode) || !["stopped", "idle", "error"].includes(this.phase))) throw new Error("请先停止服务");
     const nextPerms = partial.permissions
       ? { ...this.settings.permissions, ...partial.permissions }
       : this.settings.permissions;
@@ -657,9 +660,7 @@ class RuntimeManager extends EventEmitter {
             .filter((r) => r && fs.existsSync(r))
         )
       );
-      if (valid.length === 0) {
-        throw new Error("至少保留一个有效目录");
-      }
+
       nextRoots = valid;
     }
 
@@ -676,6 +677,7 @@ class RuntimeManager extends EventEmitter {
     }
 
     const rest = { ...partial };
+    if (partial.primarySkillDir && /[\r\n]/.test(partial.primarySkillDir)) throw Error("目录路径含换行符");
     delete rest.customSecretKey;
     delete rest.randomizeSecretKey;
     if (rest.deviceName !== undefined) {
@@ -711,6 +713,7 @@ class RuntimeManager extends EventEmitter {
     if (this.phase !== "connected" || !this.publicOrigin || !this.sessionSecret) {
       return "";
     }
+    if (this.settings.connectionMode === "local") return this.publicOrigin + "/mcp";
     const key =
       masked && this.sessionSecret.length > 12
         ? `${this.sessionSecret.slice(0, 6)}...${this.sessionSecret.slice(-4)}`
@@ -744,6 +747,8 @@ class RuntimeManager extends EventEmitter {
       detectedDrives: this.detectSystemDrives(),
       updateInfo: { ...this.updateInfo },
       settings: {
+        connectionMode: this.settings.connectionMode,
+        primarySkillDir: this.settings.primarySkillDir,
         theme: this.settings.theme,
         tunnelProvider: this.settings.tunnelProvider || "auto",
         deviceName: this.settings.deviceName || "",
@@ -803,6 +808,8 @@ class RuntimeManager extends EventEmitter {
       `PORT=${port}`,
       "HOST=127.0.0.1",
       "MCP_PATH=/mcp",
+      "CONNECTION_MODE=" + this.settings.connectionMode,
+      "DESKTOP_PRIMARY_SKILL_DIR=" + Buffer.from(this.settings.primarySkillDir || "").toString("base64"),
       "TUNNEL_MODE=cloudflare",
       "PUBLIC_MCP_URL=",
       `SECRET_KEY=${secret}`,
@@ -872,7 +879,9 @@ class RuntimeManager extends EventEmitter {
       this.phaseDetail = provider === "auto" ? "智能路由 · 正在探测最优通道" : "正在建立临时隧道";
       this.emitState();
 
-      const origin = await this.connectAndVerifyTunnel(provider, gen, port, secret);
+      const origin = this.settings.connectionMode === "local"
+        ? "http://127.0.0.1:" + port
+        : await this.connectAndVerifyTunnel(provider, gen, port, secret);
       if (this.generation !== gen) return this.getSnapshot();
 
       this.publicOrigin = origin;
@@ -880,7 +889,7 @@ class RuntimeManager extends EventEmitter {
       this.phaseDetail = "";
       this.connectedAt = new Date().toISOString();
       this.ensureBackendSse(port, secret);
-      this.writeAppLog("info", `Quick tunnel session ready on ${origin} (${this.activeProvider})`);
+      this.writeAppLog("info", `Session ready on ${origin} (${this.activeProvider})`);
       this.emitState();
       return this.getSnapshot();
     } catch (err) {
@@ -928,14 +937,17 @@ class RuntimeManager extends EventEmitter {
     }
     this.reconnectAttempt = 0;
     this.stopBackendSse();
-    const tunnelPid = this.tunnelChild?.pid;
-    const backendPid = this.backendChild?.pid;
+    const children = [this.tunnelChild, this.backendChild].filter(child =>
+      child?.pid && child.exitCode == null && child.signalCode == null);
+    const stop = async child => {
+      const exited = new Promise(resolve => child.once("exit", resolve));
+      await this.killProcessTree(child.pid);
+      if (child.exitCode == null && child.signalCode == null) child.kill();
+      await exited;
+    };
     this.tunnelChild = null;
     this.backendChild = null;
-    await Promise.all([
-      tunnelPid ? this.killProcessTree(tunnelPid) : Promise.resolve(),
-      backendPid ? this.killProcessTree(backendPid) : Promise.resolve(),
-    ]);
+    await Promise.all(children.map(stop));
   }
 
   async spawnBackend(gen, port) {
@@ -949,6 +961,8 @@ class RuntimeManager extends EventEmitter {
       PORT: String(port),
       HOST: "127.0.0.1",
       MCP_PATH: "/mcp",
+      CONNECTION_MODE: this.settings.connectionMode,
+      PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
       TUNNEL_MODE: "cloudflare",
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
@@ -2032,6 +2046,13 @@ class RuntimeManager extends EventEmitter {
     return this.getSnapshot();
   }
 
+  async setWorkspaceRoots(roots) {
+    this.saveSettings({ autoScanDrives: false, manualAllowedRoots: roots, allowedRoots: roots });
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return this.getSnapshot();
+  }
+
   async updateAllowedRoots(roots) {
     const drives = this.detectSystemDrives();
     const cleaned = Array.isArray(roots) ? roots.filter((p) => p && fs.existsSync(p)) : [];
@@ -2096,49 +2117,13 @@ class RuntimeManager extends EventEmitter {
     return { ok: true };
   }
 
-  discoverLocalTools() {
-    const home = os.homedir();
-    const candidates = [
-      { id: "codex", label: "Codex", dirs: [path.join(home, ".codex", "skills")] },
-      { id: "claude", label: "Claude Code", dirs: [path.join(home, ".claude", "skills")] },
-      { id: "cursor", label: "Cursor", dirs: [path.join(home, ".cursor", "skills")] },
-      {
-        id: "gemini",
-        label: "Gemini",
-        dirs: [
-          path.join(home, ".gemini", "config", "skills"),
-          path.join(home, ".gemini", "antigravity", "skills"),
-        ],
-      },
-      { id: "agents", label: "Agents", dirs: [path.join(home, ".agents", "skills")] },
-      { id: "zcode", label: "ZCode", dirs: [path.join(home, ".zcode", "skills")] },
-      { id: "workbuddy", label: "WorkBuddy", dirs: [path.join(home, ".workbuddy", "skills")] },
-      { id: "dsh", label: "DSH", dirs: [path.join(home, ".dsh", "skills")] },
-    ];
-
-    const sources = [];
-    for (const item of candidates) {
-      for (const dir of item.dirs) {
-        if (!fs.existsSync(dir)) continue;
-        let skills = [];
-        try {
-          const entries = fs.readdirSync(dir, { withFileTypes: true });
-          skills = entries
-            .filter((e) => (e.isDirectory() || e.isSymbolicLink()) && !e.name.startsWith("."))
-            .map((e) => e.name)
-            .sort();
-        } catch {}
-        sources.push({
-          id: item.id,
-          label: item.label,
-          path: dir,
-          skillCount: skills.length,
-          skills: skills.slice(0, 12),
-        });
-        break;
-      }
-    }
-    return { sources };
+  async discoverLocalTools() {
+    const { discoverLocalSkills } = await import("../src/core/context-discovery.js");
+    const { createDefaultProviders } = await import("../src/agents/providers.js");
+    const { meshInstalled } = await import("../src/core/mesh.js");
+    const skills = discoverLocalSkills({ primarySkillDir: this.settings.primarySkillDir });
+    return { ...skills, installed: meshInstalled(this.settings.meshDir || this.settings.primarySkillDir),
+      agents: Array.from(createDefaultProviders().values(), provider => provider.probe()) };
   }
 
   readLogs(source = "audit", limit = 300) {
@@ -2267,11 +2252,13 @@ class RuntimeManager extends EventEmitter {
     if (!pid || !Number.isFinite(Number(pid))) return;
     if (process.platform === "win32") {
       try {
-        await execFileAsync("taskkill", ["/F", "/T", "/PID", String(pid)], {
+        await execFileAsync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe"), ["/F", "/T", "/PID", String(pid)], {
           timeout: 5000,
           windowsHide: true,
         });
-      } catch {}
+      } catch {
+        try { process.kill(Number(pid)); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
       return;
     }
     try {

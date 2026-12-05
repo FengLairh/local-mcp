@@ -550,6 +550,8 @@ class McpDesktopApplication {
           if (res.canceled || !res.filePaths?.[0]) return { canceled: true, path: null };
           return { canceled: false, path: res.filePaths[0] };
         }
+        case "setWorkspaceRoots":
+          return await this.runtime.setWorkspaceRoots(payload.roots);
         case "updateAllowedRoots":
           return await this.runtime.updateAllowedRoots(payload.roots);
         case "setAutoScanDrives":
@@ -569,6 +571,43 @@ class McpDesktopApplication {
           return { content: this.runtime.readGuideContent() };
         case "saveGuide":
           return this.runtime.saveGuideContent(payload.content);
+        case "setPrimarySkillDir": {
+          const { meshInstalled } = await import("../src/core/mesh.js");
+          const oldPrimary = this.runtime.settings.primarySkillDir;
+          let dir = "";
+          if (!payload.reset) {
+            const result = await dialog.showOpenDialog(this.win, { properties: ["openDirectory"] });
+            if (result.canceled) return;
+            dir = result.filePaths[0];
+          }
+          const meshDir = this.runtime.settings.meshDir || (meshInstalled(oldPrimary) ? path.resolve(oldPrimary || path.join(require("node:os").homedir(), ".agents", "skills")) : "");
+          this.runtime.saveSettings({ primarySkillDir: dir, meshDir });
+          await this.runtime.notifyActiveBackendReload();
+          this.runtime.emitState();
+          return;
+        }
+        case "installMesh":
+        case "uninstallMesh": {
+          const mesh = await import("../src/core/mesh.js");
+          const dir = this.runtime.settings.primarySkillDir;
+          if (action === "installMesh") {
+            mesh.installMesh(dir, payload.targets);
+          } else {
+            mesh.uninstallMesh(this.runtime.settings.meshDir || dir);
+          }
+          this.runtime.saveSettings({ meshDir: action === "installMesh" ? path.resolve(dir || path.join(require("node:os").homedir(), ".agents", "skills")) : "" });
+          return;
+        }
+        case "openAuditFile": {
+          const current = path.join(this.runtime.auditDir, "actions.jsonl");
+          const legacy = path.join(this.runtime.auditDir, "events.jsonl");
+          const file = fs.existsSync(legacy) && (!fs.existsSync(current) || !fs.statSync(current).size) ? legacy : current;
+          fs.mkdirSync(this.runtime.auditDir, { recursive: true });
+          fs.closeSync(fs.openSync(file, "a"));
+          const error = await shell.openPath(file);
+          if (error) throw Error(error);
+          return;
+        }
         case "discoverLocalTools":
           return this.runtime.discoverLocalTools();
         case "importLocalFrpcConfig":
