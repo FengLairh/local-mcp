@@ -1,4 +1,4 @@
-name: Claim npm package (localmcp)
+name: Claim npm package (localmcp-cli)
 
 on:
   workflow_dispatch:
@@ -17,25 +17,26 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Prepare and publish localmcp@0.0.1 placeholder
+      - name: Prepare and publish localmcp-cli@0.0.1 placeholder
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           mkdir -p /tmp/localmcp-claim/bin
           cat <<'EOF' > /tmp/localmcp-claim/package.json
           {
-            "name": "localmcp",
+            "name": "localmcp-cli",
             "version": "0.0.1",
             "description": "LocalMCP - Guarded stateless MCP server and CLI with smart tunneling and cross-agent orchestration.",
             "license": "MIT",
             "author": "Tong Li (ssesweb)",
             "type": "module",
             "bin": {
-              "localmcp": "./bin/cli.js"
+              "localmcp": "bin/cli.js",
+              "localmcp-cli": "bin/cli.js"
             },
             "repository": {
               "type": "git",
-              "url": "https://github.com/ssesweb/local-mcp.git"
+              "url": "git+https://github.com/ssesweb/local-mcp.git"
             },
             "homepage": "https://github.com/ssesweb/local-mcp#readme",
             "keywords": ["mcp", "model-context-protocol", "localmcp", "ai-agent", "cloudflare-tunnel", "frp"]
@@ -47,7 +48,7 @@ jobs:
           EOF
           chmod +x /tmp/localmcp-claim/bin/cli.js
           cat <<'EOF' > /tmp/localmcp-claim/README.md
-          # localmcp
+          # localmcp-cli
 
           Official CLI package for [LocalMCP](https://github.com/ssesweb/local-mcp). Full CLI release coming soon.
           EOF
