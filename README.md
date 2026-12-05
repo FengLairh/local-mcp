@@ -22,6 +22,18 @@
 
 ## 下载
 
+### CLI（命令行）
+
+Node.js 20 及以上可在发布后运行 `npx localmcp-cli`。交互菜单支持中文和英文，使用 `--lang zh` 或 `--lang en` 可指定语言。CLI 端点监听 `127.0.0.1`，本机直连免鉴权。
+
+- 无头启动当前目录的只读服务用 `npx localmcp-cli --read-only --root . --tunnel local --daemon`。
+- 容器入口使用 `--foreground`。后台进程的配置、PID 和日志位于 `~/.local-mcp/`。
+- 使用 `npx localmcp-cli status`、`url` 或 `stop` 管理实例，使用 `--resume` 恢复上次配置。
+- `mesh install` 和 `mesh uninstall` 管理本机 Mesh 技能。
+- Linux 用户级 systemd 自启建议使用固定安装路径（例如 `npm install -g localmcp-cli`）。保存配置后执行 `localmcp service install`，在用户管理器下次启动时生效。要在用户登录前启动，需要宿主机已为该用户启用 linger。`localmcp service uninstall` 停止并移除该服务。
+
+### 桌面端
+
 安装包由 GitHub Actions 自动构建并附带统一 `SHA256SUMS.txt`，内置 Electron Node 运行时与隧道组件（`cloudflared` / `frpc` / `ssh`），无需额外配置运行环境。
 
 前往 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) 下载对应安装包：

@@ -1,0 +1,64 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import net from "node:net";
+import { options } from "../src/cli/options.js";
+
+test("options, locale precedence and explicit overrides", () => {
+  assert.equal(options([], { LANG: "zh_CN.UTF-8" }).lang, "zh");
+  assert.equal(options([], { LANG: "zh_CN", LC_ALL: "C" }).lang, "en");
+  assert.equal(options(["--lang", "en"], { LANG: "zh_TW" }).lang, "en");
+  assert.deepEqual(options(["--port", "4321", "--full-control", "--foreground"]).overrides,
+    { port: 4321, mode: "full", daemon: false });
+  assert.throws(() => options(["--read-only", "--full-control"]));
+  assert.throws(() => options(["--port", "65536"]));
+});
+
+test("isolated daemon starts, reports the actual server, stops and resumes", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-cli-test-"));
+  const root = path.join(dir, "project");
+  fs.mkdirSync(root);
+  const cli = (...args) => execFileSync(process.execPath, ["bin/cli.js", "--lang", "en", ...args],
+    { env: { ...process.env, HOME: dir, USERPROFILE: dir }, encoding: "utf8", timeout: 45000 }).trim();
+  t.after(() => { try { cli("stop"); } finally { fs.rmSync(dir, { recursive: true, force: true }); } });
+  const sock = net.createServer();
+  await new Promise(resolve => sock.listen(0, "127.0.0.1", resolve));
+  const port = sock.address().port;
+  await new Promise(resolve => sock.close(resolve));
+  const url = "http://127.0.0.1:" + port + "/mcp";
+  assert.equal(cli("--daemon", "--tunnel", "local", "--read-only", "--root", root, "--port", String(port)), url);
+  assert.match(cli("status"), /Running PID \d+/);
+  assert.equal(cli("url"), url);
+  const info = await (await fetch(new URL("/", url))).json();
+  assert.equal(info.capabilities.writes, false);
+  assert.equal(info.capabilities.shell, false);
+  assert.deepEqual(info.allowedRoots, [root]);
+  const pid = JSON.parse(fs.readFileSync(path.join(dir, ".local-mcp", "cli.pid.json"), "utf8")).pid;
+  assert.equal(fs.realpathSync(root), fs.realpathSync(info.allowedRoots[0]));
+  if (process.platform === "linux") assert.equal(fs.realpathSync("/proc/" + pid + "/cwd"), fs.realpathSync(root));
+  assert.deepEqual(fs.readdirSync(root), []);
+  assert.equal(cli("stop"), "Stopped");
+  assert.equal(cli("status"), "Stopped");
+  assert.equal(cli("--resume"), url);
+});
+
+test("npm tarball allowlist and manifest", t => {
+  const dir = execFileSync(process.execPath, ["scripts/pack-npm.js"], { encoding: "utf8" }).trim();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const npm = process.env.npm_execpath;
+  const [pack] = JSON.parse(execFileSync(process.execPath, [npm, "pack", "--dry-run", "--json"], { cwd: dir, encoding: "utf8" }));
+  const paths = pack.files.map(file => file.path);
+  assert.deepEqual([...new Set(paths.map(file => file.split("/")[0]))].sort(),
+    ["LICENSE", "README.md", "bin", "package.json", "src"]);
+  const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+  const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
+  assert.deepEqual(pkg.dependencies, root.dependencies);
+  assert.equal(Object.keys(pkg.dependencies).length, 5);
+  assert.equal(pkg.version, root.version);
+  assert.equal(pkg.name, "localmcp-cli");
+  assert.deepEqual(pkg.bin, { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" });
+  assert.ok(paths.includes("src/server.js") && paths.includes("bin/cli.js"));
+});

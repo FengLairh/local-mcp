@@ -102,8 +102,9 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     env = { ...dotenv.parse(readFileSync(envFilePath)), ...env };
   }
 
-  const artifactDir = path.join(cwd, ".mcp-artifacts");
-  const auditDir = path.join(cwd, ".mcp-audit");
+  const runtimeDir = env.LOCALMCP_RUNTIME_DIR || cwd;
+  const artifactDir = path.join(runtimeDir, ".mcp-artifacts");
+  const auditDir = path.join(runtimeDir, ".mcp-audit");
   const guideFilePath = String(env.MCP_GUIDE_FILE || "").trim() || path.join(cwd, "GUIDE.md");
   const version = readPackageVersion();
 
