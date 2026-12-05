@@ -38,6 +38,7 @@ import { Separator } from "@/components/ui/separator";
 
 const VERNIER_TICKS = Array.from({ length: 60 }, (_, i) => i);
 const AUTHOR_WECHAT = "Quiet_Phoenix";
+const AUTHOR_QQ_GROUP = "801123215";
 const getAuthorEmail = () => ["tongfeng5861", String.fromCharCode(64), "foxmail.com"].join("");
 
 const api = window.mcpDesktop;
@@ -707,7 +708,7 @@ export default function App() {
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-[13px] font-semibold text-foreground">本地智控 · LocalMCP</span>
                   <span className="font-mono text-[10.5px] text-muted-foreground">
-                    v{state.updateInfo?.currentVersion || "0.0.12"} · MIT
+                    v{state.updateInfo?.currentVersion || "0.0.13"} · MIT
                   </span>
                 </div>
                 <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
@@ -746,6 +747,24 @@ export default function App() {
                     onClick={async () => {
                       await api.invoke("copyText", { text: getAuthorEmail() });
                       pushToast("已复制联系邮箱");
+                    }}
+                  >
+                    复制
+                  </Button>
+                </div>
+                <div className="flex h-9 items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="w-9 shrink-0 text-muted-foreground">QQ群</span>
+                    <span className="truncate font-mono text-[11.5px] text-foreground">{AUTHOR_QQ_GROUP}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={async () => {
+                      await api.invoke("copyText", { text: AUTHOR_QQ_GROUP });
+                      pushToast(`已复制 QQ 群号: ${AUTHOR_QQ_GROUP}`);
                     }}
                   >
                     复制
@@ -896,6 +915,102 @@ export default function App() {
           <span className="hg-crosshair-x" aria-hidden="true" />
           <span className="hg-crosshair-y" aria-hidden="true" />
 
+          <AnimatePresence initial={false}>
+            {state.communityPrompt?.shouldShow && (
+              <motion.aside
+                key="community-prompt"
+                role="region"
+                aria-label="交流群与作者联系"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.16 }}
+                className="relative z-20 shrink-0 overflow-hidden border-b border-border bg-card/95 backdrop-blur-xs"
+              >
+                <div className="relative flex items-center justify-between gap-2.5 px-4 py-2">
+                  <span className="absolute inset-y-0 left-0 w-[3px] bg-[#ffe600] dark:bg-[#38bdf8]" />
+                  <div className="flex min-w-0 items-center gap-2 text-[12px]">
+                    <span className="shrink-0 font-mono text-[10px] font-semibold tracking-wider text-muted-foreground">
+                      [ COMMUNITY ]
+                    </span>
+                    <span className="truncate text-muted-foreground">
+                      {state.communityPrompt.totalToolCalls > 0 ? (
+                        <>
+                          已完成{" "}
+                          <span className="font-mono font-semibold text-foreground">
+                            {state.communityPrompt.totalToolCalls}
+                          </span>{" "}
+                          次调用 · QQ 群{" "}
+                          <span className="font-mono font-semibold text-foreground">
+                            {state.communityPrompt.qqGroup || AUTHOR_QQ_GROUP}
+                          </span>
+                          （交流/定制）
+                        </>
+                      ) : (
+                        <>
+                          欢迎回来 · QQ 群{" "}
+                          <span className="font-mono font-semibold text-foreground">
+                            {state.communityPrompt.qqGroup || AUTHOR_QQ_GROUP}
+                          </span>
+                          （交流/定制）
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={async () => {
+                        const grp = state.communityPrompt.qqGroup || AUTHOR_QQ_GROUP;
+                        await api.invoke("copyText", { text: grp });
+                        pushToast(`已复制 QQ 群号: ${grp}`);
+                        const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+                        if (next) setState(next);
+                      }}
+                    >
+                      复制群号
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => setAboutOpen(true)}
+                    >
+                      关于作者
+                    </Button>
+                    <button
+                      type="button"
+                      className="ml-0.5 cursor-pointer whitespace-nowrap text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                      onClick={async () => {
+                        const next = await api.invoke("respondCommunityPrompt", { action: "dismiss" });
+                        if (next) setState(next);
+                        pushToast("已关闭提示，随时可在顶栏「关于」查看");
+                      }}
+                    >
+                      已加群/不再提示
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="本次忽略"
+                      title="本次忽略（3 天后再提醒）"
+                      className="ml-0.5 inline-flex size-5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      onClick={async () => {
+                        const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+                        if (next) setState(next);
+                      }}
+                    >
+                      <X size={13} strokeWidth={1.9} />
+                    </button>
+                  </div>
+                </div>
+              </motion.aside>
+            )}
+          </AnimatePresence>
+
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <AnimatePresence mode="wait">
             {view === "connect" && (
               <motion.section
@@ -1635,7 +1750,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.0.12"}
+                          v{state.updateInfo?.currentVersion || "0.0.13"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -2047,6 +2162,7 @@ export default function App() {
               </motion.section>
             )}
           </AnimatePresence>
+          </div>
 
           <div className="pointer-events-none absolute right-4 bottom-2.5 z-10 flex items-center gap-3 font-mono text-[10px] tracking-wider text-muted-foreground/75">
             <span ref={coordRef}>X:000  Y:000</span>

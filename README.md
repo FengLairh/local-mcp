@@ -104,6 +104,7 @@ npm run desktop
 
 由 **Tong Li（QuietPhoenix）** 独立设计与维护。工具本体持续开源；如需 MCP / Agent 工具链定制开发、企业私有化接入、桌面与浏览器自动化方案，或有技术交流与团队机会，欢迎联系：
 
+- **QQ 交流群**：`801123215`
 - **微信**：`Quiet_Phoenix`（请备注 `LocalMCP`）
 - **邮箱**：`tongfeng5861#foxmail.com`（请将 `#` 替换为 `@`）
 - **个人博客**：[www.quietphoenix.top](https://www.quietphoenix.top)

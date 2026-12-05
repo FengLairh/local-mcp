@@ -612,6 +612,8 @@ class McpDesktopApplication {
           return this.runtime.discoverLocalTools();
         case "importLocalFrpcConfig":
           return this.runtime.importLocalFrpcConfig();
+        case "respondCommunityPrompt":
+          return this.runtime.respondCommunityPrompt(payload?.action);
         case "checkUpdates":
           return await this.runtime.checkForUpdates({ silent: false });
         case "installUpdate": {

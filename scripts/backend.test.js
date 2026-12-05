@@ -885,3 +885,54 @@ test("mesh links are selective and collisions preserve unrelated skills", async 
   await assert.rejects(realpath(src));
   assert.equal(await readFile(path.join(conflict, "SKILL.md"), "utf8"), "user skill");
 });
+
+test("community prompt triggers on 5 calls or 2nd launch, snoozes 3 days, fires immediately at 50+ calls & every relaunch until dismissed", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  try {
+    await manager.initialize();
+    assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
+
+    manager.saveSettings({ everConnected: true });
+    assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
+
+    await manager.initialize();
+    const afterSecondLaunch = manager.getCommunityPromptState(1000);
+    assert.equal(afterSecondLaunch.shouldShow, true);
+    assert.equal(afterSecondLaunch.qqGroup, "801123215");
+
+    manager.respondCommunityPrompt("snooze", 1000);
+    const threeDays = 3 * 24 * 60 * 60 * 1000;
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays - 1).shouldShow, false);
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays).shouldShow, true);
+
+    // Reaching 50 calls breaks through 3-day snooze immediately
+    manager.saveSettings({ totalToolCalls: 50 });
+    assert.equal(manager.getCommunityPromptState(1000 + 60_000).shouldShow, true);
+
+    // Snoozing in current launch hides it for this session, but next launch shows again immediately
+    manager.respondCommunityPrompt("snooze", 1000 + 60_000);
+    assert.equal(manager.getCommunityPromptState(1000 + 60_001).shouldShow, false);
+    await manager.initialize();
+    assert.equal(manager.getCommunityPromptState(1000 + 60_002).shouldShow, true);
+
+    // Dismissing hides permanently even across relaunches
+    manager.respondCommunityPrompt("dismiss", 1000 + 60_002);
+    await manager.initialize();
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays * 10).shouldShow, false);
+  } finally {
+    await manager.dispose();
+  }
+
+  const dir2 = await temporary(t);
+  const manager2 = new RuntimeManager(root, { dataDir: dir2 });
+  try {
+    await manager2.initialize();
+    manager2.saveSettings({ totalToolCalls: 4 });
+    assert.equal(manager2.getCommunityPromptState(2000).shouldShow, false);
+    manager2.saveSettings({ totalToolCalls: 5 });
+    assert.equal(manager2.getCommunityPromptState(2000).shouldShow, true);
+  } finally {
+    await manager2.dispose();
+  }
+});

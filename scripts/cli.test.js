@@ -70,6 +70,7 @@ test("help and version aliases work in both locales", () => {
     assert.match(zh, /用法:/);
     assert.match(en, /Usage:/);
     assert.match(zh, /Quiet_Phoenix/);
+    assert.match(zh, /801123215/);
     assert.match(en, /tongfeng5861#foxmail\.com/);
     assert.doesNotMatch(zh + en, /tongfeng5861@foxmail\.com/);
   }

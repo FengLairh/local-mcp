@@ -36,6 +36,11 @@ const UPDATE_SOURCES = [
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
 ];
 
+const COMMUNITY_QQ_GROUP = "801123215";
+const COMMUNITY_PROMPT_CALL_THRESHOLD = 5;
+const COMMUNITY_PROMPT_HEAVY_THRESHOLD = 50;
+const COMMUNITY_PROMPT_SNOOZE_MS = 3 * 24 * 60 * 60 * 1000;
+
 function compareSemver(a, b) {
   const pa = String(a || "0.0.0")
     .replace(/^v/i, "")
@@ -100,6 +105,10 @@ class RuntimeManager extends EventEmitter {
     this.disposed = false;
     this.nodeBinary = this.resolveNodeBinary();
     this.settings = this.loadSettings();
+    const historyCalls = this.countAuditToolCalls();
+    if (historyCalls > (Number(this.settings.totalToolCalls) || 0)) {
+      this.settings.totalToolCalls = historyCalls;
+    }
 
     // VPN-like session states: "idle" | "connecting" | "connected" | "disconnecting" | "error"
     this.phase = "idle";
@@ -596,6 +605,13 @@ class RuntimeManager extends EventEmitter {
       lightweightModeOnClose: true,
       rotateKeyEachSession: false,
       persistedSecretKey: seed.SECRET_KEY?.trim() || this.generateShortSecret(),
+      launchCount: 0,
+      everConnected: false,
+      totalToolCalls: 0,
+      communityPromptDismissed: false,
+      communityPromptSnoozeUntil: 0,
+      communityPromptSnoozedLaunch: 0,
+      communityPromptSnoozedCalls: 0,
       permissions: {
         ALLOW_WRITES: seed.ALLOW_WRITES !== undefined ? seed.ALLOW_WRITES === "1" : true,
         ALLOW_SHELL: seed.ALLOW_SHELL !== undefined ? seed.ALLOW_SHELL === "1" : true,
@@ -747,6 +763,72 @@ class RuntimeManager extends EventEmitter {
     return "stopped";
   }
 
+  countAuditToolCalls() {
+    let count = 0;
+    for (const name of ["actions.jsonl.1", "actions.jsonl"]) {
+      const p = path.join(this.auditDir, name);
+      try {
+        if (!fs.existsSync(p)) continue;
+        const text = fs.readFileSync(p, "utf8");
+        if (!text) continue;
+        const lines = text.split(/\r?\n/);
+        for (const line of lines) {
+          if (line.trim()) count += 1;
+        }
+      } catch {}
+    }
+    return count;
+  }
+
+  getCommunityPromptState(now = Date.now()) {
+    const totalToolCalls = Number(this.settings.totalToolCalls) || 0;
+    const launchCount = Number(this.settings.launchCount) || 0;
+    const everConnected = Boolean(this.settings.everConnected);
+    const dismissed = Boolean(this.settings.communityPromptDismissed);
+    const snoozeUntil = Number(this.settings.communityPromptSnoozeUntil) || 0;
+    const snoozedLaunch = Number(this.settings.communityPromptSnoozedLaunch) || 0;
+    const snoozedCalls = Number(this.settings.communityPromptSnoozedCalls) || 0;
+
+    let shouldShow = false;
+    if (!dismissed) {
+      if (totalToolCalls >= COMMUNITY_PROMPT_HEAVY_THRESHOLD) {
+        const crossedHeavyNow = snoozedCalls < COMMUNITY_PROMPT_HEAVY_THRESHOLD;
+        const reopenedAfterSnooze = launchCount > snoozedLaunch;
+        shouldShow = crossedHeavyNow || reopenedAfterSnooze;
+      } else {
+        const eligible =
+          totalToolCalls >= COMMUNITY_PROMPT_CALL_THRESHOLD ||
+          (launchCount >= 2 && everConnected);
+        shouldShow = eligible && now >= snoozeUntil;
+      }
+    }
+    return {
+      shouldShow,
+      totalToolCalls,
+      launchCount,
+      everConnected,
+      dismissed,
+      snoozeUntil,
+      qqGroup: COMMUNITY_QQ_GROUP,
+    };
+  }
+
+  respondCommunityPrompt(action, now = Date.now()) {
+    if (action === "dismiss") {
+      this.saveSettings({ communityPromptDismissed: true });
+    } else if (action === "snooze") {
+      this.saveSettings({
+        communityPromptSnoozeUntil: now + COMMUNITY_PROMPT_SNOOZE_MS,
+        communityPromptSnoozedLaunch: Number(this.settings.launchCount) || 0,
+        communityPromptSnoozedCalls: Number(this.settings.totalToolCalls) || 0,
+      });
+    } else {
+      throw new Error(`Unsupported community prompt action: ${action}`);
+    }
+    this.emitState();
+    return this.getSnapshot();
+  }
+
   getSnapshot() {
     return {
       platform: process.platform,
@@ -765,6 +847,7 @@ class RuntimeManager extends EventEmitter {
       allowedRoots: [...this.settings.allowedRoots],
       detectedDrives: this.detectSystemDrives(),
       updateInfo: { ...this.updateInfo },
+      communityPrompt: this.getCommunityPromptState(),
       settings: {
         connectionMode: this.settings.connectionMode,
         primarySkillDir: this.settings.primarySkillDir,
@@ -806,6 +889,11 @@ class RuntimeManager extends EventEmitter {
   }
 
   async initialize() {
+    const nextLaunchCount = (Number(this.settings.launchCount) || 0) + 1;
+    this.saveSettings({
+      launchCount: nextLaunchCount,
+      totalToolCalls: Math.max(Number(this.settings.totalToolCalls) || 0, this.countAuditToolCalls()),
+    });
     this.emitState();
   }
 
@@ -907,6 +995,9 @@ class RuntimeManager extends EventEmitter {
       this.phase = "connected";
       this.phaseDetail = "";
       this.connectedAt = new Date().toISOString();
+      if (!this.settings.everConnected) {
+        this.saveSettings({ everConnected: true });
+      }
       this.ensureBackendSse(port, secret);
       this.writeAppLog("info", `Session ready on ${origin} (${this.activeProvider})`);
       this.emitState();
@@ -1988,7 +2079,22 @@ class RuntimeManager extends EventEmitter {
           try {
             const event = JSON.parse(raw);
             if (event.tool) {
+              const prevShow = this.getCommunityPromptState().shouldShow;
+              const nextCalls = (Number(this.settings.totalToolCalls) || 0) + 1;
+              this.settings.totalToolCalls = nextCalls;
+              if (
+                nextCalls <= COMMUNITY_PROMPT_CALL_THRESHOLD ||
+                nextCalls === COMMUNITY_PROMPT_HEAVY_THRESHOLD ||
+                nextCalls % 5 === 0
+              ) {
+                try {
+                  fs.writeFileSync(this.settingsPath, JSON.stringify(this.settings, null, 2), "utf8");
+                } catch {}
+              }
               this.emit("audit-event", event);
+              if (!prevShow && this.getCommunityPromptState().shouldShow) {
+                this.emitState();
+              }
             }
           } catch {}
         });
