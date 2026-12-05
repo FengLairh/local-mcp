@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motion";
 import {
   ArrowUpRight,
+  Bot,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -19,6 +21,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
+import { Checkbox } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -153,6 +156,137 @@ const GUIDE_QUICK_CHIPS = [
   { label: "+ 禁止回显密钥", text: "- 读取配置文件或日志时，禁止回显任何密钥、密码或 Token。" },
 ];
 
+const agentNames = {
+  antigravity: "Antigravity", claude: "Claude Code", codex: "Codex",
+  gemini: "Gemini", workbuddy: "WorkBuddy", dsh: "DSH",
+};
+
+function LibraryPage({ view }) {
+  const [library, setLibrary] = useState(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+  const [targets, setTargets] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    api.invoke("discoverLocalTools").then((data) => {
+      if (active) setLibrary(data);
+    }).catch((err) => {
+      if (active) setError(err.message);
+    }).finally(() => {
+      if (active) setBusy(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function refresh(action, payload) {
+    setBusy(true);
+    setError("");
+    try {
+      if (action) await api.invoke(action, payload);
+      setLibrary(await api.invoke("discoverLocalTools"));
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const heading = "flex items-center justify-between gap-3 border-b border-border pb-2";
+  const title = "text-[15px] font-semibold";
+  const rows = "divide-y divide-border";
+  const row = "flex min-h-10 items-center justify-between gap-4 py-2 text-[13px]";
+  return (
+    <motion.section key={view} className="flex h-full flex-col gap-6 overflow-y-auto p-6"
+      initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.14 }} aria-busy={busy}>
+      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+      {view === "agents" ? (
+        <>
+          <section>
+            <div className={heading}>
+              <h2 className={title}>已发现智能体</h2>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>重新扫描</Button>
+            </div>
+            <div className={rows}>
+              {library?.agents.map((agent) => (
+                <div key={agent.engine} className={row}>
+                  <span>{agentNames[agent.engine] || agent.engine}</span>
+                  <span className={agent.running ? "text-emerald-600 dark:text-[#38bdf8]" : "text-muted-foreground"}>
+                    {agent.running ? "在线" : agent.installed ? "已安装" : "未检测"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+          <section>
+            <div className={heading}>
+              <h2 className={title}>跨智能体协作（localmcp-mesh）</h2>
+              <Button size="sm" disabled={busy || !library}
+                onClick={() => refresh(library.installed ? "uninstallMesh" : "installMesh", { targets })}>
+                {library?.installed ? "一键卸载" : "一键写入"}
+              </Button>
+            </div>
+            <div className="flex flex-wrap gap-x-5 gap-y-3 py-4">
+              {["primary", "claude", "workbuddy", "dsh"].map((id) => {
+                const primary = id === "primary";
+                const checked = primary || (library?.installed
+                  ? library.directories.some((dir) => dir.id === id && (dir.linked || dir.path === library.activeDirectory.path))
+                  : targets.includes(id));
+                return (
+                  <label key={id} className="inline-flex items-center gap-2 text-[13px]">
+                    <Checkbox.Root checked={checked} disabled={primary || busy || !library || library.installed}
+                      className="flex size-4 items-center justify-center border border-border data-[state=checked]:border-foreground data-[state=checked]:bg-foreground data-[state=checked]:text-background"
+                      onCheckedChange={(on) => setTargets((prev) => on ? [...prev, id] : prev.filter((item) => item !== id))}>
+                      <Checkbox.Indicator><Check size={12} /></Checkbox.Indicator>
+                    </Checkbox.Root>
+                    {primary ? "主目录（默认）" : agentNames[id]}
+                  </label>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      ) : (
+        <>
+          <section>
+            <div className={heading}>
+              <h2 className={title}>主目录</h2>
+              <div className="flex gap-2">
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh("setPrimarySkillDir", { reset: false })}>更改目录</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => refresh("setPrimarySkillDir", { reset: true })}>恢复默认</Button>
+              </div>
+            </div>
+            <p className="break-all py-3 font-mono text-xs select-text">{library?.activeDirectory.path}</p>
+          </section>
+          <section>
+            <div className={heading}><h2 className={title}>目录软链</h2></div>
+            <div className={rows}>
+              {library?.directories.map((dir) => (
+                <div key={dir.id} className={row}>
+                  <span className="min-w-0 truncate font-mono text-xs" title={dir.path}>{dir.path}</span>
+                  <span className="shrink-0 text-muted-foreground">{dir.linked ? "已链接" : "未链接"}</span>
+                </div>
+              ))}
+            </div>
+          </section>
+          {library && <section>
+            <div className={heading}><h2 className={title}>已识别技能（{library.skills.length}）</h2></div>
+            <div className={rows}>
+              {library.skills.map((skill) => (
+                <div key={skill.name} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-baseline gap-4 py-2.5 text-[13px]">
+                  <span className="break-all font-medium">{skill.name}</span>
+                  <span className="truncate text-muted-foreground" title={skill.description}>{skill.description}</span>
+                </div>
+              ))}
+            </div>
+          </section>}
+        </>
+      )}
+    </motion.section>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState(null);
   const [view, setView] = useState("connect");
@@ -178,8 +312,7 @@ export default function App() {
   const [showUrlSecret, setShowUrlSecret] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
-  const [discoveredSources, setDiscoveredSources] = useState([]);
-  const [selectedSourceId, setSelectedSourceId] = useState("all");
+  const [agentsOnly, setAgentsOnly] = useState(false);
 
   const [logSource, setLogSource] = useState("audit");
   const [logRecords, setLogRecords] = useState([]);
@@ -274,8 +407,7 @@ export default function App() {
     Promise.all([
       api.invoke("getState"),
       api.invoke("getGuide"),
-      api.invoke("discoverLocalTools").catch(() => ({ sources: [] })),
-    ]).then(([initState, guideResp, discResp]) => {
+    ]).then(([initState, guideResp]) => {
       if (!mounted) return;
       setState(initState);
       lastPhaseRef.current = initState.phase;
@@ -293,7 +425,6 @@ export default function App() {
         frpPublicUrl: initState.settings?.frpPublicUrl || "",
       });
       setGuideText(guideResp.content || "");
-      setDiscoveredSources(discResp?.sources || []);
     });
 
     const offState = api.onState((next) => {
@@ -391,17 +522,21 @@ export default function App() {
 
   const filteredLogs = useMemo(() => {
     const kw = logKeyword.trim().toLowerCase();
-    if (!kw) return logRecords;
-    return logRecords.filter(
+    const records = logSource === "audit" && agentsOnly
+      ? logRecords.filter((r) => r.tool?.startsWith("agent_") || /\[agent_/.test(r.message))
+      : logRecords;
+    if (!kw) return records;
+    return records.filter(
       (r) =>
         String(r.message || "").toLowerCase().includes(kw) ||
         String(r.tool || "").toLowerCase().includes(kw) ||
         String(r.level || "").toLowerCase().includes(kw)
     );
-  }, [logRecords, logKeyword]);
+  }, [logRecords, logKeyword, logSource, agentsOnly]);
 
   if (!state) return null;
 
+  const local = state.settings.connectionMode === "local";
   const uiKey = state.platform === "darwin" ? "ALLOW_APPLESCRIPT" : "ALLOW_GUI";
   const curProvider =
     state.settings.tunnelProvider === "cloudflare"
@@ -502,7 +637,7 @@ export default function App() {
     state.phase === "connected"
       ? "点击断开链路"
       : state.phase === "connecting"
-      ? state.phaseDetail || "建立公网链路"
+      ? state.phaseDetail || (local ? "启动本机服务" : "建立公网链路")
       : state.phase === "disconnecting"
       ? "关闭出口进程"
       : state.phase === "error"
@@ -510,11 +645,13 @@ export default function App() {
       : "待机就绪";
 
   const navItems = [
-    { id: "connect", code: "01", label: "连接", icon: Power },
+    { id: "connect", code: "01", label: "接入", icon: Power },
     { id: "perms", code: "02", label: "权限", icon: Shield },
-    { id: "dirs", code: "03", label: "目录", icon: Folder },
-    { id: "guide", code: "04", label: "引导", icon: FileText },
-    { id: "logs", code: "05", label: "日志", icon: Terminal },
+    { id: "dirs", code: "03", label: "工作区", icon: Folder },
+    { id: "agents", code: "04", label: "智能体", icon: Bot },
+    { id: "skills", code: "05", label: "技能", icon: BookOpen },
+    { id: "logs", code: "06", label: "日志", icon: Terminal },
+    { id: "guide", code: "07", label: "引导", icon: FileText },
   ];
 
   const guideRuleCount = guideText
@@ -591,6 +728,7 @@ export default function App() {
                       ? "font-semibold text-background dark:text-foreground"
                       : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
+                  aria-current={active ? "page" : undefined}
                   onClick={() => setView(item.id)}
                 >
                   {active && (
@@ -819,17 +957,33 @@ export default function App() {
                   </div>
 
                   <div className="relative z-10 flex flex-col px-4 py-3">
+                    <div role="group" aria-label="接入模式" className="mb-2 flex border border-border bg-muted/40 p-0.5">
+                      {[["local", "仅本机"], ["tunnel", "公网隧道"]].map(([mode, label]) => (
+                        <Button
+                          key={mode}
+                          size="xs"
+                          className="flex-1"
+                          variant={state.settings.connectionMode === mode ? "default" : "ghost"}
+                          aria-pressed={state.settings.connectionMode === mode}
+                          disabled={["connecting", "connected", "disconnecting"].includes(state.phase)}
+                          onClick={() => updateSetting({ connectionMode: mode })}
+                        >
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                    {local && <p className="mb-1 text-xs text-muted-foreground">仅监听 127.0.0.1，免鉴权</p>}
                     {state.phase === "connected" ? (
                       <div className="flex flex-col gap-2">
                         <div className="flex items-start gap-1.5 border border-border bg-muted/60 px-2.5 py-2">
                           <div className="min-w-0 flex-1 break-all font-mono text-[11px] leading-[1.45] font-medium text-foreground select-text">
-                            {showUrlSecret
+                            {local || showUrlSecret
                               ? state.connectorUrl || state.publicOrigin
                               : state.publicOrigin
                               ? `${state.publicOrigin}/mcp?secret-key=••••••••`
                               : ""}
                           </div>
-                          <button
+                          {!local && <button
                             type="button"
                             className="mt-0.5 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
                             aria-label={showUrlSecret ? "隐藏密钥" : "显示明文密钥"}
@@ -837,7 +991,7 @@ export default function App() {
                             onClick={() => setShowUrlSecret((v) => !v)}
                           >
                             {showUrlSecret ? <Eye size={13} strokeWidth={1.8} /> : <EyeOff size={13} strokeWidth={1.8} />}
-                          </button>
+                          </button>}
                         </div>
                         <Button
                           type="button"
@@ -846,14 +1000,14 @@ export default function App() {
                           onClick={async () => {
                             await api.invoke("copyConnectorUrl");
                             setCopiedFlag(true);
-                            pushToast("已复制完整地址（含真实密钥）");
+                            pushToast(local ? "已复制本机地址" : "已复制完整地址（含真实密钥）");
                             setTimeout(() => setCopiedFlag(false), 1600);
                           }}
                         >
                           {copiedFlag ? "已复制到剪贴板" : "复制完整地址"}
                         </Button>
                       </div>
-                    ) : (
+                    ) : !local && (
                       <Popover open={providerOpen} onOpenChange={setProviderOpen}>
                         <PopoverTrigger asChild>
                           <Button
@@ -951,14 +1105,14 @@ export default function App() {
                     </div>
                     <Separator />
 
-                    <div className="flex h-10 items-center justify-between">
+                    {!local && <div className="flex h-10 items-center justify-between">
                       <span className="text-[13px] text-muted-foreground">每次换新密钥</span>
                       <Switch
                         checked={Boolean(state.settings.rotateKeyEachSession)}
                         onCheckedChange={(checked) => updateSetting({ rotateKeyEachSession: checked })}
                       />
-                    </div>
-                    {!state.settings.rotateKeyEachSession && (
+                    </div>}
+                    {!local && !state.settings.rotateKeyEachSession && (
                       <div className="flex items-center gap-1.5 pb-2.5">
                         <div className="relative flex-1">
                           <Input
@@ -997,7 +1151,7 @@ export default function App() {
                         </Button>
                       </div>
                     )}
-                    <Separator />
+                    {!local && <Separator />}
 
                     <button
                       type="button"
@@ -1069,7 +1223,7 @@ export default function App() {
               >
                 <div className="flex items-center justify-between border-b border-border pb-2">
                   <div className="flex items-baseline gap-2.5">
-                    <h2 className="text-[15px] font-semibold">授权访问目录</h2>
+                    <h2 className="text-[15px] font-semibold">工作区</h2>
                     <span className="font-mono text-[10px] text-muted-foreground">[ 03 // ROOTS ]</span>
                   </div>
                   <Button
@@ -1147,6 +1301,10 @@ export default function App() {
               </motion.section>
             )}
 
+            {(view === "agents" || view === "skills") && (
+              <LibraryPage key="library" view={view} />
+            )}
+
             {view === "guide" && (
               <motion.section
                 key="guide"
@@ -1159,7 +1317,7 @@ export default function App() {
                 <div className="flex items-center justify-between border-b border-border pb-2">
                   <div className="flex items-baseline gap-2.5">
                     <h2 className="text-[15px] font-semibold">连接首步引导</h2>
-                    <span className="font-mono text-[10px] text-muted-foreground">[ 04 // GUIDE.MD ]</span>
+                    <span className="font-mono text-[10px] text-muted-foreground">[ 07 // GUIDE.MD ]</span>
                   </div>
                   <Button
                     type="button"
@@ -1257,6 +1415,12 @@ export default function App() {
                       </Button>
                     ))}
                   </div>
+                  {logSource === "audit" && (
+                    <Button size="xs" variant={agentsOnly ? "default" : "outline"} aria-pressed={agentsOnly}
+                      onClick={() => setAgentsOnly((active) => !active)}>
+                      智能体
+                    </Button>
+                  )}
                   <Input
                     type="search"
                     className="h-7 max-w-[180px] text-xs"

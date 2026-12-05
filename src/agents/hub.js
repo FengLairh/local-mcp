@@ -1,7 +1,7 @@
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
 
-const ENGINE_NAMES = new Set(["antigravity", "codex", "claude", "gemini"]);
+const ENGINE_NAMES = new Set(["antigravity", "codex", "claude", "gemini", "dsh", "workbuddy"]);
 
 export class AgentHub {
   constructor({ baseDir, resolveAllowedCwd, defaultCwd, audit, providers } = {}) {

@@ -6,12 +6,12 @@ export function createAgentTools({ config, auth, agentHub }) {
       name: "agent_list",
       title: "List local and registered agents",
       description:
-        "List detected local agent engines (Antigravity, Codex CLI, Claude Code, Gemini CLI), registered multi-instance agents (e.g. agent1, agent2, pm), discovered local sessions, and recent tasks. Passing from_agent auto-registers/renews the caller and returns unread inbox reminders.",
+        "List detected local agent engines (Antigravity, Codex CLI, Claude Code, Gemini CLI, DSH, WorkBuddy), registered multi-instance agents (e.g. agent1, agent2, pm), discovered local sessions, and recent tasks. Passing from_agent auto-registers/renews the caller and returns unread inbox reminders.",
       inputSchema: {
         type: "object",
         properties: {
           from_agent: { type: "string", description: "Caller agent_id for implicit registration and unread inbox piggyback." },
-          engine: { type: "string", description: "Optional engine filter (antigravity, codex, claude, gemini, custom)." },
+          engine: { type: "string", description: "Optional engine filter (antigravity, codex, claude, gemini, dsh, workbuddy, custom)." },
           include_sessions: { type: "boolean", description: "Include discovered local sessions (default true)." },
           limit: { type: "integer", minimum: 1, maximum: 30, description: "Max discovered sessions/tasks to return (default 12)." },
           control_pin: { type: "string", description: "Optional fallback PIN." },
@@ -36,7 +36,7 @@ export function createAgentTools({ config, auth, agentHub }) {
         properties: {
           agent_id: { type: "string", description: "Unique agent identifier such as agent1, agent2, or pm." },
           aliases: { type: "array", items: { type: "string" }, description: "Optional alias names." },
-          engine: { type: "string", description: "Engine type (antigravity, codex, claude, gemini, custom)." },
+          engine: { type: "string", description: "Engine type (antigravity, codex, claude, gemini, dsh, workbuddy, custom)." },
           role: { type: "string", description: "Short role description." },
           workspace: { type: "string", description: "Optional workspace directory inside LOCAL_CONTROL_ROOTS." },
           delivery_mode: { type: "string", enum: ["push", "inbox"], description: "Notification mode: push or inbox." },

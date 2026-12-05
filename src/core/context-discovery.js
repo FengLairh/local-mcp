@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { platformLabel } from "./config.js";
@@ -9,12 +9,28 @@ export function getStandardSkillCandidates(homedir = os.homedir()) {
     { id: "claude", label: "Claude Code", dir: path.join(homedir, ".claude", "skills") },
     { id: "cursor", label: "Cursor", dir: path.join(homedir, ".cursor", "skills") },
     { id: "gemini-config", label: "Gemini", dir: path.join(homedir, ".gemini", "config", "skills") },
-    { id: "antigravity", label: "Antigravity", dir: path.join(homedir, ".gemini", "antigravity", "skills") },
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      dir: path.join(homedir, ".gemini", "antigravity", "skills"),
+    },
     { id: "agents", label: "Agents", dir: path.join(homedir, ".agents", "skills") },
     { id: "dsh", label: "DSH", dir: path.join(homedir, ".dsh", "skills") },
     { id: "zcode", label: "ZCode", dir: path.join(homedir, ".zcode", "skills") },
     { id: "workbuddy", label: "WorkBuddy", dir: path.join(homedir, ".workbuddy", "skills") },
   ];
+}
+
+function meshPointsToPrimary(dir, primary) {
+  const link = path.join(dir, "localmcp-mesh");
+  try {
+    return (
+      lstatSync(link).isSymbolicLink() &&
+      path.relative(realpathSync(link), realpathSync(path.join(primary, "localmcp-mesh"))) === ""
+    );
+  } catch {
+    return false;
+  }
 }
 
 function safeMtimeMs(targetPath) {
@@ -25,8 +41,19 @@ function safeMtimeMs(targetPath) {
   }
 }
 
-export function discoverLocalSkills({ homedir = os.homedir(), maxSkillsPreview = 15 } = {}) {
+export function discoverLocalSkills({
+  homedir = os.homedir(),
+  primarySkillDir = "",
+  maxSkillsPreview = 15,
+} = {}) {
   const candidates = getStandardSkillCandidates(homedir);
+  const primaryPath = path.resolve(primarySkillDir || path.join(homedir, ".agents", "skills"));
+  const selected = candidates.find((item) => path.relative(item.dir, primaryPath) === "") || {
+    id: "custom",
+    label: "主目录",
+    dir: primaryPath,
+  };
+  if (!candidates.includes(selected)) candidates.push(selected);
   const directories = [];
   let globalMostRecent = null;
 
@@ -46,9 +73,18 @@ export function discoverLocalSkills({ homedir = os.homedir(), maxSkillsPreview =
       const skillDir = path.join(item.dir, entry.name);
       const skillMd = path.join(skillDir, "SKILL.md");
       const hasSkillMd = existsSync(skillMd);
+      if (!hasSkillMd) continue;
+      let description = "";
+      try {
+        description =
+          readFileSync(skillMd, "utf8")
+            .match(/^description:[ \t]*(.+)$/m)?.[1]
+            ?.trim() || "";
+      } catch {}
       const updatedAtMs = Math.max(safeMtimeMs(skillDir), hasSkillMd ? safeMtimeMs(skillMd) : 0);
       const skillInfo = {
         name: entry.name,
+        description,
         sourceId: item.id,
         sourceLabel: item.label,
         path: hasSkillMd ? skillMd : skillDir,
@@ -61,7 +97,6 @@ export function discoverLocalSkills({ homedir = os.homedir(), maxSkillsPreview =
       }
     }
 
-    if (skills.length === 0) continue;
     skills.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.name.localeCompare(b.name));
     const latestUpdatedAtMs = Math.max(safeMtimeMs(item.dir), skills[0]?.updatedAtMs || 0);
 
@@ -69,6 +104,7 @@ export function discoverLocalSkills({ homedir = os.homedir(), maxSkillsPreview =
       id: item.id,
       label: item.label,
       path: item.dir,
+      linked: lstatSync(item.dir).isSymbolicLink() || meshPointsToPrimary(item.dir, primaryPath),
       skillCount: skills.length,
       latestUpdatedAtMs,
       latestUpdatedAt: latestUpdatedAtMs > 0 ? new Date(latestUpdatedAtMs).toISOString() : "",
@@ -78,17 +114,26 @@ export function discoverLocalSkills({ homedir = os.homedir(), maxSkillsPreview =
 
   directories.sort((a, b) => b.latestUpdatedAtMs - a.latestUpdatedAtMs || b.skillCount - a.skillCount);
 
-  const primary = directories[0] || null;
-  const activeDirectory = primary
-    ? {
-        id: primary.id,
-        label: primary.label,
-        path: primary.path,
-        skillCount: primary.skillCount,
-        latestUpdatedAt: primary.latestUpdatedAt,
-        skills: primary._skills.slice(0, maxSkillsPreview).map((s) => s.name),
-      }
-    : null;
+  const primary = directories.find((item) => item.id === selected.id) || {
+    ...selected,
+    path: primaryPath,
+    skillCount: 0,
+    _skills: [],
+  };
+  const activeDirectory = {
+    id: primary.id,
+    label: primary.label,
+    path: primary.path,
+    skillCount: primary.skillCount,
+    latestUpdatedAt: primary.latestUpdatedAt,
+    skills: primary._skills.slice(0, maxSkillsPreview).map((s) => s.name),
+  };
+  const recognized = new Map();
+  for (const dir of [primary, ...directories]) {
+    for (const { name, description } of dir._skills) {
+      if (!recognized.has(name)) recognized.set(name, { name, description });
+    }
+  }
 
   const mostRecentSkill = globalMostRecent
     ? {
@@ -100,6 +145,7 @@ export function discoverLocalSkills({ homedir = os.homedir(), maxSkillsPreview =
     : null;
 
   return {
+    skills: [...recognized.values()].sort((a, b) => a.name.localeCompare(b.name)),
     directories: directories.map(({ _skills, latestUpdatedAtMs: _ms, ...rest }) => rest),
     activeDirectory,
     mostRecentSkill,
@@ -155,7 +201,7 @@ export function buildServerInstructions({ config }) {
   const osName = platformLabel(config.state.platform);
   const roots = config.state.allowedRoots.join(", ");
   const guide = loadGuideState(config.state.guideFilePath);
-  const skills = discoverLocalSkills();
+  const skills = discoverLocalSkills({ primarySkillDir: config.state.primarySkillDir });
   const defaults = buildDefaultHints(config.state.platform);
 
   const lines = [
@@ -169,26 +215,28 @@ export function buildServerInstructions({ config }) {
   } else if (guide.path) {
     lines.push(
       "",
-      `User guide (${guide.path}): currently empty. If the user shares durable local preferences or workspace paths, you may maintain this file via write_file/edit_file.`
+      `User guide (${guide.path}): currently empty. If the user shares durable local preferences or workspace paths, you may maintain this file via write_file/edit_file.`,
     );
   }
 
   if (skills.directories.length > 0) {
     lines.push(
       "",
-      "Discovered local skill directories (read-only accessible; inspect with list_directory/read_file only if relevant):"
+      "Discovered local skill directories (read-only accessible; inspect with list_directory/read_file only if relevant):",
     );
     for (const dir of skills.directories) {
-      lines.push(`- ${dir.label}: ${dir.path} (${dir.skillCount} skills, updated ${dir.latestUpdatedAt || "unknown"})`);
+      lines.push(
+        `- ${dir.label}: ${dir.path} (${dir.skillCount} skills, updated ${dir.latestUpdatedAt || "unknown"})`,
+      );
     }
     if (skills.activeDirectory) {
       lines.push(
-        `Most recently updated skill library [${skills.activeDirectory.label}]: ${skills.activeDirectory.skills.join(", ")}`
+        `Primary skill library [${skills.activeDirectory.label}]: ${skills.activeDirectory.skills.join(", ")}`,
       );
     }
     if (skills.mostRecentSkill) {
       lines.push(
-        `Latest modified skill: ${skills.mostRecentSkill.name} (${skills.mostRecentSkill.sourceLabel}) -> ${skills.mostRecentSkill.path}`
+        `Latest modified skill: ${skills.mostRecentSkill.name} (${skills.mostRecentSkill.sourceLabel}) -> ${skills.mostRecentSkill.path}`,
       );
     }
   }

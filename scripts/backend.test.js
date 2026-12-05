@@ -1,7 +1,8 @@
-﻿import assert from "node:assert/strict";
+﻿import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { once } from "node:events";
-import { createServer as createHttpServer } from "node:http";
+import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,6 +20,7 @@ import { buildHotPatchBundle } from "./build-hot-patch.mjs";
 import { createAgentHub } from "../src/agents/hub.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
+import { installMesh, uninstallMesh, meshInstalled } from "../src/core/mesh.js";
 import { discoverLocalSkills } from "../src/core/context-discovery.js";
 import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
@@ -480,7 +482,7 @@ test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and 
   assert.equal(grepRes.matches[0].line, 2);
 });
 
-test("skill directory discovery picks most recently updated library and autoScanDrives toggles cleanly", async t => {
+test("skill directory discovery locks the primary library and autoScanDrives toggles cleanly", async t => {
   const fakeHome = await temporary(t);
   const oldSkillDir = path.join(fakeHome, ".claude", "skills", "legacy-helper");
   const newSkillDir = path.join(fakeHome, ".codex", "skills", "fresh-builder");
@@ -492,8 +494,10 @@ test("skill directory discovery picks most recently updated library and autoScan
 
   const discovered = discoverLocalSkills({ homedir: fakeHome });
   assert.equal(discovered.directories.length, 2);
-  assert.equal(discovered.activeDirectory.id, "codex");
-  assert.deepEqual(discovered.activeDirectory.skills, ["fresh-builder"]);
+  assert.deepEqual(discovered.skills.map(skill => skill.name), ["fresh-builder", "legacy-helper"]);
+  assert.equal(discovered.activeDirectory.id, "agents");
+  const custom = discoverLocalSkills({ homedir: fakeHome, primarySkillDir: path.dirname(newSkillDir) });
+  assert.deepEqual(custom.activeDirectory.skills, ["fresh-builder"]);
   assert.equal(discovered.mostRecentSkill.name, "fresh-builder");
 
   const dataDir = await temporary(t);
@@ -810,4 +814,74 @@ test("MCP self_update tool checks remote version and performs lossless post-resp
   } finally {
     await manager.dispose();
   }
+});
+
+test("local desktop serves MCP without a tunnel and rejects foreign HTTP origins and hosts", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "local" });
+  manager.connectAndVerifyTunnel = () => assert.fail("unexpected tunnel");
+  try {
+    const state = await manager.startSession();
+    assert.equal(state.phase, "connected", state.errorMessage);
+    const endpoint = "http://127.0.0.1:" + state.sessionPort;
+    assert.equal(state.connectorUrl, endpoint + "/mcp");
+    assert.equal((await fetch(endpoint + "/__local_admin/state")).status, 401);
+    assert.equal((await fetch(endpoint, { headers: { origin: "https://example.invalid" } })).status, 403);
+    assert.equal((await fetch(endpoint, { headers: { forwarded: "for=unknown" } })).status, 403);
+    const badHost = await new Promise((resolve, reject) => {
+      httpGet(endpoint, { headers: { host: "example.invalid" } }, res => {
+        res.resume();
+        resolve(res.statusCode);
+      }).on("error", reject);
+    });
+    assert.equal(badHost, 403);
+    const client = new Client({ name: "local-mode-test", version: "1" });
+    try {
+      await client.connect(new StreamableHTTPClientTransport(new URL(state.connectorUrl)));
+      await client.callTool({ name: "agent_register", arguments: { agent_id: "mesh-fixture", engine: "custom", delivery_mode: "inbox" } });
+      const agents = await client.callTool({ name: "agent_list", arguments: {} });
+      assert.ok(agents.structuredContent.engines.some(engine => engine.engine === "dsh"));
+      assert.ok(agents.structuredContent.engines.some(engine => engine.engine === "workbuddy"));
+    } finally { await client.close(); }
+    installMesh(dir, [], dir);
+    const script = path.join(dir, "localmcp-mesh", "mesh.mjs");
+    const meshCall = (...args) => JSON.parse(execFileSync(process.execPath, [script, ...args], {
+      env: { ...process.env, LOCALMCP_URL: state.connectorUrl }, encoding: "utf8", timeout: 8000, windowsHide: true,
+    }));
+    assert.ok(meshCall("list").engines.some(engine => engine.engine === "dsh"));
+    const receipt = meshCall("dispatch", "mesh-fixture", "temporary inbox check");
+    assert.ok(receipt.task.taskId);
+    const result = meshCall("result", receipt.task.taskId);
+    assert.equal(result.task.taskId, receipt.task.taskId);
+    uninstallMesh(dir, dir);
+    await manager.setWorkspaceRoots([]);
+    const admin = await fetch(endpoint + "/__local_admin/state", { headers: { "x-secret-key": manager.sessionSecret } });
+    assert.deepEqual((await admin.json()).allowedRoots, []);
+    assert.deepEqual(manager.loadSettings().allowedRoots, []);
+    const key = manager.settings.persistedSecretKey;
+    await manager.stopSession();
+    manager.saveSettings({ connectionMode: "tunnel" });
+    assert.equal(manager.loadSettings().persistedSecretKey, key);
+  } finally { await manager.dispose(); }
+});
+
+test("mesh links are selective and collisions preserve unrelated skills", async t => {
+  const home = await temporary(t);
+  const src = path.join(home, ".agents", "skills", "localmcp-mesh");
+  const claude = path.join(home, ".claude", "skills", "localmcp-mesh");
+  const conflict = path.join(home, ".dsh", "skills", "localmcp-mesh");
+  await mkdir(conflict, { recursive: true });
+  await writeFile(path.join(conflict, "SKILL.md"), "user skill");
+  assert.throws(() => installMesh("", ["claude","dsh"], home));
+  assert.equal(meshInstalled("", home), false);
+  await assert.rejects(realpath(claude));
+  installMesh("", ["claude","workbuddy"], home);
+  assert.equal(await realpath(claude), await realpath(src));
+  assert.ok(discoverLocalSkills({ homedir: home }).directories.find(d => d.id === "claude").linked);
+  uninstallMesh("", home);
+  await assert.rejects(realpath(claude));
+  await assert.rejects(realpath(src));
+  assert.equal(await readFile(path.join(conflict, "SKILL.md"), "utf8"), "user skill");
 });
