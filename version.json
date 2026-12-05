@@ -1,18 +1,20 @@
 {
-  "version": "0.0.10",
-  "releasedAt": "2026-12-05",
+  "version": "0.0.11",
+  "releasedAt": "2026-12-06",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "新增 MCP 内置自更新工具 self_update（支持 check 检查版本与 apply 一键无感自更新）：先完整返回 MCP 响应再延迟 300ms 原址热切换，全程不断隧道、不变密钥、不报断流",
-    "打通桌面守护进程与 MCP 后端的安全父子进程 IPC 管理通道，隔离外部子命令句柄继承",
-    "包含 v0.0.9「日志 -> 调用」面板修复及不断连热更新历史记录回显"
+    "桌面端升级为 7 项扁平一级导航（接入 / 权限 / 工作区 / 智能体 / 技能 / 日志 / 引导），完整保留终末地/PRTS 工业风视觉与中心状态环",
+    "新增「仅本机」免鉴权模式（仅监听 127.0.0.1，静默校验 Host 与 Origin 防跨站攻击），与公网隧道模式无缝切换",
+    "新增本地智能体发现（含 Antigravity、Codex、DSH、WorkBuddy 等）、Skill 主目录锁定（默认 ~/.agents/skills）以及轻量协作技能 localmcp-mesh 一键写入与一键卸载",
+    "新增面向 Linux 与无 SSH 容器的轻量 CLI（npx localmcp-cli），支持自动全权限与自定义二级菜单、6 档反向打洞通道与仅本机模式、后台常驻及 -h/-v 参数",
+    "统一桌面端与 CLI 所有日志文件（desktop-main、server、tunnel、cli、audit）为单文件 5 MiB 上限与单份 .1 自动轮转"
   ],
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-win-x64-setup.exe",
-    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-win-x64-portable.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.10/LocalMCP-0.0.10-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.11/LocalMCP-0.0.11-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.11/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.11/LocalMCP-0.0.11-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.11/LocalMCP-0.0.11-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.11/LocalMCP-0.0.11-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.0.11/LocalMCP-0.0.11-mac-arm64.dmg"
   }
 }
