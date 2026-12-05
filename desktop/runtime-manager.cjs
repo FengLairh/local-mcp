@@ -424,11 +424,30 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  appendBoundedLog(filePath, text, maxBytes = 5 * 1024 * 1024) {
+    try {
+      const incoming = Buffer.byteLength(text, "utf8");
+      if (fs.existsSync(filePath)) {
+        const size = fs.statSync(filePath).size;
+        if (size + incoming > maxBytes) {
+          const backupPath = `${filePath}.1`;
+          try {
+            fs.rmSync(backupPath, { force: true });
+          } catch {}
+          try {
+            fs.renameSync(filePath, backupPath);
+          } catch {
+            fs.writeFileSync(filePath, "", "utf8");
+          }
+        }
+      }
+      fs.appendFileSync(filePath, text, "utf8");
+    } catch {}
+  }
+
   writeAppLog(level, message) {
     const line = `${new Date().toISOString()} [${level.toUpperCase()}] ${message}\n`;
-    try {
-      fs.appendFileSync(this.mainLogPath, line, "utf8");
-    } catch {}
+    this.appendBoundedLog(this.mainLogPath, line);
   }
 
   resolveNodeBinary() {
@@ -1901,9 +1920,7 @@ class RuntimeManager extends EventEmitter {
       if (this.generation !== gen) return;
       const safeLine = redact(line);
       const stamped = `${new Date().toISOString()} ${safeLine}\n`;
-      try {
-        fs.appendFileSync(logFile, stamped, "utf8");
-      } catch {}
+      this.appendBoundedLog(logFile, stamped);
       this.emit("log-line", { source, line: stamped.trimEnd() });
       if (onLine) onLine(line);
     };
