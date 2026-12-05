@@ -2,7 +2,7 @@
 
 安全可控的本地无状态 MCP（Model Context Protocol）服务端与跨平台桌面客户端，让 ChatGPT、Gemini、Claude、Codex、Antigravity 等 AI 客户端通过细粒度权限可控访问本机文件、终端、桌面与本地多智能体。
 
-[![CI](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml) · **MIT License** · [下载安装包](#下载) · [快速使用](#快速使用) · [CI 与发版](#ci-与自动发版)
+[![CI](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml) · [![npm](https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli)](https://www.npmjs.com/package/localmcp-cli) · **MIT License** · [下载安装包](#下载) · [快速使用](#快速使用) · [CI 与发版](#ci-与自动发版) · [关于与联系](#关于与联系)
 
 <br>
 
@@ -97,6 +97,17 @@ npm run desktop
 - **双端打包与发版（[.github/workflows/release.yml](.github/workflows/release.yml)）**：
   - `windows-latest` 构建中英自适应 `LocalMCP-<ver>-win-x64-setup.exe` 与便携 ZIP；`macos-15`（Apple Silicon `arm64`）构建 `LocalMCP-<ver>-mac-arm64.dmg`；自动拉取固定版本 `cloudflared`（`2026.11.2`）与 `frpc`（`v0.72.0`）并执行原生可执行校验与隐私文件拦截（禁止打包本地 `GUIDE.md` / `.env`）。
   - 推送 `v*` 标签自动创建/更新 GitHub Release 并附带统一 `SHA256SUMS.txt`；手动执行 **Release -> Run workflow** 默认 `dry_run=true`，仅上传 Actions Artifact 供演练验收。
+
+<br>
+
+## 关于与联系
+
+由 **Tong Li（QuietPhoenix）** 独立设计与维护。工具本体持续开源；如需 MCP / Agent 工具链定制开发、企业私有化接入、桌面与浏览器自动化方案，或有技术交流与团队机会，欢迎联系：
+
+- **微信**：`Quiet_Phoenix`（请备注 `LocalMCP`）
+- **邮箱**：`tongfeng5861#foxmail.com`（请将 `#` 替换为 `@`）
+- **个人博客**：[www.quietphoenix.top](https://www.quietphoenix.top)
+- **GitHub**：[@ssesweb](https://github.com/ssesweb)
 
 <br>
 

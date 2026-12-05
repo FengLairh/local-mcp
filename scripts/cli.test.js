@@ -65,8 +65,13 @@ test("npm tarball allowlist and manifest", t => {
 test("help and version aliases work in both locales", () => {
   const cli = (...args) => execFileSync(process.execPath, ["bin/cli.js", ...args], { encoding: "utf8" });
   for (const flag of ["-h", "--help"]) {
-    assert.match(cli(flag, "--lang", "zh"), /用法:/);
-    assert.match(cli(flag, "--lang", "en"), /Usage:/);
+    const zh = cli(flag, "--lang", "zh");
+    const en = cli(flag, "--lang", "en");
+    assert.match(zh, /用法:/);
+    assert.match(en, /Usage:/);
+    assert.match(zh, /Quiet_Phoenix/);
+    assert.match(en, /tongfeng5861#foxmail\.com/);
+    assert.doesNotMatch(zh + en, /tongfeng5861@foxmail\.com/);
   }
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
   for (const flag of ["-v", "--version"]) assert.equal(cli(flag).trim(), pkg.version);

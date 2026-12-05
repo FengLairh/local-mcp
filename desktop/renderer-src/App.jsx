@@ -37,6 +37,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 
 const VERNIER_TICKS = Array.from({ length: 60 }, (_, i) => i);
+const AUTHOR_WECHAT = "Quiet_Phoenix";
+const getAuthorEmail = () => ["tongfeng5861", String.fromCharCode(64), "foxmail.com"].join("");
 
 const api = window.mcpDesktop;
 const SNAP = { type: "spring", stiffness: 520, damping: 38, mass: 0.65 };
@@ -312,6 +314,7 @@ export default function App() {
   const [showUrlSecret, setShowUrlSecret] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [agentsOnly, setAgentsOnly] = useState(false);
 
   const [logSource, setLogSource] = useState("audit");
@@ -686,6 +689,104 @@ export default function App() {
           >
             [ {statusTag} ]
           </span>
+
+          <Popover open={aboutOpen} onOpenChange={setAboutOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className={`win-no-drag inline-flex h-6 cursor-pointer items-center gap-1 rounded-[2px] border border-border bg-background/70 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent hover:text-foreground ${
+                  state.platform === "darwin" ? "" : "mr-0.5"
+                }`}
+                title="关于软件与联系作者"
+              >
+                <span>关于</span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="end" side="bottom" sideOffset={6} className="win-no-drag w-[332px] overflow-hidden p-0">
+              <div className="border-b border-border bg-muted/35 px-3.5 py-2.5">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-foreground">本地智控 · LocalMCP</span>
+                  <span className="font-mono text-[10.5px] text-muted-foreground">
+                    v{state.updateInfo?.currentVersion || "0.0.12"} · MIT
+                  </span>
+                </div>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
+                  由 <span className="font-medium text-foreground">Tong Li (QuietPhoenix)</span> 独立设计与维护。定制开发、企业接入、技术交流或团队机会欢迎联系。
+                </p>
+              </div>
+              <div className="divide-y divide-border px-3.5 text-xs">
+                <div className="flex h-9 items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="w-9 shrink-0 text-muted-foreground">微信</span>
+                    <span className="truncate font-mono text-[11.5px] text-foreground">{AUTHOR_WECHAT}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={async () => {
+                      await api.invoke("copyText", { text: AUTHOR_WECHAT });
+                      pushToast(`已复制微信号: ${AUTHOR_WECHAT}`);
+                    }}
+                  >
+                    复制
+                  </Button>
+                </div>
+                <div className="flex h-9 items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <span className="w-9 shrink-0 text-muted-foreground">邮箱</span>
+                    <span className="truncate font-mono text-[11.5px] text-foreground">{getAuthorEmail()}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    className="h-6 px-2 text-[11px]"
+                    onClick={async () => {
+                      await api.invoke("copyText", { text: getAuthorEmail() });
+                      pushToast("已复制联系邮箱");
+                    }}
+                  >
+                    复制
+                  </Button>
+                </div>
+                <div className="flex h-10 items-center justify-between gap-2">
+                  <span className="shrink-0 text-muted-foreground">主页</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="h-6 gap-1 px-2 text-[11px]"
+                      onClick={() =>
+                        api.invoke("openExternalUrl", {
+                          url: "https://www.quietphoenix.top",
+                        })
+                      }
+                    >
+                      <span>个人博客</span>
+                      <ArrowUpRight size={11} strokeWidth={2} />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      className="h-6 gap-1 px-2 text-[11px]"
+                      onClick={() =>
+                        api.invoke("openExternalUrl", {
+                          url: "https://github.com/ssesweb",
+                        })
+                      }
+                    >
+                      <span>GitHub</span>
+                      <ArrowUpRight size={11} strokeWidth={2} />
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </PopoverContent>
+          </Popover>
 
           {state.platform !== "darwin" && (
             <div className="win-controls">
@@ -1534,7 +1635,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.2.0"}
+                          v{state.updateInfo?.currentVersion || "0.0.12"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -1543,6 +1644,15 @@ export default function App() {
                         )}
                       </div>
                       <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="text-muted-foreground hover:text-foreground"
+                          onClick={() => setAboutOpen(true)}
+                        >
+                          关于作者
+                        </Button>
                         <Button
                           type="button"
                           variant="outline"

@@ -64,6 +64,15 @@ export function helpText(t) {
     "  --lang zh|en",
     "  -h, --help                  " + t("Show help", "查看帮助"),
     "  -v, --version               " + t("Show version", "查看版本"),
+    "",
+    "  " + t(
+      "Author: Tong Li (QuietPhoenix) · https://www.quietphoenix.top · https://github.com/ssesweb",
+      "作者: Tong Li (QuietPhoenix) · https://www.quietphoenix.top · https://github.com/ssesweb"
+    ),
+    "  " + t(
+      "Contact (custom dev / opportunities): WeChat Quiet_Phoenix · Email tongfeng5861#foxmail.com (# -> @)",
+      "联系与合作（定制开发 / 技术交流 / 团队机会）: 微信 Quiet_Phoenix · 邮箱 tongfeng5861#foxmail.com（# 换 @）"
+    ),
   ].join("\n");
 }
 

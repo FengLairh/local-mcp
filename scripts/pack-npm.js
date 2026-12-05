@@ -9,10 +9,10 @@ const output = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-npm-"));
 for (const name of ["src", "bin", "README.md", "LICENSE"])
   fs.cpSync(path.join(root, name), path.join(output, name), { recursive: true });
 fs.chmodSync(path.join(output, "bin/cli.js"), 0o755);
-const { version, license, repository, engines, dependencies } = pkg;
+const { version, license, author, homepage, bugs, repository, engines, dependencies } = pkg;
 const bin = { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" };
 fs.writeFileSync(path.join(output, "package.json"), JSON.stringify({
-  name: "localmcp-cli", version, license, repository, engines, dependencies, type: "module", bin,
+  name: "localmcp-cli", version, license, author, homepage, bugs, repository, engines, dependencies, type: "module", bin,
   files: ["bin/", "src/", "README.md", "LICENSE"]
 }, null, 2) + "\n");
 console.log(output);

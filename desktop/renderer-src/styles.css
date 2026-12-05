@@ -154,6 +154,10 @@
   -webkit-app-region: no-drag;
 }
 
+.win-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 .win-btn {
   width: 44px;
   height: 100%;
