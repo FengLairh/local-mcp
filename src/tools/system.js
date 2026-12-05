@@ -288,7 +288,7 @@ export function createSystemTools({ config, auth }) {
           action: {
             type: "string",
             enum: ["check", "apply"],
-            description: "'check' queries latest version metadata; 'apply' verifies SHA-256 & ABI, replies 200 OK firyô, then hot-swaps LocalMCP in ~300ms without dropping the tunnel.",
+            description: "'check' queries latest version metadata; 'apply' verifies SHA-256 & ABI, replies 200 OK first, then hot-swaps LocalMCP in ~300ms without dropping the tunnel.",
           },
           force: {
             type: "boolean",
