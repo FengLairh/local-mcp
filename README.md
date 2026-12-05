@@ -110,6 +110,10 @@ npm run desktop
 - **个人博客**：[www.quietphoenix.top](https://www.quietphoenix.top)
 - **GitHub**：[@ssesweb](https://github.com/ssesweb)
 
+<p>
+  <img src="docs/qq-group-qr.webp" width="168" alt="本地智控 QQ 交流群二维码 (801123215)" />
+</p>
+
 <br>
 
 ## 安全与许可

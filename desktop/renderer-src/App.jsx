@@ -35,6 +35,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
+import qqGroupQr from "./assets/qq-group-qr.webp";
 
 const VERNIER_TICKS = Array.from({ length: 60 }, (_, i) => i);
 const AUTHOR_WECHAT = "Quiet_Phoenix";
@@ -317,6 +318,7 @@ export default function App() {
   const [showUrlSecret, setShowUrlSecret] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
+  const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
   const [agentsOnly, setAgentsOnly] = useState(false);
 
   const [logSource, setLogSource] = useState("audit");
@@ -877,101 +879,6 @@ export default function App() {
         >
           <span className="hg-crosshair-x" aria-hidden="true" />
           <span className="hg-crosshair-y" aria-hidden="true" />
-
-          <AnimatePresence initial={false}>
-            {state.communityPrompt?.shouldShow && (
-              <motion.aside
-                key="community-prompt"
-                role="region"
-                aria-label="交流群与作者联系"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.16 }}
-                className="relative z-20 shrink-0 overflow-hidden border-b border-border bg-card/95 backdrop-blur-xs"
-              >
-                <div className="relative flex items-center justify-between gap-2.5 px-4 py-2">
-                  <span className="absolute inset-y-0 left-0 w-[3px] bg-[#ffe600] dark:bg-[#38bdf8]" />
-                  <div className="flex min-w-0 items-center gap-2 text-[12px]">
-                    <span className="shrink-0 font-mono text-[10px] font-semibold tracking-wider text-muted-foreground">
-                      [ COMMUNITY ]
-                    </span>
-                    <span className="truncate text-muted-foreground">
-                      {state.communityPrompt.totalToolCalls > 0 ? (
-                        <>
-                          已完成{" "}
-                          <span className="font-mono font-semibold text-foreground">
-                            {state.communityPrompt.totalToolCalls}
-                          </span>{" "}
-                          次调用 · QQ 群{" "}
-                          <span className="font-mono font-semibold text-foreground">
-                            {state.communityPrompt.qqGroup || AUTHOR_QQ_GROUP}
-                          </span>
-                          （交流/定制）
-                        </>
-                      ) : (
-                        <>
-                          欢迎回来 · QQ 群{" "}
-                          <span className="font-mono font-semibold text-foreground">
-                            {state.communityPrompt.qqGroup || AUTHOR_QQ_GROUP}
-                          </span>
-                          （交流/定制）
-                        </>
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="xs"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={async () => {
-                        const grp = state.communityPrompt.qqGroup || AUTHOR_QQ_GROUP;
-                        await api.invoke("copyText", { text: grp });
-                        pushToast(`已复制 QQ 群号: ${grp}`);
-                        const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
-                        if (next) setState(next);
-                      }}
-                    >
-                      复制群号
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => setView("settings")}
-                    >
-                      关于作者
-                    </Button>
-                    <button
-                      type="button"
-                      className="ml-0.5 cursor-pointer whitespace-nowrap text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                      onClick={async () => {
-                        const next = await api.invoke("respondCommunityPrompt", { action: "dismiss" });
-                        if (next) setState(next);
-                        pushToast("已关闭提示，随时可在「系统设置」查看");
-                      }}
-                    >
-                      已加群/不再提示
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="本次忽略"
-                      title="本次忽略（3 天后再提醒）"
-                      className="ml-0.5 inline-flex size-5 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      onClick={async () => {
-                        const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
-                        if (next) setState(next);
-                      }}
-                    >
-                      <X size={13} strokeWidth={1.9} />
-                    </button>
-                  </div>
-                </div>
-              </motion.aside>
-            )}
-          </AnimatePresence>
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <AnimatePresence mode="wait">
@@ -1812,7 +1719,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.0.15"}
+                          v{state.updateInfo?.currentVersion || "0.0.16"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -2136,8 +2043,16 @@ export default function App() {
                   </div>
                   <div className="flex h-11 items-center justify-between gap-3">
                     <span className="text-[13px] text-foreground">QQ 交流群</span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       <span className="font-mono text-xs text-muted-foreground">{AUTHOR_QQ_GROUP}</span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setManualCommunityOpen(true)}
+                      >
+                        扫码进群
+                      </Button>
                       <Button
                         type="button"
                         variant="outline"
@@ -2398,6 +2313,202 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      <AnimatePresence>
+        {(manualCommunityOpen || state.communityPrompt?.shouldShow) && (
+          <motion.div
+            key="community-modal-backdrop"
+            className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={async () => {
+              if (manualCommunityOpen) {
+                setManualCommunityOpen(false);
+              } else {
+                const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+                if (next) setState(next);
+              }
+            }}
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="加入本地智控交流群"
+              className="w-full max-w-[504px] overflow-hidden border border-foreground/25 bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.16 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span className="block h-[2px] w-full bg-[#ffe600] dark:bg-[#38bdf8]" />
+              <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10px] font-semibold tracking-wider text-muted-foreground">
+                    [ COMMUNITY ]
+                  </span>
+                  <span className="text-[13px] font-semibold text-foreground">本地智控 · 交流群与作者联系</span>
+                </div>
+                <button
+                  type="button"
+                  aria-label="关闭"
+                  title={manualCommunityOpen ? "关闭" : "本次忽略（3 天后再提醒）"}
+                  className="inline-flex size-6 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  onClick={async () => {
+                    if (manualCommunityOpen) {
+                      setManualCommunityOpen(false);
+                    } else {
+                      const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+                      if (next) setState(next);
+                    }
+                  }}
+                >
+                  <X size={14} strokeWidth={1.9} />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-5 p-5">
+                <div className="flex shrink-0 flex-col items-center gap-2">
+                  <div className="overflow-hidden border border-border bg-[#222326] p-1.5 shadow-sm">
+                    <img
+                      src={qqGroupQr}
+                      alt="本地智控 QQ 交流群二维码"
+                      className="block size-[152px] select-none object-cover"
+                      draggable={false}
+                    />
+                  </div>
+                  <span className="font-mono text-[10.5px] text-muted-foreground">手机 QQ 扫码进群</span>
+                </div>
+
+                <div className="flex min-w-0 flex-1 flex-col gap-3">
+                  <div>
+                    <div className="text-[14.5px] font-semibold tracking-tight text-foreground">
+                      {state.communityPrompt?.totalToolCalls > 0 ? (
+                        <>
+                          已为你完成{" "}
+                          <span className="font-mono text-[#c29b00] dark:text-[#38bdf8]">
+                            {state.communityPrompt.totalToolCalls.toLocaleString()}
+                          </span>{" "}
+                          次本地调用
+                        </>
+                      ) : (
+                        "欢迎使用本地智控 · LocalMCP"
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
+                      交流用法、反馈问题、提新功能，或有 MCP / AI Agent 定制开发与团队机会，欢迎扫码进群或直接联系作者。
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-border border border-border bg-muted/25 px-3 text-xs">
+                    <div className="flex h-8 items-center justify-between gap-2">
+                      <span className="text-muted-foreground">QQ 群</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-medium text-foreground">
+                          {state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP}
+                        </span>
+                        <button
+                          type="button"
+                          className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                          onClick={async () => {
+                            const grp = state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP;
+                            await api.invoke("copyText", { text: grp });
+                            pushToast(`已复制 QQ 群号: ${grp}`);
+                          }}
+                        >
+                          复制
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex h-8 items-center justify-between gap-2">
+                      <span className="text-muted-foreground">微信</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-medium text-foreground">{AUTHOR_WECHAT}</span>
+                        <button
+                          type="button"
+                          className="cursor-pointer text-[11px] text-muted-foreground hover:text-foreground"
+                          onClick={async () => {
+                            await api.invoke("copyText", { text: AUTHOR_WECHAT });
+                            pushToast(`已复制微信号: ${AUTHOR_WECHAT}`);
+                          }}
+                        >
+                          复制
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex h-8 items-center justify-between gap-2">
+                      <span className="text-muted-foreground">作者</span>
+                      <span className="truncate font-mono text-[11.5px] text-foreground">Tong Li (QuietPhoenix)</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/25 px-5 py-3">
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-7 px-3 text-xs font-medium"
+                    onClick={async () => {
+                      const grp = state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP;
+                      await api.invoke("copyText", { text: grp });
+                      pushToast(`已复制 QQ 群号: ${grp}`);
+                      if (manualCommunityOpen) {
+                        setManualCommunityOpen(false);
+                      } else {
+                        const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+                        if (next) setState(next);
+                      }
+                    }}
+                  >
+                    复制 QQ 群号
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 px-2.5 text-xs"
+                    onClick={async () => {
+                      setManualCommunityOpen(false);
+                      setView("settings");
+                      if (state.communityPrompt?.shouldShow) {
+                        const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+                        if (next) setState(next);
+                      }
+                    }}
+                  >
+                    更多联系方式
+                  </Button>
+                </div>
+                {manualCommunityOpen ? (
+                  <button
+                    type="button"
+                    className="cursor-pointer text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={() => setManualCommunityOpen(false)}
+                  >
+                    关闭
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="cursor-pointer text-xs text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={async () => {
+                      const next = await api.invoke("respondCommunityPrompt", { action: "dismiss" });
+                      if (next) setState(next);
+                      pushToast("已关闭提示，随时可在「系统设置」扫码进群");
+                    }}
+                  >
+                    已加群 / 不再提示
+                  </button>
+                )}
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <div className="pointer-events-none fixed right-4 bottom-8 z-50 flex flex-col items-end gap-2" aria-live="polite">
         <AnimatePresence>

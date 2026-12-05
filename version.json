@@ -1,18 +1,18 @@
 ﻿{
-    "version":  "0.0.15",
+    "version":  "0.0.16",
     "releasedAt":  "2026-12-06",
     "releasePage":  "https://github.com/ssesweb/local-mcp/releases/latest",
     "notes":  [
-                  "Cloudflare 固定域名大幅简化：输入前缀（或一键随机，留空即根域名）→ 点两下授权自动识别主域名并拼装绑定，支持展示授权链接与一键取消/换域名",
-                  "首页「01 接入」选中 CF 账号授权或自定义 FRP 时直接原地呈现配置与状态引导，不再靠报错提醒",
-                  "自定义 FRP 新增「导入配置文件（支持 frpc.toml / frpc.ini）」与「一键测试连通（TCP 延迟探测）」"
+                  "社区与作者引导升级为页内居中悬浮弹窗（内嵌高清 QQ 群二维码 801123215 + 调用次数展示 + 一键复制群号/微信号 + 已加群不再提示），系统设置内也可随时「扫码进群」",
+                  "包含多源并发检查更新（不再受单一 CDN 缓存卡住）、进「系统设置」自动静默查更新、顶栏恢复极简与「关于与联系」移入设置页",
+                  "包含 Cloudflare 域名前缀 + 自动识别主域名授权流程、以及自定义 FRP 配置文件导入与一键测通"
               ],
     "downloads":  {
-                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.15/LocalMCP-0.0.15-app-patch.zip",
-                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.15/patch-manifest.json",
-                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.15/LocalMCP-0.0.15-win-x64-setup.exe",
-                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.15/LocalMCP-0.0.15-win-x64-setup.exe",
-                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.15/LocalMCP-0.0.15-win-x64-portable.zip",
-                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.15/LocalMCP-0.0.15-mac-arm64.dmg"
+                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-app-patch.zip",
+                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/patch-manifest.json",
+                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-win-x64-setup.exe",
+                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-win-x64-setup.exe",
+                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-win-x64-portable.zip",
+                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-mac-arm64.dmg"
                   }
 }
