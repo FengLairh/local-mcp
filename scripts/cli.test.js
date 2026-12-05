@@ -110,3 +110,30 @@ test("audit and daemon files rotate at five MiB and replace the previous backup"
   }
   assert.equal(fs.readdirSync(dir).length, 6);
 });
+
+test("all seven tunnel modes and SSH-less smart routing order", async () => {
+  const { TUNNEL_PROVIDERS, resolveAutoOrder } = await import("../src/cli/tunnel.js");
+  assert.deepEqual(TUNNEL_PROVIDERS, [
+    "auto",
+    "local",
+    "tunnl_gg",
+    "localhost_run",
+    "cloudflare_quick",
+    "cloudflare_auth",
+    "frp_custom",
+  ]);
+  for (const mode of TUNNEL_PROVIDERS) {
+    assert.equal(options(["--tunnel", mode]).overrides.tunnel, mode);
+  }
+  assert.throws(() => options(["--tunnel", "invalid_tunnel"]));
+  assert.deepEqual(resolveAutoOrder({}, false), ["cloudflare_quick"]);
+  assert.deepEqual(resolveAutoOrder({}, true), ["tunnl_gg", "localhost_run", "cloudflare_quick"]);
+  assert.deepEqual(
+    resolveAutoOrder({ cfToken: "tok", cfHostname: "mcp.example.com" }, false),
+    ["cloudflare_auth", "cloudflare_quick"],
+  );
+  assert.deepEqual(
+    resolveAutoOrder({ frpServer: "1.2.3.4", frpDomain: "frp.example.com" }, false),
+    ["frp_custom", "cloudflare_quick"],
+  );
+});

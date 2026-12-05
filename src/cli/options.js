@@ -1,26 +1,35 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createInterface } from "node:readline";
+import { TUNNEL_PROVIDERS } from "./tunnel.js";
 
 const flags = ["resume", "daemon", "foreground", "full-control", "read-only", "help"];
+const strings = ["port", "lang", "root", "tunnel", "cf-token", "cf-hostname", "frp-server", "frp-port", "frp-token", "frp-domain"];
 export const translate = lang => (en, zh) => lang === "zh" ? zh : en;
 export function options(args, env = process.env) {
   const schema = Object.fromEntries(flags.map(key => [key, { type: "boolean" }]));
   schema.help.short = "h";
   schema.version = { type: "boolean", short: "v" };
-  for (const key of ["port", "lang", "root", "tunnel"]) schema[key] = { type: "string" };
+  for (const key of strings) schema[key] = { type: "string" };
   const { values, positionals } = parseArgs({ args, options: schema, allowPositionals: true });
   const lang = values.lang ?? (/^zh(?:[_@.-]|$)/i.test(env.LC_ALL || env.LANG || "") ? "zh" : "en");
   const t = translate(lang);
   if (!["en", "zh"].includes(lang)) throw Error("--lang zh|en");
   if (values.daemon && values.foreground || values["read-only"] && values["full-control"])
     throw Error(t("Conflicting options", "参数冲突"));
-  if (values.tunnel !== undefined && values.tunnel !== "local") throw Error(t("Supported endpoint: local", "支持的端点: local"));
+  if (values.tunnel !== undefined && !TUNNEL_PROVIDERS.includes(values.tunnel))
+    throw Error(t("Supported tunnels: ", "支持的通道: ") + TUNNEL_PROVIDERS.join("|"));
   const command = positionals.join(" ") || "start";
   if (!["start", "status", "url", "stop", "mesh install", "mesh uninstall", "service install", "service uninstall"].includes(command))
     throw Error(t("Unknown command", "未知命令"));
   const overrides = {};
   if (values.tunnel) overrides.tunnel = values.tunnel;
+  if (values["cf-token"]) overrides.cfToken = values["cf-token"];
+  if (values["cf-hostname"]) overrides.cfHostname = values["cf-hostname"];
+  if (values["frp-server"]) overrides.frpServer = values["frp-server"];
+  if (values["frp-port"]) overrides.frpPort = Number(values["frp-port"]);
+  if (values["frp-token"]) overrides.frpToken = values["frp-token"];
+  if (values["frp-domain"]) overrides.frpDomain = values["frp-domain"];
   if (values.port !== undefined) {
     const port = Number(values.port);
     if (!/^\d+$/.test(values.port) || port < 1 || port > 65535) throw Error("--port 1..65535");
@@ -48,7 +57,7 @@ export function helpText(t) {
     "",
     "  --root PATH                 " + t("Working directory", "工作目录"),
     "  --read-only | --full-control",
-    "  --tunnel local              " + t("Local endpoint", "本机通道"),
+    "  --tunnel MODE               " + t("auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom", "通道: auto|local|tunnl_gg|localhost_run|cloudflare_quick|cloudflare_auth|frp_custom"),
     "  --port N                    " + t("Listening port", "监听端口"),
     "  --daemon | --foreground",
     "  --resume                    " + t("Use saved settings", "使用保存的配置"),
@@ -67,21 +76,72 @@ export async function menu(config, t, input = process.stdin, output = process.st
     main: ["LocalMCP CLI", [t("Automatic full-control MCP", "自动全权限 MCP") + def, t("Custom MCP", "自定义 MCP")], 1],
     mode: [t("Permissions", "权限"), [t("Read only", "只读"), t("Read and write", "文件读写"), t("Full control", "完全控制") + def], 3],
     root: [t("Directory", "目录"), [t("Entire disk /", "全盘 /") + def, t("Current directory", "当前目录"), t("Specify path", "指定路径")], 1],
-    tunnel: [t("Tunnel", "通道"), [t("Local only (no authentication)", "仅本机（免鉴权）") + def], 1],
+    tunnel: [
+      t("Tunnel", "通道"),
+      [
+        t("Smart route", "智能路由") + def,
+        t("Local only (no auth)", "仅本机（免鉴权）"),
+        "Tunnl.gg",
+        "localhost.run",
+        t("CF quick tunnel", "CF 临时隧道"),
+        t("CF account auth", "CF 账号授权"),
+        t("Custom FRP", "自定义 FRP"),
+      ],
+      1,
+    ],
     run: [t("Run", "运行"), [t("Background", "后台常驻") + def, t("Foreground", "前台运行")], 1],
   };
+  const tunnelValues = ["auto", "local", "tunnl_gg", "localhost_run", "cloudflare_quick", "cloudflare_auth", "frp_custom"];
   const disk = path.parse(process.cwd()).root;
-  let stage = "main", mode, root, rootChoice;
+  let stage = "main", mode, root, rootChoice, tunnel = "auto";
+  const extra = {};
+  async function askLine(label) {
+    output.write(label);
+    const { value, done } = await lines.next();
+    if (done) return null;
+    return value.trim();
+  }
   try {
     while (true) {
       if (stage === "path") {
-        output.write(t("Path: ", "路径: "));
-        const { value, done } = await lines.next();
-        if (done) return null;
-        if (value.trim() === "0") stage = "root";
-        else if (value.trim()) {
-          root = path.resolve(value.trim());
+        const val = await askLine(t("Path: ", "路径: "));
+        if (val === null) return null;
+        if (val === "0") stage = "root";
+        else if (val) {
+          root = path.resolve(val);
           stage = "tunnel";
+        }
+        continue;
+      }
+      if (stage === "cf_auth") {
+        const token = await askLine(t("CF Token (0 to back): ", "CF Token（0 返回）: "));
+        if (token === null) return null;
+        if (token === "0") { stage = "tunnel"; continue; }
+        const host = await askLine(t("Hostname (0 to back): ", "访问域名（0 返回）: "));
+        if (host === null) return null;
+        if (host === "0") { stage = "tunnel"; continue; }
+        if (token && host) { extra.cfToken = token; extra.cfHostname = host; stage = "run"; }
+        continue;
+      }
+      if (stage === "frp_cfg") {
+        const server = await askLine(t("FRP Server (0 to back): ", "FRP 服务器（0 返回）: "));
+        if (server === null) return null;
+        if (server === "0") { stage = "tunnel"; continue; }
+        const portVal = await askLine(t("FRP Port [7000] (0 to back): ", "FRP 端口 [7000]（0 返回）: "));
+        if (portVal === null) return null;
+        if (portVal === "0") { stage = "tunnel"; continue; }
+        const token = await askLine(t("FRP Token (0 to back): ", "FRP Token（0 返回）: "));
+        if (token === null) return null;
+        if (token === "0") { stage = "tunnel"; continue; }
+        const domain = await askLine(t("Custom Domain (0 to back): ", "访问域名（0 返回）: "));
+        if (domain === null) return null;
+        if (domain === "0") { stage = "tunnel"; continue; }
+        if (server && domain) {
+          extra.frpServer = server;
+          extra.frpPort = Number(portVal || 7000);
+          extra.frpToken = token;
+          extra.frpDomain = domain;
+          stage = "run";
         }
         continue;
       }
@@ -97,7 +157,7 @@ export async function menu(config, t, input = process.stdin, output = process.st
         if (stage === "main") return null;
         stage = { mode: "main", root: "mode", tunnel: rootChoice === 3 ? "path" : "root", run: "tunnel" }[stage];
       } else if (stage === "main") {
-        if (n === 1) return { ...config, mode: "full", root: disk, daemon: true, tunnel: "local" };
+        if (n === 1) return { ...config, mode: "full", root: disk, daemon: true, tunnel: "auto" };
         stage = "mode";
       } else if (stage === "mode") {
         mode = ["read", "write", "full"][n - 1];
@@ -106,8 +166,12 @@ export async function menu(config, t, input = process.stdin, output = process.st
         rootChoice = n;
         root = n === 1 ? disk : process.cwd();
         stage = n === 3 ? "path" : "tunnel";
-      } else if (stage === "tunnel") stage = "run";
-      else return { ...config, mode, root, daemon: n === 1, tunnel: "local" };
+      } else if (stage === "tunnel") {
+        tunnel = tunnelValues[n - 1];
+        if (tunnel === "cloudflare_auth") stage = "cf_auth";
+        else if (tunnel === "frp_custom") stage = "frp_cfg";
+        else stage = "run";
+      } else return { ...config, ...extra, mode, root, daemon: n === 1, tunnel };
     }
   } finally { rl.close(); }
 }

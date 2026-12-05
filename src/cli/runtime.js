@@ -7,6 +7,7 @@ import net from "node:net";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
+import { TUNNEL_PROVIDERS, startTunnel } from "./tunnel.js";
 
 export const home = path.join(os.homedir(), ".local-mcp");
 export const entry = fileURLToPath(new URL("../../bin/cli.js", import.meta.url));
@@ -33,7 +34,7 @@ async function state() {
   try {
     const res = await fetch(url + "/__local_admin/state", { headers: { "x-secret-key": record.key },
       redirect: "error", signal: AbortSignal.timeout(1500) });
-    if (res.ok && (await res.json()).pid === record.pid) return { pid: record.pid, url: url + "/mcp" };
+    if (res.ok && (await res.json()).pid === record.pid) return { pid: record.pid, url: record.url || (url + "/mcp") };
   } catch {}
 }
 export async function manage(command, t) {
@@ -51,7 +52,7 @@ export async function manage(command, t) {
   } else console.log(command === "url" ? instance.url : t("Running", "运行中") + " PID " + instance.pid + " " + instance.url);
 }
 export async function start(config, lang, t) {
-  if (!["read", "write", "full"].includes(config.mode) || config.tunnel !== "local" ||
+  if (!["read", "write", "full"].includes(config.mode) || !TUNNEL_PROVIDERS.includes(config.tunnel) ||
       !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
       !path.isAbsolute(config.root) || config.root.includes(path.delimiter) || !fs.statSync(config.root).isDirectory())
     throw Error(t("Invalid configuration", "配置无效"));
@@ -60,8 +61,9 @@ export async function start(config, lang, t) {
   if (config.daemon && !process.send) {
     const child = spawn(process.execPath, [entry, "--lang", lang], { cwd: process.cwd(), detached: true, windowsHide: true,
         stdio: ["ignore", "ignore", "ignore", "ipc"] });
+    const waitMs = config.tunnel === "local" ? 30000 : 60000;
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { child.kill(); reject(Error(t("Startup timed out", "启动超时"))); }, 30000);
+      const timer = setTimeout(() => { child.kill(); reject(Error(t("Startup timed out", "启动超时"))); }, waitMs);
       child.once("error", error => { clearTimeout(timer); reject(error); });
       child.once("exit", () => { clearTimeout(timer); reject(Error(t("Startup failed, see ", "启动失败，查看 ") + file("cli.log"))); });
       child.once("message", msg => { clearTimeout(timer); console.log(msg.url); child.disconnect(); child.unref(); resolve(); });
@@ -84,9 +86,10 @@ export async function start(config, lang, t) {
 }
 
 async function runServer(config) {
-  const key = randomUUID();
+  const isLocal = config.tunnel === "local";
+  const key = config.secretKey || randomUUID();
   const full = config.mode === "full" ? "1" : "0";
-  Object.assign(process.env, { PORT: String(config.port), CONNECTION_MODE: "local", MCP_PATH: "/mcp",
+  Object.assign(process.env, { PORT: String(config.port), CONNECTION_MODE: isLocal ? "local" : "tunnel", MCP_PATH: "/mcp",
     PUBLIC_MCP_URL: "", DOTENV_CONFIG_PATH: file("unused-" + key), SECRET_KEY: key, LOCAL_CONTROL_ROOTS: config.root,
     ALLOW_WRITES: config.mode === "read" ? "0" : "1", ALLOW_SHELL: full, ALLOW_UNSAFE_SHELL: full,
     ALLOW_AGENTS: full, ALLOW_APPLESCRIPT: "0", ALLOW_GUI: "0", ALLOW_SCREENSHOT: "0", ALLOW_OPEN: "0" });
@@ -97,14 +100,27 @@ async function runServer(config) {
     httpServer.once("error", reject);
     httpServer.once("listening", resolve);
   });
+  let tunnelHandle = null;
+  let url = "http://127.0.0.1:" + config.port + "/mcp";
+  let activeProvider = "local";
   try {
-    save("cli.json", config);
-    save("cli.pid.json", { pid: process.pid, port: config.port, key });
+    if (!isLocal) {
+      tunnelHandle = await startTunnel(config, config.port, home);
+      activeProvider = tunnelHandle.provider;
+      url = `${tunnelHandle.origin}/mcp?secret-key=${encodeURIComponent(key)}`;
+      const cleanup = () => { try { tunnelHandle?.stop(); } catch {} };
+      process.once("SIGTERM", () => { cleanup(); process.exit(0); });
+      process.once("SIGINT", () => { cleanup(); process.exit(0); });
+      process.once("exit", cleanup);
+    }
+    const savedCfg = isLocal ? config : { ...config, secretKey: key };
+    save("cli.json", savedCfg);
+    save("cli.pid.json", { pid: process.pid, port: config.port, key, url, provider: activeProvider });
   } catch (error) {
+    try { tunnelHandle?.stop(); } catch {}
     httpServer.close();
     throw error;
   }
-  const url = "http://127.0.0.1:" + config.port + "/mcp";
-  if (process.send) process.send({ url });
+  if (process.send) process.send({ url, provider: activeProvider });
   else console.log(url);
 }
