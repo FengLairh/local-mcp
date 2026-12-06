@@ -648,11 +648,26 @@ class McpDesktopApplication {
           return this.runtime.getSnapshot();
         }
         case "getGuide":
-          return { content: this.runtime.readGuideContent() };
-        case "saveGuide":
-          return this.runtime.saveGuideContent(payload.content);
+          return {
+            content: this.runtime.readGuideContent(),
+            preview: await this.runtime.buildInstructionPreview(),
+          };
+        case "saveGuide": {
+          const saved = this.runtime.saveGuideContent(payload.content);
+          return {
+            ...saved,
+            preview: await this.runtime.buildInstructionPreview(),
+          };
+        }
+        case "previewGuide":
+          return await this.runtime.buildInstructionPreview(payload?.content);
+        case "setAutoInjectMesh":
+          return await this.runtime.setAutoInjectMesh(Boolean(payload?.enabled));
+        case "toggleSkillPack":
+          return await this.runtime.setSkillPackEnabled(payload?.id, Boolean(payload?.enabled));
         case "setPrimarySkillDir": {
-          const { meshInstalled } = await import("../src/core/mesh.js");
+          const { cleanupOwnedMeshEverywhere, meshInstalled } = await import("../src/core/mesh.js");
+          const { uninstallSkillPack } = await import("../src/core/skill-packs.js");
           const oldPrimary = this.runtime.settings.primarySkillDir;
           let dir = "";
           if (!payload.reset) {
@@ -660,8 +675,25 @@ class McpDesktopApplication {
             if (result.canceled) return;
             dir = result.filePaths[0];
           }
-          const meshDir = this.runtime.settings.meshDir || (meshInstalled(oldPrimary) ? path.resolve(oldPrimary || path.join(require("node:os").homedir(), ".agents", "skills")) : "");
+          const homedir = require("node:os").homedir();
+          const prevResolved = path.resolve(oldPrimary || path.join(homedir, ".agents", "skills"));
+          const nextResolved = path.resolve(dir || path.join(homedir, ".agents", "skills"));
+          if (prevResolved !== nextResolved) {
+            if (this.runtime.settings.autoInjectMesh !== false) {
+              cleanupOwnedMeshEverywhere(this.runtime.settings.meshDir || oldPrimary, homedir);
+            }
+            for (const packId of this.runtime.settings.enabledSkillPacks || []) {
+              try {
+                uninstallSkillPack(packId, { primarySkillDir: oldPrimary, homedir });
+              } catch {}
+            }
+          }
+          const meshDir =
+            this.runtime.settings.autoInjectMesh !== false
+              ? nextResolved
+              : this.runtime.settings.meshDir || (meshInstalled(oldPrimary) ? prevResolved : "");
           this.runtime.saveSettings({ primarySkillDir: dir, meshDir });
+          await this.runtime.discoverLocalTools({ autoSync: true });
           await this.runtime.notifyActiveBackendReload();
           this.runtime.emitState();
           return;
@@ -671,7 +703,7 @@ class McpDesktopApplication {
           const mesh = await import("../src/core/mesh.js");
           const dir = this.runtime.settings.primarySkillDir;
           if (action === "installMesh") {
-            mesh.installMesh(dir, payload.targets);
+            mesh.installMesh(dir, payload.targets, undefined, this.runtime.settings.language || "auto");
           } else {
             mesh.uninstallMesh(this.runtime.settings.meshDir || dir);
           }

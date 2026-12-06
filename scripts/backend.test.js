@@ -1249,3 +1249,262 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   assert.equal(upd.latestVersion, "98.0.0");
   assert.deepEqual(upd.notesI18n.ja, ["公開済み更新"]);
 });
+
+test("unified tool catalog auto-injects mesh skill, cleans up on disable, and pins GUIDE.md to top of MCP instructions", async t => {
+  const home = await temporary(t);
+  const dataDir = await temporary(t);
+  const { autoSyncMesh, cleanupOwnedMeshEverywhere } = await import("../src/core/mesh.js");
+  const { TOOL_CATALOG } = await import("../src/core/tool-catalog.js");
+
+  assert.ok(TOOL_CATALOG.some((e) => e.id === "codex" && e.engine === "codex"));
+  assert.ok(TOOL_CATALOG.some((e) => e.id === "cursor" && e.meshTarget === true));
+
+  const userSkillDir = path.join(home, ".cursor", "skills", "custom-user-skill");
+  await mkdir(userSkillDir, { recursive: true });
+  await writeFile(path.join(userSkillDir, "SKILL.md"), "---\nname: custom-user-skill\ndescription: keep me\n---\n");
+
+  const sync1 = autoSyncMesh("", home, new Set(["codex"]));
+  assert.equal(sync1.ok, true);
+  assert.ok(sync1.linkedIds.includes("cursor"));
+  assert.ok(sync1.linkedIds.includes("codex"));
+  assert.equal(sync1.linkedIds.includes("windsurf"), false);
+
+  await mkdir(path.join(home, ".zcode"), { recursive: true });
+  const sync2 = autoSyncMesh("", home, new Set(["codex"]));
+  assert.ok(sync2.linkedIds.includes("zcode"));
+
+  const manager = new RuntimeManager(root, { dataDir });
+  try {
+    const discovered = await manager.discoverLocalTools({ autoSync: false, homedir: home });
+    assert.equal(discovered.autoInjectMesh, true);
+    const cursorRow = discovered.catalogRows.find((r) => r.id === "cursor");
+    assert.ok(cursorRow);
+    assert.equal(cursorRow.hasMesh, true);
+    assert.equal(cursorRow.skillCount, 2);
+
+    const afterOff = await manager.setAutoInjectMesh(false, { homedir: home });
+    assert.equal(afterOff.autoInjectMesh, false);
+    assert.equal(afterOff.installed, false);
+    const cursorRowAfter = afterOff.catalogRows.find((r) => r.id === "cursor");
+    assert.equal(cursorRowAfter.hasMesh, false);
+    assert.equal(cursorRowAfter.skillCount, 1);
+    assert.ok((await readFile(path.join(userSkillDir, "SKILL.md"), "utf8")).includes("keep me"));
+
+    manager.saveGuideContent("- 默认中文直答\n- 删除先移回收站");
+    const preview = await manager.buildInstructionPreview();
+    const guideIdx = preview.instructions.indexOf("Priority user guide");
+    const defaultIdx = preview.instructions.indexOf("Default working practices:");
+    assert.ok(guideIdx > 0 && guideIdx < 220, `expected GUIDE at top (<220), got ${guideIdx}`);
+    assert.ok(guideIdx < defaultIdx);
+    assert.ok(preview.instructions.includes("- 默认中文直答"));
+
+    const liveOverride = await manager.buildInstructionPreview("- 临时预览规则");
+    assert.ok(liveOverride.instructions.includes("- 临时预览规则"));
+  } finally {
+    cleanupOwnedMeshEverywhere("", home);
+    await manager.dispose();
+  }
+});
+
+
+test("fast-search query builders, Everything loopback index acceleration, and zero-hit fallback", async t => {
+  const { buildEverythingSearchQuery, extractMdfindSpec, fastSearchCandidateFiles } = await import("../src/core/fast-search.js");
+
+  const evQuery = buildEverythingSearchQuery("C:\\Users\\demo\\Documents", "*.pdf");
+  assert.ok(evQuery.includes('"C:\\Users\\demo\\Documents\\"'));
+  assert.ok(evQuery.includes("file:"));
+  assert.ok(evQuery.includes('"*.pdf"'));
+  assert.ok(evQuery.includes("!\\node_modules\\"));
+
+  const mdPdf = extractMdfindSpec("**/*.pdf");
+  assert.deepEqual(mdPdf, { predicate: 'kMDItemFSName == "*.pdf"c', authoritativeZero: true });
+  const mdSub = extractMdfindSpec("renderer-src");
+  assert.deepEqual(mdSub, { predicate: 'kMDItemFSName == "*renderer-src*"c', authoritativeZero: false });
+
+  if (process.platform === "win32") {
+    const dir = await realpath(await temporary(t));
+    const sub = path.join(dir, "contracts");
+    const nm = path.join(dir, "node_modules", "pkg");
+    await mkdir(sub, { recursive: true });
+    await mkdir(nm, { recursive: true });
+    const contractFile = path.join(sub, "q4-agreement.txt");
+    const ignoredFile = path.join(nm, "q4-agreement.txt");
+    const secretEnv = path.join(dir, ".env");
+    await writeFile(contractFile, "Signed Q4 contract Clause 42\n");
+    await writeFile(ignoredFile, "node_modules noise\n");
+    await writeFile(secretEnv, "SECRET_KEY=hidden\n");
+
+    let fakeResults = [
+      { type: "file", path: sub, name: "q4-agreement.txt" },
+      { type: "file", path: nm, name: "q4-agreement.txt" },
+      { type: "file", path: dir, name: ".env" },
+    ];
+
+    const srv = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      const s = u.searchParams.get("search") || "";
+      res.writeHead(200, { "content-type": "application/json" });
+      if (!s) {
+        res.end(JSON.stringify({ totalResults: 1200, results: [] }));
+        return;
+      }
+      res.end(JSON.stringify({ totalResults: fakeResults.length, results: fakeResults }));
+    });
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    t.after(() => srv.close());
+
+    const prevHttp = process.env.EVERYTHING_HTTP_URL;
+    const prevForce = process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+    process.env.EVERYTHING_HTTP_URL = ["http", "://127.0.0.1:", String(srv.address().port)].join("");
+    process.env.LOCAL_MCP_FORCE_FAST_SEARCH = "1";
+    t.after(() => {
+      if (prevHttp === undefined) delete process.env.EVERYTHING_HTTP_URL;
+      else process.env.EVERYTHING_HTTP_URL = prevHttp;
+      if (prevForce === undefined) delete process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+      else process.env.LOCAL_MCP_FORCE_FAST_SEARCH = prevForce;
+    });
+
+    const fastRes = await fastSearchCandidateFiles({
+      rootDir: dir,
+      pattern: "*agreement*",
+      includeHidden: false,
+      maxResults: 20,
+      assertPublicPath: (p) => {
+        if (path.basename(p) === ".env") throw new Error("blocked");
+      },
+      matchesFilePattern: (rel, name) => name.includes("agreement") || rel.includes("agreement"),
+      skipDirs: new Set(["node_modules", ".git"]),
+      artifactDir: dir,
+      allowedRoots: [dir],
+    });
+    assert.ok(fastRes);
+    assert.equal(fastRes.engine, "everything");
+    assert.deepEqual(fastRes.matches.map((m) => m.path), ["contracts/q4-agreement.txt"]);
+
+    const config = createRuntimeConfig({
+      cwd: dir,
+      env: { SECRET_KEY: randomUUID(), ALLOW_WRITES: "1" },
+    });
+    const registry = createToolRegistry({
+      config,
+      auth: createAuthService({ config }),
+      audit: createAuditLogger({ auditDir: config.state.auditDir }),
+      agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+    });
+
+    const hitRes = await registry.callTool(
+      { params: { name: "search_files", arguments: { path: dir, pattern: "*.txt", query: "Clause 42" } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(hitRes.isError, undefined);
+    assert.equal(hitRes.structuredContent.engine, "everything");
+    assert.equal(hitRes.structuredContent.count, 1);
+    assert.equal(hitRes.structuredContent.matches[0].path, "contracts/q4-agreement.txt");
+
+    fakeResults = [];
+    const freshFile = path.join(sub, "brand-new.txt");
+    await writeFile(freshFile, "fresh\n");
+    const fallbackRes = await registry.callTool(
+      { params: { name: "search_files", arguments: { path: dir, pattern: "brand-new.txt" } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(fallbackRes.isError, undefined);
+    assert.equal(fallbackRes.structuredContent.count, 1);
+    assert.equal(fallbackRes.structuredContent.matches[0].path, "contracts/brand-new.txt");
+  }
+});
+
+test("auto-localized skills (zh/en/ja), session.env auto-discovery, and cross-platform localmcp-calendar skill pack", async t => {
+  const home = await temporary(t);
+  const dataDir = await temporary(t);
+  const calStorage = path.join(home, ".test-calendar-store");
+  const { autoSyncMesh, uninstallMesh } = await import("../src/core/mesh.js");
+  const { buildDefaultHints } = await import("../src/core/context-discovery.js");
+
+  assert.ok(buildDefaultHints("win32", "zh")[0].includes("edit_file"));
+  assert.ok(buildDefaultHints("darwin", "en")[0].includes("Prefer edit_file"));
+  assert.ok(buildDefaultHints("darwin", "ja")[0].includes("優先してください"));
+
+  autoSyncMesh("", home, new Set(["codex"]), "zh");
+  const meshMdPath = path.join(home, ".agents", "skills", "localmcp-mesh", "SKILL.md");
+  assert.ok((await readFile(meshMdPath, "utf8")).includes("本地多智能体协作"));
+
+  autoSyncMesh("", home, new Set(["codex"]), "en");
+  assert.ok((await readFile(meshMdPath, "utf8")).includes("Multi-Agent Collaboration"));
+
+  autoSyncMesh("", home, new Set(["codex"]), "ja");
+  assert.ok((await readFile(meshMdPath, "utf8")).includes("ローカルマルチエージェント連携"));
+
+  uninstallMesh("", home);
+  await assert.rejects(readFile(meshMdPath, "utf8"));
+
+  const manager = new RuntimeManager(root, { dataDir });
+  try {
+    manager.saveSettings({ language: "zh" });
+    const afterEnable = await manager.setSkillPackEnabled("calendar", true, { homedir: home });
+    const calPack = afterEnable.skillPacks.find((p) => p.id === "calendar");
+    assert.ok(calPack);
+    assert.equal(calPack.installed, true);
+    assert.equal(calPack.platformBadge, "WIN · MAC");
+
+    const calMdPath = path.join(home, ".agents", "skills", "localmcp-calendar", "SKILL.md");
+    const calScriptPath = path.join(home, ".agents", "skills", "localmcp-calendar", "calendar.mjs");
+    assert.ok((await readFile(calMdPath, "utf8")).includes("本地日程写入与查询"));
+
+    manager.saveSettings({ language: "en" });
+    const enDiscovered = await manager.discoverLocalTools({ autoSync: true, homedir: home });
+    assert.equal(enDiscovered.skillPacks.find((p) => p.id === "calendar").title, "Local Calendar & Reminders");
+    assert.ok((await readFile(calMdPath, "utf8")).includes("Local Calendar & Reminders"));
+
+    const runCal = (...cliArgs) =>
+      JSON.parse(
+        execFileSync(process.execPath, [calScriptPath, ...cliArgs], {
+          encoding: "utf8",
+          timeout: 10000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            LOCALMCP_CALENDAR_MOCK: "1",
+            LOCALMCP_CALENDAR_DIR: calStorage,
+          },
+        })
+      );
+
+    const added = runCal(
+      "add",
+      "--title",
+      "v0.1.4 Release Sync",
+      "--start",
+      "2026-12-08T10:00:00Z",
+      "--duration",
+      "45",
+      "--location",
+      "Room A",
+      "--notes",
+      "Verify Everything & Calendar pack",
+      "--reminder",
+      "10"
+    );
+    assert.equal(added.ok, true);
+    assert.equal(added.event.title, "v0.1.4 Release Sync");
+    const icsRaw = await readFile(added.event.icsPath, "utf8");
+    assert.ok(icsRaw.includes("BEGIN:VCALENDAR"));
+    assert.ok(icsRaw.includes("SUMMARY:v0.1.4 Release Sync"));
+    assert.ok(icsRaw.includes("TRIGGER:-PT10M"));
+
+    const listed = runCal("list", "--from", "2026-12-08T00:00:00Z", "--days", "3");
+    assert.equal(listed.count, 1);
+    assert.equal(listed.events[0].id, added.event.id);
+
+    const removed = runCal("remove", "--id", added.event.id);
+    assert.equal(removed.ok, true);
+    const listedAfter = runCal("list", "--from", "2026-12-08T00:00:00Z", "--days", "3");
+    assert.equal(listedAfter.count, 0);
+
+    const afterDisable = await manager.setSkillPackEnabled("calendar", false, { homedir: home });
+    assert.equal(afterDisable.skillPacks.find((p) => p.id === "calendar").installed, false);
+    await assert.rejects(readFile(calMdPath, "utf8"));
+  } finally {
+    await manager.dispose();
+  }
+});

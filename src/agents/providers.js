@@ -70,6 +70,9 @@ function commonBinDirs() {
           path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Programs", "antigravity", "resources", "bin"),
           path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Programs", "antigravity", "bin"),
           path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "npm"),
+          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Volta", "bin"),
+          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "pnpm"),
+          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Author Software", "nvm", ".nodejs"),
           path.join(home, ".local", "bin"),
           path.join(home, ".codex", "bin"),
         ]
@@ -328,6 +331,8 @@ function createAntigravityAdapter() {
         running: Boolean(hub),
         supportsPush: available,
         hasAgyCli: Boolean(agyCli),
+        executable: agyCli || lsExe || "",
+        dataDir: resolveAntigravityDaemonDir(),
         transport: agyCli ? "agy_cli" : agentApiReady ? "agentapi" : "none",
         detail: agyCli && agentApiReady
           ? "Antigravity agy CLI ready (desktop agentapi fallback available)"
@@ -647,12 +652,15 @@ function createCodexAdapter() {
     supportsPush: true,
     probe() {
       const bin = findBin();
+      const dataDir = path.join(os.homedir(), ".codex");
       return {
         engine: "codex",
         available: Boolean(bin),
         installed: Boolean(bin),
         running: false,
         supportsPush: Boolean(bin),
+        executable: bin || "",
+        dataDir: existsSync(dataDir) ? dataDir : "",
         detail: bin ? `Codex CLI detected (${path.basename(bin)})` : "Codex CLI not installed",
       };
     },
@@ -714,12 +722,15 @@ function createClaudeAdapter() {
     supportsPush: true,
     probe() {
       const bin = findBin();
+      const dataDir = path.join(os.homedir(), ".claude");
       return {
         engine: "claude",
         available: Boolean(bin),
         installed: Boolean(bin),
         running: false,
         supportsPush: Boolean(bin),
+        executable: bin || "",
+        dataDir: existsSync(dataDir) ? dataDir : "",
         detail: bin ? `Claude Code CLI detected (${path.basename(bin)})` : "Claude Code CLI not installed",
       };
     },
@@ -777,12 +788,15 @@ function createGeminiCliAdapter() {
     supportsPush: false,
     probe() {
       const bin = findBin();
+      const dataDir = path.join(os.homedir(), ".gemini");
       return {
         engine: "gemini",
         available: Boolean(bin),
         installed: Boolean(bin),
         running: false,
         supportsPush: false,
+        executable: bin || "",
+        dataDir: existsSync(dataDir) ? dataDir : "",
         detail: bin ? `Gemini CLI detected (${path.basename(bin)})` : "Gemini CLI not installed",
       };
     },

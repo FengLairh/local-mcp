@@ -1,13 +1,29 @@
 "use strict";
 
 const { execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { FRP_VERSION, resolveFrpcBinary } = require("./frp-helper.cjs");
 
 const CLOUDFLARED_VERSION = process.env.CLOUDFLARED_VERSION || "2026.11.2";
 const CUA_DRIVER_VERSION = process.env.CUA_DRIVER_VERSION || "0.73.1";
+const EVERYTHING_VERSION = process.env.EVERYTHING_VERSION || "1.4.1.1032";
 const MIN_BINARY_BYTES = 1024 * 1024;
+
+const EVERYTHING_LICENSE_TEXT = `Everything ${EVERYTHING_VERSION}
+
+Copyright (c) 2026 voidtools
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Perl-Compatible Regular Expressions
+Copyright (c) 1997-2012 University of Cambridge (BSD 3-Clause License)
+`;
 
 function isValidBinary(filePath) {
   try {
@@ -307,15 +323,84 @@ async function ensureCuaDriverBinaries({
   return targets;
 }
 
+function getEverythingAssetInfo(platform = process.platform, arch = process.arch) {
+  if (platform !== "win32") return null;
+  if (arch === "arm64") {
+    return {
+      filename: `Everything-${EVERYTHING_VERSION}.ARM64.zip`,
+      wantedName: "EverythingARM64.exe",
+      url: `https://www.voidtools.com/Everything-${EVERYTHING_VERSION}.ARM64.zip`,
+      zipSha256: "23dca1a64574bf30c9988bbaf5f1d201a0ec7ee9a15e12270ae92a52183cccc8",
+      exeSha256: "",
+    };
+  }
+  return {
+    filename: `Everything-${EVERYTHING_VERSION}.x64.zip`,
+    wantedName: "Everything.exe",
+    url: `https://www.voidtools.com/Everything-${EVERYTHING_VERSION}.x64.zip`,
+    zipSha256: "698df475ec44e638f66f1b6a32d28fea613cec78d3b6310e6abe53431eeb940c",
+    exeSha256: "f191f756996a14a11e5445fa7103d302efd510cf2fbf920e6c0c8ed51d512e36",
+  };
+}
+
+async function ensureEverythingBinary({
+  rootDir,
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const asset = getEverythingAssetInfo(platform, arch);
+  if (!asset) return null;
+
+  const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin", `everything-${EVERYTHING_VERSION}-${platform}-${arch}`);
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const exePath = path.join(cacheDir, "Everything.exe");
+  const licensePath = path.join(cacheDir, "everything-LICENSE.txt");
+  fs.writeFileSync(licensePath, EVERYTHING_LICENSE_TEXT, "utf8");
+
+  const sha256Of = (fp) => crypto.createHash("sha256").update(fs.readFileSync(fp)).digest("hex").toLowerCase();
+  if (isValidBinary(exePath) && (!asset.exeSha256 || sha256Of(exePath) === asset.exeSha256)) {
+    return { exePath, licensePath };
+  }
+
+  const archivePath = path.join(cacheDir, asset.filename);
+  console.log(`[release-bins] Downloading pinned Everything v${EVERYTHING_VERSION} (${platform}/${arch})...`);
+  await downloadWithRetry(asset.url, archivePath, { attempts: 3, timeoutMs: 90000 });
+  try {
+    if (asset.zipSha256) {
+      const actualZipSha = sha256Of(archivePath);
+      if (actualZipSha !== asset.zipSha256) {
+        throw new Error(`Everything ZIP SHA256 mismatch: expected ${asset.zipSha256}, got ${actualZipSha}`);
+      }
+    }
+    extractBinaryFromArchive(archivePath, exePath, asset.wantedName);
+    if (!isValidBinary(exePath)) {
+      throw new Error(`Invalid Everything binary at ${exePath}`);
+    }
+    if (asset.exeSha256) {
+      const actualExeSha = sha256Of(exePath);
+      if (actualExeSha !== asset.exeSha256) {
+        throw new Error(`Everything.exe SHA256 mismatch: expected ${asset.exeSha256}, got ${actualExeSha}`);
+      }
+    }
+  } finally {
+    fs.rmSync(archivePath, { force: true });
+  }
+
+  return { exePath, licensePath };
+}
+
 module.exports = {
   CLOUDFLARED_VERSION,
   CUA_DRIVER_VERSION,
+  EVERYTHING_VERSION,
   FRP_VERSION,
   ensureCloudflaredBinary,
   ensureCuaDriverBinaries,
+  ensureEverythingBinary,
   ensureReleaseFrpcBinary,
   getCloudflaredAssetInfo,
   getCuaDriverAssetInfo,
+  getEverythingAssetInfo,
   getFrpAssetInfo,
   resolveWindowsOpenSsh,
 };

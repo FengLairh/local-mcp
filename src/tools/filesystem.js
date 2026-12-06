@@ -17,6 +17,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
+import { fastSearchCandidateFiles } from "../core/fast-search.js";
 import { applyPatchOperations } from "./apply-patch.js";
 
 const MAX_LINE_READ_FILE_BYTES = 16 * 1024 * 1024;
@@ -994,7 +995,7 @@ export function createFilesystemTools({ config, auth }) {
       name: "search_files",
       title: "Search files and content",
       description:
-        "Find files by glob/name pattern and/or search UTF-8 text or regex inside files under LOCAL_CONTROL_ROOTS.",
+        "Find files in milliseconds by glob/name pattern (via bundled Everything on Windows, Spotlight mdfind on macOS, plocate on Linux, or fast walk) and/or search UTF-8 text or regex inside files under LOCAL_CONTROL_ROOTS.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1030,9 +1031,52 @@ export function createFilesystemTools({ config, auth }) {
         const matches = [];
         let truncated = false;
         let filesScanned = 0;
+        let dirsVisited = 0;
+        let engine = "walk";
 
-        async function visit(currentDir) {
-          if (truncated) return;
+        async function scanFileForQuery(fullPath, relPath) {
+          let info;
+          try {
+            info = await stat(fullPath);
+          } catch {
+            return;
+          }
+          if (info.size > MAX_SEARCH_FILE_BYTES) return;
+
+          let buf;
+          try {
+            buf = await readFile(fullPath);
+          } catch {
+            return;
+          }
+          if (buf.includes(0)) return;
+
+          filesScanned += 1;
+          const lines = buf.toString("utf8").replace(/\r\n/g, "\n").split("\n");
+          for (let i = 0; i < lines.length; i += 1) {
+            const line = lines[i];
+            const hit = regex
+              ? regex.test(line)
+              : caseSensitive
+                ? line.includes(args.query)
+                : line.toLowerCase().includes(queryLower);
+            if (hit) {
+              if (matches.length >= maxResults) {
+                truncated = true;
+                return;
+              }
+              matches.push({
+                path: relPath,
+                line: i + 1,
+                text: line.length > 300 ? `${line.slice(0, 300)}...` : line,
+              });
+            }
+          }
+        }
+
+        async function visit(currentDir, maxDirs = Infinity) {
+          if (truncated || dirsVisited >= maxDirs) return;
+          dirsVisited += 1;
           let dirents;
           try {
             dirents = await readdir(currentDir, { withFileTypes: true });
@@ -1051,7 +1095,8 @@ export function createFilesystemTools({ config, auth }) {
             const relPath = path.relative(rootDir, fullPath).replaceAll("\\", "/");
 
             if (dirent.isDirectory()) {
-              await visit(fullPath);
+              if (dirsVisited >= maxDirs) continue;
+              await visit(fullPath, maxDirs);
               continue;
             }
             if (!dirent.isFile()) continue;
@@ -1066,50 +1111,50 @@ export function createFilesystemTools({ config, auth }) {
               continue;
             }
 
-            let info;
-            try {
-              info = await stat(fullPath);
-            } catch {
-              continue;
-            }
-            if (info.size > MAX_SEARCH_FILE_BYTES) continue;
-
-            let buf;
-            try {
-              buf = await readFile(fullPath);
-            } catch {
-              continue;
-            }
-            if (buf.includes(0)) continue;
-
-            filesScanned += 1;
-            const lines = buf.toString("utf8").replace(/\r\n/g, "\n").split("\n");
-            for (let i = 0; i < lines.length; i += 1) {
-              const line = lines[i];
-              const hit = regex
-                ? regex.test(line)
-                : caseSensitive
-                  ? line.includes(args.query)
-                  : line.toLowerCase().includes(queryLower);
-              if (hit) {
-                if (matches.length >= maxResults) {
-                  truncated = true;
-                  return;
-                }
-                matches.push({
-                  path: relPath,
-                  line: i + 1,
-                  text: line.length > 300 ? `${line.slice(0, 300)}...` : line,
-                });
-              }
-            }
+            await scanFileForQuery(fullPath, relPath);
           }
         }
 
-        await visit(rootDir);
+        const canUseFastIndex = !hasQuery || Boolean(args.pattern);
+        const fastRes = canUseFastIndex
+          ? await fastSearchCandidateFiles({
+              rootDir,
+              pattern: args.pattern,
+              includeHidden,
+              maxResults,
+              forContentScan: hasQuery,
+              assertPublicPath: (p) => config.assertPublicPath(p),
+              matchesFilePattern,
+              skipDirs: DEFAULT_SKIP_DIRS,
+              artifactDir: config.state.artifactDir,
+              allowedRoots: config.state.allowedRoots,
+            })
+          : null;
+
+        if (fastRes && fastRes.matches.length > 0) {
+          engine = fastRes.engine;
+          if (!hasQuery) {
+            matches.push(...fastRes.matches);
+            truncated = fastRes.truncated;
+          } else {
+            for (const cand of fastRes.matches) {
+              if (truncated) break;
+              await scanFileForQuery(cand.fullPath, cand.path);
+            }
+          }
+        } else if (fastRes && fastRes.matches.length === 0) {
+          await visit(rootDir, fastRes.authoritativeZero ? 150 : Infinity);
+          if (matches.length === 0 && fastRes.authoritativeZero) {
+            engine = fastRes.engine;
+          }
+        } else {
+          await visit(rootDir);
+        }
+
         const payload = {
           root: rootDir,
           mode: hasQuery ? "content" : "files",
+          engine,
           filesScanned,
           count: matches.length,
           truncated,

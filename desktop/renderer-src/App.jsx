@@ -3,7 +3,6 @@ import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motio
 import {
   ArrowUpRight,
   Bot,
-  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,7 +21,6 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { Checkbox } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -132,20 +130,30 @@ const TUNNEL_PROVIDER_IDS = [
   "frp_custom",
 ];
 
-const agentNames = {
-  antigravity: "Antigravity",
-  claude: "Claude Code",
-  codex: "Codex",
-  gemini: "Gemini CLI",
-  workbuddy: "WorkBuddy",
-  dsh: "DSH",
-};
+function compactHomePath(rawPath) {
+  const str = String(rawPath || "");
+  if (!str) return "";
+  return str
+    .replace(/^[A-Za-z]:\\Users\\[^\\/]+/i, "~")
+    .replace(/^\/Users\/[^/]+/, "~")
+    .replace(/^\/home\/[^/]+/, "~");
+}
 
-function LibraryPage({ view, libCopy }) {
+function formatToolLocation(row) {
+  const compactSkill = compactHomePath(row?.skillDir);
+  if (row?.executable) {
+    const exeBase = String(row.executable).split(/[\\/]/).pop() || row.executable;
+    return compactSkill ? `${exeBase} · ${compactSkill}` : exeBase;
+  }
+  return compactSkill || "—";
+}
+
+function LibraryPage({ libCopy, uiLocale, pushToast }) {
   const [library, setLibrary] = useState(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const [targets, setTargets] = useState([]);
+  const [showMissing, setShowMissing] = useState(false);
+  const [skillQuery, setSkillQuery] = useState("");
 
   useEffect(() => {
     if (!api) return undefined;
@@ -164,7 +172,7 @@ function LibraryPage({ view, libCopy }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [uiLocale]);
 
   async function refresh(action, payload) {
     setBusy(true);
@@ -179,179 +187,306 @@ function LibraryPage({ view, libCopy }) {
     }
   }
 
-  const heading = "flex items-center justify-between gap-3 border-b border-border pb-2.5";
-  const title = "text-[16px] font-semibold";
-  const rows = "divide-y divide-border";
-  const row = "flex min-h-11 items-center justify-between gap-4 py-2 text-[14px]";
+  async function handleToggleAutoInject(checked) {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api.invoke("setAutoInjectMesh", { enabled: checked });
+      setLibrary(next);
+      pushToast?.(checked ? libCopy.autoInjectOnToast : libCopy.autoInjectOffToast);
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleSkillPack(pack, checked) {
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api.invoke("toggleSkillPack", { id: pack.id, enabled: checked });
+      setLibrary(next);
+      const tpl = checked ? libCopy.packEnabledToast : libCopy.packDisabledToast;
+      pushToast?.(tpl.replace("{name}", pack.skillName));
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const skillPacks = library?.skillPacks || [];
+
+  const catalogRows = library?.catalogRows || [];
+  const detectedRows = catalogRows.filter((r) => r.status !== "missing");
+  const missingRows = catalogRows.filter((r) => r.status === "missing");
+  const visibleRows =
+    showMissing || detectedRows.length === 0 ? catalogRows : detectedRows;
+
+  const statusTextMap = {
+    primary: libCopy.statusPrimary,
+    running: libCopy.statusRunning,
+    ready: libCopy.statusReady,
+    session: libCopy.statusSession,
+    linked: libCopy.statusLinked,
+    detected: libCopy.statusDetected,
+    missing: libCopy.statusMissing,
+  };
+
+  const filteredSkills = useMemo(() => {
+    const all = library?.skills || [];
+    const kw = skillQuery.trim().toLowerCase();
+    if (!kw) return all;
+    return all.filter(
+      (s) =>
+        String(s.name || "").toLowerCase().includes(kw) ||
+        String(s.description || "").toLowerCase().includes(kw)
+    );
+  }, [library?.skills, skillQuery]);
+
   return (
     <motion.section
-      key={view}
-      className="flex h-full flex-col gap-6 overflow-y-auto p-6"
+      key="agents"
+      className="flex h-full flex-col gap-4 overflow-y-auto p-6"
       initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={{ duration: 0.14 }}
       aria-busy={busy}
     >
+      <div className="flex items-center justify-between gap-3 border-b border-border pb-2.5">
+        <div className="flex items-baseline gap-2.5">
+          <span className="font-mono text-[13px] text-muted-foreground">
+            [ 04 // AGENTS & SKILLS ]
+          </span>
+          <h2 className="text-[16px] font-semibold">{libCopy.agentsHeading}</h2>
+        </div>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>
+          {libCopy.rescanBtn}
+        </Button>
+      </div>
+
       {error && (
         <p role="alert" className="text-[13.5px] text-destructive">
           {error}
         </p>
       )}
-      {view === "agents" ? (
-        <>
-          <section>
-            <div className={heading}>
-              <div className="flex items-baseline gap-2.5">
-                <span className="font-mono text-[13px] text-muted-foreground">[ 04 // AGENTS ]</span>
-                <h2 className={title}>{libCopy.agentsHeading}</h2>
-              </div>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>
-                {libCopy.rescanBtn}
-              </Button>
-            </div>
-            <div className={rows}>
-              {library?.agents.map((agent) => (
-                <div key={agent.engine} className={row}>
-                  <span className="font-medium">{agentNames[agent.engine] || agent.engine}</span>
-                  <span
-                    className={
-                      agent.running
-                        ? "font-mono text-[13.5px] font-semibold text-[#b8821e] dark:text-[#dfb053]"
-                        : "font-mono text-[13.5px] text-muted-foreground"
-                    }
-                  >
-                    {agent.running ? libCopy.running : agent.installed ? libCopy.installed : libCopy.notDetected}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </section>
-          <section>
-            <div className={heading}>
-              <div className="flex items-baseline gap-2.5">
-                <span className="font-mono text-[13px] text-muted-foreground">[ MESH // SKILL ]</span>
-                <h2 className={title}>{libCopy.meshHeading}</h2>
-              </div>
-              <Button
-                size="sm"
-                disabled={busy || !library}
-                onClick={() =>
-                  refresh(library.installed ? "uninstallMesh" : "installMesh", { targets })
-                }
+
+      <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
+        <div className="flex min-h-11 items-center justify-between gap-3 py-2">
+          <span className="text-[14px] text-foreground">{libCopy.autoInjectLabel}</span>
+          <Switch
+            checked={Boolean(library?.autoInjectMesh ?? true)}
+            disabled={busy || !library}
+            onCheckedChange={handleToggleAutoInject}
+          />
+        </div>
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 py-2">
+          <div className="flex min-w-0 flex-1 items-baseline gap-3">
+            <span className="shrink-0 text-[14px] text-muted-foreground">
+              {libCopy.skillsHeading}
+            </span>
+            <span
+              className="min-w-0 truncate font-mono text-[13.5px] text-foreground select-text"
+              title={library?.activeDirectory?.path || ""}
+            >
+              {library?.activeDirectory?.path || ""}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={busy}
+              onClick={() => refresh("setPrimarySkillDir", { reset: false })}
+            >
+              {libCopy.changeDirBtn}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => refresh("setPrimarySkillDir", { reset: true })}
+            >
+              {libCopy.resetDirBtn}
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {skillPacks.length > 0 && (
+        <section className="flex flex-col gap-2">
+          <div className="flex items-baseline gap-2.5">
+            <span className="font-mono text-[13px] text-muted-foreground">
+              [ PACKS // {skillPacks.length} ]
+            </span>
+            <h3 className="text-[14.5px] font-semibold text-foreground">
+              {libCopy.packsHeading}
+            </h3>
+          </div>
+          <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
+            {skillPacks.map((pack) => (
+              <div
+                key={pack.id}
+                className="flex min-h-12 items-center justify-between gap-4 py-2.5"
               >
-                {library?.installed ? libCopy.meshRemoveBtn : libCopy.meshInstallBtn}
-              </Button>
-            </div>
-            <div className="flex flex-wrap gap-x-5 gap-y-3 py-4">
-              {["primary", "claude", "workbuddy", "dsh"].map((id) => {
-                const primary = id === "primary";
-                const checked =
-                  primary ||
-                  (library?.installed
-                    ? library.directories.some(
-                        (dir) =>
-                          dir.id === id && (dir.linked || dir.path === library.activeDirectory.path)
-                      )
-                    : targets.includes(id));
-                return (
-                  <label key={id} className="inline-flex items-center gap-2 text-[14px]">
-                    <Checkbox.Root
-                      checked={checked}
-                      disabled={primary || busy || !library || library.installed}
-                      className="flex size-4 items-center justify-center border border-border data-[state=checked]:border-foreground data-[state=checked]:bg-foreground data-[state=checked]:text-background dark:data-[state=checked]:border-[#dfb053] dark:data-[state=checked]:bg-[#dfb053] dark:data-[state=checked]:text-[#16130d]"
-                      onCheckedChange={(on) =>
-                        setTargets((prev) =>
-                          on ? [...prev, id] : prev.filter((item) => item !== id)
-                        )
-                      }
-                    >
-                      <Checkbox.Indicator>
-                        <Check size={12} />
-                      </Checkbox.Indicator>
-                    </Checkbox.Root>
-                    {primary ? libCopy.meshPrimary : agentNames[id]}
-                  </label>
-                );
-              })}
-            </div>
-          </section>
-        </>
-      ) : (
-        <>
-          <section>
-            <div className={heading}>
-              <div className="flex items-baseline gap-2.5">
-                <span className="font-mono text-[13px] text-muted-foreground">[ 05 // SKILLS ]</span>
-                <h2 className={title}>{libCopy.skillsHeading}</h2>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => refresh("setPrimarySkillDir", { reset: false })}
-                >
-                  {libCopy.changeDirBtn}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => refresh("setPrimarySkillDir", { reset: true })}
-                >
-                  {libCopy.resetDirBtn}
-                </Button>
-              </div>
-            </div>
-            <p className="break-all py-3 font-mono text-[13.5px] select-text">
-              {library?.activeDirectory.path}
-            </p>
-          </section>
-          <section>
-            <div className={heading}>
-              <div className="flex items-baseline gap-2.5">
-                <span className="font-mono text-[13px] text-muted-foreground">[ SYNC // DIRS ]</span>
-                <h2 className={title}>{libCopy.syncHeading}</h2>
-              </div>
-            </div>
-            <div className={rows}>
-              {library?.directories.map((dir) => (
-                <div key={dir.id} className={row}>
-                  <span className="min-w-0 truncate font-mono text-[13.5px]" title={dir.path}>
-                    {dir.path}
-                  </span>
-                  <span className="shrink-0 text-[13.5px] text-muted-foreground">
-                    {dir.linked ? libCopy.linked : libCopy.unlinked}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </section>
-          {library && (
-            <section>
-              <div className={heading}>
-                <div className="flex items-baseline gap-2.5">
-                  <span className="font-mono text-[13px] text-muted-foreground">[ INDEX // {library.skills.length} ]</span>
-                  <h2 className={title}>{libCopy.indexHeading.replace("{n}", String(library.skills.length))}</h2>
-                </div>
-              </div>
-              <div className={rows}>
-                {library.skills.map((skill) => (
-                  <div
-                    key={skill.name}
-                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-baseline gap-4 py-2.5 text-[14px]"
-                  >
-                    <span className="break-all font-medium">{skill.name}</span>
-                    <span className="truncate text-muted-foreground" title={skill.description}>
-                      {skill.description}
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14px] font-medium text-foreground">
+                      {pack.title}
                     </span>
+                    <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                      {pack.skillName}
+                    </span>
+                    {pack.platformBadge && (
+                      <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                        {pack.platformBadge}
+                      </span>
+                    )}
                   </div>
-                ))}
+                  <span className="truncate text-[13px] text-muted-foreground" title={pack.summary}>
+                    {pack.summary}
+                  </span>
+                </div>
+                <Switch
+                  checked={Boolean(pack.installed)}
+                  disabled={busy}
+                  onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
+                />
               </div>
-            </section>
-          )}
-        </>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <div className="hg-panel overflow-hidden rounded-[3px]">
+        <div className="hg-hatch grid grid-cols-[172px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
+          <span>{libCopy.colName}</span>
+          <span>{libCopy.colLocation}</span>
+          <span className="text-right">{libCopy.colSkillStatus}</span>
+        </div>
+        <div className="divide-y divide-border px-4">
+          {visibleRows.map((row) => {
+            const tooltip = row.executable
+              ? `${row.executable}\n${row.skillDir}`
+              : row.skillDir;
+            const countText = libCopy.skillUnit.replace("{n}", String(row.skillCount));
+            const statusText = statusTextMap[row.status] || libCopy.statusDetected;
+            const isRunning = row.status === "running";
+            const isMissing = row.status === "missing";
+            return (
+              <div
+                key={row.id}
+                className="grid min-h-11 grid-cols-[172px_minmax(0,1fr)_auto] items-center gap-3 py-2 text-[14px]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    className={`truncate font-medium ${
+                      isMissing ? "text-muted-foreground" : "text-foreground"
+                    }`}
+                  >
+                    {row.label}
+                  </span>
+                  {row.isPrimary ? (
+                    <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                      {libCopy.badgePrimary}
+                    </span>
+                  ) : row.hasMesh ? (
+                    <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                      {libCopy.badgeMesh}
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="flex min-w-0 items-center justify-between gap-2">
+                  <span
+                    className="min-w-0 truncate font-mono text-[13px] text-muted-foreground select-text"
+                    title={tooltip}
+                  >
+                    {formatToolLocation(row)}
+                  </span>
+                  {row.openTargetPath && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="shrink-0"
+                      onClick={() => api.invoke("openPath", { path: row.openTargetPath })}
+                    >
+                      {libCopy.openDirBtn}
+                    </Button>
+                  )}
+                </div>
+
+                <span
+                  className={`shrink-0 text-right font-mono text-[13.5px] tabular-nums ${
+                    isRunning
+                      ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
+                      : isMissing
+                      ? "text-muted-foreground"
+                      : "text-foreground"
+                  }`}
+                >
+                  {countText} / {statusText}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+        {missingRows.length > 0 && detectedRows.length > 0 && (
+          <button
+            type="button"
+            className="flex w-full cursor-pointer items-center justify-center gap-1.5 border-t border-border bg-muted/20 py-2 font-mono text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+            onClick={() => setShowMissing((v) => !v)}
+          >
+            <span>
+              {showMissing
+                ? libCopy.hideMissingBtn
+                : libCopy.showMissingBtn.replace("{n}", String(missingRows.length))}
+            </span>
+            <ChevronDown
+              size={14}
+              strokeWidth={1.8}
+              className={`transition-transform ${showMissing ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
+      </div>
+
+      {library && (
+        <section className="flex flex-col gap-2.5 pt-1">
+          <div className="flex items-center justify-between gap-3 border-b border-border pb-2.5">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono text-[13px] text-muted-foreground">
+                [ INDEX // {filteredSkills.length} ]
+              </span>
+              <h2 className="text-[16px] font-semibold">
+                {libCopy.indexHeading.replace("{n}", String(library.skills.length))}
+              </h2>
+            </div>
+            <Input
+              type="text"
+              className="h-8 w-48 text-[13.5px]"
+              placeholder={libCopy.searchSkillsPlaceholder}
+              value={skillQuery}
+              onChange={(e) => setSkillQuery(e.target.value)}
+            />
+          </div>
+          <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
+            {filteredSkills.map((skill) => (
+              <div
+                key={skill.name}
+                className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-baseline gap-4 py-2.5 text-[14px]"
+              >
+                <span className="break-all font-medium">{skill.name}</span>
+                <span className="truncate text-muted-foreground" title={skill.description}>
+                  {skill.description}
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </motion.section>
   );
@@ -363,6 +498,8 @@ export default function App() {
   const [isDark, setIsDark] = useState(false);
   const [clockText, setClockText] = useState("00:00");
   const [guideText, setGuideText] = useState("");
+  const [guidePreview, setGuidePreview] = useState({ instructions: "", length: 0 });
+  const [guidePreviewOpen, setGuidePreviewOpen] = useState(false);
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [cfHostDraft, setCfHostDraft] = useState("");
   const [cfPrefixDraft, setCfPrefixDraft] = useState("mcp");
@@ -509,6 +646,9 @@ export default function App() {
           frpPublicUrl: initState.settings?.frpPublicUrl || "",
         });
         setGuideText(guideResp.content || "");
+        if (guideResp?.preview) {
+          setGuidePreview(guideResp.preview);
+        }
       }
     );
 
@@ -600,6 +740,23 @@ export default function App() {
       void loadLogs(logSource);
     }
   }, [view, logSource]);
+
+  useEffect(() => {
+    if (view !== "guide" || !api) return undefined;
+    let active = true;
+    const timer = setTimeout(() => {
+      api
+        .invoke("previewGuide", { content: guideText })
+        .then((res) => {
+          if (active && res) setGuidePreview(res);
+        })
+        .catch(() => {});
+    }, 180);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [view, guideText, state?.settings?.deviceName, state?.allowedRoots?.length]);
 
   useEffect(() => {
     if (view !== "settings" || !state) return;
@@ -869,9 +1026,8 @@ export default function App() {
     { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
     { id: "agents", code: "04", label: dCopy.nav.agents, icon: Bot },
-    { id: "skills", code: "05", label: dCopy.nav.skills, icon: BookOpen },
-    { id: "logs", code: "06", label: dCopy.nav.logs, icon: Terminal },
-    { id: "guide", code: "07", label: dCopy.nav.guide, icon: FileText },
+    { id: "logs", code: "05", label: dCopy.nav.logs, icon: Terminal },
+    { id: "guide", code: "06", label: dCopy.nav.guide, icon: FileText },
   ];
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
@@ -1751,8 +1907,8 @@ export default function App() {
                 </motion.section>
               )}
 
-              {(view === "agents" || view === "skills") && (
-                <LibraryPage key="library" view={view} libCopy={dCopy.library} />
+              {view === "agents" && (
+                <LibraryPage key="library" libCopy={dCopy.library} uiLocale={uiLocale} pushToast={pushToast} />
               )}
 
               {view === "guide" && (
@@ -1767,7 +1923,7 @@ export default function App() {
                   <div className="flex items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
                       <span className="font-mono text-[13px] text-muted-foreground">
-                        [ 07 // GUIDE.MD ]
+                        [ 06 // GUIDE.MD ]
                       </span>
                       <h2 className="text-[16px] font-semibold">{dCopy.guide.heading}</h2>
                     </div>
@@ -1780,7 +1936,8 @@ export default function App() {
                         if (nextName !== (state.settings.deviceName || "")) {
                           await updateSetting({ deviceName: nextName });
                         }
-                        await api.invoke("saveGuide", { content: guideText });
+                        const saved = await api.invoke("saveGuide", { content: guideText });
+                        if (saved?.preview) setGuidePreview(saved.preview);
                         pushToast(dCopy.guide.savedToast);
                       }}
                     >
@@ -1839,6 +1996,41 @@ export default function App() {
                       </Button>
                     ))}
                   </div>
+
+                  <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
+                    <button
+                      type="button"
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors hover:bg-muted/30"
+                      onClick={() => setGuidePreviewOpen((v) => !v)}
+                    >
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">
+                          [ INJECT // MCP ]
+                        </span>
+                        <span className="text-[14px] font-medium text-foreground">
+                          {dCopy.guide.previewLabel}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 font-mono text-[13px] text-muted-foreground tabular-nums">
+                        <span>
+                          {dCopy.guide.previewMeta.replace(
+                            "{n}",
+                            String(guidePreview?.length || 0)
+                          )}
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          strokeWidth={1.8}
+                          className={`transition-transform ${guidePreviewOpen ? "rotate-180" : ""}`}
+                        />
+                      </div>
+                    </button>
+                    {guidePreviewOpen && (
+                      <pre className="max-h-44 overflow-y-auto border-t border-border bg-muted/25 px-3.5 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-foreground select-text">
+                        {guidePreview?.instructions || ""}
+                      </pre>
+                    )}
+                  </div>
                 </motion.section>
               )}
 
@@ -1853,7 +2045,7 @@ export default function App() {
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
-                      [ 06 // LOGS ]
+                      [ 05 // LOGS ]
                     </span>
                     <div className="inline-flex rounded-[2px] border border-border bg-card p-0.5">
                       {[

@@ -6,6 +6,7 @@ import { createAgentHub } from "./agents/hub.js";
 import { createAuditLogger } from "./core/audit.js";
 import { createAuthService } from "./core/auth.js";
 import { createRuntimeConfig } from "./core/config.js";
+import { warmFastSearchIndex } from "./core/fast-search.js";
 import { corsHeaders, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createUiRouter } from "./ui/api.js";
@@ -270,6 +271,10 @@ const httpServer = createServer((req, res) => {
 
 httpServer.listen(config.state.port, config.state.host, () => {
   console.log("LocalMCP ready.");
+  warmFastSearchIndex({
+    artifactDir: config.state.artifactDir,
+    allowedRoots: config.state.allowedRoots,
+  });
 });
 
 const shutdown = () => {

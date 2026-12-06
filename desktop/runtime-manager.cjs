@@ -173,6 +173,7 @@ class RuntimeManager extends EventEmitter {
     this.sseResponse = null;
     this.sseReadline = null;
     this.sseReconnectTimer = null;
+    this.agentDiscoveryTimer = null;
   }
 
   readCurrentVersion() {
@@ -793,6 +794,8 @@ class RuntimeManager extends EventEmitter {
       autoConnect: false,
       autoUpdate: true,
       autoScanDrives: true,
+      autoInjectMesh: true,
+      enabledSkillPacks: [],
       launchAtStartup: false,
       silentStartup: false,
       lightweightModeOnClose: true,
@@ -849,6 +852,10 @@ class RuntimeManager extends EventEmitter {
               : Boolean(saved.autoStartServices),
           autoUpdate: saved.autoUpdate !== false,
           autoScanDrives,
+          autoInjectMesh: saved.autoInjectMesh !== false,
+          enabledSkillPacks: Array.isArray(saved.enabledSkillPacks)
+            ? Array.from(new Set(saved.enabledSkillPacks.map((s) => String(s || "").trim()).filter(Boolean)))
+            : [],
           manualAllowedRoots,
           permissions: {
             ...defaults.permissions,
@@ -915,6 +922,7 @@ class RuntimeManager extends EventEmitter {
       const cleanLang = String(rest.language || "auto").trim().toLowerCase();
       rest.language = ["auto", "zh", "en", "ja"].includes(cleanLang) ? cleanLang : "auto";
     }
+    const languageChanged = rest.language !== undefined && rest.language !== this.settings.language;
     if (rest.cfAuthHostname !== undefined) {
       rest.cfAuthHostname = String(rest.cfAuthHostname || "")
         .trim()
@@ -961,6 +969,10 @@ class RuntimeManager extends EventEmitter {
     ) {
       this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
       void this.notifyBackendReload(this.sessionPort, this.sessionSecret);
+    }
+
+    if (languageChanged) {
+      void this.discoverLocalTools({ autoSync: true }).catch(() => {});
     }
 
     return this.settings;
@@ -1123,6 +1135,7 @@ class RuntimeManager extends EventEmitter {
         autoConnect: Boolean(this.settings.autoConnect),
         autoUpdate: this.settings.autoUpdate !== false,
         autoScanDrives: Boolean(this.settings.autoScanDrives),
+        autoInjectMesh: this.settings.autoInjectMesh !== false,
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
@@ -1148,6 +1161,16 @@ class RuntimeManager extends EventEmitter {
     if (this.hasCloudflareCert() && !this.settings.cfAuthZoneName) {
       void this.resolveCloudflareZoneInfo().catch(() => {});
     }
+    void this.discoverLocalTools({ autoSync: true }).catch(() => {});
+    if (this.agentDiscoveryTimer) {
+      clearInterval(this.agentDiscoveryTimer);
+    }
+    this.agentDiscoveryTimer = setInterval(() => {
+      if (!this.disposed) {
+        void this.discoverLocalTools({ autoSync: true }).catch(() => {});
+      }
+    }, 15 * 60 * 1000);
+    this.agentDiscoveryTimer.unref?.();
   }
 
   async pickFreePort() {
@@ -2667,16 +2690,208 @@ class RuntimeManager extends EventEmitter {
 
   saveGuideContent(content) {
     fs.writeFileSync(this.guidePath, String(content ?? ""), "utf8");
+    void this.notifyActiveBackendReload();
     return { ok: true };
   }
 
-  async discoverLocalTools() {
-    const { discoverLocalSkills } = await import("../src/core/context-discovery.js");
+  async buildInstructionPreview(guideRawOverride) {
+    const { buildServerInstructions } = await import("../src/core/context-discovery.js");
+    const serverName = String(this.settings.deviceName || "").trim() || this.getDefaultDeviceName();
+    const instructions = buildServerInstructions({
+      config: {
+        state: {
+          platform: process.platform,
+          serverName,
+          version: this.appVersion,
+          allowedRoots: this.settings.allowedRoots,
+          guideFilePath: this.guidePath,
+          primarySkillDir: this.settings.primarySkillDir || "",
+        },
+      },
+      ...(guideRawOverride !== undefined ? { guideRawOverride: String(guideRawOverride) } : {}),
+    });
+    return {
+      instructions,
+      length: instructions.length,
+      firstWindowChars: 512,
+    };
+  }
+
+  async setAutoInjectMesh(enabled, { homedir = os.homedir() } = {}) {
+    const on = Boolean(enabled);
+    const { autoSyncMesh, cleanupOwnedMeshEverywhere } = await import("../src/core/mesh.js");
     const { createDefaultProviders } = await import("../src/agents/providers.js");
-    const { meshInstalled } = await import("../src/core/mesh.js");
-    const skills = discoverLocalSkills({ primarySkillDir: this.settings.primarySkillDir });
-    return { ...skills, installed: meshInstalled(this.settings.meshDir || this.settings.primarySkillDir),
-      agents: Array.from(createDefaultProviders().values(), provider => provider.probe()) };
+    const locale = this.settings.language || "auto";
+    if (on) {
+      const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+      const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+      const res = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale);
+      const primaryDir = path.resolve(this.settings.primarySkillDir || path.join(homedir, ".agents", "skills"));
+      this.saveSettings({ autoInjectMesh: true, meshDir: res.ok ? primaryDir : this.settings.meshDir || "" });
+    } else {
+      cleanupOwnedMeshEverywhere(this.settings.meshDir || this.settings.primarySkillDir, homedir);
+      this.saveSettings({ autoInjectMesh: false, meshDir: "" });
+    }
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return await this.discoverLocalTools({ autoSync: false, homedir });
+  }
+
+  async setSkillPackEnabled(packId, enabled, { homedir = os.homedir() } = {}) {
+    const id = String(packId || "").trim();
+    const on = Boolean(enabled);
+    const { installSkillPack, uninstallSkillPack } = await import("../src/core/skill-packs.js");
+    const { createDefaultProviders } = await import("../src/agents/providers.js");
+    const current = new Set(Array.isArray(this.settings.enabledSkillPacks) ? this.settings.enabledSkillPacks : []);
+    if (on) {
+      const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+      const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+      installSkillPack(id, {
+        primarySkillDir: this.settings.primarySkillDir,
+        homedir,
+        locale: this.settings.language || "auto",
+        detectedEngines,
+      });
+      current.add(id);
+    } else {
+      uninstallSkillPack(id, {
+        primarySkillDir: this.settings.primarySkillDir,
+        homedir,
+      });
+      current.delete(id);
+    }
+    this.saveSettings({ enabledSkillPacks: Array.from(current) });
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return await this.discoverLocalTools({ autoSync: false, homedir });
+  }
+
+  async discoverLocalTools({ autoSync = true, homedir = os.homedir() } = {}) {
+    const { discoverLocalSkills } = await import("../src/core/context-discovery.js");
+    const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await import("../src/core/tool-catalog.js");
+    const { createDefaultProviders } = await import("../src/agents/providers.js");
+    const { autoSyncMesh, meshInstalled } = await import("../src/core/mesh.js");
+    const { listSkillPacks, syncEnabledSkillPacks } = await import("../src/core/skill-packs.js");
+
+    const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+    const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+    const autoInject = this.settings.autoInjectMesh !== false;
+    const locale = this.settings.language || "auto";
+
+    if (autoSync) {
+      if (autoInject) {
+        const syncRes = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale);
+        if (syncRes.ok) {
+          const primaryDir = path.resolve(this.settings.primarySkillDir || path.join(homedir, ".agents", "skills"));
+          if (this.settings.meshDir !== primaryDir) {
+            this.saveSettings({ meshDir: primaryDir });
+          }
+        }
+      }
+      syncEnabledSkillPacks({
+        enabledPackIds: this.settings.enabledSkillPacks || [],
+        primarySkillDir: this.settings.primarySkillDir,
+        homedir,
+        locale,
+        detectedEngines,
+      });
+    }
+
+    const skills = discoverLocalSkills({ homedir, primarySkillDir: this.settings.primarySkillDir });
+    const installed = meshInstalled(this.settings.meshDir || this.settings.primarySkillDir, homedir);
+    const skillPacks = listSkillPacks({
+      primarySkillDir: this.settings.primarySkillDir,
+      homedir,
+      locale,
+      enabledPackIds: this.settings.enabledSkillPacks || [],
+    });
+
+    const statusRank = {
+      primary: 0,
+      running: 1,
+      ready: 2,
+      session: 3,
+      linked: 4,
+      detected: 5,
+      missing: 6,
+    };
+
+    const catalogRows = [];
+    if (skills.activeDirectory.id === "custom") {
+      catalogRows.push({
+        id: "custom",
+        label: skills.activeDirectory.label,
+        engine: "",
+        isPrimary: true,
+        detected: true,
+        status: "primary",
+        skillDir: skills.activeDirectory.path,
+        executable: "",
+        openTargetPath: skills.activeDirectory.path,
+        skillCount: skills.activeDirectory.skillCount,
+        linked: false,
+        hasMesh: installed,
+      });
+    }
+
+    for (const entry of TOOL_CATALOG) {
+      const skillDir = resolveCatalogSkillDir(entry, homedir);
+      const parentDir = resolveCatalogParentDir(entry, homedir);
+      const dirRecord = skills.directories.find((d) => d.id === entry.id) || null;
+      const agentRecord = entry.engine ? agents.find((a) => a.engine === entry.engine) || null : null;
+      const isPrimary = path.relative(skillDir, skills.activeDirectory.path) === "";
+      const skillDirExists = fs.existsSync(skillDir);
+      const parentExists = skillDirExists || fs.existsSync(parentDir);
+      const detected = Boolean(isPrimary || dirRecord || parentExists || agentRecord?.installed || agentRecord?.running);
+      const executable = agentRecord?.executable || "";
+      const openTargetPath = skillDirExists
+        ? skillDir
+        : fs.existsSync(parentDir)
+        ? parentDir
+        : executable && fs.existsSync(executable)
+        ? path.dirname(executable)
+        : "";
+
+      let status = "missing";
+      if (isPrimary) status = "primary";
+      else if (agentRecord?.running) status = "running";
+      else if (agentRecord?.available) status = "ready";
+      else if (agentRecord?.installed) status = "session";
+      else if (dirRecord?.linked) status = "linked";
+      else if (detected) status = "detected";
+
+      catalogRows.push({
+        id: entry.id,
+        label: entry.label,
+        engine: entry.engine || "",
+        isPrimary,
+        detected,
+        status,
+        skillDir,
+        executable,
+        openTargetPath,
+        skillCount: dirRecord?.skillCount ?? 0,
+        linked: Boolean(dirRecord?.linked),
+        hasMesh: Boolean(dirRecord?.hasMesh || (isPrimary && installed)),
+      });
+    }
+
+    catalogRows.sort((a, b) => {
+      const ra = statusRank[a.status] ?? 9;
+      const rb = statusRank[b.status] ?? 9;
+      if (ra !== rb) return ra - rb;
+      if (b.skillCount !== a.skillCount) return b.skillCount - a.skillCount;
+      return a.label.localeCompare(b.label);
+    });
+
+    return {
+      ...skills,
+      installed,
+      autoInjectMesh: autoInject,
+      skillPacks,
+      agents,
+      catalogRows,
+    };
   }
 
   readLogs(source = "audit", limit = 300) {
@@ -2823,6 +3038,10 @@ class RuntimeManager extends EventEmitter {
 
   async dispose() {
     this.disposed = true;
+    if (this.agentDiscoveryTimer) {
+      clearInterval(this.agentDiscoveryTimer);
+      this.agentDiscoveryTimer = null;
+    }
     this.generation += 1;
     await this.cleanupChildrenOnly();
   }

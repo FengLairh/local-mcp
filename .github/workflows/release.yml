@@ -102,10 +102,14 @@ jobs:
 
           $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
           $frpcBin = Join-Path $unpackedDir "resources\bin\frpc.exe"
+          $everythingBin = Join-Path $unpackedDir "resources\bin\Everything.exe"
           & $cfBin --version
           if ($LASTEXITCODE -ne 0) { throw "Bundled cloudflared.exe failed to run" }
           & $frpcBin --version
           if ($LASTEXITCODE -ne 0) { throw "Bundled frpc.exe failed to run" }
+          if (-not (Test-Path $everythingBin) -or ((Get-Item $everythingBin).Length -lt 1MB)) {
+            throw "Bundled Everything.exe missing or invalid"
+          }
 
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zipPath).Path)
@@ -116,6 +120,8 @@ jobs:
               "portable.flag",
               "resources/bin/cloudflared.exe",
               "resources/bin/frpc.exe",
+              "resources/bin/Everything.exe",
+              "resources/bin/everything-LICENSE.txt",
               "resources/app/desktop/migration.cjs",
               "resources/app/desktop/hot-updater.cjs",
               "resources/app/src/server.js"

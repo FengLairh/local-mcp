@@ -8,6 +8,7 @@ const { buildWindowsIcon } = require("./build-ico.cjs");
 const {
   ensureCloudflaredBinary,
   ensureCuaDriverBinaries,
+  ensureEverythingBinary,
   ensureReleaseFrpcBinary,
   resolveWindowsOpenSsh,
 } = require("./release-bins.cjs");
@@ -148,6 +149,12 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
   const cuaBins = await ensureCuaDriverBinaries({ rootDir: ROOT_DIR, platform: "win32", arch: "x64" });
   for (const item of cuaBins) {
     copyFileChecked(item.full, path.join(binDir, item.name));
+  }
+
+  const everythingBin = await ensureEverythingBinary({ rootDir: ROOT_DIR, platform: "win32", arch: "x64" });
+  if (everythingBin) {
+    copyFileChecked(everythingBin.exePath, path.join(binDir, "Everything.exe"));
+    copyFileChecked(everythingBin.licensePath, path.join(binDir, "everything-LICENSE.txt"));
   }
 
   for (const forbidden of ["GUIDE.md", ".env"]) {

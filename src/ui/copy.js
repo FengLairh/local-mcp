@@ -298,22 +298,35 @@ const ZH_COPY = Object.freeze({
       removeBtn: "移除",
     },
     library: {
-      agentsHeading: "已发现智能体",
+      agentsHeading: "智能体与技能",
       rescanBtn: "重新扫描",
-      running: "运行中",
-      installed: "已安装",
-      notDetected: "未检测",
-      meshHeading: "跨工具协作技能",
-      meshRemoveBtn: "一键移除",
-      meshInstallBtn: "一键写入",
-      meshPrimary: "主目录（默认）",
+      autoInjectLabel: "默认自动注入协作技能 (localmcp-mesh)",
+      autoInjectOnToast: "已开启自动注入并同步协作技能",
+      autoInjectOffToast: "已移除自动注入的协作技能",
+      colName: "名称",
+      colLocation: "位置",
+      colSkillStatus: "技能 / 状态",
+      badgePrimary: "PRIMARY",
+      badgeMesh: "MESH",
+      skillUnit: "{n} 个",
+      statusPrimary: "主目录",
+      statusRunning: "运行中",
+      statusReady: "已就绪",
+      statusSession: "已发现",
+      statusLinked: "已关联",
+      statusDetected: "已发现",
+      statusMissing: "未安装",
+      showMissingBtn: "展开未安装项 ({n})",
+      hideMissingBtn: "收起未安装项",
+      openDirBtn: "打开",
       skillsHeading: "技能主目录",
       changeDirBtn: "更改目录",
       resetDirBtn: "恢复默认",
-      syncHeading: "目录同步状态",
-      linked: "已关联",
-      unlinked: "未关联",
+      packsHeading: "内置技能包",
+      packEnabledToast: "已启用内置技能：{name}",
+      packDisabledToast: "已移除内置技能：{name}",
       indexHeading: "已识别技能（{n}）",
+      searchSkillsPlaceholder: "筛选技能...",
     },
     guide: {
       heading: "连接首步引导",
@@ -323,7 +336,9 @@ const ZH_COPY = Object.freeze({
       devicePlaceholder: "留空默认：{name}",
       deviceUpdatedToast: "设备名称已更新",
       deviceResetToast: "已恢复默认主机名",
-      guidePlaceholder: "选填：每行一条偏好规则（留空即可默认使用）",
+      previewLabel: "实际注入预览",
+      previewMeta: "引导已置顶 · {n} 字符",
+      guidePlaceholder: "选填：每行一条偏好规则（置顶注入连接指令首段与状态查询）",
       chips: [
         { label: "+ 中文回复", text: "- 默认使用简洁中文回复，先给结论再给步骤。" },
         { label: "+ 修改前先确认", text: "- 修改或覆盖本地文件前，先说明改动范围。" },
@@ -759,22 +774,35 @@ const EN_COPY = Object.freeze({
       removeBtn: "Remove",
     },
     library: {
-      agentsHeading: "Detected Local Agents",
+      agentsHeading: "Agents & Skills",
       rescanBtn: "Rescan",
-      running: "Running",
-      installed: "Installed",
-      notDetected: "Not Found",
-      meshHeading: "Cross-Agent Mesh Skill",
-      meshRemoveBtn: "Uninstall",
-      meshInstallBtn: "Install Mesh",
-      meshPrimary: "Primary Dir (Default)",
+      autoInjectLabel: "Auto-inject Mesh Skill (localmcp-mesh)",
+      autoInjectOnToast: "Auto-inject enabled and synced",
+      autoInjectOffToast: "Removed injected mesh skills",
+      colName: "Name",
+      colLocation: "Location",
+      colSkillStatus: "Skills / Status",
+      badgePrimary: "PRIMARY",
+      badgeMesh: "MESH",
+      skillUnit: "{n}",
+      statusPrimary: "Primary",
+      statusRunning: "Running",
+      statusReady: "Ready",
+      statusSession: "Detected",
+      statusLinked: "Linked",
+      statusDetected: "Detected",
+      statusMissing: "Not Installed",
+      showMissingBtn: "Show not installed ({n})",
+      hideMissingBtn: "Hide not installed",
+      openDirBtn: "Open",
       skillsHeading: "Primary Skill Directory",
       changeDirBtn: "Change Folder",
       resetDirBtn: "Reset Default",
-      syncHeading: "Directory Link Status",
-      linked: "Linked",
-      unlinked: "Unlinked",
+      packsHeading: "Built-in Skill Packs",
+      packEnabledToast: "Enabled skill pack: {name}",
+      packDisabledToast: "Removed skill pack: {name}",
       indexHeading: "Discovered Skills ({n})",
+      searchSkillsPlaceholder: "Filter skills...",
     },
     guide: {
       heading: "Initial Connection Guide",
@@ -784,7 +812,9 @@ const EN_COPY = Object.freeze({
       devicePlaceholder: "Default: {name}",
       deviceUpdatedToast: "Device name updated",
       deviceResetToast: "Restored default hostname",
-      guidePlaceholder: "Optional: one preference rule per line (injected into computer_status)",
+      previewLabel: "Live Injection Payload",
+      previewMeta: "Pinned top · {n} chars",
+      guidePlaceholder: "Optional: one preference rule per line (pinned to top of MCP instructions)",
       chips: [
         { label: "+ Concise Replies", text: "- Keep replies direct: lead with the outcome, then concise steps." },
         { label: "+ Confirm Edits", text: "- State affected files before modifying or overwriting local code." },
@@ -1220,22 +1250,35 @@ const JA_COPY = Object.freeze({
       removeBtn: "解除",
     },
     library: {
-      agentsHeading: "検出されたエージェント",
+      agentsHeading: "エージェントとスキル",
       rescanBtn: "再スキャン",
-      running: "実行中",
-      installed: "導入済み",
-      notDetected: "未検出",
-      meshHeading: "ツール間連携スキル (Mesh)",
-      meshRemoveBtn: "一括解除",
-      meshInstallBtn: "一括導入",
-      meshPrimary: "メインディレクトリ（既定）",
+      autoInjectLabel: "連携スキル (localmcp-mesh) を自動注入",
+      autoInjectOnToast: "連携スキルを自動同期しました",
+      autoInjectOffToast: "注入済みの連携スキルを解除しました",
+      colName: "名称",
+      colLocation: "場所",
+      colSkillStatus: "スキル / 状態",
+      badgePrimary: "PRIMARY",
+      badgeMesh: "MESH",
+      skillUnit: "{n} 個",
+      statusPrimary: "主フォルダ",
+      statusRunning: "実行中",
+      statusReady: "準備完了",
+      statusSession: "検出済",
+      statusLinked: "リンク済",
+      statusDetected: "検出済",
+      statusMissing: "未導入",
+      showMissingBtn: "未導入を表示 ({n})",
+      hideMissingBtn: "未導入を隠す",
+      openDirBtn: "開く",
       skillsHeading: "スキル主ディレクトリ",
       changeDirBtn: "フォルダ変更",
       resetDirBtn: "既定に戻す",
-      syncHeading: "ディレクトリ同期状態",
-      linked: "リンク済",
-      unlinked: "未リンク",
+      packsHeading: "内蔵スキルパック",
+      packEnabledToast: "内蔵スキルを有効化：{name}",
+      packDisabledToast: "内蔵スキルを解除：{name}",
       indexHeading: "認識されたスキル（{n}）",
+      searchSkillsPlaceholder: "スキルを検索...",
     },
     guide: {
       heading: "初回接続ガイド (GUIDE.md)",
@@ -1245,7 +1288,9 @@ const JA_COPY = Object.freeze({
       devicePlaceholder: "空欄で既定値：{name}",
       deviceUpdatedToast: "デバイス名を更新しました",
       deviceResetToast: "既定のホスト名に戻しました",
-      guidePlaceholder: "任意：1行につき1つの優先ルールを記述（空欄のままでも利用可能）",
+      previewLabel: "注入ペイロードのプレビュー",
+      previewMeta: "先頭固定 · {n} 文字",
+      guidePlaceholder: "任意：1行につき1つの優先ルールを記述（接続指示の先頭に固定注入）",
       chips: [
         { label: "+ 簡潔な日本語応答", text: "- 簡潔な日本語で回答し、結論を先に述べてから手順を示すこと。" },
         { label: "+ 変更前に範囲確認", text: "- ローカルファイルを変更・上書きする前に影響範囲を明示すること。" },
@@ -1425,4 +1470,27 @@ export function pickLocalizedNotes(updateInfo, pref = "auto", systemLocale = "")
     if (Array.isArray(map.zh) && map.zh.length > 0) return map.zh;
   }
   return Array.isArray(updateInfo.notes) ? updateInfo.notes : [];
+}
+
+export function detectSystemLocale() {
+  try {
+    if (typeof navigator !== "undefined" && navigator.language) {
+      return String(navigator.language);
+    }
+  } catch {}
+  try {
+    if (typeof process !== "undefined" && process.env) {
+      const envLang = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "";
+      if (envLang && !/^c(?:\.|$)/i.test(envLang)) return String(envLang);
+    }
+  } catch {}
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().locale;
+    if (resolved) return String(resolved);
+  } catch {}
+  return "zh-CN";
+}
+
+export function resolveRuntimeLocale(pref = "auto", explicitSystemLocale = "") {
+  return resolveUiLocale(pref, explicitSystemLocale || detectSystemLocale());
 }
