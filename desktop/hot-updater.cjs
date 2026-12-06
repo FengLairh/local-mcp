@@ -30,7 +30,7 @@ function computeRuntimeAbi(pkg, electronVersion) {
     .filter(([k]) => k !== "cloudflared")
     .sort(([a], [b]) => a.localeCompare(b));
   const digest = crypto.createHash("sha256").update(JSON.stringify(deps)).digest("hex").slice(0, 16);
-  return `abi-e${electronMajor}-${digest}`;
+  return `abi-e${electronMajor}-b2-${digest}`;
 }
 
 function getHotUpdatePaths(dataDir) {
@@ -185,9 +185,14 @@ function activateStagedHotPatch({ dataDir, currentVersion }) {
   fs.renameSync(tmpActive, paths.activeFile);
   try { fs.rmSync(paths.stagedFile, { force: true }); } catch {}
 
-  // Prune older hot-update folders while keeping active and currently running version safe.
+  // Prune older hot-update folders while keeping staged, current, and boot-active (preload.cjs!) versions safe.
   try {
-    const keep = new Set([`v${staged.version}`, `v${String(currentVersion || "").replace(/^v/i, "")}`]);
+    const bootOverride = String(process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE || "").replace(/^v/i, "").trim();
+    const keep = new Set([
+      `v${staged.version}`,
+      `v${String(currentVersion || "").replace(/^v/i, "")}`,
+      ...(bootOverride ? [`v${bootOverride}`] : []),
+    ]);
     for (const entry of fs.readdirSync(paths.versionsDir, { withFileTypes: true })) {
       if (entry.isDirectory() && !keep.has(entry.name)) {
         try { fs.rmSync(path.join(paths.versionsDir, entry.name), { recursive: true, force: true }); } catch {}

@@ -1,16 +1,19 @@
-﻿{
-    "version":  "0.0.18",
-    "releasedAt":  "2026-12-06",
-    "releasePage":  "https://github.com/ssesweb/local-mcp/releases/latest",
-    "notes":  [
-                  "系统设置新增「自动检查并静默更新」总开关：关闭后彻底禁用启动检查、定时后台检查、打开设置页自动检查及空闲静默热更新，仅手动点击「检查更新」时触发"
-              ],
-    "downloads":  {
-                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.18/LocalMCP-0.0.18-app-patch.zip",
-                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.18/patch-manifest.json",
-                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.18/LocalMCP-0.0.18-win-x64-setup.exe",
-                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.18/LocalMCP-0.0.18-win-x64-setup.exe",
-                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.18/LocalMCP-0.0.18-win-x64-portable.zip",
-                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.18/LocalMCP-0.0.18-mac-arm64.dmg"
-                  }
+{
+  "version": "0.1.1",
+  "releasedAt": "2026-12-06",
+  "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
+  "notes": [
+    "恢复终末地（浅色）/ 罗德岛 PRTS（暗色）机能工业风，暗色统一为暖金（#dfb053）高亮，桌面端与在线 /ui 远程工作台视觉一致且无任何小字",
+    "修复视觉问题：解决「01 接入」在同时展开域名绑定与自定义密钥时的上下裁切溢出，修正子域名前缀回显与密码输入框圆点间距",
+    "修复连续热更新白屏：保留当前窗口活跃桥接目录并完整重绑运行时方法，消除连续原地热切换后的白屏异常",
+    "打通完整更新与增量更新闭环：升级运行时 ABI 代际并检测底层驱动组件，旧版主程序点击「立即更新」会自动拉起一次完整安装包补齐组件，升级至 0.1.1 后恢复秒级增量热更新"
+  ],
+  "downloads": {
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.1/LocalMCP-0.1.1-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.1/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.1/LocalMCP-0.1.1-win-x64-setup.exe",
+    "winMsi": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.1/LocalMCP-0.1.1-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.1/LocalMCP-0.1.1-win-x64-portable.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.1/LocalMCP-0.1.1-mac-arm64.dmg"
+  }
 }

@@ -415,7 +415,7 @@ function patchLiveRegions() {
   const listEl = document.getElementById("session-list-region");
   const countEl = document.getElementById("session-count-region");
   if (listEl) listEl.innerHTML = renderSessionListMarkup();
-  if (countEl) countEl.textContent = `${state.sessions.length} 条`;
+  if (countEl) countEl.textContent = `${state.sessions.length} ACTIVE`;
 
   const timelineEl = document.getElementById("timeline-region");
   const headerEl = document.getElementById("detail-header-region");
@@ -438,8 +438,11 @@ function renderModalsMarkup() {
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" data-stop-prop="1">
-          <div class="modal-head">
-            <h3 class="modal-title">${esc(UI_COPY.createModal.title)}</h3>
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(UI_COPY.createModal.tag)} ]</span>
+              <h3 class="modal-title">${esc(UI_COPY.createModal.title)}</h3>
+            </div>
             <button type="button" class="btn btn-ghost" data-action="close-modals" aria-label="${esc(UI_COPY.createModal.cancel)}">${ICONS.close}</button>
           </div>
           <form id="create-session-form">
@@ -510,8 +513,11 @@ function renderModalsMarkup() {
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" data-stop-prop="1">
-          <div class="modal-head">
-            <h3 class="modal-title">${esc(UI_COPY.permsModal.title)}</h3>
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(UI_COPY.permsModal.tag)} ]</span>
+              <h3 class="modal-title">${esc(UI_COPY.permsModal.title)}</h3>
+            </div>
             <button type="button" class="btn btn-ghost" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
           </div>
           <div class="modal-body">
@@ -564,32 +570,39 @@ function render() {
   }
 
   if (!state.authenticated) {
+    const modeCode = state.theme === "dark" ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
     root.innerHTML = `
-      <div class="auth-screen">
+      <div class="auth-screen hg-stage">
         <form id="login-form" class="auth-panel">
-          <div class="auth-header">
-            <span class="brand-mark">${ICONS.terminal}</span>
-            <span class="brand-title">${esc(UI_COPY.brand.name)} · ${esc(UI_COPY.brand.cockpitTitle)}</span>
+          <div class="auth-panel-head hg-hatch">
+            <span>[ ${esc(UI_COPY.auth.tag)} ]</span>
+            <span>// ${esc(modeCode)}</span>
           </div>
-          <h1 class="auth-title">${esc(UI_COPY.auth.title)}</h1>
-          <p class="auth-hint">${esc(UI_COPY.auth.hint)}</p>
-          <input
-            id="login-key-input"
-            type="password"
-            class="field-input"
-            autocomplete="current-password"
-            placeholder="${esc(UI_COPY.auth.placeholder)}"
-            required
-          />
-          ${state.authError ? `<div class="auth-error">${esc(state.authError)}</div>` : ""}
-          <div style="margin-top: 18px; display: flex; justify-content: space-between; align-items: center; gap: 10px;">
-            <button type="button" class="btn btn-ghost" data-action="toggle-theme">
-              ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
-              <span>${esc(state.theme === "dark" ? UI_COPY.theme.light : UI_COPY.theme.dark)}</span>
-            </button>
-            <button type="submit" class="btn btn-gold" ${state.authSubmitting ? "disabled" : ""}>
-              ${esc(state.authSubmitting ? UI_COPY.auth.submitting : UI_COPY.auth.submit)}
-            </button>
+          <div class="auth-panel-body">
+            <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
+              <span class="brand-mark">${ICONS.terminal}</span>
+              <span class="brand-title">${esc(UI_COPY.brand.name)} · ${esc(UI_COPY.brand.cockpitTitle)}</span>
+            </div>
+            <h1 class="auth-title">${esc(UI_COPY.auth.title)}</h1>
+            <p class="auth-hint">${esc(UI_COPY.auth.hint)}</p>
+            <input
+              id="login-key-input"
+              type="password"
+              class="field-input"
+              autocomplete="current-password"
+              placeholder="${esc(UI_COPY.auth.placeholder)}"
+              required
+            />
+            ${state.authError ? `<div class="auth-error">${esc(state.authError)}</div>` : ""}
+            <div style="margin-top: 18px; display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+              <button type="button" class="btn btn-ghost" data-action="toggle-theme">
+                ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
+                <span>${esc(state.theme === "dark" ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark)}</span>
+              </button>
+              <button type="submit" class="btn btn-gold" ${state.authSubmitting ? "disabled" : ""}>
+                ${esc(state.authSubmitting ? UI_COPY.auth.submitting : UI_COPY.auth.submit)}
+              </button>
+            </div>
           </div>
         </form>
       </div>
@@ -598,6 +611,7 @@ function render() {
   }
 
   const engineTabs = ["all", "antigravity", "codex", "claude", "dsh", "opencode"];
+  const modeCode = state.theme === "dark" ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
 
   root.innerHTML = `
     <div class="cockpit-shell">
@@ -605,11 +619,8 @@ function render() {
         <div class="brand-group">
           <span class="brand-mark">${ICONS.terminal}</span>
           <span class="brand-title">${esc(UI_COPY.brand.name)} · ${esc(UI_COPY.brand.cockpitTitle)}</span>
-          ${
-            state.serverName
-              ? `<span class="brand-divider"></span><span class="server-name">${esc(state.serverName)}</span>`
-              : ""
-          }
+          <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
+          ${state.serverName ? `<span class="server-name">· ${esc(state.serverName)}</span>` : ""}
         </div>
         <div class="topbar-actions">
           ${
@@ -620,7 +631,7 @@ function render() {
           <button type="button" class="btn" data-action="open-perms">${ICONS.shield}<span>${esc(UI_COPY.nav.permissions)}</span></button>
           <button type="button" class="btn" data-action="toggle-theme" aria-label="切换主题">
             ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
-            <span>${esc(state.theme === "dark" ? UI_COPY.theme.light : UI_COPY.theme.dark)}</span>
+            <span>${esc(state.theme === "dark" ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark)}</span>
           </button>
           ${
             state.connectionMode !== "local"
@@ -632,6 +643,10 @@ function render() {
 
       <div class="cockpit-body${state.mobileDetailOpen ? " mobile-detail-open" : ""}">
         <aside class="session-pane">
+          <div class="pane-kicker hg-hatch">
+            <span>[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
+            <span id="session-count-region">${state.sessions.length} ACTIVE</span>
+          </div>
           <div class="filter-bar">
             <div class="engine-tabs" role="tablist">
               ${engineTabs
@@ -653,7 +668,6 @@ function render() {
                 <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
                 <span>${esc(UI_COPY.nav.runningOnly)}</span>
               </label>
-              <span class="session-count" id="session-count-region">${state.sessions.length} 条</span>
             </div>
           </div>
           <div class="session-list" id="session-list-region">
@@ -661,7 +675,7 @@ function render() {
           </div>
         </aside>
 
-        <main class="detail-pane" id="detail-pane-region">
+        <main class="detail-pane hg-stage" id="detail-pane-region">
           ${renderDetailPaneMarkup()}
         </main>
       </div>

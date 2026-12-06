@@ -1,27 +1,31 @@
-// Locked plain-Chinese UI copy shared across Web Cockpit (/ui) and Desktop client.
-// Rules: zero exclamation marks, zero hype, zero obscure filler, zero emojis.
+// Locked Chinese UI copy shared across Web Cockpit (/ui) and Desktop client.
+// Unified Endfield (Light) / PRTS (Dark) industrial design language, Warm Gold dark highlight, zero < 13px text.
 
 export const UI_COPY = Object.freeze({
   brand: {
     name: "本地智控",
     cockpitTitle: "远程工作台",
-    subtitle: "多工具会话与实时进度",
+    darkCode: "PRTS",
+    lightCode: "ENDFIELD",
+    themeLight: "终末地 · 浅",
+    themeDark: "罗德岛 · 暗",
   },
   theme: {
     auto: "自动",
-    light: "浅色",
-    dark: "深色",
+    light: "终末地·浅",
+    dark: "罗德岛·暗",
   },
   connection: {
-    connected: "已连接",
-    connecting: "连接中",
-    disconnecting: "断开中",
-    error: "连接异常",
-    idle: "未连接",
+    connected: "LINK ACTIVE",
+    connecting: "SYNCING",
+    disconnecting: "CLOSING",
+    error: "FAULT",
+    idle: "STANDBY",
     localMode: "仅本机",
     tunnelMode: "公网隧道",
   },
   auth: {
+    tag: "AUTH // ACCESS",
     title: "验证访问密钥",
     hint: "在电脑端点击「手机遥控」扫码，或直接输入连接密钥",
     placeholder: "输入连接密钥",
@@ -33,7 +37,8 @@ export const UI_COPY = Object.freeze({
     sessionExpired: "登录已过期，请重新验证",
   },
   nav: {
-    sessions: "会话",
+    sessionsTag: "01 // SESSIONS",
+    detailTag: "02 // TIMELINE",
     runningOnly: "仅看运行中",
     newSession: "新建会话",
     permissions: "本机权限",
@@ -57,7 +62,7 @@ export const UI_COPY = Object.freeze({
   },
   session: {
     emptyTitle: "暂无本地会话",
-    emptyHint: "点击右上角「新建会话」，或在电脑端打开编程工具开始任务",
+    emptyHint: "点击右上角「新建会话」，或在电脑端启动编程工具开始任务",
     selectHint: "从左侧选择一条会话查看进度与操作",
     untitled: "未命名会话",
     stop: "停止运行",
@@ -78,9 +83,9 @@ export const UI_COPY = Object.freeze({
     collapseSteps: "收起步骤",
     roleUser: "指令",
     roleAssistant: "回复",
-    roleSystem: "状态",
   },
   createModal: {
+    tag: "NEW // SESSION",
     title: "新建会话",
     engineLabel: "选择工具",
     cwdLabel: "工作目录",
@@ -92,26 +97,27 @@ export const UI_COPY = Object.freeze({
     noEngineAvailable: "未检测到可直接启动的本地工具",
   },
   permsModal: {
+    tag: "SYS // PERMISSIONS",
     title: "本机权限",
-    hint: "仅在本机直连时可修改，公网访问仅显示当前开关状态",
     writes: "文件写入",
     shell: "命令执行",
     screenshot: "屏幕截图",
     open: "打开应用与链接",
-    gui: "后台桌面控制",
-    agents: "智能体调度",
+    gui: "后台桌面控制 (Cua)",
+    agents: "智能体调度与通知",
     enabled: "已开启",
     disabled: "已关闭",
     close: "关闭",
   },
   remoteModal: {
+    tag: "REMOTE // COCKPIT",
     button: "手机遥控",
     title: "手机扫码遥控",
-    hintLocal: "当前为本机模式，仅限同一台设备浏览器打开；切换「公网隧道」后可用手机扫码",
-    hintTunnel: "使用手机相机或浏览器扫码，即可查看多工具会话进度、追问或停止运行",
+    hintLocal: "当前为仅本机模式，限同一台电脑浏览器打开；切换「公网隧道」后可用手机扫码",
+    hintTunnel: "手机相机或浏览器扫码即可进入远程工作台，查看多工具进度、继续追问或停止运行",
     copyLink: "复制遥控链接",
     copiedLink: "已复制遥控链接",
-    openBrowser: "本机浏览器打开",
+    openBrowser: "浏览器打开",
     close: "关闭",
   },
 });

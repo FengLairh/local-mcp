@@ -290,17 +290,19 @@ class McpDesktopApplication {
     const win = new BrowserWindow({
       title: APP_WINDOW_TITLE,
       icon: this.appIcon,
-      width: 860,
-      height: 540,
-      minWidth: 780,
-      minHeight: 480,
+      width: 880,
+      height: 560,
+      minWidth: 800,
+      minHeight: 500,
       show: false,
       frame: isMac ? true : false,
       ...(isMac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 11 } } : {}),
-      backgroundColor: dark ? "#121215" : "#f4f5f7",
+      backgroundColor: dark ? "#111110" : "#f5f4f1",
       autoHideMenuBar: true,
       webPreferences: {
-        preload: path.join(__dirname, "preload.cjs"),
+        preload: this.overridePreloadPath && fs.existsSync(this.overridePreloadPath)
+          ? this.overridePreloadPath
+          : path.join(__dirname, "preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
       },
@@ -496,8 +498,23 @@ class McpDesktopApplication {
     if (this.runtime.phase === "connected") {
       await this.runtime.hotSwapBackendAndVersion(activated);
       this.overrideRendererIndex = path.join(activated.appDir, "desktop", "renderer-dist", "index.html");
+      const nextPreload = path.join(activated.appDir, "desktop", "preload.cjs");
+      if (fs.existsSync(nextPreload)) {
+        this.overridePreloadPath = nextPreload;
+      }
       if (this.win && !this.win.isDestroyed()) {
-        void this.win.loadFile(this.resolveRendererIndex());
+        // Defer reload slightly so IPC response resolves cleanly in renderer before navigation
+        setTimeout(() => {
+          if (!this.win || this.win.isDestroyed() || this.quitting) return;
+          if (!fs.existsSync(path.join(__dirname, "preload.cjs"))) {
+            const wasVisible = this.win.isVisible();
+            this.win.destroy();
+            this.win = null;
+            if (wasVisible) this.createMainWindow({ forceShow: true });
+          } else {
+            void this.win.loadFile(this.resolveRendererIndex());
+          }
+        }, 120);
       }
       return { ok: true, inPlace: true, version: activated.version };
     }
@@ -642,16 +659,18 @@ class McpDesktopApplication {
         case "checkUpdates":
           return await this.runtime.checkForUpdates({ silent: Boolean(payload?.silent) });
         case "installUpdate": {
-          const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
-          if (hotRes?.mode === "hot") {
-            if (this.runtime.phase === "connected") {
-              const swapRes = await this.applyOrRelaunchHotUpdate({ forceSilent: false });
-              return { ok: true, hotApplied: true, inPlace: swapRes.inPlace, version: swapRes.version };
+          if (!payload?.forceFull) {
+            const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
+            if (hotRes?.mode === "hot") {
+              if (this.runtime.phase === "connected") {
+                const swapRes = await this.applyOrRelaunchHotUpdate({ forceSilent: false });
+                return { ok: true, hotApplied: true, inPlace: swapRes.inPlace, version: swapRes.version };
+              }
+              setTimeout(() => {
+                void this.applyOrRelaunchHotUpdate({ forceSilent: false });
+              }, 250);
+              return { ok: true, hotApplied: true, inPlace: false };
             }
-            setTimeout(() => {
-              void this.applyOrRelaunchHotUpdate({ forceSilent: false });
-            }, 250);
-            return { ok: true, hotApplied: true, inPlace: false };
           }
           const prep = await this.runtime.downloadAndPrepareUpdate();
           if (process.platform === "win32" && prep.ext === ".exe" && this.runtimePaths.mode === "installed") {
@@ -671,8 +690,11 @@ class McpDesktopApplication {
         }
         case "openExternalUrl": {
           const rawUrl = String(payload?.url || "").trim();
-          if (!/^https:\/\/[a-zA-Z0-9.-]+/.test(rawUrl)) {
-            throw new Error("仅允许打开 HTTPS 链接");
+          const isAllowed =
+            /^https:\/\/[a-zA-Z0-9.-]+/.test(rawUrl) ||
+            /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
+          if (!isAllowed) {
+            throw new Error("仅允许打开 HTTPS 或本机回环链接");
           }
           await shell.openExternal(rawUrl);
           return { ok: true };

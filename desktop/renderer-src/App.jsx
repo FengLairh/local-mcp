@@ -38,8 +38,20 @@ const AUTHOR_WECHAT = "Quiet_Phoenix";
 const AUTHOR_QQ_GROUP = "801123215";
 const getAuthorEmail = () => ["tongfeng5861", String.fromCharCode(64), "foxmail.com"].join("");
 
-const api = window.mcpDesktop;
+const api = typeof window !== "undefined" ? window.mcpDesktop : null;
 const SNAP = { type: "spring", stiffness: 520, damping: 38, mass: 0.65 };
+
+function deriveCfPrefix(settings) {
+  const host = String(settings?.cfAuthHostname || "").trim().toLowerCase();
+  const zone = String(settings?.cfAuthZoneName || "").trim().toLowerCase();
+  if (host && zone) {
+    if (host === zone) return "";
+    if (host.endsWith(`.${zone}`)) {
+      return host.slice(0, -(zone.length + 1));
+    }
+  }
+  return settings?.cfAuthPrefix ?? "mcp";
+}
 
 function formatDuration(isoStart) {
   if (!isoStart) return "00:00";
@@ -97,16 +109,16 @@ function formatAuditEntry(rec, idx = 0) {
 
 function getPermDefs(platform) {
   const list = [
-    { key: "ALLOW_WRITES", title: "文件写入" },
-    { key: "ALLOW_SHELL", title: "命令执行" },
-    { key: "ALLOW_SCREENSHOT", title: "屏幕截图" },
-    { key: "ALLOW_OPEN", title: "打开应用与链接" },
-    { key: "ALLOW_GUI", title: "后台桌面与键鼠控制" },
+    { key: "ALLOW_WRITES", code: "FS.WRITE", title: "文件写入" },
+    { key: "ALLOW_SHELL", code: "SH.EXEC", title: "命令执行" },
+    { key: "ALLOW_SCREENSHOT", code: "UI.SNAP", title: "屏幕截图" },
+    { key: "ALLOW_OPEN", code: "OS.OPEN", title: "打开应用与链接" },
+    { key: "ALLOW_GUI", code: "UI.CTRL", title: "后台桌面与键鼠控制" },
   ];
   if (platform === "darwin") {
-    list.push({ key: "ALLOW_APPLESCRIPT", title: "AppleScript 自动化" });
+    list.push({ key: "ALLOW_APPLESCRIPT", code: "OS.ASCR", title: "AppleScript 自动化" });
   }
-  list.push({ key: "ALLOW_AGENTS", title: "智能体调度与通知" });
+  list.push({ key: "ALLOW_AGENTS", code: "AG.HUB", title: "智能体调度与通知" });
   return list;
 }
 
@@ -121,31 +133,31 @@ const TUNNEL_PROVIDERS = [
     id: "tunnl_gg",
     name: "Tunnl.gg",
     short: "免注册 · 24h",
-    meta: "每日 5GB",
+    meta: "SSH · 5GB/天",
   },
   {
     id: "localhost_run",
     name: "localhost.run",
     short: "免注册 · 备用",
-    meta: "即开即用",
+    meta: "SSH 即开即用",
   },
   {
     id: "cloudflare_quick",
-    name: "临时直连通道",
+    name: "CF 临时隧道",
     short: "免登录 · 直连快",
     meta: "随机访问地址",
   },
   {
     id: "cloudflare_auth",
-    name: "自有域名绑定",
+    name: "CF 账号授权",
     short: "固定域名 · 不变",
     meta: "需已托管域名",
   },
   {
     id: "frp_custom",
-    name: "自定义服务器",
+    name: "自定义 FRP",
     short: "自建节点 · 稳定",
-    meta: "固定入口",
+    meta: "固定公网入口",
   },
 ];
 
@@ -173,6 +185,7 @@ function LibraryPage({ view }) {
   const [targets, setTargets] = useState([]);
 
   useEffect(() => {
+    if (!api) return undefined;
     let active = true;
     api
       .invoke("discoverLocalTools")
@@ -226,7 +239,10 @@ function LibraryPage({ view }) {
         <>
           <section>
             <div className={heading}>
-              <h2 className={title}>已发现智能体</h2>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-[13px] text-muted-foreground">[ 04 // AGENTS ]</span>
+                <h2 className={title}>已发现智能体</h2>
+              </div>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>
                 重新扫描
               </Button>
@@ -238,8 +254,8 @@ function LibraryPage({ view }) {
                   <span
                     className={
                       agent.running
-                        ? "font-medium text-[#b8821e] dark:text-[#dfb053]"
-                        : "text-muted-foreground"
+                        ? "font-mono text-[13.5px] font-semibold text-[#b8821e] dark:text-[#dfb053]"
+                        : "font-mono text-[13.5px] text-muted-foreground"
                     }
                   >
                     {agent.running ? "运行中" : agent.installed ? "已安装" : "未检测"}
@@ -250,7 +266,10 @@ function LibraryPage({ view }) {
           </section>
           <section>
             <div className={heading}>
-              <h2 className={title}>跨工具协作技能</h2>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-[13px] text-muted-foreground">[ MESH // SKILL ]</span>
+                <h2 className={title}>跨工具协作技能</h2>
+              </div>
               <Button
                 size="sm"
                 disabled={busy || !library}
@@ -299,7 +318,10 @@ function LibraryPage({ view }) {
         <>
           <section>
             <div className={heading}>
-              <h2 className={title}>技能主目录</h2>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-[13px] text-muted-foreground">[ 05 // SKILLS ]</span>
+                <h2 className={title}>技能主目录</h2>
+              </div>
               <div className="flex gap-2">
                 <Button
                   size="sm"
@@ -325,7 +347,10 @@ function LibraryPage({ view }) {
           </section>
           <section>
             <div className={heading}>
-              <h2 className={title}>目录同步状态</h2>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-[13px] text-muted-foreground">[ SYNC // DIRS ]</span>
+                <h2 className={title}>目录同步状态</h2>
+              </div>
             </div>
             <div className={rows}>
               {library?.directories.map((dir) => (
@@ -343,7 +368,10 @@ function LibraryPage({ view }) {
           {library && (
             <section>
               <div className={heading}>
-                <h2 className={title}>已识别技能（{library.skills.length}）</h2>
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-[13px] text-muted-foreground">[ INDEX // {library.skills.length} ]</span>
+                  <h2 className={title}>已识别技能（{library.skills.length}）</h2>
+                </div>
               </div>
               <div className={rows}>
                 {library.skills.map((skill) => (
@@ -409,6 +437,7 @@ export default function App() {
   const stageRef = useRef(null);
   const panelRef = useRef(null);
   const coreFrameRef = useRef(null);
+  const coordRef = useRef(null);
   const lastAngleRef = useRef(-45);
 
   const coreXRaw = useMotionValue(0);
@@ -431,6 +460,9 @@ export default function App() {
     const y = Math.round(e.clientY - rect.top);
     el.style.setProperty("--sx", `${x}px`);
     el.style.setProperty("--sy", `${y}px`);
+    if (coordRef.current) {
+      coordRef.current.textContent = `X:${String(x).padStart(3, "0")} Y:${String(y).padStart(3, "0")} // MCP.LOCAL`;
+    }
     const coreEl = coreFrameRef.current;
     if (coreEl) {
       const cRect = coreEl.getBoundingClientRect();
@@ -483,6 +515,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!api) return undefined;
     let mounted = true;
     Promise.all([api.invoke("getState"), api.invoke("getGuide")]).then(
       ([initState, guideResp]) => {
@@ -491,7 +524,7 @@ export default function App() {
         lastPhaseRef.current = initState.phase;
         setDeviceNameDraft(initState.settings?.deviceName || "");
         setCfHostDraft(initState.settings?.cfAuthHostname || "");
-        setCfPrefixDraft(initState.settings?.cfAuthPrefix ?? "mcp");
+        setCfPrefixDraft(deriveCfPrefix(initState.settings));
         setSecretDraft(initState.settings?.customSecretKey || "");
         setFrpDraft({
           frpServerAddr: initState.settings?.frpServerAddr || "",
@@ -528,6 +561,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!api) return undefined;
     const offAudit = api.onAuditEvent(() => {
       if (view === "logs" && logSource === "audit") {
         void loadLogs("audit");
@@ -642,6 +676,22 @@ export default function App() {
     }
   }, [remoteQrOpen, state?.webUiUrl]);
 
+  if (!api) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#111110] p-8 text-[#f2efe9]">
+        <div className="font-mono text-[13.5px] text-[#dfb053]">[ SYS // RELOAD REQUIRED ]</div>
+        <div className="text-[16px] font-semibold">桌面桥接刚刚完成热切换，请重启应用窗口恢复连接</div>
+        <button
+          type="button"
+          className="mt-1 rounded-[2px] border border-[#dfb053] bg-[#dfb053] px-4 py-1.5 text-[14px] font-semibold text-[#16130d]"
+          onClick={() => window.location.reload()}
+        >
+          立即刷新窗口
+        </button>
+      </div>
+    );
+  }
+
   if (!state) return null;
 
   const local = state.settings.connectionMode === "local";
@@ -744,6 +794,7 @@ export default function App() {
       setState(next);
       if (next?.settings?.cfAuthHostname) {
         setCfHostDraft(next.settings.cfAuthHostname);
+        setCfPrefixDraft(deriveCfPrefix(next.settings));
       }
       if (res?.zoneName) {
         pushToast(`已授权 ${res.zoneName}，绑定 ${res.hostname || next?.settings?.cfAuthHostname}`);
@@ -825,13 +876,13 @@ export default function App() {
       : "点击即可启动";
 
   const navItems = [
-    { id: "connect", label: "接入", icon: Power },
-    { id: "perms", label: "权限", icon: Shield },
-    { id: "dirs", label: "工作区", icon: Folder },
-    { id: "agents", label: "智能体", icon: Bot },
-    { id: "skills", label: "技能", icon: BookOpen },
-    { id: "logs", label: "日志", icon: Terminal },
-    { id: "guide", label: "引导", icon: FileText },
+    { id: "connect", code: "01", label: "接入", icon: Power },
+    { id: "perms", code: "02", label: "权限", icon: Shield },
+    { id: "dirs", code: "03", label: "工作区", icon: Folder },
+    { id: "agents", code: "04", label: "智能体", icon: Bot },
+    { id: "skills", code: "05", label: "技能", icon: BookOpen },
+    { id: "logs", code: "06", label: "日志", icon: Terminal },
+    { id: "guide", code: "07", label: "引导", icon: FileText },
   ];
 
   const guideRuleCount = guideText
@@ -850,12 +901,15 @@ export default function App() {
             <span className="text-[14px] font-semibold tracking-tight text-foreground">
               {UI_COPY.brand.name}
             </span>
+            <span className="font-mono text-[13px] text-muted-foreground">
+              // LocalMCP · {isDark ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode}
+            </span>
           </div>
         </div>
 
         <div className="flex h-full items-center gap-3 pr-1">
           <span
-            className={`inline-flex items-center gap-1.5 text-[13px] font-medium ${
+            className={`inline-flex items-center gap-1.5 font-mono text-[13px] font-semibold tracking-wide ${
               state.phase === "connected"
                 ? "text-[#b8821e] dark:text-[#dfb053]"
                 : state.phase === "error"
@@ -872,7 +926,7 @@ export default function App() {
                   : "bg-muted-foreground/60"
               }`}
             />
-            <span>{statusTag}</span>
+            <span>[ {statusTag} ]</span>
           </span>
 
           {state.platform !== "darwin" && (
@@ -908,7 +962,7 @@ export default function App() {
 
       <div className="flex min-h-0 flex-1">
         <aside
-          className="hg-rail flex w-[144px] shrink-0 flex-col border-r border-border"
+          className="hg-rail flex w-[158px] shrink-0 flex-col border-r border-border"
           aria-label="主导航"
         >
           <div className="flex flex-col border-b border-border py-1.5">
@@ -919,7 +973,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3.5 text-[14px] transition-colors duration-120 ${
+                  className={`relative flex h-10 w-full cursor-pointer items-center gap-2 px-3 text-[14px] transition-colors duration-120 ${
                     active
                       ? "font-semibold text-background dark:text-foreground"
                       : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -936,8 +990,15 @@ export default function App() {
                       <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
                     </motion.span>
                   )}
-                  <Icon size={15} strokeWidth={1.8} className="relative z-10" />
-                  <span className="relative z-10">{item.label}</span>
+                  <span
+                    className={`relative z-10 w-5 shrink-0 text-left font-mono text-[13px] tabular-nums ${
+                      active ? "text-[#e0ac42] dark:text-[#dfb053]" : "opacity-65"
+                    }`}
+                  >
+                    {item.code}
+                  </span>
+                  <Icon size={15} strokeWidth={1.8} className="relative z-10 shrink-0" />
+                  <span className="relative z-10 truncate">{item.label}</span>
                 </button>
               );
             })}
@@ -946,15 +1007,17 @@ export default function App() {
           <div className="mt-auto flex flex-col border-t border-border py-1.5">
             <button
               type="button"
-              className="flex h-10 w-full cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] font-normal text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+              className="flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-normal text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
               onClick={() => updateSetting({ theme: isDark ? "light" : "dark" })}
             >
               {isDark ? <Sun size={15} strokeWidth={1.7} /> : <Moon size={15} strokeWidth={1.7} />}
-              <span>{isDark ? UI_COPY.theme.light : UI_COPY.theme.dark}</span>
+              <span className="truncate">
+                {isDark ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark}
+              </span>
             </button>
             <button
               type="button"
-              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3.5 text-[13.5px] transition-colors duration-120 ${
+              className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] transition-colors duration-120 ${
                 view === "settings"
                   ? "font-semibold text-background dark:text-foreground"
                   : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
@@ -995,7 +1058,7 @@ export default function App() {
               {view === "connect" && (
                 <motion.section
                   key="connect"
-                  className="flex h-full items-center justify-center gap-10 px-8"
+                  className="flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
@@ -1150,29 +1213,34 @@ export default function App() {
                   <div
                     ref={panelRef}
                     onMouseMove={handlePanelMouseMove}
-                    className="hg-panel flex w-[328px] flex-col rounded-[3px]"
+                    className="hg-panel flex max-h-full w-[344px] flex-col overflow-hidden rounded-[2px]"
                   >
                     <span className="hg-panel-sheen" aria-hidden="true" />
-                    <div className="hg-hatch relative z-10 flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-                      <span className="whitespace-nowrap text-[14px] font-semibold text-foreground">
-                        {state.phase === "connected" ? "连接已就绪" : "连接方式"}
-                      </span>
-                      <span className="shrink-0 whitespace-nowrap text-[13px] text-muted-foreground">
+                    <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2 whitespace-nowrap">
+                        <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {state.phase === "connected" ? "连接已就绪" : "连接方式"}
+                        </span>
+                      </div>
+                      <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                        [
                         {state.phase === "connected" && resolvedProviderMeta
                           ? curProvider === "auto"
-                            ? `智能 · ${resolvedProviderMeta.name}`
-                            : resolvedProviderMeta.name
+                            ? ` 智能 · ${resolvedProviderMeta.name} `
+                            : ` ${resolvedProviderMeta.name} `
                           : local
-                          ? UI_COPY.connection.localMode
-                          : UI_COPY.connection.tunnelMode}
+                          ? ` ${UI_COPY.connection.localMode} `
+                          : ` ${UI_COPY.connection.tunnelMode} `}
+                        ]
                       </span>
                     </div>
 
-                    <div className="relative z-10 flex flex-col px-4 py-3">
+                    <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-2.5">
                       <div
                         role="group"
                         aria-label="接入模式"
-                        className="mb-2.5 flex rounded-[3px] border border-border bg-muted/40 p-0.5"
+                        className="mb-2 flex shrink-0 rounded-[2px] border border-border bg-muted/40 p-0.5"
                       >
                         {[
                           ["local", UI_COPY.connection.localMode],
@@ -1204,9 +1272,7 @@ export default function App() {
                             <div className="min-w-0 flex-1 break-all font-mono text-[13px] leading-[1.45] font-medium text-foreground select-text">
                               {local || showUrlSecret
                                 ? state.connectorUrl || state.publicOrigin
-                                : state.publicOrigin
-                                ? `${state.publicOrigin}/mcp?secret-key=••••••••`
-                                : ""}
+                                : state.connectorUrlMasked || state.publicOrigin || ""}
                             </div>
                             {!local && (
                               <button
@@ -1338,11 +1404,11 @@ export default function App() {
                       {!local &&
                         state.phase !== "connected" &&
                         curProvider === "cloudflare_auth" && (
-                          <div className="mt-2.5 flex flex-col gap-2 rounded-[3px] border border-border bg-muted/35 p-2.5">
+                          <div className="mt-2 flex flex-col gap-1.5 rounded-[2px] border border-border bg-muted/35 p-2">
                             <div className="flex items-center gap-1.5">
                               <Input
                                 type="text"
-                                className="h-8 w-[92px] px-2 font-mono text-[13.5px]"
+                                className="h-7.5 w-[96px] px-2 font-mono text-[13.5px]"
                                 placeholder="mcp"
                                 title="子域名前缀（留空则直接使用主域名）"
                                 value={cfPrefixDraft}
@@ -1350,7 +1416,7 @@ export default function App() {
                                 onBlur={() => {
                                   if (
                                     cfPrefixDraft.trim() !==
-                                    (state.settings.cfAuthPrefix ?? "mcp")
+                                    deriveCfPrefix(state.settings)
                                   ) {
                                     void commitCfPrefix();
                                   }
@@ -1447,9 +1513,9 @@ export default function App() {
                           </div>
                         )}
 
-                      <Separator className="mt-3" />
+                      <Separator className="mt-2" />
 
-                      <div className="flex h-10 items-center justify-between">
+                      <div className="flex h-9 shrink-0 items-center justify-between">
                         <span className="text-[14px] text-muted-foreground">文件写入</span>
                         <Switch
                           checked={Boolean(state.permissions.ALLOW_WRITES)}
@@ -1458,7 +1524,7 @@ export default function App() {
                       </div>
                       <Separator />
 
-                      <div className="flex h-10 items-center justify-between">
+                      <div className="flex h-9 shrink-0 items-center justify-between">
                         <span className="text-[14px] text-muted-foreground">命令执行</span>
                         <Switch
                           checked={Boolean(state.permissions.ALLOW_SHELL)}
@@ -1467,7 +1533,7 @@ export default function App() {
                       </div>
                       <Separator />
 
-                      <div className="flex h-10 items-center justify-between">
+                      <div className="flex h-9 shrink-0 items-center justify-between">
                         <span className="text-[14px] text-muted-foreground">截屏与键鼠</span>
                         <Switch
                           checked={Boolean(
@@ -1479,7 +1545,7 @@ export default function App() {
                       <Separator />
 
                       {!local && (
-                        <div className="flex h-10 items-center justify-between">
+                        <div className="flex h-9 shrink-0 items-center justify-between">
                           <span className="text-[14px] text-muted-foreground">每次换新密钥</span>
                           <Switch
                             checked={Boolean(state.settings.rotateKeyEachSession)}
@@ -1490,11 +1556,13 @@ export default function App() {
                         </div>
                       )}
                       {!local && !state.settings.rotateKeyEachSession && (
-                        <div className="flex items-center gap-1.5 pb-2.5">
+                        <div className="flex shrink-0 items-center gap-1.5 pb-2">
                           <div className="relative flex-1">
                             <Input
                               type={showKeyInput ? "text" : "password"}
-                              className="h-8 w-full pr-7 font-mono text-[13.5px]"
+                              className={`h-8 w-full pr-8 text-[13.5px] ${
+                                showKeyInput ? "font-mono" : "font-sans tracking-wider"
+                              }`}
                               placeholder="自定义密钥 (至少8位)"
                               value={secretDraft}
                               onChange={(e) => setSecretDraft(e.target.value)}
@@ -1507,7 +1575,7 @@ export default function App() {
                             />
                             <button
                               type="button"
-                              className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+                              className="absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
                               aria-label={showKeyInput ? "隐藏密钥" : "显示明文密钥"}
                               onClick={() => setShowKeyInput((v) => !v)}
                             >
@@ -1536,11 +1604,11 @@ export default function App() {
 
                       <button
                         type="button"
-                        className="flex h-10 w-full cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
+                        className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
                         onClick={() => setView("dirs")}
                       >
                         <span className="text-[14px] text-muted-foreground">授权目录</span>
-                        <span className="inline-flex items-center gap-1 text-[13.5px] text-foreground">
+                        <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
                           {state.allowedRoots.length} 个目录
                           <ChevronRight size={14} strokeWidth={1.7} />
                         </span>
@@ -1549,11 +1617,11 @@ export default function App() {
 
                       <button
                         type="button"
-                        className="flex h-10 w-full cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
+                        className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
                         onClick={() => setView("guide")}
                       >
                         <span className="text-[14px] text-muted-foreground">连接引导</span>
-                        <span className="inline-flex items-center gap-1 text-[13.5px] text-foreground">
+                        <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
                           {guideRuleCount > 0 ? `${guideRuleCount} 条规则` : "去填写"}
                           <ChevronRight size={14} strokeWidth={1.7} />
                         </span>
@@ -1572,13 +1640,21 @@ export default function App() {
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
                 >
-                  <div className="flex items-baseline justify-between border-b border-border pb-2.5">
+                  <div className="flex items-baseline gap-2.5 border-b border-border pb-2.5">
+                    <span className="font-mono text-[13px] text-muted-foreground">
+                      [ 02 // PERMISSIONS ]
+                    </span>
                     <h2 className="text-[16px] font-semibold">默认与实时权限</h2>
                   </div>
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
+                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[2px] px-4">
                     {permDefs.map((d) => (
                       <div key={d.key} className="flex h-12 items-center justify-between">
-                        <span className="text-[14px] text-foreground">{d.title}</span>
+                        <div className="flex items-baseline gap-3">
+                          <span className="w-[74px] shrink-0 font-mono text-[13px] text-muted-foreground">
+                            {d.code}
+                          </span>
+                          <span className="text-[14px] text-foreground">{d.title}</span>
+                        </div>
                         <Switch
                           checked={Boolean(state.permissions[d.key])}
                           onCheckedChange={(checked) => toggleSinglePerm(d.key, checked)}
@@ -1599,7 +1675,12 @@ export default function App() {
                   transition={{ duration: 0.14 }}
                 >
                   <div className="flex items-center justify-between border-b border-border pb-2.5">
-                    <h2 className="text-[16px] font-semibold">工作区目录</h2>
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="font-mono text-[13px] text-muted-foreground">
+                        [ 03 // ROOTS ]
+                      </span>
+                      <h2 className="text-[16px] font-semibold">工作区目录</h2>
+                    </div>
                     <Button
                       type="button"
                       variant="outline"
@@ -1642,8 +1723,8 @@ export default function App() {
                               {dir}
                             </span>
                             {isAutoDrive && (
-                              <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-2 py-0.5 text-[13px] text-muted-foreground">
-                                自动挂载
+                              <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-2 py-0.5 font-mono text-[13px] text-muted-foreground">
+                                AUTO DRIVE
                               </span>
                             )}
                           </div>
@@ -1693,7 +1774,12 @@ export default function App() {
                   transition={{ duration: 0.14 }}
                 >
                   <div className="flex items-center justify-between border-b border-border pb-2.5">
-                    <h2 className="text-[16px] font-semibold">连接首步引导</h2>
+                    <div className="flex items-baseline gap-2.5">
+                      <span className="font-mono text-[13px] text-muted-foreground">
+                        [ 07 // GUIDE.MD ]
+                      </span>
+                      <h2 className="text-[16px] font-semibold">连接首步引导</h2>
+                    </div>
                     <Button
                       type="button"
                       size="sm"
@@ -1772,7 +1858,10 @@ export default function App() {
                   transition={{ duration: 0.14 }}
                 >
                   <div className="flex items-center gap-2">
-                    <div className="inline-flex rounded-[3px] border border-border bg-card p-0.5">
+                    <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
+                      [ 06 // LOGS ]
+                    </span>
+                    <div className="inline-flex rounded-[2px] border border-border bg-card p-0.5">
                       {[
                         { id: "audit", label: "调用" },
                         { id: "tunnel", label: "通道" },
@@ -1912,16 +2001,23 @@ export default function App() {
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
                 >
-                  <div className="flex items-baseline justify-between border-b border-border pb-2.5">
+                  <div className="flex items-baseline gap-2.5 border-b border-border pb-2.5">
+                    <span className="font-mono text-[13px] text-muted-foreground">
+                      [ SYS // CONFIG ]
+                    </span>
                     <h2 className="text-[16px] font-semibold">系统设置</h2>
                   </div>
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
+                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[2px] px-4">
                     <div className="flex flex-col gap-2 py-3">
                       <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-baseline gap-2.5">
+                        <div className="flex flex-wrap items-baseline gap-2.5">
                           <span className="text-[14px] text-foreground">应用版本</span>
                           <span className="font-mono text-[13.5px] text-muted-foreground">
-                            v{state.updateInfo?.currentVersion || "0.1.0"}
+                            v{state.updateInfo?.currentVersion || "0.1.1"}
+                            {state.updateInfo?.baseVersion &&
+                            state.updateInfo.baseVersion !== state.updateInfo.currentVersion
+                              ? ` · 底层 v${state.updateInfo.baseVersion}`
+                              : ""}
                           </span>
                           {state.updateInfo?.hasUpdate && (
                             <span className="hg-accent-chip rounded-[2px] px-2 py-0.5 font-mono text-[13px] font-semibold">
@@ -1929,7 +2025,7 @@ export default function App() {
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
@@ -1945,7 +2041,7 @@ export default function App() {
                             <span>GitHub</span>
                             <ArrowUpRight size={13} strokeWidth={2} />
                           </Button>
-                          {state.updateInfo?.hasUpdate && (
+                          {(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
                             <Button
                               type="button"
                               size="xs"
@@ -1953,13 +2049,18 @@ export default function App() {
                               className="hg-accent-chip border border-foreground/15 font-semibold hover:opacity-90"
                               onClick={async () => {
                                 try {
-                                  const res = await api.invoke("installUpdate");
+                                  const res = await api.invoke("installUpdate", {
+                                    forceFull: Boolean(
+                                      !state.updateInfo?.hasUpdate &&
+                                        state.updateInfo?.needsFullInstaller
+                                    ),
+                                  });
                                   if (res?.inPlace) {
                                     pushToast(`已无损更新至 v${res.version}`);
                                   } else if (res?.hotApplied) {
                                     pushToast("更新就绪，正在重启生效...");
                                   } else if (res?.launchedInstaller) {
-                                    pushToast("更新包下载完成，正在启动安装向导...");
+                                    pushToast("完整安装包下载完成，正在启动安装向导...");
                                   } else {
                                     pushToast("更新包已下载并打开");
                                   }
@@ -1973,7 +2074,9 @@ export default function App() {
                             >
                               {state.updateInfo?.downloading
                                 ? `下载中 ${state.updateInfo.downloadProgress || 0}%`
-                                : "立即更新"}
+                                : state.updateInfo?.hasUpdate
+                                ? "立即更新"
+                                : "补全完整安装包"}
                             </Button>
                           )}
                           <Button
@@ -1996,6 +2099,11 @@ export default function App() {
                           </Button>
                         </div>
                       </div>
+                      {state.updateInfo?.needsFullInstaller && (
+                        <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                          当前底层主程序仍为旧版（v{state.updateInfo.baseVersion || "0.0.8"}），缺少新增的后台桌面驱动组件；点击上方更新按钮将自动下载并运行一次完整安装包，之后恢复秒级增量更新。
+                        </div>
+                      )}
                       {state.updateInfo?.hasUpdate && state.updateInfo.notes?.length > 0 && (
                         <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
                           {state.updateInfo.notes.map((line, i) => (
@@ -2010,7 +2118,9 @@ export default function App() {
                         <div className="relative">
                           <Input
                             type={showKeyInput ? "text" : "password"}
-                            className="h-8 w-[196px] pr-7 font-mono text-[13.5px]"
+                            className={`h-8 w-[196px] pr-8 text-[13.5px] ${
+                              showKeyInput ? "font-mono" : "font-sans tracking-wider"
+                            }`}
                             placeholder="输入 8 位以上密钥"
                             value={secretDraft}
                             onChange={(e) => setSecretDraft(e.target.value)}
@@ -2023,7 +2133,7 @@ export default function App() {
                           />
                           <button
                             type="button"
-                            className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+                            className="absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
                             aria-label={showKeyInput ? "隐藏密钥" : "显示明文密钥"}
                             onClick={() => setShowKeyInput((v) => !v)}
                           >
@@ -2111,7 +2221,7 @@ export default function App() {
                             onChange={(e) => setCfPrefixDraft(e.target.value)}
                             onBlur={() => {
                               if (
-                                cfPrefixDraft.trim() !== (state.settings.cfAuthPrefix ?? "mcp")
+                                cfPrefixDraft.trim() !== deriveCfPrefix(state.settings)
                               ) {
                                 void commitCfPrefix();
                               }
@@ -2448,7 +2558,9 @@ export default function App() {
                       <div className="relative flex items-center">
                         <Input
                           type={showFrpToken ? "text" : "password"}
-                          className="h-8 w-[248px] pr-7 font-mono text-[13.5px]"
+                          className={`h-8 w-[248px] pr-8 text-[13.5px] ${
+                            showFrpToken ? "font-mono" : "font-sans tracking-wider"
+                          }`}
                           placeholder="留空表示无需令牌"
                           value={frpDraft.frpAuthToken}
                           onChange={(e) =>
@@ -2559,6 +2671,13 @@ export default function App() {
               )}
             </AnimatePresence>
           </div>
+
+          <footer className="flex h-6 shrink-0 items-center justify-between border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
+            <span ref={coordRef}>X:000 Y:000 // MCP.LOCAL</span>
+            <span>
+              v{state.updateInfo?.currentVersion || "0.1.1"} · {state.allowedRoots.length} ROOTS
+            </span>
+          </footer>
         </main>
       </div>
 
@@ -2586,10 +2705,15 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
-              <div className="flex items-center justify-between border-b border-border px-5 py-3">
-                <span className="text-[16px] font-semibold text-foreground">
-                  {UI_COPY.remoteModal.title}
-                </span>
+              <div className="hg-hatch flex items-center justify-between border-b border-border px-5 py-3">
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-[13px] text-muted-foreground">
+                    [ {UI_COPY.remoteModal.tag} ]
+                  </span>
+                  <span className="text-[16px] font-semibold text-foreground">
+                    {UI_COPY.remoteModal.title}
+                  </span>
+                </div>
                 <button
                   type="button"
                   aria-label={UI_COPY.remoteModal.close}
@@ -2682,10 +2806,15 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
-              <div className="flex items-center justify-between border-b border-border bg-muted/35 px-5 py-3">
-                <span className="text-[15px] font-semibold text-foreground">
-                  本地智控 · 交流群与作者联系
-                </span>
+              <div className="hg-hatch flex items-center justify-between border-b border-border px-5 py-3">
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-[13px] text-muted-foreground">
+                    [ COMMUNITY ]
+                  </span>
+                  <span className="text-[15px] font-semibold text-foreground">
+                    本地智控 · 交流群与作者联系
+                  </span>
+                </div>
                 <button
                   type="button"
                   aria-label="关闭"

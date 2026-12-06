@@ -309,9 +309,27 @@ class RuntimeManager extends EventEmitter {
     return this.updateInfo;
   }
 
+  hasBundledCuaDriver() {
+    if (!this.binDir) return false;
+    const exe = process.platform === "win32" ? "cua-driver.exe" : "cua-driver";
+    return fs.existsSync(path.join(this.binDir, exe));
+  }
+
+  readBundledBaseVersion() {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(this.getBundledAppDir(), "package.json"), "utf8"));
+      return String(pkg?.version || "").trim();
+    } catch {
+      return "";
+    }
+  }
+
   async stageHotUpdateIfCompatible({ silent = false } = {}) {
     if (!this.isBundled || this.mode === "dev") {
       return { mode: "full", reason: "dev_mode" };
+    }
+    if (!this.allowLoopbackPatchForTests && !this.hasBundledCuaDriver()) {
+      return { mode: "full", reason: "missing_cua_driver_binary" };
     }
     if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
       await this.checkForUpdates({ silent: true });
@@ -808,10 +826,7 @@ class RuntimeManager extends EventEmitter {
       return "";
     }
     if (this.settings.connectionMode === "local") return this.publicOrigin + "/mcp";
-    const key =
-      masked && this.sessionSecret.length > 12
-        ? `${this.sessionSecret.slice(0, 6)}...${this.sessionSecret.slice(-4)}`
-        : this.sessionSecret;
+    const key = masked ? "••••••••" : this.sessionSecret;
     return `${this.publicOrigin}/mcp?secret-key=${key}`;
   }
 
@@ -820,10 +835,7 @@ class RuntimeManager extends EventEmitter {
       return "";
     }
     if (this.settings.connectionMode === "local") return `${this.publicOrigin}/ui`;
-    const key =
-      masked && this.sessionSecret.length > 12
-        ? `${this.sessionSecret.slice(0, 6)}...${this.sessionSecret.slice(-4)}`
-        : encodeURIComponent(this.sessionSecret);
+    const key = masked ? "••••••••" : encodeURIComponent(this.sessionSecret);
     return `${this.publicOrigin}/ui#k=${key}`;
   }
 
@@ -919,7 +931,13 @@ class RuntimeManager extends EventEmitter {
       permissions: { ...this.settings.permissions },
       allowedRoots: [...this.settings.allowedRoots],
       detectedDrives: this.detectSystemDrives(),
-      updateInfo: { ...this.updateInfo },
+      updateInfo: {
+        ...this.updateInfo,
+        baseVersion: this.readBundledBaseVersion(),
+        needsFullInstaller: Boolean(
+          this.isBundled && this.mode !== "dev" && !this.hasBundledCuaDriver()
+        ),
+      },
       communityPrompt: this.getCommunityPromptState(),
       settings: {
         connectionMode: this.settings.connectionMode,
@@ -930,7 +948,15 @@ class RuntimeManager extends EventEmitter {
         defaultDeviceName: this.getDefaultDeviceName(),
         cfAuthAuthorized: this.hasCloudflareCert(),
         cfAuthHostname: this.settings.cfAuthHostname || "",
-        cfAuthPrefix: this.settings.cfAuthPrefix ?? "mcp",
+        cfAuthPrefix: (() => {
+          const host = String(this.settings.cfAuthHostname || "").trim().toLowerCase();
+          const zone = String(this.settings.cfAuthZoneName || "").trim().toLowerCase();
+          if (host && zone) {
+            if (host === zone) return "";
+            if (host.endsWith(`.${zone}`)) return host.slice(0, -(zone.length + 1));
+          }
+          return this.settings.cfAuthPrefix ?? "mcp";
+        })(),
         cfAuthZoneName: this.settings.cfAuthZoneName || "",
         cfAuthLoginUrl: this.cfAuthLoginUrl || "",
         frpServerAddr: this.settings.frpServerAddr || "",
@@ -1323,21 +1349,11 @@ class RuntimeManager extends EventEmitter {
         delete require.cache[require.resolve(nextModulePath)];
         const NextRuntimeManager = require(nextModulePath)?.RuntimeManager;
         if (NextRuntimeManager?.prototype) {
-          for (const methodName of [
-            "spawnBackend",
-            "handleBackendIpcMessage",
-            "checkForUpdates",
-            "stageHotUpdateIfCompatible",
-            "readLogs",
-            "clearLog",
-            "ensureBackendSse",
-            "stopBackendSse",
-            "discoverLocalTools",
-            "readGuideContent",
-            "saveGuideContent",
-          ]) {
-            if (typeof NextRuntimeManager.prototype[methodName] === "function") {
-              this[methodName] = NextRuntimeManager.prototype[methodName].bind(this);
+          for (const methodName of Object.getOwnPropertyNames(NextRuntimeManager.prototype)) {
+            if (methodName === "constructor") continue;
+            const desc = Object.getOwnPropertyDescriptor(NextRuntimeManager.prototype, methodName);
+            if (desc && typeof desc.value === "function") {
+              this[methodName] = desc.value.bind(this);
             }
           }
         }
