@@ -8,6 +8,7 @@ import { createAuthService } from "./core/auth.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { corsHeaders, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { createToolRegistry } from "./tools/registry.js";
+import { createUiRouter } from "./ui/api.js";
 
 const config = createRuntimeConfig();
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
@@ -22,6 +23,7 @@ const agentHub = createAgentHub({
 });
 
 const registry = createToolRegistry({ config, auth, audit, agentHub });
+const uiRouter = createUiRouter({ config, auth, audit, agentHub });
 
 function handleLocalAdmin(req, res, url) {
   if (!auth.isDirectLoopback(req)) {
@@ -102,14 +104,19 @@ async function route(req, res) {
         req.headers["sec-fetch-site"] === "cross-site") return res.writeHead(403).end();
     if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) return res.writeHead(404).end();
   } else if (req.headers.origin) {
+    const isUiRoute = url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/");
     const allowed = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
     if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin);
-    if (!allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
+    if (!isUiRoute && !allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
   }
 
   if (url.pathname.startsWith("/__local_admin/")) {
     handleLocalAdmin(req, res, url);
     return;
+  }
+
+  if (url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/")) {
+    if (await uiRouter.handle(req, res, url)) return;
   }
 
   if (
@@ -251,6 +258,7 @@ httpServer.listen(config.state.port, config.state.host, () => {
 });
 
 const shutdown = () => {
+  uiRouter.close();
   httpServer.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 };

@@ -815,6 +815,18 @@ class RuntimeManager extends EventEmitter {
     return `${this.publicOrigin}/mcp?secret-key=${key}`;
   }
 
+  getWebUiUrl({ masked = false } = {}) {
+    if (this.phase !== "connected" || !this.publicOrigin || !this.sessionSecret) {
+      return "";
+    }
+    if (this.settings.connectionMode === "local") return `${this.publicOrigin}/ui`;
+    const key =
+      masked && this.sessionSecret.length > 12
+        ? `${this.sessionSecret.slice(0, 6)}...${this.sessionSecret.slice(-4)}`
+        : encodeURIComponent(this.sessionSecret);
+    return `${this.publicOrigin}/ui#k=${key}`;
+  }
+
   computeTrayLevel() {
     if (this.phase === "connected") return "healthy";
     if (this.phase === "connecting" || this.phase === "disconnecting") return "partial";
@@ -901,6 +913,8 @@ class RuntimeManager extends EventEmitter {
       activeProvider: this.activeProvider || "",
       connectorUrl: this.getConnectorUrl({ masked: false }),
       connectorUrlMasked: this.getConnectorUrl({ masked: true }),
+      webUiUrl: this.getWebUiUrl({ masked: false }),
+      webUiUrlMasked: this.getWebUiUrl({ masked: true }),
       hasConnectorUrl: Boolean(this.phase === "connected" && this.publicOrigin && this.sessionSecret),
       permissions: { ...this.settings.permissions },
       allowedRoots: [...this.settings.allowedRoots],

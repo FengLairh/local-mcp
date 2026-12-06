@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { TUNNEL_PROVIDERS, startTunnel } from "./tunnel.js";
+import { renderQrTerminal } from "../ui/qr.js";
 
 export const home = path.join(os.homedir(), ".local-mcp");
 export const entry = fileURLToPath(new URL("../../bin/cli.js", import.meta.url));
@@ -34,13 +35,21 @@ async function state() {
   try {
     const res = await fetch(url + "/__local_admin/state", { headers: { "x-secret-key": record.key },
       redirect: "error", signal: AbortSignal.timeout(1500) });
-    if (res.ok && (await res.json()).pid === record.pid) return { pid: record.pid, url: record.url || (url + "/mcp") };
+    if (res.ok && (await res.json()).pid === record.pid) {
+      return {
+        pid: record.pid,
+        port: record.port,
+        key: record.key,
+        provider: record.provider || "local",
+        url: record.url || (url + "/mcp"),
+      };
+    }
   } catch {}
 }
 export async function manage(command, t) {
   const instance = await state();
   if (!instance) {
-    if (command === "url") throw Error(t("No running instance", "没有运行中的实例"));
+    if (command === "url" || command === "ui") throw Error(t("No running instance", "没有运行中的实例"));
     console.log(t("Stopped", "已停止"));
     return;
   }
@@ -53,6 +62,11 @@ export async function manage(command, t) {
     }
     if (await state()) throw Error(t("Stop timed out", "停止超时"));
     console.log(t("Stopped", "已停止"));
+  } else if (command === "ui") {
+    const origin = new URL(instance.url).origin;
+    const isLocal = instance.provider === "local" || !instance.url.includes("secret-key=");
+    const uiUrl = isLocal ? `${origin}/ui` : `${origin}/ui#k=${encodeURIComponent(instance.key)}`;
+    console.log(uiUrl + "\n\n" + renderQrTerminal(uiUrl));
   } else console.log(command === "url" ? instance.url : t("Running", "运行中") + " PID " + instance.pid + " " + instance.url);
 }
 export async function start(config, lang, t) {
@@ -99,7 +113,7 @@ async function runServer(config) {
     ALLOW_AGENTS: full, ALLOW_APPLESCRIPT: "0", ALLOW_GUI: "0", ALLOW_SCREENSHOT: "0", ALLOW_OPEN: "0" });
   process.env.LOCALMCP_RUNTIME_DIR = home;
   process.chdir(config.root);
-  const { httpServer } = await import("../server.js");
+  const { httpServer, config: serverConfig } = await import("../server.js");
   if (!httpServer.listening) await new Promise((resolve, reject) => {
     httpServer.once("error", reject);
     httpServer.once("listening", resolve);
@@ -112,6 +126,7 @@ async function runServer(config) {
       tunnelHandle = await startTunnel(config, config.port, home);
       activeProvider = tunnelHandle.provider;
       url = `${tunnelHandle.origin}/mcp?secret-key=${encodeURIComponent(key)}`;
+      serverConfig.state.publicMcpUrl = url;
       const cleanup = () => { try { tunnelHandle?.stop(); } catch {} };
       process.once("SIGTERM", () => { cleanup(); process.exit(0); });
       process.once("SIGINT", () => { cleanup(); process.exit(0); });

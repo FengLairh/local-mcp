@@ -32,7 +32,7 @@ Node.js 20 及以上可在发布后运行 `npx localmcp-cli`。交互菜单支�
 
 - 无头启动当前目录的只读服务用 `npx localmcp-cli --read-only --root . --tunnel local --daemon`。
 - 容器入口使用 `--foreground`。后台进程的配置、PID 和日志位于 `~/.local-mcp/`。
-- 使用 `npx localmcp-cli status`、`url` 或 `stop` 管理实例，使用 `--resume` 恢复上次配置。
+- 使用 `npx localmcp-cli status`、`url`、`ui`（输出手机遥控网页地址与终端二维码）或 `stop` 管理实例，使用 `--resume` 恢复上次配置。
 - `mesh install` 和 `mesh uninstall` 管理本机 Mesh 技能。
 - Linux 用户级 systemd 自启建议使用固定安装路径（例如 `npm install -g localmcp-cli`）。保存配置后执行 `localmcp service install`，在用户管理器下次启动时生效。要在用户登录前启动，需要宿主机已为该用户启用 linger。`localmcp service uninstall` 停止并移除该服务。
 
@@ -61,13 +61,14 @@ Node.js 20 及以上可在发布后运行 `npx localmcp-cli`。交互菜单支�
 ## 快速使用
 
 1. 启动 **本地智控（LocalMCP）**，点击中心圆环一键建立连接。默认「智能路由」自动择优建隧道并在断线时切备重连。
-2. 点击 **复制完整地址**，粘贴到 ChatGPT、Gemini 或其他支持 Streamable HTTP 的 MCP 客户端（认证选 `No authentication`，密钥已附带在连接地址中）。
+2. 点击 **复制连接地址** 粘贴到 ChatGPT、Gemini 等 MCP 客户端；或点击 **手机遥控** 扫码打开内置 **远程工作台（`/ui`）**，在手机上实时查看与操控本机多工具会话。
 3. 关闭主窗口默认进入轻量模式：释放前端内存，后台保持 MCP 服务、公网隧道与托盘/菜单栏常驻在线。
 
 <br>
 
 ## 核心能力
 
+- **内置在线远程工作台（`/ui` 手机扫码遥控）**：桌面端点击「手机遥控」或命令行执行 `localmcp ui` 即可扫码进入网页工作台，统一聚合本机 **Antigravity、Codex、Claude Code、DSH、OpenCode** 会话进度，支持工具步骤折叠查看、一键停止运行、继续追问、繁忙时自动排队发送与新建任务。
 - **内置 Cua 后台桌面无障碍引擎（不抢鼠标与焦点）**：Windows 与 macOS 安装包原生内置 MIT 开源版 `Cua Driver v0.73.1`（默认关闭遥测），提供 `desktop_inspect` 与 `desktop_act` 工具，支持后台读取原生无障碍树、静默点击、输入与快捷键操作，前台正常办公娱乐互不干扰。
 - **网页版 / 手机版 AI 独立额度直连本机**：无需折腾 Tailscale Funnel 或公网 IP，点击圆环 1 秒生成加密 HTTPS MCP 地址，直接挂入 Gemini 网页版/手机端、ChatGPT 等云端客户端（不消耗本地 IDE 配额），也支持免鉴权「仅本机」模式。
 - **模块化无状态 MCP 2026-07-28 架构（28 个工具）**：服务端拆分为 `src/core/`（配置热载、OAuth 2.1 PKCE / 密钥鉴权与审计、无状态协议封装）、`src/tools/`（文件局部编辑、多文件补丁、分片传输、跨平台 UTF-8 终端、后台无障碍控制、约 300KB 在线无损热更 `self_update` 等 28 个工具）与 `src/agents/`。

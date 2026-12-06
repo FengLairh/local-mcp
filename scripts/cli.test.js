@@ -32,6 +32,14 @@ test("isolated daemon starts, reports the actual server, stops and resumes", asy
   assert.equal(cli("--daemon", "--tunnel", "local", "--read-only", "--root", root, "--port", String(port)), url);
   assert.match(cli("status"), /Running PID \d+/);
   assert.equal(cli("url"), url);
+  const uiOut = cli("ui");
+  assert.ok(uiOut.startsWith(`http://127.0.0.1:${port}/ui`));
+  assert.ok(uiOut.includes("\u2588"));
+  const uiHtml = await (await fetch(new URL("/ui", url))).text();
+  assert.match(uiHtml, /远程工作台/);
+  const uiBoot = await (await fetch(new URL("/api/ui/bootstrap", url))).json();
+  assert.equal(uiBoot.ok, true);
+  assert.ok(Array.isArray(uiBoot.sessions));
   const info = await (await fetch(new URL("/", url))).json();
   assert.equal(info.capabilities.writes, false);
   assert.equal(info.capabilities.shell, false);

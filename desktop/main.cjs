@@ -165,8 +165,8 @@ class McpDesktopApplication {
   getOverlayColors() {
     const dark = this.isEffectiveDark();
     return dark
-      ? { color: "#121214", symbolColor: "#a1a1aa", height: 40 }
-      : { color: "#f5f5f7", symbolColor: "#52525b", height: 40 };
+      ? { color: "#151412", symbolColor: "#9e988e", height: 40 }
+      : { color: "#ffffff", symbolColor: "#666159", height: 40 };
   }
 
   syncWindowOverlayTheme() {}
@@ -412,6 +412,14 @@ class McpDesktopApplication {
         click: () => {
           const full = this.runtime.getConnectorUrl({ masked: false });
           if (full) clipboard.writeText(full);
+        },
+      },
+      {
+        label: "打开远程工作台",
+        enabled: snapshot.hasConnectorUrl,
+        click: () => {
+          const uiUrl = this.runtime.getWebUiUrl({ masked: false });
+          if (uiUrl) shell.openExternal(uiUrl);
         },
       },
       { type: "separator" },

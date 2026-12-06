@@ -20,7 +20,7 @@ export function options(args, env = process.env) {
   if (values.tunnel !== undefined && !TUNNEL_PROVIDERS.includes(values.tunnel))
     throw Error(t("Supported tunnels: ", "支持的通道: ") + TUNNEL_PROVIDERS.join("|"));
   const command = positionals.join(" ") || "start";
-  if (!["start", "status", "url", "stop", "mesh install", "mesh uninstall", "service install", "service uninstall"].includes(command))
+  if (!["start", "status", "url", "ui", "stop", "mesh install", "mesh uninstall", "service install", "service uninstall"].includes(command))
     throw Error(t("Unknown command", "未知命令"));
   const overrides = {};
   if (values.tunnel) overrides.tunnel = values.tunnel;
@@ -51,7 +51,7 @@ export function helpText(t) {
     t("Usage: localmcp [command] [options]", "用法: localmcp [命令] [参数]"),
     "",
     "  start                       " + t("Start MCP", "启动 MCP"),
-    "  status | url | stop         " + t("Show status, print URL, or stop", "查看状态、输出地址或停止"),
+    "  status | url | ui | stop    " + t("Show status, URL, Web UI QR, or stop", "查看状态、地址、遥控二维码或停止"),
     "  mesh install | mesh uninstall",
     "  service install | service uninstall",
     "",
