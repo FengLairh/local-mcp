@@ -1,13 +1,13 @@
 import { createServer } from "node:http";
 import path from "node:path";
-import { existsSync } from "node:fs";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createAgentHub } from "./agents/hub.js";
 import { createAuditLogger } from "./core/audit.js";
 import { createAuthService } from "./core/auth.js";
 import { createRuntimeConfig } from "./core/config.js";
+import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
-import { corsHeaders, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
+import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createUiRouter } from "./ui/api.js";
 
@@ -15,9 +15,8 @@ const config = createRuntimeConfig();
 const audit = createAuditLogger({ auditDir: config.state.auditDir });
 const auth = createAuthService({ config });
 
-const legacyHubBase = path.join(config.state.artifactDir, "agent-hub");
 const agentHub = createAgentHub({
-  baseDir: existsSync(path.join(legacyHubBase, "agent-hub", "tasks")) ? legacyHubBase : config.state.artifactDir,
+  baseDir: config.state.artifactDir,
   defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
   resolveAllowedCwd: async (candidate) =>
     config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: true }),
@@ -38,6 +37,7 @@ function handleLocalAdmin(req, res, url) {
 
   if (req.method === "POST" && url.pathname === "/__local_admin/reload") {
     const reloaded = config.reload({ force: true });
+    invalidateDiscoveryCache();
     sendJson(res, 200, {
       ok: true,
       reloaded,
@@ -235,8 +235,12 @@ async function route(req, res) {
         return sendJson(res, error instanceof RangeError ? 413 : 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid request body" } });
       }
       if (await handleModernRpc(req, res, body, registry, authContext, config.state)) return;
+      if (await handleClassicStatelessRpc(req, res, body, registry, authContext, config.state)) return;
     }
-    const server = registry.createStatelessMcpServer(authContext);
+    const needInstructions = Array.isArray(body)
+      ? body.some((item) => item?.method === "initialize")
+      : body?.method === "initialize";
+    const server = registry.createStatelessMcpServer(authContext, { includeInstructions: needInstructions });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,

@@ -59,10 +59,10 @@ export function createWindowsGuiTools({ config, auth }) {
     {
       name: "get_cursor_position",
       title: "Get cursor position",
-      description: "Return the current Windows mouse cursor coordinates when ALLOW_GUI=1.",
+      description: "Get Windows cursor coordinates.",
       inputSchema: {
         type: "object",
-        properties: { control_pin: { type: "string", description: "Optional fallback PIN." } },
+        properties: { control_pin: { type: "string" } },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
@@ -84,13 +84,13 @@ export function createWindowsGuiTools({ config, auth }) {
     {
       name: "move_mouse",
       title: "Move mouse",
-      description: "Move the Windows mouse cursor to screen coordinates when ALLOW_GUI=1.",
+      description: "Move Windows cursor to (x, y).",
       inputSchema: {
         type: "object",
         properties: {
           x: { type: "integer", minimum: -32768, maximum: 32767 },
           y: { type: "integer", minimum: -32768, maximum: 32767 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["x", "y"],
         additionalProperties: false,
@@ -110,7 +110,7 @@ export function createWindowsGuiTools({ config, auth }) {
     {
       name: "mouse_click",
       title: "Mouse click",
-      description: "Click Windows screen coordinates with left, right, or middle button when ALLOW_GUI=1.",
+      description: "Click Windows screen coordinates (x, y).",
       inputSchema: {
         type: "object",
         properties: {
@@ -118,7 +118,7 @@ export function createWindowsGuiTools({ config, auth }) {
           y: { type: "integer", minimum: -32768, maximum: 32767 },
           button: { type: "string", enum: ["left", "right", "middle"] },
           clicks: { type: "integer", minimum: 1, maximum: 3 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["x", "y"],
         additionalProperties: false,
@@ -174,13 +174,13 @@ for ($i = 0; $i -lt [int]$env:LMCP_CLICKS; $i++) {
     {
       name: "press_keys",
       title: "Press keys",
-      description: "Press a Windows keyboard chord such as ['CTRL','L'] or ['ALT','TAB'] when ALLOW_GUI=1.",
+      description: "Press a Windows key chord (e.g. ['CTRL','L']).",
       inputSchema: {
         type: "object",
         properties: {
           keys: { type: "array", items: { type: "string" }, minItems: 1 },
           holdMs: { type: "integer", minimum: 10, maximum: 2000 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["keys"],
         additionalProperties: false,
@@ -218,13 +218,13 @@ foreach ($c in $codes) { [LocalMcpKeyboard]::keybd_event($c, 0, 2, [UIntPtr]::Ze
     {
       name: "type_text",
       title: "Type text",
-      description: "Paste UTF-8 text into the active Windows application via clipboard when ALLOW_GUI=1.",
+      description: "Paste UTF-8 text into active Windows app.",
       inputSchema: {
         type: "object",
         properties: {
           text: { type: "string" },
           restoreClipboard: { type: "boolean" },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["text"],
         additionalProperties: false,

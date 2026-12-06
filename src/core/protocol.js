@@ -68,7 +68,8 @@ export async function readRpcBody(req) {
 }
 
 const MODERN = "2026-07-28";
-const supportedVersions = [MODERN, "2025-11-25", "2025-06-18", "2025-03-26"];
+const CLASSIC_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const supportedVersions = [MODERN, ...CLASSIC_VERSIONS];
 
 export async function handleModernRpc(req, res, body, registry, authContext, state) {
   const meta = body?.params?._meta;
@@ -109,4 +110,61 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   result._meta = { ...result._meta, "io.modelcontextprotocol/serverInfo": { name: state.serverName, version: state.version } };
   sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result });
   return true;
+}
+
+export async function handleClassicStatelessRpc(req, res, body, registry, authContext, state) {
+  if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
+    return false;
+  }
+
+  // Notifications have no id and return 202 Accepted per MCP Streamable HTTP spec
+  if (body.id === undefined) {
+    if (body.method.startsWith("notifications/")) {
+      res.writeHead(202, corsHeaders()).end();
+      return true;
+    }
+    return false;
+  }
+
+  const accept = String(req.headers.accept || "");
+  if (accept && !accept.includes("application/json") && !accept.includes("*/*")) {
+    return false;
+  }
+
+  switch (body.method) {
+    case "initialize": {
+      const requested = String(body.params?.protocolVersion || "");
+      const protocolVersion = CLASSIC_VERSIONS.includes(requested) ? requested : CLASSIC_VERSIONS[0];
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: state.serverName, version: state.version },
+          instructions: registry.getInstructions(),
+        },
+      });
+      return true;
+    }
+    case "ping": {
+      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result: {} });
+      return true;
+    }
+    case "tools/list": {
+      sendJson(res, 200, {
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { tools: registry.descriptorsFor(authContext) },
+      });
+      return true;
+    }
+    case "tools/call": {
+      const result = await registry.callTool(body, authContext);
+      sendJson(res, 200, { jsonrpc: "2.0", id: body.id, result });
+      return true;
+    }
+    default:
+      return false;
+  }
 }

@@ -15,7 +15,6 @@ const { promisify } = require("node:util");
 const dotenv = require("dotenv");
 const {
   buildFrpcToml,
-  detectLocalFrpcDesktopConfig,
   ensureFrpcBinary,
   isFrpConfigReady,
   normalizePublicOrigin,
@@ -224,8 +223,8 @@ class RuntimeManager extends EventEmitter {
   pickPlatformDownloadUrl(downloads, fallbackPage) {
     if (!downloads || typeof downloads !== "object") return fallbackPage;
     if (process.platform === "darwin") return downloads.macZip || downloads.macDmg || fallbackPage;
-    if (this.mode === "portable") return downloads.winPortable || downloads.winSetup || downloads.winMsi || fallbackPage;
-    return downloads.winSetup || downloads.winMsi || downloads.winPortable || fallbackPage;
+    if (this.mode === "portable") return downloads.winPortable || downloads.winSetup || fallbackPage;
+    return downloads.winSetup || downloads.winPortable || fallbackPage;
   }
 
   async fetchSingleUpdateSource(url) {
@@ -664,13 +663,9 @@ class RuntimeManager extends EventEmitter {
       process.platform === "win32"
         ? [
             path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "node.exe"),
-            path.join(
-              process.env.LOCALAPPDATA || "",
-              "Author Software",
-              "nvm",
-              "nodejs",
-              "node.exe"
-            ),
+            process.env.NVM_SYMLINK ? path.join(process.env.NVM_SYMLINK, "node.exe") : "",
+            process.env.FNM_MULTISHELL_PATH ? path.join(process.env.FNM_MULTISHELL_PATH, "node.exe") : "",
+            process.env.VOLTA_HOME ? path.join(process.env.VOLTA_HOME, "bin", "node.exe") : "",
           ]
         : ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"];
 
@@ -846,10 +841,7 @@ class RuntimeManager extends EventEmitter {
         return {
           ...defaults,
           ...saved,
-          autoConnect:
-            saved.autoConnect !== undefined
-              ? Boolean(saved.autoConnect)
-              : Boolean(saved.autoStartServices),
+          autoConnect: Boolean(saved.autoConnect),
           autoUpdate: saved.autoUpdate !== false,
           autoScanDrives,
           autoInjectMesh: saved.autoInjectMesh !== false,
@@ -1004,19 +996,21 @@ class RuntimeManager extends EventEmitter {
   }
 
   countAuditToolCalls() {
+    if (typeof this._cachedAuditCalls === "number") {
+      return this._cachedAuditCalls;
+    }
     let count = 0;
     for (const name of ["actions.jsonl.1", "actions.jsonl"]) {
       const p = path.join(this.auditDir, name);
       try {
         if (!fs.existsSync(p)) continue;
-        const text = fs.readFileSync(p, "utf8");
-        if (!text) continue;
-        const lines = text.split(/\r?\n/);
-        for (const line of lines) {
-          if (line.trim()) count += 1;
+        const buf = fs.readFileSync(p);
+        for (let i = 0; i < buf.length; i += 1) {
+          if (buf[i] === 10) count += 1;
         }
       } catch {}
     }
+    this._cachedAuditCalls = count;
     return count;
   }
 
@@ -1204,7 +1198,7 @@ class RuntimeManager extends EventEmitter {
       "HOST=127.0.0.1",
       "MCP_PATH=/mcp",
       "CONNECTION_MODE=" + this.settings.connectionMode,
-      "DESKTOP_PRIMARY_SKILL_DIR=" + Buffer.from(this.settings.primarySkillDir || "").toString("base64"),
+      `PRIMARY_SKILL_DIR=${JSON.stringify(this.settings.primarySkillDir || "")}`,
       `TUNNEL_MODE=${tunnelMode}`,
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
       `SECRET_KEY=${secret}`,
@@ -1882,10 +1876,6 @@ class RuntimeManager extends EventEmitter {
       return await this.spawnQuickTunnelAndWaitOrigin(gen, port);
     }
     throw new Error(`暂未启用隧道提供方: ${provider}`);
-  }
-
-  importLocalFrpcConfig() {
-    return detectLocalFrpcDesktopConfig();
   }
 
   async spawnFrpCustomTunnel(gen, port) {
@@ -2899,14 +2889,7 @@ class RuntimeManager extends EventEmitter {
       String(text || "").replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]");
 
     if (source === "audit") {
-      const actionsPath = path.join(this.auditDir, "actions.jsonl");
-      const legacyPath = path.join(this.auditDir, "events.jsonl");
-      const file =
-        fs.existsSync(actionsPath) && fs.statSync(actionsPath).size > 0
-          ? actionsPath
-          : fs.existsSync(legacyPath)
-          ? legacyPath
-          : actionsPath;
+      const file = path.join(this.auditDir, "actions.jsonl");
       if (!fs.existsSync(file)) return [];
       const lines = fs
         .readFileSync(file, "utf8")
@@ -2984,11 +2967,10 @@ class RuntimeManager extends EventEmitter {
 
   async clearLog(source = "audit") {
     if (source === "audit") {
-      for (const name of ["actions.jsonl", "events.jsonl"]) {
-        const f = path.join(this.auditDir, name);
-        if (fs.existsSync(f)) {
-          await fsp.writeFile(f, "", "utf8").catch(() => {});
-        }
+      this._cachedAuditCalls = 0;
+      const f = path.join(this.auditDir, "actions.jsonl");
+      if (fs.existsSync(f)) {
+        await fsp.writeFile(f, "", "utf8").catch(() => {});
       }
       return { ok: true };
     }

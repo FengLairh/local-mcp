@@ -26,7 +26,6 @@ if (existsSync(versionJsonPath)) {
     patch: `${dlBase}/LocalMCP-${ver}-app-patch.zip`,
     patchManifest: `${dlBase}/patch-manifest.json`,
     winSetup: `${dlBase}/LocalMCP-${ver}-win-x64-setup.exe`,
-    winMsi: `${dlBase}/LocalMCP-${ver}-win-x64-setup.exe`,
     winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
     macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
     macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,

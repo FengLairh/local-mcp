@@ -67,16 +67,17 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).protocolVersion, "2025-11-25");
     assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
     assert.ok((await rpc("server/discover", {}, true)).supportedVersions.includes("2026-07-28"));
+    const expectedPlatformToolCount = process.platform === "win32" ? 27 : process.platform === "darwin" ? 22 : 21;
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
-      assert.equal((await client.listTools()).tools.length, 28);
+      assert.equal((await client.listTools()).tools.length, expectedPlatformToolCount);
       assert.equal((await client.callTool({ name: "computer_status", arguments: {} })).structuredContent.platform, process.platform);
     } finally {
       await client.close();
     }
     const tools = (await rpc("tools/list")).tools.map(tool => tool.name);
-    assert.equal(tools.length, 28);
+    assert.equal(tools.length, expectedPlatformToolCount);
     assert.deepEqual((await rpc("tools/list", {}, true)).tools.map(tool => tool.name), tools);
     const invalidRoute = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } }, { "mcp-method": "server/discover" });
     assert.equal(invalidRoute.status, 400);
@@ -1137,8 +1138,12 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     });
     assert.equal(listClassic.status, 200);
     const toolsClassic = (await listClassic.json()).result.tools;
-    assert.equal(toolsClassic.length, 28);
+    const expectedPlatformToolCount = process.platform === "win32" ? 27 : process.platform === "darwin" ? 22 : 21;
+    assert.equal(toolsClassic.length, expectedPlatformToolCount);
+    assert.equal(toolsClassic.some(tool => tool.name === "run_applescript"), process.platform === "darwin");
+    assert.equal(toolsClassic.some(tool => tool.name === "run_powershell"), process.platform === "win32");
     assert.ok(toolsClassic.every(tool => tool._meta?.securitySchemes === undefined));
+    assert.ok(toolsClassic.every(tool => tool.inputSchema?.properties?.control_pin === undefined));
 
     const listModern = await fetch(keyUrl, {
       method: "POST",
@@ -1423,7 +1428,7 @@ test("auto-localized skills (zh/en/ja), session.env auto-discovery, and cross-pl
 
   assert.ok(buildDefaultHints("win32", "zh")[0].includes("edit_file"));
   assert.ok(buildDefaultHints("darwin", "en")[0].includes("Prefer edit_file"));
-  assert.ok(buildDefaultHints("darwin", "ja")[0].includes("優先してください"));
+  assert.ok(buildDefaultHints("darwin", "ja")[0].includes("を優先し"));
 
   autoSyncMesh("", home, new Set(["codex"]), "zh");
   const meshMdPath = path.join(home, ".agents", "skills", "localmcp-mesh", "SKILL.md");
@@ -1507,4 +1512,37 @@ test("auto-localized skills (zh/en/ja), session.env auto-discovery, and cross-pl
   } finally {
     await manager.dispose();
   }
+});
+
+
+test("slimmed MCP context keeps tools/list under 16KB, prunes cross-platform tools, and preserves OAuth _meta only when needed", async t => {
+  const dir = await temporary(t);
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: "1234567890", CONNECTION_MODE: "tunnel", TUNNEL_MODE: "cloudflare_named", PUBLIC_MCP_URL: "https://mcp.example.com/mcp" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+
+  const secretTools = registry.descriptorsFor({ kind: "secret-key" });
+  const secretChars = JSON.stringify(secretTools).length;
+  assert.ok(secretChars < 16000, `Expected slimmed tools/list < 16000 chars, got ${secretChars}`);
+  assert.ok(secretTools.every((tool) => tool._meta === undefined && tool.title === undefined));
+  assert.ok(secretTools.every((tool) => tool.inputSchema?.properties?.control_pin === undefined));
+
+  const oauthTools = registry.descriptorsFor({ kind: "oauth" });
+  assert.ok(oauthTools.some((tool) => tool._meta?.["openai/toolInvocation/invoking"]));
+  assert.ok(oauthTools.some((tool) => Array.isArray(tool._meta?.securitySchemes)));
+
+  const statusRes = await registry.callTool(
+    { params: { name: "computer_status", arguments: {} } },
+    { kind: "secret-key" }
+  );
+  assert.equal(statusRes.isError, undefined);
+  assert.ok(Array.isArray(statusRes.structuredContent.localSkills.skills));
+  assert.ok(statusRes.structuredContent.hints.every((h) => !h.startsWith("[用户引导]")));
 });

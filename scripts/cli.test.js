@@ -109,13 +109,13 @@ test("audit and daemon files rotate at five MiB and replace the previous backup"
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const logger = createAuditLogger({ auditDir: dir });
   for (const marker of ["a", "b"]) {
-    for (const name of ["actions.jsonl", "events.jsonl", "cli.log"])
+    for (const name of ["actions.jsonl", "cli.log"])
       fs.writeFileSync(path.join(dir, name), Buffer.alloc(logLimit, marker));
     await logger.record({ tool: "example", ok: true });
     execFileSync(process.execPath, ["--input-type=module", "-e",
       'import { redirectDaemonLog } from "./src/core/bounded-log.js"; redirectDaemonLog(process.argv[1]); console.error("daemon");',
       path.join(dir, "cli.log")]);
-    for (const name of ["actions.jsonl", "events.jsonl", "cli.log"]) {
+    for (const name of ["actions.jsonl", "cli.log"]) {
       const file = path.join(dir, name);
       assert.equal(fs.statSync(file + ".1").size, logLimit);
       assert.equal(fs.readFileSync(file + ".1")[0], marker.charCodeAt(0));
@@ -124,7 +124,7 @@ test("audit and daemon files rotate at five MiB and replace the previous backup"
       else assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).tool, "example");
     }
   }
-  assert.equal(fs.readdirSync(dir).length, 6);
+  assert.equal(fs.readdirSync(dir).length, 4);
 });
 
 test("all seven tunnel modes and SSH-less smart routing order", async () => {

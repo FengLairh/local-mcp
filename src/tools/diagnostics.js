@@ -88,12 +88,11 @@ export function createDiagnosticsTools({ config, auth }) {
     {
       name: "code_diagnostics",
       title: "Code diagnostics",
-      description:
-        "Run local project checkers (tsc, ESLint, ruff) on a project folder and return structured diagnostics: file, line, severity, code, message.",
+      description: "Run local project checkers (tsc, ESLint, ruff) and return structured diagnostics.",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Project folder to inspect. Relative paths resolve from server cwd." },
+          path: { type: "string" },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
         },
         additionalProperties: false,
@@ -151,7 +150,7 @@ export function createDiagnosticsTools({ config, auth }) {
           diagnostics,
           truncated: diagnostics.length >= MAX_DIAGNOSTICS,
         };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
   ];

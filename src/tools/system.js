@@ -157,16 +157,6 @@ export async function runPowerShell(script, { config, cwd, timeoutMs, env = {}, 
     ...env,
   };
 
-  // Append GNU coreutils bin path as fallback if installed on Windows (per Codex powershell-windows skill).
-  const coreutilsBin = "C:\\Program Files\\coreutils\\bin";
-  if (existsSync(coreutilsBin)) {
-    const pathKey = Object.keys(mergedEnv).find((k) => k.toLowerCase() === "path") || "Path";
-    const curPath = String(mergedEnv[pathKey] || "");
-    if (!curPath.toLowerCase().includes(coreutilsBin.toLowerCase())) {
-      mergedEnv[pathKey] = curPath ? `${curPath};${coreutilsBin}` : coreutilsBin;
-    }
-  }
-
   // Write script to a temporary UTF-8 BOM .ps1 file so both pwsh 7 and powershell 5.1 parse Unicode/Chinese
   // losslessly without command-line length limits, quote mangling, or premature $variable expansion.
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-ps-${randomUUID()}.ps1`);
@@ -242,19 +232,37 @@ export function createSystemTools({ config, auth }) {
     {
       name: "computer_status",
       title: "Computer status",
-      description:
-        "Return status for this LocalMCP server, including device name, allowed roots, enabled capabilities, GUIDE.md instructions, and discovered local skill directories.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      description: "Return server status, allowed roots, capabilities, GUIDE.md rules, and local skill summary.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          includeSkillDetails: { type: "boolean", description: "Include full skill descriptions." },
+        },
+        additionalProperties: false,
+      },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
       _meta: toolMeta("Checking LocalMCP status", "LocalMCP status ready"),
-      async handler(_args, { authContext }) {
+      async handler(args, { authContext }) {
         auth.requireReadAuth(authContext);
         const guide = loadGuideState(config.state.guideFilePath);
-        const localSkills = discoverLocalSkills({ primarySkillDir: config.state.primarySkillDir });
-        const hints = [
-          ...guide.rules.map((line) => `[用户引导] ${line}`),
-          ...buildDefaultHints(config.state.platform),
-        ];
+        const rawSkills = discoverLocalSkills({
+          primarySkillDir: config.state.primarySkillDir,
+          useCache: true,
+        });
+        const localSkills = {
+          activeDirectory: rawSkills.activeDirectory,
+          totalCount: rawSkills.skills.length,
+          directories: rawSkills.directories.map((d) => ({
+            id: d.id,
+            label: d.label,
+            path: d.path,
+            skillCount: d.skillCount,
+          })),
+          skills: args?.includeSkillDetails
+            ? rawSkills.skills
+            : rawSkills.skills.map((s) => s.name),
+          mostRecentSkill: rawSkills.mostRecentSkill,
+        };
         const payload = {
           name: config.state.serverName,
           version: config.state.version,
@@ -271,33 +279,26 @@ export function createSystemTools({ config, auth }) {
             rules: guide.rules,
           },
           localSkills,
-          hints,
+          hints: buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto"),
           uptimeSeconds: Math.round(process.uptime()),
         };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "self_update",
       title: "Self update LocalMCP",
-      description:
-        "Check for new LocalMCP releases or trigger an in-place zero-drop hot-update (~270 KB) directly over MCP without disconnecting active temporary tunnels or rotating the secret key.",
+      description: "Check or apply an in-place zero-drop hot-update without disconnecting active tunnels.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
             enum: ["check", "apply"],
-            description: "'check' queries latest version metadata; 'apply' verifies SHA-256 & ABI, replies 200 OK first, then hot-swaps LocalMCP in ~300ms without dropping the tunnel.",
+            description: "'check' queries latest version; 'apply' verifies SHA-256 & ABI and hot-swaps in ~300ms.",
           },
-          force: {
-            type: "boolean",
-            description: "Re-apply hot patch even if version matches (optional, default false).",
-          },
-          control_pin: {
-            type: "string",
-            description: "Optional fallback PIN when not authenticated by secret-key or OAuth.",
-          },
+          force: { type: "boolean" },
+          control_pin: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -314,22 +315,21 @@ export function createSystemTools({ config, auth }) {
           currentVersion: config.state.version,
           force: Boolean(args.force),
         });
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "run_shell",
       title: "Run shell",
-      description:
-        "Run a shell command or script inside LOCAL_CONTROL_ROOTS (Codex/DSH style): automatically uses native bash/zsh on macOS/Linux and UTF-8 PowerShell (pwsh 7 preferred) on Windows.",
+      description: "Run a shell script inside LOCAL_CONTROL_ROOTS (bash/zsh on macOS/Linux, UTF-8 PowerShell on Windows).",
       inputSchema: {
         type: "object",
         properties: {
-          command: { type: "string", minLength: 1, description: "Shell command or multi-line script to execute." },
-          cwd: { type: "string", description: "Working directory inside LOCAL_CONTROL_ROOTS." },
-          workdir: { type: "string", description: "Alias for cwd (Codex/DSH compatibility)." },
+          command: { type: "string", minLength: 1 },
+          cwd: { type: "string" },
+          workdir: { type: "string", description: "Alias for cwd." },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["command"],
         additionalProperties: false,
@@ -349,13 +349,13 @@ export function createSystemTools({ config, auth }) {
           config.state.platform === "win32"
             ? await runPowerShell(String(args.command || ""), { config, cwd: workDir, timeoutMs: args.timeoutMs })
             : await runPosixShell(String(args.command || ""), { config, cwd: workDir, timeoutMs: args.timeoutMs });
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "run_command",
       title: "Run command",
-      description: "Run a local executable directly without a shell inside LOCAL_CONTROL_ROOTS.",
+      description: "Run an executable argv array directly without a shell inside LOCAL_CONTROL_ROOTS.",
       inputSchema: {
         type: "object",
         properties: {
@@ -363,11 +363,11 @@ export function createSystemTools({ config, auth }) {
             type: "array",
             items: { type: "string" },
             minItems: 1,
-            description: "Executable and arguments, for example ['git', 'status', '--short'].",
+            description: "Argv array, e.g. ['git', 'status', '-s'].",
           },
-          cwd: { type: "string", description: "Working directory inside LOCAL_CONTROL_ROOTS." },
+          cwd: { type: "string" },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["command"],
         additionalProperties: false,
@@ -414,18 +414,16 @@ export function createSystemTools({ config, auth }) {
             throw error;
           }
         }
-        return okResult(JSON.stringify(result, null, 2), result);
+        return okResult(JSON.stringify(result), result);
       },
     },
     {
       name: "take_screenshot",
       title: "Take screenshot",
-      description: "Capture the local screen and return it as a PNG MCP image.",
+      description: "Capture screen as PNG.",
       inputSchema: {
         type: "object",
-        properties: {
-          control_pin: { type: "string", description: "Optional fallback PIN." },
-        },
+        properties: { control_pin: { type: "string" } },
         additionalProperties: false,
       },
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: false },
@@ -475,12 +473,12 @@ $bitmap.Dispose()
     {
       name: "open_target",
       title: "Open target",
-      description: "Open a URL, allowed local file, folder, or application on the local computer.",
+      description: "Open a URL, local path, or app.",
       inputSchema: {
         type: "object",
         properties: {
-          target: { type: "string", minLength: 1, description: "URL, file/folder path, or application name." },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          target: { type: "string", minLength: 1 },
+          control_pin: { type: "string" },
         },
         required: ["target"],
         additionalProperties: false,
@@ -513,19 +511,19 @@ $bitmap.Dispose()
           await execFileAsync("xdg-open", [resolvedTarget], { timeout: 10000 });
         }
         const payload = { ok: true, target: resolvedTarget };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "run_applescript",
       title: "Run AppleScript",
-      description: "Run an AppleScript snippet on macOS for native GUI automation.",
+      description: "Run AppleScript on macOS.",
       inputSchema: {
         type: "object",
         properties: {
           script: { type: "string", minLength: 1 },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 60000 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["script"],
         additionalProperties: false,
@@ -548,21 +546,20 @@ $bitmap.Dispose()
           stdout: truncateText(out.stdout ?? "", config.state.maxCommandOutputChars),
           stderr: truncateText(out.stderr ?? "", config.state.maxCommandOutputChars),
         };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "run_powershell",
       title: "Run PowerShell",
-      description:
-        "Run a Windows PowerShell script (pwsh 7 preferred, UTF-8 .ps1 execution). Avoid Bash <<EOF heredocs or \\\" escaping; use @'...'@ here-strings, & $exe @argList, -LiteralPath, and curl.exe.",
+      description: "Run UTF-8 PowerShell (.ps1) on Windows. Use @'...'@ here-strings, & $exe @argList, -LiteralPath, and curl.exe.",
       inputSchema: {
         type: "object",
         properties: {
           script: { type: "string", minLength: 1 },
-          cwd: { type: "string", description: "Optional working directory inside LOCAL_CONTROL_ROOTS." },
+          cwd: { type: "string" },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
-          control_pin: { type: "string", description: "Optional fallback PIN." },
+          control_pin: { type: "string" },
         },
         required: ["script"],
         additionalProperties: false,
@@ -584,7 +581,7 @@ $bitmap.Dispose()
           cwd: workDir,
           timeoutMs: args.timeoutMs,
         });
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
   ];

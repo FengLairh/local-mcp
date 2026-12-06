@@ -5,6 +5,15 @@ import { platformLabel } from "./config.js";
 import { resolveRuntimeLocale } from "../ui/copy.js";
 import { TOOL_CATALOG, resolveCatalogSkillDir } from "./tool-catalog.js";
 
+const SKILLS_CACHE_TTL_MS = 5000;
+const skillsCache = new Map();
+const guideCache = new Map();
+
+export function invalidateDiscoveryCache() {
+  skillsCache.clear();
+  guideCache.clear();
+}
+
 export function getStandardSkillCandidates(homedir = os.homedir()) {
   return TOOL_CATALOG.map((entry) => ({
     id: entry.id,
@@ -37,9 +46,18 @@ export function discoverLocalSkills({
   homedir = os.homedir(),
   primarySkillDir = "",
   maxSkillsPreview = 15,
+  useCache = false,
 } = {}) {
-  const candidates = getStandardSkillCandidates(homedir);
   const primaryPath = path.resolve(primarySkillDir || path.join(homedir, ".agents", "skills"));
+  const cacheKey = `${homedir}|${primaryPath}|${maxSkillsPreview}`;
+  if (useCache) {
+    const hit = skillsCache.get(cacheKey);
+    if (hit && Date.now() - hit.cachedAt < SKILLS_CACHE_TTL_MS && safeMtimeMs(primaryPath) === hit.primaryMtimeMs) {
+      return hit.value;
+    }
+  }
+
+  const candidates = getStandardSkillCandidates(homedir);
   const selected = candidates.find((item) => path.relative(item.dir, primaryPath) === "") || {
     id: "custom",
     label: "主目录",
@@ -48,50 +66,77 @@ export function discoverLocalSkills({
   if (!candidates.includes(selected)) candidates.push(selected);
   const directories = [];
   let globalMostRecent = null;
+  const realDirMemo = new Map();
 
   for (const item of candidates) {
     if (!item.dir || !existsSync(item.dir)) continue;
-    let entries = [];
+
+    let realItemDir = item.dir;
     try {
-      entries = readdirSync(item.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
+      realItemDir = realpathSync(item.dir);
+    } catch {}
 
-    const skills = [];
-    for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
-      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
-      const skillDir = path.join(item.dir, entry.name);
-      const skillMd = path.join(skillDir, "SKILL.md");
-      const hasSkillMd = existsSync(skillMd);
-      if (!hasSkillMd) continue;
-      let description = "";
+    // Deduplicate junctioned/symlinked directories that point to an already-scanned real directory!
+    const cachedSkills = realDirMemo.get(realItemDir);
+    let skills = [];
+    if (cachedSkills) {
+      skills = cachedSkills.map((s) => ({ ...s, sourceId: item.id, sourceLabel: item.label }));
+    } else {
+      let entries = [];
       try {
-        description =
-          readFileSync(skillMd, "utf8")
-            .match(/^description:[ \t]*(.+)$/m)?.[1]
-            ?.trim() || "";
-      } catch {}
-      const updatedAtMs = Math.max(safeMtimeMs(skillDir), hasSkillMd ? safeMtimeMs(skillMd) : 0);
-      const skillInfo = {
-        name: entry.name,
-        description,
-        sourceId: item.id,
-        sourceLabel: item.label,
-        path: hasSkillMd ? skillMd : skillDir,
-        updatedAtMs,
-        updatedAt: updatedAtMs > 0 ? new Date(updatedAtMs).toISOString() : "",
-      };
-      skills.push(skillInfo);
-      if (!globalMostRecent || skillInfo.updatedAtMs > globalMostRecent.updatedAtMs) {
-        globalMostRecent = skillInfo;
+        entries = readdirSync(item.dir, { withFileTypes: true });
+      } catch {
+        continue;
       }
+
+      const realSkillMemo = new Map();
+      for (const entry of entries) {
+        if (entry.name.startsWith(".")) continue;
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const skillDir = path.join(item.dir, entry.name);
+        const skillMd = path.join(skillDir, "SKILL.md");
+        if (!existsSync(skillMd)) continue;
+
+        let description = "";
+        let updatedAtMs = 0;
+        let realMd = skillMd;
+        try {
+          realMd = realpathSync(skillMd);
+        } catch {}
+        const memo = realSkillMemo.get(realMd);
+        if (memo) {
+          description = memo.description;
+          updatedAtMs = memo.updatedAtMs;
+        } else {
+          try {
+            description =
+              readFileSync(skillMd, "utf8")
+                .match(/^description:[ \t]*(.+)$/m)?.[1]
+                ?.trim() || "";
+          } catch {}
+          updatedAtMs = Math.max(safeMtimeMs(skillDir), safeMtimeMs(skillMd));
+          realSkillMemo.set(realMd, { description, updatedAtMs });
+        }
+
+        const skillInfo = {
+          name: entry.name,
+          description,
+          sourceId: item.id,
+          sourceLabel: item.label,
+          path: skillMd,
+          updatedAtMs,
+          updatedAt: updatedAtMs > 0 ? new Date(updatedAtMs).toISOString() : "",
+        };
+        skills.push(skillInfo);
+        if (!globalMostRecent || skillInfo.updatedAtMs > globalMostRecent.updatedAtMs) {
+          globalMostRecent = skillInfo;
+        }
+      }
+      skills.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.name.localeCompare(b.name));
+      realDirMemo.set(realItemDir, skills);
     }
 
-    skills.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.name.localeCompare(b.name));
     const latestUpdatedAtMs = Math.max(safeMtimeMs(item.dir), skills[0]?.updatedAtMs || 0);
-
     directories.push({
       id: item.id,
       label: item.label,
@@ -137,12 +182,21 @@ export function discoverLocalSkills({
       }
     : null;
 
-  return {
+  const result = {
     skills: [...recognized.values()].sort((a, b) => a.name.localeCompare(b.name)),
     directories: directories.map(({ _skills, latestUpdatedAtMs: _ms, ...rest }) => rest),
     activeDirectory,
     mostRecentSkill,
   };
+
+  if (useCache) {
+    skillsCache.set(cacheKey, {
+      cachedAt: Date.now(),
+      primaryMtimeMs: safeMtimeMs(primaryPath),
+      value: result,
+    });
+  }
+  return result;
 }
 
 export function parseGuideRaw(rawText, guideFilePath = "") {
@@ -164,22 +218,17 @@ export function parseGuideRaw(rawText, guideFilePath = "") {
 
 export function loadGuideState(guideFilePath) {
   if (!guideFilePath || !existsSync(guideFilePath)) {
-    return {
-      path: guideFilePath || "",
-      exists: false,
-      rules: [],
-      raw: "",
-    };
+    return { path: guideFilePath || "", exists: false, rules: [], raw: "" };
   }
   try {
-    return parseGuideRaw(readFileSync(guideFilePath, "utf8"), guideFilePath);
+    const mtimeMs = statSync(guideFilePath).mtimeMs;
+    const hit = guideCache.get(guideFilePath);
+    if (hit && hit.mtimeMs === mtimeMs) return hit.value;
+    const parsed = parseGuideRaw(readFileSync(guideFilePath, "utf8"), guideFilePath);
+    guideCache.set(guideFilePath, { mtimeMs, value: parsed });
+    return parsed;
   } catch {
-    return {
-      path: guideFilePath,
-      exists: false,
-      rules: [],
-      raw: "",
-    };
+    return { path: guideFilePath, exists: false, rules: [], raw: "" };
   }
 }
 
@@ -187,31 +236,25 @@ export function buildDefaultHints(platform = process.platform, localePref = "aut
   const locale = resolveRuntimeLocale(localePref);
   if (locale === "en") {
     return [
-      "Prefer edit_file (surgical replacements) or apply_patch (multi-file diffs) over write_file full-file overwrites on existing files.",
-      "Use search_files with pattern for millisecond system-indexed file lookup (Everything on Windows, Spotlight mdfind on macOS, plocate on Linux); paginate large files via read_file offset/limit and use transfer_file for binary chunks or HTTP transfers.",
-      "Call self_update directly to check or hot-swap LocalMCP in place (~300ms) without dropping active tunnels or rotating keys.",
+      "Prefer edit_file or apply_patch over full-file write_file overwrites; use search_files for indexed filename lookup and read_file offset/limit for large files.",
       platform === "win32"
-        ? "Run scripts via run_shell or run_powershell (pwsh 7 preferred, UTF-8 .ps1): avoid Bash <<EOF heredocs or \\\" escaping; use single-quoted @'...'@ here-strings, & $exe @argList (not $args), -LiteralPath, and curl.exe. Move deleted user files to Recycle Bin first."
-        : "Run shell scripts via run_shell (native bash/zsh -lc with cwd and timeoutMs); move deleted user files to Trash first; use run_applescript for macOS native GUI automation.",
+        ? "Use run_shell or run_powershell (UTF-8 .ps1, @'...'@ here-strings, -LiteralPath); move deleted files to Recycle Bin."
+        : "Use run_shell (bash/zsh -lc); move deleted files to Trash.",
     ];
   }
   if (locale === "ja") {
     return [
-      "既存コードやテキストの変更には write_file の全体上書きではなく、edit_file（部分置換）または apply_patch（複数ファイル差分）を優先してください。",
-      "ファイル名・ワイルドカード検索はシステムインデックス対応の search_files（Windows は内蔵 Everything、macOS は mdfind）を使用し、大容量ファイルは read_file の offset/limit、バイナリ転送は transfer_file を使用してください。",
-      "LocalMCP 本体の確認・無停止ホットアップデートには self_update（トンネルや鍵を維持したまま約 300ms で切替）を呼び出せます。",
+      "既存ファイルの変更には edit_file または apply_patch を優先し、search_files と read_file (offset/limit) を活用してください。",
       platform === "win32"
-        ? "スクリプト実行には run_shell または run_powershell（pwsh 7 優先・UTF-8 .ps1）を使用し、Bash の <<EOF や \\\" エスケープを避け、@'...'@ ヒアストリング・& $exe @argList・-LiteralPath・curl.exe を使用してください。通常ファイルの削除はゴミ箱への移動を優先してください。"
-        : "シェル実行には run_shell（ネイティブ bash/zsh -lc）を使用し、通常ファイルの削除はゴミ箱への移動を優先してください。macOS GUI 自動化には run_applescript を使用してください。",
+        ? "スクリプト実行には run_shell / run_powershell（UTF-8 .ps1・@'...'@・-LiteralPath）を使用し、削除時はゴミ箱へ移動してください。"
+        : "シェル実行には run_shell（bash/zsh -lc）を使用し、削除時はゴミ箱へ移動してください。",
     ];
   }
   return [
-    "修改现有代码或文本优先使用 edit_file（局部替换）或 apply_patch（多文件补丁），避免用 write_file 整文件覆盖大文件。",
-    "按文件名或通配符找文件优先用 search_files（Windows 内置 Everything、macOS 调原生 mdfind 毫秒级检索）；读大文件用 read_file 的 offset/limit 分页，二进制分片或上传下载用 transfer_file。",
-    "如需检查或无损升级本机 LocalMCP 版本，可直接调用 self_update（先回包再热切换，不断临时隧道、不变密钥）。",
+    "改代码优先用 edit_file 或 apply_patch；找文件用 search_files 毫秒索引，读大文件用 read_file 分页。",
     platform === "win32"
-      ? "执行终端脚本用 run_shell 或 run_powershell（已内置 pwsh 7 优先与 UTF-8 .ps1 执行）：禁止使用 Bash <<EOF heredoc 或 \\\" 转义，请用单引号 @'...'@ here-string、数组参数 & $exe @argList（勿用自动变量 $args）、-LiteralPath 及 curl.exe；需 Linux/GNU 参数时可显式调 grep.exe/ls.exe（coreutils）。删除普通文件优先移入回收站。"
-      : "执行终端脚本直接用 run_shell（原生 bash/zsh -lc，支持 cwd 与 timeoutMs）；删除普通文件优先移入废纸篓；macOS 桌面 GUI 自动化用 run_applescript。",
+      ? "终端执行用 run_shell 或 run_powershell（UTF-8 .ps1、@'...'@ 单引号块、-LiteralPath）；删文件优先移入回收站。"
+      : "终端执行用 run_shell（原生 bash/zsh -lc）；删文件优先移入废纸篓。",
   ];
 }
 
@@ -222,36 +265,30 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
     guideRawOverride !== undefined
       ? parseGuideRaw(guideRawOverride, config.state.guideFilePath)
       : loadGuideState(config.state.guideFilePath);
-  const skills = discoverLocalSkills({ primarySkillDir: config.state.primarySkillDir });
+  const skills = discoverLocalSkills({
+    primarySkillDir: config.state.primarySkillDir,
+    maxSkillsPreview: 10,
+    useCache: guideRawOverride === undefined,
+  });
   const defaults = buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto");
 
   const lines = [
-    `Connected to ${config.state.serverName} (${osName}, v${config.state.version}). Allowed roots: ${roots}.`,
+    `Connected to ${config.state.serverName} (${osName}, v${config.state.version}). Roots: ${roots}.`,
   ];
 
-  // Priority #1: User GUIDE.md goes into the top 512-char primary window so ChatGPT/Gemini read it immediately!
   if (guide.rules.length > 0) {
-    lines.push("", `Priority user guide (${guide.path} — follow first):`, ...guide.rules.map((r) => `- ${r}`));
+    lines.push("", `Priority user guide (${guide.path}):`, ...guide.rules.map((r) => `- ${r}`));
   } else if (guide.path) {
-    lines.push("", `User guide (${guide.path}): empty (maintainable via write_file/edit_file).`);
+    lines.push("", `User guide (${guide.path}): empty.`);
   }
 
   lines.push("", "Default working practices:", ...defaults.map((d) => `- ${d}`));
 
-  if (skills.directories.length > 0) {
-    const syncedLabels = skills.directories.map((d) => `${d.label}(${d.skillCount})`).join(", ");
+  if (skills.skills.length > 0) {
     lines.push(
       "",
-      `Local skills [${skills.activeDirectory.label}: ${skills.activeDirectory.path}] (${skills.skills.length} total; dirs: ${syncedLabels}):`,
+      `Local skills (${skills.skills.length} in ${skills.activeDirectory.path}): ${skills.activeDirectory.skills.join(", ")}`
     );
-    if (skills.activeDirectory?.skills?.length) {
-      lines.push(`- Preview: ${skills.activeDirectory.skills.join(", ")}`);
-    }
-    if (skills.mostRecentSkill) {
-      lines.push(
-        `- Latest: ${skills.mostRecentSkill.name} -> ${skills.mostRecentSkill.path}`,
-      );
-    }
   }
 
   return lines.join("\n");

@@ -182,13 +182,13 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "list_directory",
       title: "List directory",
-      description: "List files and folders under LOCAL_CONTROL_ROOTS without reading contents or modifying files.",
+      description: "List directory entries (depth 1-3).",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Directory to list. Relative paths resolve from server cwd." },
-          depth: { type: "integer", minimum: 1, maximum: 3, description: "Recursive depth from 1 to 3." },
-          includeHidden: { type: "boolean", description: "Include dotfiles and dotfolders." },
+          path: { type: "string" },
+          depth: { type: "integer", minimum: 1, maximum: 3 },
+          includeHidden: { type: "boolean" },
         },
         additionalProperties: false,
       },
@@ -206,40 +206,26 @@ export function createFilesystemTools({ config, auth }) {
           maxEntries: config.state.maxDirectoryEntries,
         });
         const payload = { root: dirPath, count: entries.length, truncated, entries };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "read_file",
       title: "Read file",
-      description:
-        "Read a UTF-8 or base64 file from LOCAL_CONTROL_ROOTS. Supports DSH/Codex 1-based line pagination (offset/limit or startLine/endLine/maxLines with line numbers) and byte-offset chunking (byteOffset/maxBytes).",
+      description: "Read UTF-8 (with 1-based offset/limit or startLine/endLine) or base64 file chunks.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", minLength: 1 },
           encoding: { type: "string", enum: ["utf8", "base64"] },
           maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
-          offset: {
-            type: "integer",
-            minimum: 0,
-            description: "1-based start line in utf8 line mode (DSH/Codex style), or byte offset in base64 mode.",
-          },
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 2000,
-            description: "Maximum lines to return in line mode (default 400, DSH/Codex style).",
-          },
-          byteOffset: {
-            type: "integer",
-            minimum: 0,
-            description: "Explicit byte offset for chunked reads in utf8 or base64 mode.",
-          },
-          startLine: { type: "integer", minimum: 1, description: "1-based inclusive start line (UTF-8 only)." },
-          endLine: { type: "integer", minimum: 1, description: "1-based inclusive end line (UTF-8 only)." },
-          maxLines: { type: "integer", minimum: 1, maximum: 2000, description: "Alias for limit in line mode." },
-          withLineNumbers: { type: "boolean", description: "Prefix returned UTF-8 lines with 1-based line numbers." },
+          offset: { type: "integer", minimum: 0, description: "1-based start line (utf8) or byte offset (base64)." },
+          limit: { type: "integer", minimum: 1, maximum: 2000, description: "Max lines (default 400)." },
+          byteOffset: { type: "integer", minimum: 0 },
+          startLine: { type: "integer", minimum: 1 },
+          endLine: { type: "integer", minimum: 1 },
+          maxLines: { type: "integer", minimum: 1, maximum: 2000 },
+          withLineNumbers: { type: "boolean" },
         },
         required: ["path"],
         additionalProperties: false,
@@ -386,15 +372,15 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "write_file",
       title: "Write file",
-      description: "Create, overwrite, or append UTF-8 or base64 binary content to a file under LOCAL_CONTROL_ROOTS.",
+      description: "Create, overwrite, or append UTF-8/base64 content to a file.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", minLength: 1 },
           content: { type: "string" },
-          encoding: { type: "string", enum: ["utf8", "base64"], description: "Content encoding (default utf8)." },
+          encoding: { type: "string", enum: ["utf8", "base64"] },
           mode: { type: "string", enum: ["create", "overwrite", "append"] },
-          control_pin: { type: "string", description: "Optional fallback PIN when not authenticated by secret-key or OAuth." },
+          control_pin: { type: "string" },
         },
         required: ["path", "content"],
         additionalProperties: false,
@@ -432,27 +418,25 @@ export function createFilesystemTools({ config, auth }) {
           totalSize: info.size,
           sha256: sha256Buffer(buffer),
         };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "edit_file",
       title: "Edit file (partial replace)",
-      description:
-        "Atomically apply exact search-and-replace edits (DSH/Codex old_string -> new_string) or 1-based line-range partial replacement to a UTF-8 file while preserving line endings.",
+      description: "Atomically apply old_string->new_string, edits[], or 1-based startLine/endLine replacements to a UTF-8 file.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", minLength: 1 },
-          old_string: { type: "string", description: "Exact text to locate and replace." },
-          new_string: { type: "string", description: "Replacement text for old_string." },
-          replace_all: { type: "boolean", description: "Replace all occurrences of old_string." },
-          expected_replacements: { type: "integer", minimum: 1, description: "Expected number of matches (default 1 unless replace_all is true)." },
+          old_string: { type: "string" },
+          new_string: { type: "string" },
+          replace_all: { type: "boolean" },
+          expected_replacements: { type: "integer", minimum: 1 },
           edits: {
             type: "array",
             minItems: 1,
             maxItems: 50,
-            description: "Batch of sequential search-and-replace edits validated atomically.",
             items: {
               type: "object",
               properties: {
@@ -465,11 +449,11 @@ export function createFilesystemTools({ config, auth }) {
               additionalProperties: false,
             },
           },
-          startLine: { type: "integer", minimum: 1, description: "1-based inclusive start line for line-range replacement." },
-          endLine: { type: "integer", minimum: 0, description: "1-based inclusive end line (use endLine < startLine to insert before startLine)." },
-          content: { type: "string", description: "Replacement block for line-range replacement." },
-          dryRun: { type: "boolean", description: "Validate and return diff without writing to disk." },
-          control_pin: { type: "string", description: "Optional fallback PIN when not authenticated by secret-key or OAuth." },
+          startLine: { type: "integer", minimum: 1 },
+          endLine: { type: "integer", minimum: 0, description: "Inclusive endLine (< startLine inserts before startLine)." },
+          content: { type: "string" },
+          dryRun: { type: "boolean" },
+          control_pin: { type: "string" },
         },
         required: ["path"],
         additionalProperties: false,
@@ -590,21 +574,20 @@ export function createFilesystemTools({ config, auth }) {
           totalLinesAfter,
           diff,
         };
-        return okResult(diff || JSON.stringify(payload, null, 2), payload);
+        return okResult(diff || JSON.stringify(payload), payload);
       },
     },
     {
       name: "apply_patch",
       title: "Apply patch",
-      description:
-        "Atomically apply a multi-file Codex ('*** Begin Patch' / '*** End Patch') or standard unified diff patch inside LOCAL_CONTROL_ROOTS.",
+      description: "Atomically apply a multi-file '*** Begin Patch' or unified diff patch.",
       inputSchema: {
         type: "object",
         properties: {
-          patch: { type: "string", minLength: 1, description: "Patch text in Codex Begin/End Patch or unified diff format." },
-          cwd: { type: "string", description: "Optional base directory for relative paths inside the patch." },
-          dryRun: { type: "boolean", description: "Validate patch against files without modifying disk." },
-          control_pin: { type: "string", description: "Optional fallback PIN when not authenticated by secret-key or OAuth." },
+          patch: { type: "string", minLength: 1 },
+          cwd: { type: "string" },
+          dryRun: { type: "boolean" },
+          control_pin: { type: "string" },
         },
         required: ["patch"],
         additionalProperties: false,
@@ -619,44 +602,38 @@ export function createFilesystemTools({ config, auth }) {
           dryRun: Boolean(args.dryRun),
           resolvePath: (candidate, opts) => config.resolveAllowedPath(candidate, opts),
         });
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "transfer_file",
       title: "Transfer and manage files",
-      description:
-        "Inspect metadata, transfer binary/large files via verified base64 chunks (read_chunk/write_chunk), copy/move/delete local files, download from an HTTP(S) URL, or upload a local file to an HTTP(S) URL.",
+      description: "Stat, chunked base64 read/write, copy/move/delete, or HTTP(S) download/upload.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
             enum: ["stat", "read_chunk", "write_chunk", "copy", "move", "delete", "download_url", "upload_url"],
-            description: "File transfer or management operation.",
           },
-          path: { type: "string", minLength: 1, description: "Target path (or source path for copy/move/upload_url)." },
-          destination: { type: "string", minLength: 1, description: "Destination path for copy/move." },
-          offset: { type: "integer", minimum: 0, description: "Byte offset for read_chunk or write_chunk." },
-          length: { type: "integer", minimum: 1, maximum: MAX_TRANSFER_CHUNK_BYTES, description: "Chunk size in bytes for read_chunk (default 262144)." },
-          dataBase64: { type: "string", description: "Base64-encoded chunk payload for write_chunk." },
-          truncate: { type: "boolean", description: "Truncate/recreate target file before writing chunk (for first chunk of write_chunk)." },
-          eof: { type: "boolean", description: "Marks final chunk in write_chunk to compute and optionally verify full-file SHA-256." },
-          expectedChunkSha256: { type: "string", description: "Optional SHA-256 hex digest to verify the write_chunk payload." },
-          expectedFileSha256: { type: "string", description: "Optional SHA-256 hex digest to verify full file on eof or download_url." },
-          overwrite: { type: "boolean", description: "Allow overwriting existing destination for copy/move/download_url." },
-          recursive: { type: "boolean", description: "Allow recursive copy or directory deletion." },
-          url: { type: "string", minLength: 1, description: "HTTP(S) URL for download_url or upload_url." },
-          method: { type: "string", enum: ["PUT", "POST"], description: "HTTP method for upload_url (default PUT, or POST when multipartField is set)." },
-          multipartField: { type: "string", minLength: 1, description: "Form field name for multipart/form-data upload_url (e.g. 'file')." },
-          contentType: { type: "string", description: "Optional Content-Type for raw upload_url (default application/octet-stream)." },
-          headers: {
-            type: "object",
-            additionalProperties: { type: "string" },
-            description: "Optional HTTP request headers for download_url or upload_url.",
-          },
-          timeoutMs: { type: "integer", minimum: 1000, maximum: 120000, description: "Timeout for download_url or upload_url (default 30000)." },
-          control_pin: { type: "string", description: "Optional fallback PIN for write/mutate/upload actions." },
+          path: { type: "string", minLength: 1 },
+          destination: { type: "string", minLength: 1 },
+          offset: { type: "integer", minimum: 0 },
+          length: { type: "integer", minimum: 1, maximum: MAX_TRANSFER_CHUNK_BYTES },
+          dataBase64: { type: "string" },
+          truncate: { type: "boolean" },
+          eof: { type: "boolean" },
+          expectedChunkSha256: { type: "string" },
+          expectedFileSha256: { type: "string" },
+          overwrite: { type: "boolean" },
+          recursive: { type: "boolean" },
+          url: { type: "string", minLength: 1 },
+          method: { type: "string", enum: ["PUT", "POST"] },
+          multipartField: { type: "string", minLength: 1 },
+          contentType: { type: "string" },
+          headers: { type: "object", additionalProperties: { type: "string" } },
+          timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+          control_pin: { type: "string" },
         },
         required: ["action", "path"],
         additionalProperties: false,
@@ -994,18 +971,17 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description:
-        "Find files in milliseconds by glob/name pattern (via bundled Everything on Windows, Spotlight mdfind on macOS, plocate on Linux, or fast walk) and/or search UTF-8 text or regex inside files under LOCAL_CONTROL_ROOTS.",
+      description: "Millisecond indexed file search (Everything/mdfind/plocate) by pattern and/or content text/regex.",
       inputSchema: {
         type: "object",
         properties: {
-          path: { type: "string", description: "Root directory to search (defaults to server cwd)." },
-          pattern: { type: "string", description: "Glob (e.g. '*.js', 'src/**/*.ts') or filename substring filter." },
-          query: { type: "string", description: "Text or regex pattern to search inside file contents." },
-          isRegex: { type: "boolean", description: "Treat query as a JavaScript regular expression." },
-          caseSensitive: { type: "boolean", description: "Case-sensitive content matching (default false)." },
-          includeHidden: { type: "boolean", description: "Include dotfiles, dotfolders, and node_modules." },
-          maxResults: { type: "integer", minimum: 1, maximum: 200, description: "Max matches to return (default 50)." },
+          path: { type: "string" },
+          pattern: { type: "string", description: "Glob or filename substring." },
+          query: { type: "string", description: "Content text or regex." },
+          isRegex: { type: "boolean" },
+          caseSensitive: { type: "boolean" },
+          includeHidden: { type: "boolean" },
+          maxResults: { type: "integer", minimum: 1, maximum: 200 },
         },
         additionalProperties: false,
       },
@@ -1160,7 +1136,7 @@ export function createFilesystemTools({ config, auth }) {
           truncated,
           matches,
         };
-        return okResult(JSON.stringify(payload, null, 2), payload);
+        return okResult(JSON.stringify(payload), payload);
       },
     },
   ];

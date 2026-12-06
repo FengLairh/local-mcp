@@ -20,5 +20,17 @@ export default defineConfig({
     outDir: path.join(rootDir, "desktop", "renderer-dist"),
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("framer-motion")) return "vendor-motion";
+          if (id.includes("lucide-react")) return "vendor-icons";
+          if (id.includes("radix-ui") || id.includes("@radix-ui")) return "vendor-radix";
+          if (id.includes("react-dom") || id.includes(`${path.sep}react${path.sep}`)) return "vendor-react";
+          return undefined;
+        },
+      },
+    },
   },
 });

@@ -2651,21 +2651,6 @@ export default function App() {
                         >
                           {dCopy.settings.frpImportFileBtn}
                         </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={async () => {
-                            try {
-                              const found = await api.invoke("importLocalFrpcConfig");
-                              await applyImportedFrp(found, dCopy.settings.frpImportedLocalToast);
-                            } catch (err) {
-                              pushToast(err.message || String(err), true);
-                            }
-                          }}
-                        >
-                          {dCopy.settings.frpImportLocalBtn}
-                        </Button>
                       </div>
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">

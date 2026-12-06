@@ -246,8 +246,7 @@ export function createDesktopCuaTools({ config, auth }) {
     {
       name: "desktop_inspect",
       title: "Inspect desktop state",
-      description:
-        "Inspect running desktop apps, windows, and native accessibility trees in the background without stealing mouse or focus (powered by bundled Cua Driver on Windows and macOS).",
+      description: "Inspect apps, windows, and accessibility trees in background without stealing focus.",
       inputSchema: {
         type: "object",
         additionalProperties: false,
@@ -263,18 +262,9 @@ export function createDesktopCuaTools({ config, auth }) {
               "list_tools",
               "describe",
             ],
-            description:
-              "Inspection action: list_apps, list_windows, window_state (accessibility tree + optional screenshot for pid/window_id), desktop_state, check_permissions, list_tools, or describe.",
           },
-          arguments: {
-            type: "object",
-            description:
-              "Optional arguments passed to the underlying Cua Driver tool (e.g. { pid, window_id, tree_format: 'markdown', include_screenshot: false } for window_state, or { tool: 'click' } for describe).",
-          },
-          control_pin: {
-            type: "string",
-            description: "Optional fallback PIN when not authenticated by secret-key or OAuth.",
-          },
+          arguments: { type: "object", description: "Cua Driver args (e.g. { pid, window_id } or { tool })." },
+          control_pin: { type: "string" },
         },
         required: ["action"],
       },
@@ -325,25 +315,14 @@ export function createDesktopCuaTools({ config, auth }) {
     {
       name: "desktop_act",
       title: "Act on desktop app",
-      description:
-        "Operate desktop apps in the background without stealing the user's cursor or focus via Cua Driver (click, type_text, press_key, hotkey, scroll, set_value, invoke_menu, launch_app, run_steps, verify_state, etc.) when ALLOW_GUI=1.",
+      description: "Operate desktop apps in background via Cua Driver (click, type_text, press_key, hotkey, scroll, set_value, invoke_menu, launch_app, run_steps, verify_state).",
       inputSchema: {
         type: "object",
         additionalProperties: false,
         properties: {
-          tool: {
-            type: "string",
-            description:
-              "Cua Driver action tool name (e.g. click, double_click, right_click, type_text, press_key, hotkey, scroll, drag, set_value, invoke_menu, launch_app, bring_to_front, run_steps, verify_state, zoom). Use desktop_inspect(action='describe', arguments={tool}) to inspect exact schema.",
-          },
-          arguments: {
-            type: "object",
-            description: "Arguments object passed to the Cua Driver action tool.",
-          },
-          control_pin: {
-            type: "string",
-            description: "Optional fallback PIN when not authenticated by secret-key or OAuth.",
-          },
+          tool: { type: "string" },
+          arguments: { type: "object" },
+          control_pin: { type: "string" },
         },
         required: ["tool"],
       },

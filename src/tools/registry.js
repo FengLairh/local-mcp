@@ -1,4 +1,5 @@
 import Ajv from "ajv";
+import { statSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { errorResult } from "../core/protocol.js";
@@ -9,6 +10,33 @@ import { createDiagnosticsTools } from "./diagnostics.js";
 import { createFilesystemTools } from "./filesystem.js";
 import { createWindowsGuiTools } from "./gui-windows.js";
 import { createSystemTools } from "./system.js";
+
+const WIN_ONLY_TOOLS = new Set([
+  "run_powershell",
+  "get_cursor_position",
+  "move_mouse",
+  "mouse_click",
+  "press_keys",
+  "type_text",
+]);
+
+const MAC_ONLY_TOOLS = new Set(["run_applescript"]);
+
+const AGENT_TOOLS = new Set([
+  "agent_list",
+  "agent_register",
+  "agent_dispatch",
+  "agent_result",
+  "agent_notify",
+]);
+
+function stripControlPinFromSchema(schema) {
+  if (!schema || typeof schema !== "object" || !schema.properties?.control_pin) {
+    return schema;
+  }
+  const { control_pin: _pin, ...restProps } = schema.properties;
+  return { ...schema, properties: restProps };
+}
 
 export function createToolRegistry({ config, auth, audit, agentHub }) {
   const systemTools = createSystemTools({ config, auth });
@@ -62,37 +90,80 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
   });
 
   const descriptors = orderedTools.map(({ handler: _handler, ...descriptor }) => descriptor);
+  const descriptorCache = new Map();
+
+  function isToolVisibleOnPlatform(name, platform, allowAgents) {
+    if (!allowAgents && AGENT_TOOLS.has(name)) return false;
+    if (platform === "win32" && MAC_ONLY_TOOLS.has(name)) return false;
+    if (platform !== "win32" && WIN_ONLY_TOOLS.has(name)) return false;
+    if (platform !== "darwin" && MAC_ONLY_TOOLS.has(name)) return false;
+    return true;
+  }
 
   function descriptorsFor(authContext) {
-    if (authContext?.kind === "oauth" && config.getCapabilities().oauth) {
-      return descriptors;
-    }
-    return descriptors.map((descriptor) => {
-      if (!descriptor._meta?.securitySchemes) return descriptor;
-      const { securitySchemes: _omit, ...restMeta } = descriptor._meta;
-      return { ...descriptor, _meta: restMeta };
-    });
+    const platform = config.state.platform;
+    const allowAgents = config.state.allowAgents !== false;
+    const isOAuth = Boolean(authContext?.kind === "oauth" && config.getCapabilities().oauth);
+    const showPin = Boolean(
+      authContext?.kind !== "secret-key" &&
+        authContext?.kind !== "secret" &&
+        (config.state.controlPin || config.state.requireOAuthApprovalPin)
+    );
+
+    const cacheKey = `${platform}|${allowAgents ? 1 : 0}|${isOAuth ? 1 : 0}|${showPin ? 1 : 0}`;
+    const hit = descriptorCache.get(cacheKey);
+    if (hit) return hit;
+
+    const filtered = descriptors
+      .filter((d) => isToolVisibleOnPlatform(d.name, platform, allowAgents))
+      .map((descriptor) => {
+        const inputSchema = showPin ? descriptor.inputSchema : stripControlPinFromSchema(descriptor.inputSchema);
+        if (isOAuth) {
+          return inputSchema === descriptor.inputSchema ? descriptor : { ...descriptor, inputSchema };
+        }
+        // Non-OAuth sessions omit ChatGPT-only _meta and redundant title to keep tool schemas lean
+        const { _meta: _omitMeta, title: _omitTitle, ...lean } = descriptor;
+        return { ...lean, inputSchema };
+      });
+
+    descriptorCache.set(cacheKey, filtered);
+    return filtered;
   }
+
+  let instructionsCache = { key: "", at: 0, text: "" };
 
   function getInstructions() {
-    return buildServerInstructions({ config });
+    const now = Date.now();
+    let guideMtime = 0;
+    try {
+      if (config.state.guideFilePath) guideMtime = statSync(config.state.guideFilePath).mtimeMs || 0;
+    } catch {}
+    const key = `${config.state.configGeneration || 0}|${guideMtime}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${config.state.allowedRoots.join(";")}`;
+    if (instructionsCache.key === key && now - instructionsCache.at < 5000) {
+      return instructionsCache.text;
+    }
+    const text = buildServerInstructions({ config });
+    instructionsCache = { key, at: now, text };
+    return text;
   }
 
-  function createStatelessMcpServer(authContext) {
+  function createStatelessMcpServer(authContext, { includeInstructions = true } = {}) {
     const server = new Server(
       { name: config.state.serverName, version: config.state.version },
-      { capabilities: { tools: {} }, instructions: getInstructions() }
+      {
+        capabilities: { tools: {} },
+        ...(includeInstructions ? { instructions: getInstructions() } : {}),
+      }
     );
 
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: descriptorsFor(authContext) }));
-
-    server.setRequestHandler(CallToolRequestSchema, request => callTool(request, authContext));
+    server.setRequestHandler(CallToolRequestSchema, (request) => callTool(request, authContext));
 
     return server;
   }
 
   const ajv = new Ajv({ strict: false });
-  const validators = new Map(orderedTools.map(tool => [tool.name, ajv.compile(tool.inputSchema)]));
+  const validators = new Map(orderedTools.map((tool) => [tool.name, ajv.compile(tool.inputSchema)]));
 
   async function callTool(request, authContext) {
     const toolName = String(request.params?.name || "");
@@ -126,6 +197,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
   }
 
   return {
+    tools: orderedTools,
     callTool,
     descriptors,
     descriptorsFor,

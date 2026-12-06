@@ -186,49 +186,6 @@ function parseSimpleFrpToml(content) {
   return out;
 }
 
-function getFrpcDesktopDataDirs() {
-  const home = os.homedir();
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
-    return [path.join(appData, "Frpc-Desktop")];
-  }
-  if (process.platform === "darwin") {
-    return [path.join(home, "Library", "Application Support", "Frpc-Desktop")];
-  }
-  return [path.join(home, ".config", "Frpc-Desktop")];
-}
-
-function detectLocalFrpcDesktopConfig() {
-  for (const base of getFrpcDesktopDataDirs()) {
-    const cfgDir = path.join(base, "config");
-    if (!fs.existsSync(cfgDir)) continue;
-    let files = [];
-    try {
-      files = fs
-        .readdirSync(cfgDir)
-        .filter((name) => name.endsWith(".toml"))
-        .map((name) => {
-          const full = path.join(cfgDir, name);
-          return { full, name, mtimeMs: fs.statSync(full).mtimeMs };
-        })
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    } catch {
-      continue;
-    }
-    for (const item of files) {
-      try {
-        const parsed = parseSimpleFrpToml(fs.readFileSync(item.full, "utf8"));
-        if (parsed.serverAddr) {
-          return { found: true, ...parsed, sourceName: item.name };
-        }
-      } catch {
-        continue;
-      }
-    }
-  }
-  return { found: false };
-}
-
 function extractFrpcFromArchive(archivePath, destBinPath) {
   const tempExtract = path.join(path.dirname(destBinPath), `_frp_extract_${Date.now()}`);
   fs.mkdirSync(tempExtract, { recursive: true });
@@ -285,29 +242,6 @@ function resolveFrpcBinary({ binDir = "", dataDir = "" } = {}) {
     if (!dir) continue;
     const full = path.join(dir.trim(), exe);
     if (fs.existsSync(full)) return full;
-  }
-
-  if (managedPath) {
-    for (const base of getFrpcDesktopDataDirs()) {
-      const dlDir = path.join(base, "download");
-      if (!fs.existsSync(dlDir)) continue;
-      try {
-        const archives = fs
-          .readdirSync(dlDir)
-          .filter((name) => /^frp_.*\.(zip|tar\.gz)$/i.test(name))
-          .map((name) => {
-            const full = path.join(dlDir, name);
-            return { full, mtimeMs: fs.statSync(full).mtimeMs };
-          })
-          .sort((a, b) => b.mtimeMs - a.mtimeMs);
-        for (const arc of archives) {
-          const extracted = extractFrpcFromArchive(arc.full, managedPath);
-          if (extracted) return extracted;
-        }
-      } catch {
-        continue;
-      }
-    }
   }
   return "";
 }
@@ -373,7 +307,6 @@ async function ensureFrpcBinary({ binDir = "", dataDir = "", onProgress } = {}) 
 module.exports = {
   FRP_VERSION,
   buildFrpcToml,
-  detectLocalFrpcDesktopConfig,
   ensureFrpcBinary,
   isFrpConfigReady,
   normalizePublicOrigin,

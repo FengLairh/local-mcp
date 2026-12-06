@@ -56,27 +56,45 @@ export async function killProcessTree(pid) {
   }
 }
 
+let cachedBinDirs = null;
+let cachedBinDirsPathEnv = "";
+
 function commonBinDirs() {
+  const rawPath = String(process.env.PATH || "");
+  if (cachedBinDirs && cachedBinDirsPathEnv === rawPath) {
+    return cachedBinDirs;
+  }
   const home = os.homedir();
-  const pathDirs = String(process.env.PATH || "")
+  const pathDirs = rawPath
     .split(path.delimiter)
     .map((s) => s.trim())
     .filter(Boolean);
 
+  const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+  const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+  const envManagerDirs = [
+    process.env.NVM_SYMLINK || "",
+    process.env.NVM_HOME || "",
+    process.env.FNM_MULTISHELL_PATH || "",
+    process.env.VOLTA_HOME ? path.join(process.env.VOLTA_HOME, "bin") : "",
+    process.env.PNPM_HOME || "",
+  ].filter(Boolean);
+
   const extra =
     PLATFORM === "win32"
       ? [
-          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "agy", "bin"),
-          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Programs", "antigravity", "resources", "bin"),
-          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Programs", "antigravity", "bin"),
-          path.join(process.env.APPDATA || path.join(home, "AppData", "Roaming"), "npm"),
-          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Volta", "bin"),
-          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "pnpm"),
-          path.join(process.env.LOCALAPPDATA || path.join(home, "AppData", "Local"), "Author Software", "nvm", ".nodejs"),
+          ...envManagerDirs,
+          path.join(localAppData, "agy", "bin"),
+          path.join(localAppData, "Programs", "antigravity", "resources", "bin"),
+          path.join(localAppData, "Programs", "antigravity", "bin"),
+          path.join(appData, "npm"),
+          path.join(localAppData, "Volta", "bin"),
+          path.join(localAppData, "pnpm"),
           path.join(home, ".local", "bin"),
           path.join(home, ".codex", "bin"),
         ]
       : [
+          ...envManagerDirs,
           "/opt/homebrew/bin",
           "/usr/local/bin",
           path.join(home, ".local", "bin"),
@@ -85,7 +103,9 @@ function commonBinDirs() {
           "/Applications/Antigravity.app/Contents/Resources/app/extensions/antigravity/bin",
         ];
 
-  return Array.from(new Set([...pathDirs, ...extra]));
+  cachedBinDirsPathEnv = rawPath;
+  cachedBinDirs = Array.from(new Set([...pathDirs, ...extra]));
+  return cachedBinDirs;
 }
 
 function findExecutable(baseNames, extraCandidates = []) {

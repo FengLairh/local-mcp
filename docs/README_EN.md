@@ -42,9 +42,9 @@
 
 | Platform | Type | Direct Download |
 | :--- | :--- | :--- |
-| Windows x64 | One-Click Silent Installer | [LocalMCP-0.1.5-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.5/LocalMCP-0.1.5-win-x64-setup.exe) |
-| Windows x64 | Portable ZIP | [LocalMCP-0.1.5-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.5/LocalMCP-0.1.5-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-0.1.5-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.5/LocalMCP-0.1.5-mac-arm64.dmg) |
+| Windows x64 | One-Click Silent Installer | [LocalMCP-0.1.6-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-setup.exe) |
+| Windows x64 | Portable ZIP | [LocalMCP-0.1.6-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-0.1.6-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-mac-arm64.dmg) |
 
 ### CLI
 

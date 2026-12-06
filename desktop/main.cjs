@@ -698,22 +698,8 @@ class McpDesktopApplication {
           this.runtime.emitState();
           return;
         }
-        case "installMesh":
-        case "uninstallMesh": {
-          const mesh = await import("../src/core/mesh.js");
-          const dir = this.runtime.settings.primarySkillDir;
-          if (action === "installMesh") {
-            mesh.installMesh(dir, payload.targets, undefined, this.runtime.settings.language || "auto");
-          } else {
-            mesh.uninstallMesh(this.runtime.settings.meshDir || dir);
-          }
-          this.runtime.saveSettings({ meshDir: action === "installMesh" ? path.resolve(dir || path.join(require("node:os").homedir(), ".agents", "skills")) : "" });
-          return;
-        }
         case "openAuditFile": {
-          const current = path.join(this.runtime.auditDir, "actions.jsonl");
-          const legacy = path.join(this.runtime.auditDir, "events.jsonl");
-          const file = fs.existsSync(legacy) && (!fs.existsSync(current) || !fs.statSync(current).size) ? legacy : current;
+          const file = path.join(this.runtime.auditDir, "actions.jsonl");
           fs.mkdirSync(this.runtime.auditDir, { recursive: true });
           fs.closeSync(fs.openSync(file, "a"));
           const error = await shell.openPath(file);
@@ -722,8 +708,6 @@ class McpDesktopApplication {
         }
         case "discoverLocalTools":
           return this.runtime.discoverLocalTools();
-        case "importLocalFrpcConfig":
-          return this.runtime.importLocalFrpcConfig();
         case "importFrpConfigFile": {
           const res = await dialog.showOpenDialog(this.win, {
             title: "选择 frpc 配置文件",

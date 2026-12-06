@@ -181,8 +181,13 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
   };
 
   let lastEnvMtimeMs = -1;
+  let lastReloadCheckAt = 0;
+  state.configGeneration = 1;
 
   function reload({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && now - lastReloadCheckAt < 2000) return false;
+    lastReloadCheckAt = now;
     try {
       if (!existsSync(state.envFilePath)) return false;
       const mtimeMs = statSync(state.envFilePath).mtimeMs;
@@ -203,7 +208,6 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
-      if (parsed.DESKTOP_PRIMARY_SKILL_DIR !== undefined) state.primarySkillDir = Buffer.from(parsed.DESKTOP_PRIMARY_SKILL_DIR, "base64").toString("utf8");
       state.secretKey = pick("SECRET_KEY") || state.secretKey;
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
@@ -215,6 +219,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       if (pick("SAFE_EXECUTABLES")) {
         state.safeExecutables = parseSafeExecutables(pick("SAFE_EXECUTABLES"));
       }
+      state.configGeneration += 1;
       return true;
     } catch {
       return false;

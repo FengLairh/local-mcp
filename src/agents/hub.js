@@ -10,6 +10,7 @@ export class AgentHub {
     this.resolveAllowedCwd = resolveAllowedCwd || (async (p) => p || defaultCwd || process.cwd());
     this.defaultCwd = defaultCwd || process.cwd();
     this.audit = audit || (async () => {});
+    this._probeCache = { at: 0, value: null };
     this.reconcileStaleTasks();
   }
 
@@ -36,11 +37,16 @@ export class AgentHub {
     return { ...payload, inboxPiggyback: inbox };
   }
 
-  probeEngines() {
+  probeEngines({ force = false } = {}) {
+    const now = Date.now();
+    if (!force && this._probeCache.value && now - this._probeCache.at < 5000) {
+      return this._probeCache.value;
+    }
     const out = [];
     for (const provider of this.providers.values()) {
       out.push(provider.probe());
     }
+    this._probeCache = { at: now, value: out };
     return out;
   }
 
