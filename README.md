@@ -1,8 +1,12 @@
 # LocalMCP · 本地智控
 
-安全可控的本地无状态 MCP（Model Context Protocol）服务端与跨平台桌面客户端，让 ChatGPT、Gemini、Claude、Codex、Antigravity 等 AI 客户端通过细粒度权限可控访问本机文件、终端、桌面与本地多智能体。
+安全可控的本地无状态 MCP（Model Context Protocol）服务端与跨平台桌面客户端，让 **网页版/手机版 Gemini、ChatGPT、Claude** 以及本机 **Codex、Claude Code、Antigravity、DSH** 通过细粒度权限操控你的 Windows / macOS 电脑——**内置 Cua 后台无障碍引擎（不抢鼠标焦点）与一键公网穿透，免配 Tailscale 与命令行**。
 
-[![CI](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml) · [![npm](https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli)](https://www.npmjs.com/package/localmcp-cli) · **MIT License** · [下载安装包](#下载) · [快速使用](#快速使用) · [CI 与发版](#ci-与自动发版) · [关于与联系](#关于与联系)
+[![CI](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml) · [![npm](https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli)](https://www.npmjs.com/package/localmcp-cli) · **MIT License** · [下载安装包](#下载) · [快速使用](#快速使用) · [核心能力](#核心能力) · [关于与联系](#关于与联系)
+
+> **English**: Open-source desktop & CLI MCP server for Windows, macOS, and Linux (`npx localmcp-cli`). Connect cloud AI (Gemini Web/App, ChatGPT, Claude) to your local machine in 1 click via built-in Cloudflare/FRP tunnels (or zero-auth localhost mode) — bundling **Cua Driver (`v0.73.1`)** for background accessibility computer-use without hijacking your cursor, granular folder/write/shell switches, and cross-agent dispatch (`Claude Code` / `Codex` / `Antigravity` / `DSH`).
+>
+> **日本語**: Tailscale や複雑な CLI 設定なしで、Web/アプリ版 Gemini・ChatGPT・Claude から自宅の Windows / macOS を安全に操作できる MIT オープンソースのデスクトップアプリ（CLI版: `npx localmcp-cli`）。ワンクリック HTTPS トンネル発行、フォルダ・権限の GUI スイッチ管理、マウスを奪わないバックグラウンド操作エンジン **Cua Driver** を標準同梱しています。
 
 <br>
 
@@ -64,11 +68,12 @@ Node.js 20 及以上可在发布后运行 `npx localmcp-cli`。交互菜单支�
 
 ## 核心能力
 
-- **模块化无状态 MCP 2026-07-28 架构**：服务端拆分为 `src/core/`（配置热载、鉴权与审计、无状态协议封装）、`src/tools/`（20 个固定顺序工具注册中心）与 `src/agents/`，原生以无状态 JSON POST 响应并对孤立 `GET /mcp` 立即返回 `405`。
-- **智能 5 渠道路由**：支持 Cloudflare 授权固定域名、自定义 FRP（`frpc`，免手写 TOML 且支持一键导入本机 `Frpc-Desktop` 配置）、Tunnl.gg、localhost.run 与 Cloudflare Quick，自动择优并指数退避重连。
-- **跨智能体协同中枢（5 个 `agent_*` 工具）**：内置 `agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，支持 Antigravity（优先 `agy` CLI，自动回退桌面 `agentapi`）、Codex CLI、Claude Code 与 Gemini CLI，支持多实例互调、五态任务句柄（`working` / `input_required` / `completed` / `failed` / `cancelled`）与 push/inbox 双模通知。
-- **细粒度热控与代码诊断**：文件读写、终端命令、`code_diagnostics`（`tsc` / `ESLint` / `ruff`）、截屏、打开应用、Windows 键鼠自动化、macOS AppleScript 与智能体调度开关实时热生效，高权限调用全量写入本地审计日志。
-- **设备名定制与本地引导**：支持自定义客户端展示设备名（默认 `LocalMCP (<主机名>)`）与本地 `GUIDE.md` 实时引导（参考 [GUIDE.example.md](GUIDE.example.md)）。
+- **内置 Cua 后台桌面无障碍引擎（不抢鼠标与焦点）**：Windows 与 macOS 安装包原生内置 MIT 开源版 `Cua Driver v0.73.1`（默认关闭遥测），提供 `desktop_inspect` 与 `desktop_act` 工具，支持后台读取原生无障碍树、静默点击、输入与快捷键操作，前台正常办公娱乐互不干扰。
+- **网页版 / 手机版 AI 独立额度直连本机**：无需折腾 Tailscale Funnel 或公网 IP，点击圆环 1 秒生成加密 HTTPS MCP 地址，直接挂入 Gemini 网页版/手机端、ChatGPT 等云端客户端（不消耗本地 IDE 配额），也支持免鉴权「仅本机」模式。
+- **模块化无状态 MCP 2026-07-28 架构（28 个工具）**：服务端拆分为 `src/core/`（配置热载、OAuth 2.1 PKCE / 密钥鉴权与审计、无状态协议封装）、`src/tools/`（文件局部编辑、多文件补丁、分片传输、跨平台 UTF-8 终端、后台无障碍控制、约 300KB 在线无损热更 `self_update` 等 28 个工具）与 `src/agents/`。
+- **智能多渠道路由**：支持 Cloudflare 授权固定域名（填前缀自动识别根域名）、自定义 FRP（支持导入 `frpc.toml` / `frpc.ini` 与一键 TCP 测速）、Pinggy、Tunnl.gg、localhost.run 与 Cloudflare Quick，自动择优并断线重连。
+- **跨智能体协同中枢（5 个 `agent_*` 工具）**：内置 `agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，支持远程调度本机 Antigravity、Codex CLI、Claude Code、Gemini CLI、DSH 与 WorkBuddy，支持五态任务句柄与 push/inbox 双模通知。
+- **细粒度热控与代码诊断**：授权目录白名单、文件写入、终端命令、`code_diagnostics`（`tsc` / `ESLint` / `ruff`）、截屏、Cua 后台键鼠自动化、macOS AppleScript 与智能体调度开关实时热生效，高权限调用全量写入本地审计日志。
 
 <br>
 
