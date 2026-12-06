@@ -521,6 +521,7 @@ export default function App() {
 
   useEffect(() => {
     if (view !== "settings" || !state) return;
+    if (state.settings.autoUpdate === false) return;
     if (state.updateInfo?.checking) return;
     const lastTs = state.updateInfo?.checkedAt ? Date.parse(state.updateInfo.checkedAt) : 0;
     if (!lastTs || Date.now() - lastTs > 60_000) {
@@ -1718,7 +1719,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.0.17"}
+                          v{state.updateInfo?.currentVersion || "0.0.18"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
@@ -1939,11 +1940,19 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                  <div className="flex h-12 items-center justify-between">
-                    <span className="text-[13px] text-foreground">空闲时静默增量更新</span>
+                  <div className="flex min-h-12 items-center justify-between gap-3 py-2">
+                    <div className="flex flex-col">
+                      <span className="text-[13px] text-foreground">自动检查并静默更新</span>
+                      <span className="text-[11px] text-muted-foreground">
+                        关闭后禁用所有后台自动检查与增量更新，仅手动点击「检查更新」时触发
+                      </span>
+                    </div>
                     <Switch
                       checked={state.settings.autoUpdate !== false}
-                      onCheckedChange={(checked) => updateSetting({ autoUpdate: checked })}
+                      onCheckedChange={(checked) => {
+                        void updateSetting({ autoUpdate: checked });
+                        pushToast(checked ? "已开启自动检查与静默更新" : "已禁用自动更新");
+                      }}
                     />
                   </div>
                   <div className="flex h-12 items-center justify-between">

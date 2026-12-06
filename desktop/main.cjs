@@ -193,6 +193,7 @@ class McpDesktopApplication {
         void this.runtime.startSession();
       }
       const pollAndStage = async () => {
+        if (this.quitting || this.runtime.settings.autoUpdate === false) return;
         try {
           const info = await this.runtime.checkForUpdates({ silent: true });
           if (info?.hasUpdate && this.runtime.settings.autoUpdate !== false && !info.readyToApply) {
