@@ -2267,18 +2267,13 @@ export default function App() {
                         </div>
                       )}
                     </div>
-                    <div className="flex min-h-12 items-center justify-between gap-3 py-2.5">
-                      <div className="flex flex-col gap-0.5">
-                        <span className="text-[14px] text-foreground">自动检查并静默更新</span>
-                        <span className="text-[13px] text-muted-foreground">
-                          关闭后不再后台检查更新，仅在点击「检查更新」时执行
-                        </span>
-                      </div>
+                    <div className="flex h-12 items-center justify-between">
+                      <span className="text-[14px] text-foreground">自动检查并静默更新</span>
                       <Switch
                         checked={state.settings.autoUpdate !== false}
                         onCheckedChange={(checked) => {
                           void updateSetting({ autoUpdate: checked });
-                          pushToast(checked ? "已开启自动检查与静默更新" : "已禁用自动更新");
+                          pushToast(checked ? "已开启自动检查与静默更新" : "已关闭自动更新");
                         }}
                       />
                     </div>
