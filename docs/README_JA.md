@@ -4,7 +4,7 @@
 
 <p><strong>ローカル PC / Mac をクラウド版 Gemini・ChatGPT にワンクリック接続するオープンソースデスクトップアプリ</strong></p>
 
-<p>ログイン不要トンネル · Cua アクセシビリティ背景操作 · スマホ QR リモコン · 細粒度権限ロック</p>
+<p>ログイン不要トンネル · Everything / Spotlight ミリ秒検索 · Cua 背景デスクトップ操作 · スマホ対応リモコン · 内蔵スキルパック</p>
 
 <p>
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
@@ -15,7 +15,11 @@
 </p>
 
 <p>
-  <a href="../README.md">简体中文</a> | <a href="README_EN.md">English</a> | 日本語 | <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース</a> | <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
+  <a href="../README.md">简体中文</a> · <a href="README_EN.md">English</a> · <strong>日本語</strong>
+</p>
+
+<p>
+  <a href="#ダウンロード">ダウンロード</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
 </p>
 
 </div>
@@ -38,41 +42,45 @@
 
 ## ダウンロード
 
-### デスクトップ版（ランタイム・トンネル同梱）
+### デスクトップ版（ランタイム・トンネル・検索エンジン同梱）
 
 | OS | 種類 | 直接ダウンロード |
 | :--- | :--- | :--- |
-| Windows x64 | インストーラー版（ワンクリック更新対応） | [LocalMCP-0.1.6-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-setup.exe) |
-| Windows x64 | ポータブル版（ZIP） | [LocalMCP-0.1.6-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-0.1.6-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-mac-arm64.dmg) |
+| Windows x64 | インストーラー版（サイレント更新対応） | [LocalMCP-0.1.7-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-setup.exe) |
+| Windows x64 | ポータブル版（ZIP） | [LocalMCP-0.1.7-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-0.1.7-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg) |
+
+> macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択してください。
+>
+> 過去バージョンおよび `SHA256SUMS.txt` は [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) をご確認ください。
 
 ### CLI 版
 
-Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマホ操作パネルの QR 表示は `npx localmcp-cli ui`）。
+Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマホ・タブレット対応コンソールの URL 表示は `npx localmcp-cli ui`）。
 
 <br>
 
 ## 使い方
 
-1. **LocalMCP** を開き、中央リングをクリックして接続
-2. **URL をコピー** して Gemini / ChatGPT に貼るか、**スマホリモコン** で QR を読取
-3. ウィンドウを閉じるとトレイに常駐し、フォルダと権限を即時切替
+1. **LocalMCP** を開き、中央リングをクリックして接続（**自動 / 中文 / English / 日本語** 切替対応）
+2. **URL をコピー** して Gemini / ChatGPT に貼り付けるか、**スマホリモコン** で QR コードを読み取る
+3. ウィンドウを閉じるとトレイに軽量常駐し、許可フォルダ・権限・内蔵スキルパックをリアルタイム切替
 
 <br>
 
-## 内蔵ツール
+## 内蔵ツールとスキル
 
-接続時に OS・許可フォルダ・`GUIDE.md`・ローカル Skill 索引（`~/.agents` / `~/.codex` / `~/.claude`）を自動注入し、28 ツールを制御公開します：
+OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優先ルールと多言語対応ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動連携します：
 
-| 分類 | ツール | 用途 |
-| :--- | :--- | :--- |
-| ファイル | `list_directory` `read_file` `write_file` `edit_file` `apply_patch` `transfer_file` `search_files` | 分割読込、部分置換、複数差分適用、チャンク転送、正規表現検索 |
-| シェル | `computer_status` `code_diagnostics` `run_shell` `run_powershell` `run_command` `self_update` | UTF-8 シェル、`tsc` / `ESLint` / `ruff` 診断、無瞬断更新 |
-| デスクトップ | `desktop_inspect` `desktop_act` `take_screenshot` `open_target` `run_applescript` ほか | マウスを奪わない Cua 背景ツリー読取・操作、スクショ、自動化 |
-| エージェント | `agent_list` `agent_register` `agent_dispatch` `agent_result` `agent_notify` | Antigravity・Codex・Claude Code・DSH の進行確認と委譲 |
+- **ファイル操作＆ミリ秒検索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows は内蔵 Everything、macOS は Spotlight `mdfind` で高速検索）
+- **シェル＆無瞬断アップデート**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`self_update`（トンネルを維持したまま約 300ms でホットスワップ更新）
+- **背景デスクトップ操作**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` ほか（マウスを奪わない Cua 背景アクセシビリティ操作）
+- **マルチエージェント連携＆スキルパック**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`、および表示言語に自動追従する `localmcp-mesh`・`localmcp-calendar`（Windows / macOS カレンダー連携）
 
 <br>
 
 ## ライセンス
+
+`secret-key` を含む接続 URL は端末の操作権限に直結するため、ご自身の信頼できるクライアントのみで使用してください。
 
 [MIT License](../LICENSE)（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。同梱バイナリおよび依存ライブラリのライセンス表記は [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) を参照してください。

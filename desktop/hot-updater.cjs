@@ -44,15 +44,53 @@ function getHotUpdatePaths(dataDir) {
   };
 }
 
+function hasRequiredRuntimePackages(modulesDir) {
+  return (
+    fs.existsSync(path.join(modulesDir, "@modelcontextprotocol")) &&
+    fs.existsSync(path.join(modulesDir, "dotenv", "package.json"))
+  );
+}
+
+function removeLinkOrDir(targetPath) {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      try {
+        fs.unlinkSync(targetPath);
+        return;
+      } catch {}
+    }
+    fs.rmSync(targetPath, { recursive: true, force: true });
+  } catch {}
+}
+
 function ensureNodeModulesLink(targetAppDir, bundledAppDir) {
-  const srcModules = path.join(bundledAppDir, "node_modules");
+  if (!targetAppDir || !bundledAppDir) return;
+  const rawSrcModules = path.join(bundledAppDir, "node_modules");
   const dstModules = path.join(targetAppDir, "node_modules");
-  if (!fs.existsSync(srcModules)) return;
+  if (!fs.existsSync(rawSrcModules)) return;
+
+  let srcModules = rawSrcModules;
+  try {
+    srcModules = fs.realpathSync(rawSrcModules);
+  } catch {}
+  if (path.resolve(srcModules) === path.resolve(dstModules)) return;
+
   try {
     const st = fs.lstatSync(dstModules);
     if (st.isSymbolicLink() || st.isDirectory()) {
-      if (fs.existsSync(path.join(dstModules, "@modelcontextprotocol"))) return;
-      fs.rmSync(dstModules, { recursive: true, force: true });
+      let realDst = "";
+      try {
+        realDst = fs.realpathSync(dstModules);
+      } catch {}
+      if (
+        realDst &&
+        path.resolve(realDst) === path.resolve(srcModules) &&
+        hasRequiredRuntimePackages(dstModules)
+      ) {
+        return;
+      }
+      removeLinkOrDir(dstModules);
     }
   } catch {}
   fs.symlinkSync(srcModules, dstModules, process.platform === "win32" ? "junction" : "dir");
@@ -169,13 +207,16 @@ function readJsonSafe(filePath) {
   }
 }
 
-function activateStagedHotPatch({ dataDir, currentVersion }) {
+function activateStagedHotPatch({ dataDir, currentVersion, bundledAppDir }) {
   const paths = getHotUpdatePaths(dataDir);
   const staged = readJsonSafe(paths.stagedFile);
   if (!staged || !staged.version || !staged.appDir) {
     return null;
   }
   validateExtractedAppDir(staged.appDir);
+  if (bundledAppDir) {
+    ensureNodeModulesLink(staged.appDir, bundledAppDir);
+  }
 
   const activeRecord = {
     ...staged,
@@ -441,7 +482,8 @@ function cleanupLegacyProgramFilesInstall({
   }
   const pfDir = path.join(env.ProgramFiles || "C:\\Program Files", "LocalMCP");
   const legacyUninstaller = path.join(pfDir, "Uninstall LocalMCP.exe");
-  if (!fs.existsSync(legacyUninstaller)) {
+  const legacyExe = path.join(pfDir, "LocalMCP.exe");
+  if (!fs.existsSync(legacyUninstaller) && !fs.existsSync(legacyExe)) {
     return { triggered: false, reason: "no_legacy_uninstaller" };
   }
 
@@ -451,15 +493,44 @@ function cleanupLegacyProgramFilesInstall({
   const psLines = [
     "$ErrorActionPreference = 'SilentlyContinue'",
     "$uninst = $env:__MCP_LEGACY_UNINST",
-    "$desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'",
-    "$startLnk = Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'",
-    "$deskBytes = if (Test-Path -LiteralPath $desktopLnk) { [IO.File]::ReadAllBytes($desktopLnk) } else { $null }",
-    "$startBytes = if (Test-Path -LiteralPath $startLnk) { [IO.File]::ReadAllBytes($startLnk) } else { $null }",
+    "$currentExe = $env:__MCP_CURRENT_EXE",
+    "$flagFile = $env:__MCP_CLEANUP_FLAG",
     "if ($uninst -and (Test-Path -LiteralPath $uninst)) {",
-    "  try { Start-Process -FilePath $uninst -ArgumentList @('/S') -Wait -ErrorAction Stop } catch {}",
+    "  try { Start-Process -FilePath $uninst -ArgumentList @('/S') -Wait -WindowStyle Hidden -ErrorAction Stop } catch {}",
     "}",
-    "if ($deskBytes -and -not (Test-Path -LiteralPath $desktopLnk)) { [IO.File]::WriteAllBytes($desktopLnk, $deskBytes) }",
-    "if ($startBytes -and -not (Test-Path -LiteralPath $startLnk)) { [IO.File]::WriteAllBytes($startLnk, $startBytes) }",
+    "if ($currentExe -and (Test-Path -LiteralPath $currentExe)) {",
+    "  $wsh = New-Object -ComObject WScript.Shell",
+    "  $userLnks = @(",
+    "    (Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'),",
+    "    (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'),",
+    "    'C:\\Users\\Public\\Desktop\\本地智控.lnk',",
+    "    'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\本地智控.lnk'",
+    "  )",
+    "  foreach ($lnk in $userLnks) {",
+    "    if (Test-Path -LiteralPath $lnk) {",
+    "      $sc = $wsh.CreateShortcut($lnk)",
+    "      if ($sc.TargetPath -match 'Program Files\\\\LocalMCP') {",
+    "        try {",
+    "          $sc.TargetPath = $currentExe",
+    "          $sc.WorkingDirectory = Split-Path -Parent $currentExe",
+    "          $sc.Save()",
+    "        } catch {}",
+    "      }",
+    "    }",
+    "  }",
+    "  $userDeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'",
+    "  if (-not (Test-Path -LiteralPath $userDeskLnk) -and -not (Test-Path -LiteralPath 'C:\\Users\\Public\\Desktop\\本地智控.lnk')) {",
+    "    try {",
+    "      $sc = $wsh.CreateShortcut($userDeskLnk)",
+    "      $sc.TargetPath = $currentExe",
+    "      $sc.WorkingDirectory = Split-Path -Parent $currentExe",
+    "      $sc.Save()",
+    "    } catch {}",
+    "  }",
+    "}",
+    "if ($flagFile -and (-not $uninst -or -not (Test-Path -LiteralPath $uninst))) {",
+    "  Set-Content -LiteralPath $flagFile -Value ([DateTime]::UtcNow.ToString('o')) -Encoding UTF8 -ErrorAction SilentlyContinue",
+    "}",
     "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
   ].join("\r\n");
 
@@ -472,7 +543,12 @@ function cleanupLegacyProgramFilesInstall({
       detached: true,
       stdio: "ignore",
       windowsHide: true,
-      env: { ...env, __MCP_LEGACY_UNINST: legacyUninstaller },
+      env: {
+        ...env,
+        __MCP_LEGACY_UNINST: legacyUninstaller,
+        __MCP_CURRENT_EXE: execPath,
+        __MCP_CLEANUP_FLAG: flagPath,
+      },
     }
   );
   child?.unref?.();

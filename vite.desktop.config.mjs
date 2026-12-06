@@ -23,11 +23,21 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (!id.includes("node_modules")) return undefined;
-          if (id.includes("framer-motion")) return "vendor-motion";
-          if (id.includes("lucide-react")) return "vendor-icons";
-          if (id.includes("radix-ui") || id.includes("@radix-ui")) return "vendor-radix";
-          if (id.includes("react-dom") || id.includes(`${path.sep}react${path.sep}`)) return "vendor-react";
+          const norm = id.replace(/\\/g, "/");
+          if (!norm.includes("/node_modules/")) return undefined;
+          if (norm.includes("/lucide-react/")) return "vendor-icons";
+          if (norm.includes("/framer-motion/") || norm.includes("/motion-dom/") || norm.includes("/motion-utils/")) {
+            return "vendor-motion";
+          }
+          if (
+            norm.includes("/react/") ||
+            norm.includes("/react-dom/") ||
+            norm.includes("/scheduler/") ||
+            norm.includes("/radix-ui/") ||
+            norm.includes("/@radix-ui/")
+          ) {
+            return "vendor-ui";
+          }
           return undefined;
         },
       },

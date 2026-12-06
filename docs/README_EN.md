@@ -2,9 +2,9 @@
 
 <h1>LocalMCP</h1>
 
-<p><strong>One-Click Open-Source Desktop Bridge Connecting Your PC/Mac to Cloud Gemini & ChatGPT</strong></p>
+<p><strong>One-Click Open-Source Desktop Bridge Connecting Your PC / Mac to Cloud Gemini & ChatGPT</strong></p>
 
-<p>Zero-Login Tunneling · Cua Accessibility Desktop Control · Mobile QR Cockpit · Granular Permission Locks</p>
+<p>Zero-Login Tunneling · Millisecond Everything / Spotlight Search · Cua Background Desktop Control · Responsive Mobile Cockpit · Built-in Skill Packs</p>
 
 <p>
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
@@ -15,7 +15,11 @@
 </p>
 
 <p>
-  <a href="../README.md">简体中文</a> | English | <a href="README_JA.md">日本語</a> | <a href="https://github.com/ssesweb/local-mcp/releases/latest">Releases</a> | <a href="https://github.com/ssesweb/local-mcp/issues">Issues</a>
+  <a href="../README.md">简体中文</a> · <strong>English</strong> · <a href="README_JA.md">日本語</a>
+</p>
+
+<p>
+  <a href="#download">Download</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/ssesweb/local-mcp/issues">Issues</a>
 </p>
 
 </div>
@@ -38,41 +42,45 @@
 
 ## Download
 
-### Desktop App (Bundled Runtime & Tunnel Binaries)
+### Desktop App (Bundled Runtime, Tunnel & Search Binaries)
 
 | Platform | Type | Direct Download |
 | :--- | :--- | :--- |
-| Windows x64 | One-Click Silent Installer | [LocalMCP-0.1.6-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-setup.exe) |
-| Windows x64 | Portable ZIP | [LocalMCP-0.1.6-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-0.1.6-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-mac-arm64.dmg) |
+| Windows x64 | One-Click Silent Installer | [LocalMCP-0.1.7-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-setup.exe) |
+| Windows x64 | Portable ZIP | [LocalMCP-0.1.7-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-0.1.7-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg) |
+
+> On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**.
+>
+> Checksums (`SHA256SUMS.txt`) and all assets are available on [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest).
 
 ### CLI
 
-On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints the mobile QR remote cockpit URL).
+On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints the responsive mobile / tablet / PC remote cockpit URL).
 
 <br>
 
 ## Quick Start
 
-1. Open **LocalMCP** and click the center ring to connect
-2. Click **Copy URL** for Gemini / ChatGPT, or **Mobile Remote** to scan the QR code
-3. Close the window to keep it running in the tray with live folder and permission switches
+1. Open **LocalMCP** and click the center ring to connect (supports **Auto / 简体中文 / English / 日本語**)
+2. Click **Copy URL** to paste into Gemini / ChatGPT, or click **Mobile Remote** to scan the QR code
+3. Close the window to stay lightweight in the system tray with live folder, permission, and skill-pack toggles
 
 <br>
 
-## Built-in Tools
+## Built-in Tools & Skills
 
-On connect, LocalMCP injects host OS, allowed roots, `GUIDE.md` rules, and local skill indexes (`~/.agents`, `~/.codex`, `~/.claude`), exposing 28 permission-gated tools:
+On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the top of instructions, and syncs auto-localized skills (`~/.agents`, `~/.codex`, `~/.claude`, `~/.cursor`, `~/.dsh`):
 
-| Group | Tools | Purpose |
-| :--- | :--- | :--- |
-| Files | `list_directory` `read_file` `write_file` `edit_file` `apply_patch` `transfer_file` `search_files` | Paginated I/O, partial edits, multi-file diffs, chunked transfer, regex search |
-| Shell | `computer_status` `code_diagnostics` `run_shell` `run_powershell` `run_command` `self_update` | UTF-8 shell, `tsc` / `ESLint` / `ruff` checks, zero-drop live update |
-| Desktop | `desktop_inspect` `desktop_act` `take_screenshot` `open_target` `run_applescript` + pointer fallback | Background Cua accessibility tree & click/type without stealing cursor |
-| Agents | `agent_list` `agent_register` `agent_dispatch` `agent_result` `agent_notify` | Orchestrate local Antigravity, Codex, Claude Code, and DSH sessions |
+- **Files & Millisecond Search**: `list_directory`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `transfer_file`, `search_files` (bundled Everything on Windows, native Spotlight `mdfind` on macOS)
+- **Shell & Zero-Drop Updates**: `computer_status`, `code_diagnostics`, `run_shell`, `run_powershell`, `run_command`, `self_update` (~300ms live hot-swap without dropping active tunnels)
+- **Background Desktop Control**: `desktop_inspect`, `desktop_act`, `take_screenshot`, `open_target`, `run_applescript` + pointer fallback (Cua accessibility tree inspection & actions without stealing mouse focus)
+- **Multi-Agent Mesh & Skill Packs**: `agent_list`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`, plus auto-localized `localmcp-mesh` and cross-platform `localmcp-calendar` (Windows + macOS)
 
 <br>
 
 ## License
+
+Keep URLs containing `secret-key` strictly private to your own trusted clients.
 
 Released under the [MIT License](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)). Third-party component attributions are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

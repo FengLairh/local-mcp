@@ -1,35 +1,35 @@
 {
-  "version": "0.1.6",
+  "version": "0.1.7",
   "releasedAt": "2026-12-07",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "MCP 热路径性能提速数十倍：引入无状态 JSON-RPC 直通调度、技能目录软链去重与多级内存缓存，消除每次请求重复扫盘与双日志写入",
-    "MCP 会话上下文体积精简超 65%：按运行平台动态裁剪专属工具、剥离非 OAuth 冗余元数据与未使用 PIN 字段，大幅压缩 computer_status 与工具 Schema",
-    "清理历史补丁与机器耦合代码：移除特定个人目录/第三方客户端嗅探、Base64 双轨环境变量与旧版双日志桥接，并完成桌面渲染层按需分包"
+    "修复桌面端智能体页空白屏与设置页卡片挤压问题：修正智能体页语言参数引用并补充全局异常恢复栏，为全部滚动面板补齐防压缩布局",
+    "加固连续多轮增量热更新稳定性：固化底层依赖目录映射并校验核心运行库完整性，后端热替换异常时自动无感回滚保活隧道",
+    "优化旧版双目录残留清理与三语文档排版：自动修正指向旧版 Program Files 的桌面与开始菜单快捷方式，并改善中英日 README 阅读换行"
   ],
   "notesI18n": {
     "zh": [
-      "MCP 热路径性能提速数十倍：引入无状态 JSON-RPC 直通调度、技能目录软链去重与多级内存缓存，消除每次请求重复扫盘与双日志写入",
-      "MCP 会话上下文体积精简超 65%：按运行平台动态裁剪专属工具、剥离非 OAuth 冗余元数据与未使用 PIN 字段，大幅压缩 computer_status 与工具 Schema",
-      "清理历史补丁与机器耦合代码：移除特定个人目录/第三方客户端嗅探、Base64 双轨环境变量与旧版双日志桥接，并完成桌面渲染层按需分包"
+      "修复桌面端智能体页空白屏与设置页卡片挤压问题：修正智能体页语言参数引用并补充全局异常恢复栏，为全部滚动面板补齐防压缩布局",
+      "加固连续多轮增量热更新稳定性：固化底层依赖目录映射并校验核心运行库完整性，后端热替换异常时自动无感回滚保活隧道",
+      "优化旧版双目录残留清理与三语文档排版：自动修正指向旧版 Program Files 的桌面与开始菜单快捷方式，并改善中英日 README 阅读换行"
     ],
     "en": [
-      "10x+ MCP hot-path speedup: added direct stateless JSON-RPC dispatch, symlink-deduplicated skill discovery caching, and single-file audit writes",
-      "65%+ MCP context reduction: platform-aware tool pruning, stripped unused PIN/OAuth metadata, and compact computer_status & tool schemas",
-      "Architecture cleanup & UI code-splitting: removed machine-specific path assumptions and legacy compatibility shims, and split desktop vendor chunks"
+      "Fixed Desktop UI regressions: resolved Agents tab blank-screen crash, added an error recovery boundary with frameless window controls, and fixed Flexbox vertical squashing across all 7 Settings panels",
+      "Hardened multi-hop in-place hot-updates: flattened node_modules junctions to the immutable base bundle, verified dotenv/MCP SDK integrity, and added automatic backend rollback to keep tunnels alive",
+      "Improved legacy Program Files shortcut repair and enhanced Chinese/English/Japanese README readability"
     ],
     "ja": [
-      "MCP ホットパスを 10 倍以上高速化：ステートレス JSON-RPC 直接ディスパッチ、スキル検索キャッシュ＆重複排除、単一監査ログ化を実装",
-      "MCP コンテキスト量を 65% 以上削減：OS 別の不要ツール除外、非 OAuth メタデータや未使用 PIN 定義の省略、computer_status とスキーマを軽量化",
-      "レガシー互換コードの整理とデスクトップ UI バンドル分割を実施"
+      "デスクトップ UI の不具合を修正：エージェント画面の白画面クラッシュと設定パネルの縦潰れを解消し、エラー復旧バウンダリを追加",
+      "連続ホットアップデートの安定性を強化：node_modules ジャンクションの多重連鎖による破損を防止し、異常時の自動ロールバックを実装",
+      "旧 Program Files 版ショートカットの自動修復と 3 言語 README の可読性を改善"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-setup.exe",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-setup.exe",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg"
   }
 }

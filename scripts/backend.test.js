@@ -1546,3 +1546,74 @@ test("slimmed MCP context keeps tools/list under 16KB, prunes cross-platform too
   assert.ok(Array.isArray(statusRes.structuredContent.localSkills.skills));
   assert.ok(statusRes.structuredContent.hints.every((h) => !h.startsWith("[用户引导]")));
 });
+
+test("multi-hop hot-update flattens node_modules junctions across pruning and desktop UI guards against shrink/undef regressions", async t => {
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const { activateStagedHotPatch, ensureNodeModulesLink, getHotUpdatePaths } = req("../desktop/hot-updater.cjs");
+
+  const baseDir = await realpath(await temporary(t));
+  const dataDir = await realpath(await temporary(t));
+  const bundledAppDir = path.join(baseDir, "bundled-app");
+  const realModules = path.join(bundledAppDir, "node_modules");
+  await mkdir(path.join(realModules, "@modelcontextprotocol"), { recursive: true });
+  await mkdir(path.join(realModules, "dotenv"), { recursive: true });
+  await writeFile(path.join(realModules, "dotenv", "package.json"), JSON.stringify({ name: "dotenv", version: "16.0.0" }));
+  await writeFile(path.join(bundledAppDir, "package.json"), JSON.stringify({ name: "local-mcp", version: "0.1.0" }));
+
+  const makeMockExtracted = async (ver) => {
+    const { versionsDir, stagedFile } = getHotUpdatePaths(dataDir);
+    const vDir = path.join(versionsDir, `v${ver}`);
+    await mkdir(path.join(vDir, "desktop", "renderer-dist"), { recursive: true });
+    await mkdir(path.join(vDir, "src"), { recursive: true });
+    await writeFile(path.join(vDir, "package.json"), JSON.stringify({ name: "local-mcp", version: ver }));
+    await writeFile(path.join(vDir, "desktop", "main.cjs"), "// main\n");
+    await writeFile(path.join(vDir, "desktop", "runtime-manager.cjs"), "module.exports = {};\n");
+    await writeFile(path.join(vDir, "desktop", "preload.cjs"), "// preload\n");
+    await writeFile(path.join(vDir, "desktop", "renderer-dist", "index.html"), "<html></html>\n");
+    await writeFile(path.join(vDir, "src", "server.js"), "// server\n");
+    await writeFile(stagedFile, JSON.stringify({ version: ver, runtimeAbi: "abi-test", appDir: vDir }));
+    return vDir;
+  };
+
+  const prevOverrideEnv = process.env.LOCAL_MCP_BUNDLED_APP_DIR;
+  delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
+  t.after(() => {
+    if (prevOverrideEnv !== undefined) process.env.LOCAL_MCP_BUNDLED_APP_DIR = prevOverrideEnv;
+  });
+
+  const manager = new RuntimeManager(bundledAppDir, { dataDir });
+  try {
+    // Simulate 3 consecutive in-place hot-updates (0.1.0 -> 0.1.1 -> 0.1.2 -> 0.1.3) where 0.1.1 gets pruned!
+    for (const nextVer of ["0.1.1", "0.1.2", "0.1.3"]) {
+      const vDir = await makeMockExtracted(nextVer);
+      ensureNodeModulesLink(vDir, manager.getBundledAppDir());
+      const activated = activateStagedHotPatch({
+        dataDir,
+        currentVersion: manager.appVersion,
+        bundledAppDir: manager.getBundledAppDir(),
+      });
+      assert.ok(activated);
+      await manager.hotSwapBackendAndVersion(activated);
+      assert.equal(manager.getBundledAppDir(), bundledAppDir);
+    }
+
+    const v3Modules = path.join(getHotUpdatePaths(dataDir).versionsDir, "v0.1.3", "node_modules");
+    assert.equal(await realpath(v3Modules), await realpath(realModules));
+    const dotenvPkg = JSON.parse(await readFile(path.join(v3Modules, "dotenv", "package.json"), "utf8"));
+    assert.equal(dotenvPkg.name, "dotenv");
+  } finally {
+    await manager.dispose();
+  }
+
+  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 7 settings blocks carry shrink-0
+  const appJsx = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.equal(appJsx.includes("uiLocale={uiLocale}"), false);
+  assert.equal(appJsx.includes("uiLocale={resolvedLang}"), true);
+  const settingsSlice = appJsx.slice(appJsx.indexOf("[ SYS // CONFIG ]"));
+  const settingsPanels = settingsSlice.match(/className="hg-panel[^"]*"/g) || [];
+  assert.equal(settingsPanels.length, 7);
+  for (const panel of settingsPanels) {
+    assert.ok(panel.includes("shrink-0"), `Settings panel missing shrink-0: ${panel}`);
+  }
+});

@@ -4,7 +4,7 @@
 
 <p><strong>一键把本地电脑接进云端 Gemini / ChatGPT 的开源桌面端</strong></p>
 
-<p>免登录穿透 · Cua 无障碍控制桌面 · 手机扫码遥控 · 细粒度权限锁</p>
+<p>免登录穿透 · Everything / Spotlight 毫秒检索 · Cua 无焦点桌面操控 · 手机多端遥控 · 内置跨平台技能包</p>
 
 <p>
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
@@ -15,7 +15,11 @@
 </p>
 
 <p>
-  简体中文 | <a href="docs/README_EN.md">English</a> | <a href="docs/README_JA.md">日本語</a> | <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> | <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
+  <strong>简体中文</strong> · <a href="docs/README_EN.md">English</a> · <a href="docs/README_JA.md">日本語</a>
+</p>
+
+<p>
+  <a href="#下载">立即下载</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
 </p>
 
 </div>
@@ -38,40 +42,40 @@
 
 ## 下载
 
-### 桌面端（内置完整运行环境与隧道组件，下载即用）
+### 桌面端（内置完整运行环境、隧道与索引组件，下载即用）
 
 | 平台 | 类型 | 直接下载 |
 | :--- | :--- | :--- |
-| Windows x64 | 安装版（一键静默安装） | [LocalMCP-0.1.6-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-setup.exe) |
-| Windows x64 | 绿色便携版（解压即用） | [LocalMCP-0.1.6-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-0.1.6-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.6/LocalMCP-0.1.6-mac-arm64.dmg) |
+| Windows x64 | 安装版（一键静默安装与升级） | [LocalMCP-0.1.7-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-setup.exe) |
+| Windows x64 | 绿色便携版（解压即用） | [LocalMCP-0.1.7-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-0.1.7-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg) |
 
-> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可。历史版本与 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
+> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可。
+>
+> 历史版本与校验文件 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
 
 ### 命令行（CLI）
 
-Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务（执行 `npx localmcp-cli ui` 输出手机扫码遥控地址）。
+Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx localmcp-cli ui` 输出手机 / 平板 / PC 自适应遥控工作台地址。
 
 <br>
 
 ## 快速使用
 
-1. 打开 **本地智控**，点击中心圆环连接
-2. 点击 **复制连接地址** 填入 Gemini / ChatGPT，或点 **手机遥控** 扫码
-3. 关闭窗口自动驻留托盘，在面板随时开关目录与权限
+1. 打开 **本地智控**，点击中心圆环建立连接（支持自动跟随系统或切换 **中文 / English / 日本語**）
+2. 点击 **复制连接地址** 填入云端 Gemini / ChatGPT，或点击 **手机遥控** 扫码进入远程会话工作台
+3. 关闭窗口自动轻量驻留系统托盘，随时在面板实时开关授权目录、细粒度权限与内置技能包
 
 <br>
 
-## 内置工具
+## 内置工具与技能
 
-连接后自动向 AI 注入系统环境、授权目录、`GUIDE.md` 规则与本机 Skill 索引（`~/.agents`、`~/.codex`、`~/.claude`），并按开关开放 28 个工具：
+连接后按运行平台精简暴露核心工具，自动置顶注入 `GUIDE.md` 偏好规则与本机技能索引（自动同步 `~/.agents`、`~/.codex`、`~/.claude`、`~/.cursor`、`~/.dsh` 等目录，随界面语言自动切换中/英/日技能文档）：
 
-| 分类 | 工具 | 作用 |
-| :--- | :--- | :--- |
-| 文件 | `list_directory` `read_file` `write_file` `edit_file` `apply_patch` `transfer_file` `search_files` | 分页读写、局部替换、多文件补丁、分片传输与正则检索 |
-| 终端 | `computer_status` `code_diagnostics` `run_shell` `run_powershell` `run_command` `self_update` | UTF-8 脚本、`tsc` / `ESLint` / `ruff` 诊断与不断连热更 |
-| 桌面 | `desktop_inspect` `desktop_act` `take_screenshot` `open_target` `run_applescript` 及键鼠兜底 | Cua 后台读无障碍树与静默点按（不抢鼠标）、截屏与自动化 |
-| 协同 | `agent_list` `agent_register` `agent_dispatch` `agent_result` `agent_notify` | 调度本机 Antigravity、Codex、Claude Code、DSH 会话与通知 |
+- **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 内置 Everything、macOS 调 Spotlight `mdfind` 毫秒检索）
+- **终端与热更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`self_update`（约 300ms 无损热更新，不断隧道不变密钥）
+- **无焦点桌面操控**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` 及键鼠兜底（内置 Cua Driver 后台读取无障碍树并点按输入，不抢占鼠标焦点）
+- **多智能体协同与技能包**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，内置 `localmcp-mesh` 多智能体协作与 `localmcp-calendar`（Windows + macOS 本地日程提醒）一键技能包
 
 <br>
 
@@ -93,4 +97,6 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务（执行 `npx 
 
 ## 安全与许可
 
-带 `secret-key` 的地址等同本机控制权限，仅限本人可信客户端使用。本项目采用 [MIT License](LICENSE) 开源（Copyright © 2026 Tong Li / ssesweb），内置及依赖开源组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+带 `secret-key` 的连接地址等同本机控制权限，仅限本人可信客户端使用。
+
+本项目采用 [MIT License](LICENSE) 开源（Copyright © 2026 Tong Li / ssesweb），内置二进制与依赖开源组件声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

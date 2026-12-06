@@ -255,7 +255,7 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
       transition={{ duration: 0.14 }}
       aria-busy={busy}
     >
-      <div className="flex items-center justify-between gap-3 border-b border-border pb-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
         <div className="flex items-baseline gap-2.5">
           <span className="font-mono text-[13px] text-muted-foreground">
             [ 04 // AGENTS & SKILLS ]
@@ -273,7 +273,7 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
         </p>
       )}
 
-      <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
+      <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[3px] px-4">
         <div className="flex min-h-11 items-center justify-between gap-3 py-2">
           <span className="text-[14px] text-foreground">{libCopy.autoInjectLabel}</span>
           <Switch
@@ -316,7 +316,7 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
       </div>
 
       {skillPacks.length > 0 && (
-        <section className="flex flex-col gap-2">
+        <section className="flex shrink-0 flex-col gap-2">
           <div className="flex items-baseline gap-2.5">
             <span className="font-mono text-[13px] text-muted-foreground">
               [ PACKS // {skillPacks.length} ]
@@ -360,7 +360,7 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
         </section>
       )}
 
-      <div className="hg-panel overflow-hidden rounded-[3px]">
+      <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
         <div className="hg-hatch grid grid-cols-[172px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
           <span>{libCopy.colName}</span>
           <span>{libCopy.colLocation}</span>
@@ -455,7 +455,7 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
       </div>
 
       {library && (
-        <section className="flex flex-col gap-2.5 pt-1">
+        <section className="flex shrink-0 flex-col gap-2.5 pt-1">
           <div className="flex items-center justify-between gap-3 border-b border-border pb-2.5">
             <div className="flex items-baseline gap-2.5">
               <span className="font-mono text-[13px] text-muted-foreground">
@@ -626,9 +626,10 @@ export default function App() {
   useEffect(() => {
     if (!api) return undefined;
     let mounted = true;
-    Promise.all([api.invoke("getState"), api.invoke("getGuide")]).then(
-      ([initState, guideResp]) => {
-        if (!mounted) return;
+    api
+      .invoke("getState")
+      .then((initState) => {
+        if (!mounted || !initState) return;
         setState(initState);
         lastPhaseRef.current = initState.phase;
         setDeviceNameDraft(initState.settings?.deviceName || "");
@@ -645,12 +646,19 @@ export default function App() {
           frpSubdomain: initState.settings?.frpSubdomain || "",
           frpPublicUrl: initState.settings?.frpPublicUrl || "",
         });
+      })
+      .catch(() => {});
+
+    api
+      .invoke("getGuide")
+      .then((guideResp) => {
+        if (!mounted || !guideResp) return;
         setGuideText(guideResp.content || "");
-        if (guideResp?.preview) {
+        if (guideResp.preview) {
           setGuidePreview(guideResp.preview);
         }
-      }
-    );
+      })
+      .catch(() => {});
 
     const offState = api.onState((next) => {
       const becameConnected =
@@ -834,7 +842,57 @@ export default function App() {
     );
   }
 
-  if (!state) return null;
+  if (!state) {
+    const isMacBoot = api?.platform === "darwin";
+    return (
+      <div className="flex h-full flex-col bg-background text-foreground">
+        <header className={`win-dragbar ${isMacBoot ? "is-mac" : ""}`}>
+          <div className="flex h-full items-center gap-2.5">
+            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
+              <Terminal size={12} strokeWidth={2.4} />
+            </span>
+            <span className="text-[14px] font-semibold tracking-tight text-foreground">
+              {UI_COPY.brand.name}
+            </span>
+            <span className="font-mono text-[13px] text-muted-foreground">
+              // LocalMCP · ENDFIELD
+            </span>
+          </div>
+          {!isMacBoot && (
+            <div className="win-controls">
+              <button
+                type="button"
+                className="win-btn"
+                aria-label={dCopy.win.minimize}
+                onClick={() => api.invoke("winMinimize")}
+              >
+                <Minus size={14} strokeWidth={1.7} />
+              </button>
+              <button
+                type="button"
+                className="win-btn"
+                aria-label={dCopy.win.maximize}
+                onClick={() => api.invoke("winToggleMaximize")}
+              >
+                <Square size={11} strokeWidth={1.7} />
+              </button>
+              <button
+                type="button"
+                className="win-btn is-close"
+                aria-label={dCopy.win.closeToTray}
+                onClick={() => api.invoke("winClose")}
+              >
+                <X size={14} strokeWidth={1.7} />
+              </button>
+            </div>
+          )}
+        </header>
+        <div className="flex flex-1 items-center justify-center font-mono text-[13px] text-muted-foreground">
+          [ BOOT // LOADING RUNTIME ]
+        </div>
+      </div>
+    );
+  }
 
   const local = state.settings.connectionMode === "local";
   const uiKey = state.platform === "darwin" ? "ALLOW_APPLESCRIPT" : "ALLOW_GUI";
@@ -1787,13 +1845,13 @@ export default function App() {
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
                 >
-                  <div className="flex items-baseline gap-2.5 border-b border-border pb-2.5">
+                  <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
                     <span className="font-mono text-[13px] text-muted-foreground">
                       [ 02 // PERMISSIONS ]
                     </span>
                     <h2 className="text-[16px] font-semibold">{dCopy.perms.heading}</h2>
                   </div>
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[2px] px-4">
+                  <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[2px] px-4">
                     {permDefs.map((d) => (
                       <div key={d.key} className="flex h-12 items-center justify-between">
                         <div className="flex items-baseline gap-3">
@@ -1821,7 +1879,7 @@ export default function App() {
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
                 >
-                  <div className="flex items-center justify-between border-b border-border pb-2.5">
+                  <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
                       <span className="font-mono text-[13px] text-muted-foreground">
                         [ 03 // ROOTS ]
@@ -1844,7 +1902,7 @@ export default function App() {
                       {dCopy.dirs.addBtn}
                     </Button>
                   </div>
-                  <div className="hg-panel flex h-12 items-center justify-between rounded-[3px] px-4">
+                  <div className="hg-panel flex h-12 shrink-0 items-center justify-between rounded-[3px] px-4">
                     <span className="text-[14px] text-foreground">{dCopy.dirs.autoScan}</span>
                     <Switch
                       checked={Boolean(state.settings.autoScanDrives)}
@@ -1855,7 +1913,7 @@ export default function App() {
                       }}
                     />
                   </div>
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
+                  <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[3px] px-4">
                     {state.allowedRoots.map((dir) => {
                       const isAutoDrive =
                         Boolean(state.settings.autoScanDrives) &&
@@ -1908,7 +1966,7 @@ export default function App() {
               )}
 
               {view === "agents" && (
-                <LibraryPage key="library" libCopy={dCopy.library} uiLocale={uiLocale} pushToast={pushToast} />
+                <LibraryPage key="library" libCopy={dCopy.library} uiLocale={resolvedLang} pushToast={pushToast} />
               )}
 
               {view === "guide" && (
@@ -1945,7 +2003,7 @@ export default function App() {
                     </Button>
                   </div>
 
-                  <div className="hg-panel flex items-center justify-between gap-3 rounded-[3px] px-3.5 py-2.5">
+                  <div className="hg-panel flex shrink-0 items-center justify-between gap-3 rounded-[3px] px-3.5 py-2.5">
                     <span className="shrink-0 text-[14px] font-medium text-muted-foreground">
                       {dCopy.guide.deviceNameLabel}
                     </span>
@@ -2187,7 +2245,7 @@ export default function App() {
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
                 >
-                  <div className="flex items-baseline gap-2.5 border-b border-border pb-2.5">
+                  <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
                     <span className="font-mono text-[13px] text-muted-foreground">
                       [ SYS // CONFIG ]
                     </span>
@@ -2195,7 +2253,7 @@ export default function App() {
                   </div>
 
                   {/* Block 01: Version & Updates */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 01 // UPDATE ]</span>
@@ -2324,7 +2382,7 @@ export default function App() {
                   </div>
 
                   {/* Block 02: Display & Language */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 02 // DISPLAY ]</span>
@@ -2377,7 +2435,7 @@ export default function App() {
                   </div>
 
                   {/* Block 03: Startup & Tray Behavior */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 03 // STARTUP ]</span>
@@ -2419,7 +2477,7 @@ export default function App() {
                   </div>
 
                   {/* Block 04: Access Key */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 04 // AUTH ]</span>
@@ -2484,7 +2542,7 @@ export default function App() {
                   </div>
 
                   {/* Block 05: Cloudflare Custom Domain */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 05 // CLOUDFLARE ]</span>
@@ -2598,7 +2656,7 @@ export default function App() {
                   </div>
 
                   {/* Block 06: Custom FRP Tunnel */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 06 // FRP ]</span>
@@ -2808,7 +2866,7 @@ export default function App() {
                   </div>
 
                   {/* Block 07: About & Contact */}
-                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
                         <span className="font-mono text-[13px] text-muted-foreground">[ 07 // ABOUT ]</span>

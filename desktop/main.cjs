@@ -15,6 +15,7 @@ const {
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const {
   activateStagedHotPatch,
   cleanupLegacyProgramFilesInstall,
@@ -133,6 +134,7 @@ class McpDesktopApplication {
     const paths = resolveRuntimePaths();
     this.runtimePaths = paths;
     this.runtime = new RuntimeManager(paths.appDir, {
+      bundledAppDir: process.env.LOCAL_MCP_BUNDLED_APP_DIR || paths.appDir,
       dataDir: paths.dataDir,
       binDir: paths.binDir,
       isBundled: paths.isBundled,
@@ -541,6 +543,7 @@ class McpDesktopApplication {
     const activated = activateStagedHotPatch({
       dataDir: this.runtimePaths.dataDir,
       currentVersion: this.runtime.appVersion,
+      bundledAppDir: this.runtime.getBundledAppDir(),
     });
     if (!activated) {
       throw new Error("No staged hot update available to activate.");
@@ -564,10 +567,15 @@ class McpDesktopApplication {
             this.win = null;
             if (wasVisible) this.createMainWindow({ forceShow: true });
           } else {
-            void this.win.loadFile(this.resolveRendererIndex());
+            void this.win.loadFile(this.resolveRendererIndex()).catch(() => {});
           }
         }, 120);
       }
+      try {
+        this.uiCopyMod = await import(
+          pathToFileURL(path.join(activated.appDir, "src", "ui", "copy.js")).href
+        );
+      } catch {}
       return { ok: true, inPlace: true, version: activated.version };
     }
 
@@ -666,8 +674,8 @@ class McpDesktopApplication {
         case "toggleSkillPack":
           return await this.runtime.setSkillPackEnabled(payload?.id, Boolean(payload?.enabled));
         case "setPrimarySkillDir": {
-          const { cleanupOwnedMeshEverywhere, meshInstalled } = await import("../src/core/mesh.js");
-          const { uninstallSkillPack } = await import("../src/core/skill-packs.js");
+          const { cleanupOwnedMeshEverywhere, meshInstalled } = await this.runtime.importAppModule("src", "core", "mesh.js");
+          const { uninstallSkillPack } = await this.runtime.importAppModule("src", "core", "skill-packs.js");
           const oldPrimary = this.runtime.settings.primarySkillDir;
           let dir = "";
           if (!payload.reset) {

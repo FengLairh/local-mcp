@@ -24,6 +24,7 @@ const {
 const {
   activateStagedHotPatch,
   computeRuntimeAbi,
+  ensureNodeModulesLink,
   getHotUpdatePaths,
   isLegacyProgramFilesInstall,
   stageHotPatch,
@@ -104,6 +105,7 @@ class RuntimeManager extends EventEmitter {
   constructor(rootDir, options = {}) {
     super();
     this.rootDir = rootDir;
+    this.bundledAppDir = options.bundledAppDir || process.env.LOCAL_MCP_BUNDLED_APP_DIR || rootDir;
     this.dataDir = options.dataDir || rootDir;
     this.binDir = options.binDir || "";
     this.isBundled = Boolean(options.isBundled);
@@ -184,7 +186,11 @@ class RuntimeManager extends EventEmitter {
   }
 
   getBundledAppDir() {
-    return process.env.LOCAL_MCP_BUNDLED_APP_DIR || this.rootDir;
+    return process.env.LOCAL_MCP_BUNDLED_APP_DIR || this.bundledAppDir || this.rootDir;
+  }
+
+  importAppModule(...segments) {
+    return import(pathToFileURL(path.join(this.rootDir, ...segments)).href);
   }
 
   getRuntimeAbi() {
@@ -1532,6 +1538,7 @@ class RuntimeManager extends EventEmitter {
         const activated = activateStagedHotPatch({
           dataDir: this.dataDir,
           currentVersion: this.appVersion,
+          bundledAppDir: this.getBundledAppDir(),
         });
         if (activated) {
           void this.hotSwapBackendAndVersion(activated).catch((err) => {
@@ -1545,6 +1552,12 @@ class RuntimeManager extends EventEmitter {
   }
 
   async hotSwapBackendAndVersion(activated) {
+    const prevRootDir = this.rootDir;
+    const prevVersion = this.appVersion;
+    const prevUpdateInfo = this.updateInfo;
+
+    ensureNodeModulesLink(activated.appDir, this.getBundledAppDir());
+
     this.rootDir = activated.appDir;
     this.appVersion = activated.version;
     this.updateInfo = {
@@ -1586,8 +1599,27 @@ class RuntimeManager extends EventEmitter {
         } catch {}
         if (oldPid) {
           await this.killProcessTree(oldPid);
+          await new Promise((r) => setTimeout(r, 150));
         }
-        await this.spawnBackend(this.generation, this.sessionPort);
+        try {
+          await this.spawnBackend(this.generation, this.sessionPort);
+        } catch (spawnErr) {
+          this.writeAppLog(
+            "warn",
+            `Hot-swap backend v${activated.version} failed (${spawnErr?.message || spawnErr}), rolling back to v${prevVersion}`
+          );
+          this.rootDir = prevRootDir;
+          this.appVersion = prevVersion;
+          this.updateInfo = prevUpdateInfo;
+          try {
+            const { activeFile } = getHotUpdatePaths(this.dataDir);
+            fs.rmSync(activeFile, { force: true });
+          } catch {}
+          await this.spawnBackend(this.generation, this.sessionPort).catch(() => {});
+          this.ensureBackendSse(this.sessionPort, this.sessionSecret);
+          this.emitState();
+          throw spawnErr;
+        }
         this.ensureBackendSse(this.sessionPort, this.sessionSecret);
         this.writeAppLog(
           "info",
@@ -2379,10 +2411,13 @@ class RuntimeManager extends EventEmitter {
   }
 
   async verifyPublicEndpoint(gen, endpointUrl, secret) {
+    const sdkRoot = fs.existsSync(path.join(this.rootDir, "node_modules", "@modelcontextprotocol"))
+      ? this.rootDir
+      : this.getBundledAppDir();
     const clientMod = await import(
       pathToFileURL(
         path.join(
-          this.rootDir,
+          sdkRoot,
           "node_modules",
           "@modelcontextprotocol",
           "sdk",
@@ -2396,7 +2431,7 @@ class RuntimeManager extends EventEmitter {
     const transportMod = await import(
       pathToFileURL(
         path.join(
-          this.rootDir,
+          sdkRoot,
           "node_modules",
           "@modelcontextprotocol",
           "sdk",
@@ -2685,7 +2720,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   async buildInstructionPreview(guideRawOverride) {
-    const { buildServerInstructions } = await import("../src/core/context-discovery.js");
+    const { buildServerInstructions } = await this.importAppModule("src", "core", "context-discovery.js");
     const serverName = String(this.settings.deviceName || "").trim() || this.getDefaultDeviceName();
     const instructions = buildServerInstructions({
       config: {
@@ -2709,8 +2744,8 @@ class RuntimeManager extends EventEmitter {
 
   async setAutoInjectMesh(enabled, { homedir = os.homedir() } = {}) {
     const on = Boolean(enabled);
-    const { autoSyncMesh, cleanupOwnedMeshEverywhere } = await import("../src/core/mesh.js");
-    const { createDefaultProviders } = await import("../src/agents/providers.js");
+    const { autoSyncMesh, cleanupOwnedMeshEverywhere } = await this.importAppModule("src", "core", "mesh.js");
+    const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
     const locale = this.settings.language || "auto";
     if (on) {
       const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
@@ -2730,8 +2765,8 @@ class RuntimeManager extends EventEmitter {
   async setSkillPackEnabled(packId, enabled, { homedir = os.homedir() } = {}) {
     const id = String(packId || "").trim();
     const on = Boolean(enabled);
-    const { installSkillPack, uninstallSkillPack } = await import("../src/core/skill-packs.js");
-    const { createDefaultProviders } = await import("../src/agents/providers.js");
+    const { installSkillPack, uninstallSkillPack } = await this.importAppModule("src", "core", "skill-packs.js");
+    const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
     const current = new Set(Array.isArray(this.settings.enabledSkillPacks) ? this.settings.enabledSkillPacks : []);
     if (on) {
       const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
@@ -2757,11 +2792,11 @@ class RuntimeManager extends EventEmitter {
   }
 
   async discoverLocalTools({ autoSync = true, homedir = os.homedir() } = {}) {
-    const { discoverLocalSkills } = await import("../src/core/context-discovery.js");
-    const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await import("../src/core/tool-catalog.js");
-    const { createDefaultProviders } = await import("../src/agents/providers.js");
-    const { autoSyncMesh, meshInstalled } = await import("../src/core/mesh.js");
-    const { listSkillPacks, syncEnabledSkillPacks } = await import("../src/core/skill-packs.js");
+    const { discoverLocalSkills } = await this.importAppModule("src", "core", "context-discovery.js");
+    const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule("src", "core", "tool-catalog.js");
+    const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { autoSyncMesh, meshInstalled } = await this.importAppModule("src", "core", "mesh.js");
+    const { listSkillPacks, syncEnabledSkillPacks } = await this.importAppModule("src", "core", "skill-packs.js");
 
     const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
     const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
