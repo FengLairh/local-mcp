@@ -36,40 +36,48 @@
 
 <br>
 
-## Overview
+## Download
 
-**LocalMCP** is a stateless MCP (`Model Context Protocol`) server and cross-platform desktop client for **Windows, macOS, and Linux**. It lets cloud AI apps (**Gemini Web/Mobile, ChatGPT, Claude**) and local coding agents (**Codex, Claude Code, Antigravity, DSH, OpenCode**) safely operate your machine without Tailscale login or manual CLI setup.
+### Desktop App (Bundled Runtime & Tunnel Binaries)
 
-## Key Capabilities
+| Platform | Type | Direct Download |
+| :--- | :--- | :--- |
+| Windows x64 | One-Click Silent Installer | [LocalMCP-0.1.2-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-win-x64-setup.exe) |
+| Windows x64 | Portable ZIP | [LocalMCP-0.1.2-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-0.1.2-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-mac-arm64.dmg) |
 
-- **Zero-Login 1-Click HTTPS Tunnel**: Click the center ring to issue an authenticated HTTPS MCP endpoint in 1 second (supports Cloudflare Custom Domain, FRP, Pinggy, Tunnl.gg, localhost.run, and zero-auth localhost mode). Use your existing **Google AI Pro / ChatGPT Plus** web quota on local repositories without burning local IDE quota.
-- **Bundled Cua Background Accessibility Engine (No Cursor Hijacking)**: Ships with MIT-licensed `Cua Driver v0.73.1` (`CUA_TELEMETRY_ENABLED=0`) out of the box on Windows and macOS. Exposes `desktop_inspect` and `desktop_act` to read native accessibility trees and click/type in the background while you keep using your mouse in the foreground.
-- **Built-in Mobile QR Cockpit (`/ui`)**: Scan a QR code from the desktop app or `npx localmcp-cli ui` to monitor live sessions across **Antigravity, Codex, Claude Code, DSH, and OpenCode**, send follow-ups, queue prompts, or stop runaway tasks from your phone.
-- **28 Guarded Tools & Real-Time Switches**: Folder allowlists, file writes, UTF-8 shell/PowerShell execution, multi-file patching, chunked transfers, `code_diagnostics`, Cua automation, and ~370 KB zero-drop `self_update`, all hot-toggleable with full local audit logs.
+### CLI
+
+On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints the mobile QR remote cockpit URL).
+
+<br>
 
 ## Quick Start
 
-### Desktop App (Windows & macOS)
+1. Launch **LocalMCP** and click the center ring to establish an encrypted HTTPS tunnel in 1 second (no Tailscale login required).
+2. Click **Copy URL** to paste into Gemini Web/Mobile, ChatGPT, or Claude (`No authentication` — secret key embedded), or click **Mobile Remote** to scan the `/ui` QR code from your phone.
+3. Closing the main window keeps the MCP server and tunnel running lightweight in the system tray / menu bar.
 
-Download the latest installer from [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest):
+<br>
 
-- **Windows x64 Installer**: `LocalMCP-<version>-win-x64-setup.exe`
-- **Windows x64 Portable**: `LocalMCP-<version>-win-x64-portable.zip`
-- **macOS Apple Silicon (M1–M4)**: `LocalMCP-<version>-mac-arm64.dmg`
+## Injected Agent Context & 28 Built-in Tools
 
-1. Launch **LocalMCP** and click the center ring to connect.
-2. Click **Copy URL** and paste it into Gemini, ChatGPT, or any Streamable HTTP MCP client (`No authentication` — the secret key is embedded in the URL), or click **Mobile Remote** to scan the `/ui` QR code.
+### Default Injected Context (`MCP Instructions`)
 
-### CLI (`npx localmcp-cli`)
+Upon connection, LocalMCP automatically injects:
+- Host OS, server version, and active **allowed root directories**.
+- Default editing & shell rules (`edit_file` / `apply_patch` first, paginated `read_file`, chunked `transfer_file`, zero-drop `self_update`, native UTF-8 shell practices).
+- Custom user rules from `GUIDE.md` and auto-discovered local skill libraries (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`, `~/.cursor/skills`, etc.).
 
-Requires Node.js 20+:
+### 28 Guarded Tools
 
-```bash
-npx localmcp-cli
-npx localmcp-cli --read-only --root . --tunnel local --daemon
-npx localmcp-cli ui
-```
+- **Files & Patching (7)**: `list_directory` (list folder tree), `read_file` (paginated line/byte reads), `write_file` (create/overwrite/append), `edit_file` (exact partial replacement), `apply_patch` (atomic multi-file diff), `transfer_file` (chunked binary I/O & URL transfer), `search_files` (glob & regex search)
+- **Shell & Diagnostics (6)**: `computer_status` (host status, rules & skills), `code_diagnostics` (`tsc` / `ESLint` / `ruff`), `run_shell` (cross-platform UTF-8 shell), `run_powershell` (Windows `pwsh 7`), `run_command` (shell-free exec), `self_update` (~370 KB zero-drop live update)
+- **Cua Background Accessibility & Desktop (10)**: `desktop_inspect` (background app/window list & native UIA/AX tree), `desktop_act` (bundled Cua background click/type/hotkey without stealing cursor), `take_screenshot`, `open_target`, `run_applescript`, `get_cursor_position`, `move_mouse`, `mouse_click`, `press_keys`, `type_text`
+- **Cross-Agent Orchestration (5)**: `agent_list` (discover Antigravity / Codex / Claude Code / DSH sessions), `agent_register`, `agent_dispatch` (async task dispatch), `agent_result` (non-blocking status & output), `agent_notify` (cross-session push & inbox)
+
+<br>
 
 ## License
 
-Released under the [MIT License](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)).
+Released under the [MIT License](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)). Third-party component attributions are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

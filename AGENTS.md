@@ -32,11 +32,33 @@
   - **Windows 单用户免弹窗模式**：NSIS 安装包配置 `oneClick: true`、`perMachine: false` 并通过 `desktop/nsis-installer.nsh` 固定安装至当前用户目录 `%LOCALAPPDATA%\Programs\LocalMCP`；应用内点击更新后由隐藏后台脚本等待旧进程退出、以 `/S` 纯静默参数覆盖安装并自动重启，首次迁入用户目录时自动静默清理历史 `Program Files` 残留目录并保留桌面与开始菜单快捷方式。
   - **macOS 原地包替换模式**：构建阶段同时产出首次安装所用的 `.dmg` 与应用内更新所用的 `.app.zip`（`ditto --sequesterRsrc --keepParent`）；应用内点击更新后后台自动拉取 `.zip`，通过 `ditto -x -k` 解压、`xattr -cr` 清除隔离属性、原子替换当前 `.app` 包（含备份回滚）并通过 `open -a` 自动重启。
 
-## 4. 打包不变量与验证流程
+## 4. 本地开发、配置目录与 CLI 服务细则
 
-- **依赖与体积**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`）；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "README.md", "bin", "package.json", "src"]`。
+- **源码运行环境**：命令行服务端需要 Node.js 20+；桌面端开发与打包（Electron 45）需要 Node.js 22.12+。
+  ```bash
+  npm ci
+  npx install-electron
+  npm run desktop:ui
+  npm run desktop
+  ```
+  - 仅运行无状态命令行服务端：`npm start`（配置项参考 `.env.example`）。
+  - 本地构建安装包：Windows 执行 `npm run desktop:release`，macOS 执行 `npm run desktop:release-mac`（缺失 `electron` / `cloudflared` / `frpc` / `cua-driver` 时自动按固定版本拉取缓存）。
+- **数据目录与历史配置迁移**：
+  - Windows 安装版用户数据位于 `%APPDATA%\local-mcp`（便携版位于同级 `data/`），程序安装目录位于 `%LOCALAPPDATA%\Programs\LocalMCP`。
+  - macOS 用户数据位于 `~/Library/Application Support/local-mcp`。
+  - 首次启动若新目录无配置而历史目录（如 `%APPDATA%\MCP 本地控制`）存在配置，`desktop/migration.cjs` 自动将 `.env`、FRP 配置、目录白名单与 `GUIDE.md` 只复制不删除地迁移至新目录。
+- **CLI 完整运维命令**：
+  - 无头只读后台：`npx localmcp-cli --read-only --root . --tunnel local --daemon`（容器入口使用 `--foreground`，配置、PID 与 5 MiB 轮转日志位于 `~/.local-mcp/`）。
+  - 实例管理：`npx localmcp-cli status`、`url`、`ui`、`stop` 及 `--resume`；本机技能桥接：`localmcp mesh install` / `mesh uninstall`；Linux 用户级自启：`localmcp service install` / `service uninstall`（配合 `linger` 支持未登录自启）。
+
+## 5. 打包不变量、CI 与自动发版流程
+
+- **依赖与体积**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`），第三方组件声明统一维护于 `THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "README.md", "bin", "package.json", "src"]`。
+- **版本号与下载直链自动同步**：修改 `package.json` 版本号后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步更新 `version.json`、`docs/badges/version.svg` 以及 `README.md`、`docs/README_EN.md`、`docs/README_JA.md` 中的桌面安装包版本直链；`npm run check` 会强制校验三语文档直链与当前版本号一致。
 - **修改验证步骤**：
   1. 修改桌面端前端源码后执行 `npm run desktop:ui` 生成最新静态产物。
-  2. 执行 `npm run check` 完成全仓语法检查。
+  2. 执行 `npm run check` 完成全仓语法与文档版本直链一致性检查。
   3. 执行 `npm test`（在桌面热更新会话内运行时先清空环境变量 `LOCAL_MCP_BUNDLED_APP_DIR` 与 `LOCAL_MCP_HOT_OVERRIDE_ACTIVE`）通过全部后端与 CLI 自动化测试。
-- **提交与发布约定**：日常代码与文档提交使用中文 Conventional Commits 格式推送至 `main` 分支（触发 CI 校验）；正式发版时同步更新 `package.json` 与 `version.json` 版本号并推送 `v*` 标签触发多端构建与发布。
+- **CI 与双端自动发版（标准免费 Runner：`ubuntu-latest`、`windows-latest`、`macos-latest`）**：
+  - 主干 CI（`.github/workflows/ci.yml`）：`push` / `PR` 到 `main` 时运行 `npm ci`、`npm run check`、`npm test` 与 `npm run desktop:ui`。
+  - 发版工作流（`.github/workflows/release.yml`）：更新 `package.json` 后运行 `npm run version:sync` 并补充 `version.json` 发布说明，提交后推送 `v*` 标签自动发布 `localmcp-cli` 至 npm，构建 Windows 安装版/便携版/热更包与 macOS `arm64` DMG/ZIP（含原生二进制可执行校验与禁止打包 `GUIDE.md` / `.env` 隐私拦截），并汇总 `SHA256SUMS.txt` 发布至 GitHub Releases；手动触发 `workflow_dispatch` 默认 `dry_run=true`。

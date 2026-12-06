@@ -36,22 +36,47 @@
 
 <br>
 
-## 概要
+## ダウンロード
 
-**LocalMCP** は、Tailscale のアカウント登録や煩雑な CLI 設定なしで、**Web版・アプリ版 Gemini / ChatGPT / Claude** から自宅の Windows・macOS・Linux を安全に操作できる MIT オープンソースの MCP サーバー＆デスクトップクライアントです。
+### デスクトップ版（ランタイム・トンネル同梱）
 
-## 主な特徴
+| OS | 種類 | 直接ダウンロード |
+| :--- | :--- | :--- |
+| Windows x64 | インストーラー版（ワンクリック更新対応） | [LocalMCP-0.1.2-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-win-x64-setup.exe) |
+| Windows x64 | ポータブル版（ZIP） | [LocalMCP-0.1.2-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-0.1.2-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-mac-arm64.dmg) |
 
-- **ログイン不要・ワンクリック HTTPS 発行**：中央リングをクリックするだけで暗号化 HTTPS アドレスを即座に生成。Antigravity やローカル IDE の枠を消費せず、**Google AI Pro / ChatGPT Plus** の Web 枠でローカル開発・ファイル操作を完結できます。
-- **Cua バックグラウンド操作エンジン標準同梱（マウスを奪わない）**：MIT 版 `Cua Driver v0.73.1`（テレメトリ完全無効）を Windows / macOS 版に同梱。前面でゲームや作業を続けたまま、AI が裏でネイティブ UI ツリーを読み取り静かにアプリを操作します。
-- **スマホ QR リモートコックピット（`/ui`）**：QR コードを読み取るだけで、PC 内の **Antigravity・Codex・Claude Code・DSH・OpenCode** セッションの進行確認、追撃指示、ワンタップ停止がスマホから行えます。
-- **細粒度なリアルタイム権限管理**：許可フォルダ、ファイル書込、シェル実行、バックグラウンド操作を個別のスイッチで即時制御し、すべての高権限操作をローカル監査ログに記録します。
+### CLI 版
 
-## クイックスタート
+Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマホ操作パネルの QR 表示は `npx localmcp-cli ui`）。
 
-- **デスクトップ版（Windows / macOS）**：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) からインストーラーをダウンロードして起動し、中央のリングをクリックするだけです。
-- **CLI 版（Node.js 20+）**：`npx localmcp-cli`（スマホ操作パネル表示は `npx localmcp-cli ui`）。
+<br>
+
+## 使い方
+
+1. **LocalMCP** を起動し、中央リングをクリックして暗号化トンネルを接続（Tailscale 登録不要）。
+2. **URL をコピー** して Web/アプリ版 Gemini・ChatGPT に貼り付けるか、**スマホリモコン** から QR を読み取って `/ui` 管理パネルを開きます。
+3. ウィンドウを閉じてもトレイ／メニューバーに軽量常駐し、フォルダや権限スイッチを即時切り替えられます。
+
+<br>
+
+## 自動注入コンテキスト＆内蔵 28 ツール
+
+### 接続時に AI へ自動注入される情報（`MCP Instructions`）
+
+- 実行 OS、バージョン、許可されたルートフォルダ一覧。
+- 安全操作ルール（`edit_file` / `apply_patch` 優先、分割読込 `read_file`、無瞬断更新 `self_update`、UTF-8 シェル規約）。
+- `GUIDE.md` のカスタム指示とローカル Skill ディレクトリ（`Codex` / `Claude Code` / `Antigravity` / `Cursor` / `Agents` / `DSH`）の自動検出索引。
+
+### 公開される 28 個の制御ツール
+
+- **ファイル・パッチ（7）**：`list_directory`（一覧）、`read_file`（分割読込）、`write_file`（書込）、`edit_file`（部分置換）、`apply_patch`（複数ファイル差分適用）、`transfer_file`（チャンク転送・URL 送受信）、`search_files`（ファイル名・正規表現検索）
+- **シェル・診断（6）**：`computer_status`（状態・権限確認）、`code_diagnostics`（`tsc` / `ESLint` / `ruff` 診断）、`run_shell`（UTF-8 シェル）、`run_powershell`（Windows `pwsh 7`）、`run_command`（直接実行）、`self_update`（無瞬断ホット更新）
+- **Cua 背景操作・デスクトップ（10）**：`desktop_inspect`（裏でウィンドウ・アクセシビリティツリー取得）、`desktop_act`（マウスを奪わない Cua 背景クリック・入力）、`take_screenshot`、`open_target`、`run_applescript`、`get_cursor_position`、`move_mouse`、`mouse_click`、`press_keys`、`type_text`
+- **マルチエージェント連携（5）**：`agent_list`（ローカルセッション検出）、`agent_register`、`agent_dispatch`（非同期タスク委譲）、`agent_result`（進捗・出力取得）、`agent_notify`（セッション間通知）
+
+<br>
 
 ## ライセンス
 
-[MIT License](../LICENSE)（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）のもとで公開されています。
+[MIT License](../LICENSE)（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。同梱バイナリおよび依存ライブラリのライセンス表記は [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) を参照してください。

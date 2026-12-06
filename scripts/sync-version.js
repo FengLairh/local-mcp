@@ -1,0 +1,53 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"));
+const ver = String(pkg.version || "").trim();
+if (!/^\d+\.\d+\.\d+/.test(ver)) {
+  throw new Error(`Invalid version in package.json: ${ver}`);
+}
+
+const repoBase = String(pkg.repository?.url || "").replace(/^git\+/, "").replace(/\.git$/, "");
+const dlBase = `${repoBase}/releases/download/v${ver}`;
+
+// 1. Sync version.json
+const versionJsonPath = path.join(ROOT, "version.json");
+if (existsSync(versionJsonPath)) {
+  const vj = JSON.parse(readFileSync(versionJsonPath, "utf8"));
+  vj.version = ver;
+  vj.downloads = {
+    patch: `${dlBase}/LocalMCP-${ver}-app-patch.zip`,
+    patchManifest: `${dlBase}/patch-manifest.json`,
+    winSetup: `${dlBase}/LocalMCP-${ver}-win-x64-setup.exe`,
+    winMsi: `${dlBase}/LocalMCP-${ver}-win-x64-setup.exe`,
+    winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
+    macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
+    macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,
+  };
+  writeFileSync(versionJsonPath, JSON.stringify(vj, null, 2) + "\n", "utf8");
+}
+
+// 2. Sync docs/badges/version.svg
+const badgePath = path.join(ROOT, "docs", "badges", "version.svg");
+if (existsSync(badgePath)) {
+  const prevSvg = readFileSync(badgePath, "utf8");
+  const nextSvg = prevSvg
+    .replace(/version: v[\d.]+/g, `version: v${ver}`)
+    .replace(/>v[\d.]+</g, `>v${ver}<`);
+  writeFileSync(badgePath, nextSvg, "utf8");
+}
+
+// 3. Sync versioned installer links in README.md, docs/README_EN.md, docs/README_JA.md
+for (const rel of ["README.md", "docs/README_EN.md", "docs/README_JA.md"]) {
+  const full = path.join(ROOT, rel);
+  if (!existsSync(full)) continue;
+  const prev = readFileSync(full, "utf8");
+  const next = prev
+    .replace(/\/releases\/download\/v[\d.]+\/LocalMCP-[\d.]+-/g, `/releases/download/v${ver}/LocalMCP-${ver}-`)
+    .replace(/LocalMCP-[\d.]+-(win-x64-setup\.exe|win-x64-portable\.zip|mac-arm64\.dmg)/g, `LocalMCP-${ver}-$1`);
+  writeFileSync(full, next, "utf8");
+}
+
+console.log(`Synced version v${ver} across version.json, badge, and README download links.`);
