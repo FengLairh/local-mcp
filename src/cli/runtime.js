@@ -46,7 +46,11 @@ export async function manage(command, t) {
   }
   if (command === "stop") {
     process.kill(instance.pid);
-    for (let i = 0; i < 50 && await state(); i++) await delay(100);
+    for (let i = 0; i < 120 && await state(); i++) await delay(100);
+    if (await state()) {
+      try { process.kill(instance.pid, "SIGKILL"); } catch {}
+      for (let i = 0; i < 30 && await state(); i++) await delay(100);
+    }
     if (await state()) throw Error(t("Stop timed out", "停止超时"));
     console.log(t("Stopped", "已停止"));
   } else console.log(command === "url" ? instance.url : t("Running", "运行中") + " PID " + instance.pid + " " + instance.url);

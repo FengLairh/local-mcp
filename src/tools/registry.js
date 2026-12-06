@@ -4,6 +4,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { errorResult } from "../core/protocol.js";
 import { buildServerInstructions } from "../core/context-discovery.js";
 import { createAgentTools } from "./agents.js";
+import { createDesktopCuaTools } from "./desktop-cua.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
 import { createFilesystemTools } from "./filesystem.js";
 import { createWindowsGuiTools } from "./gui-windows.js";
@@ -14,10 +15,11 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
   const diagTools = createDiagnosticsTools({ config, auth });
   const fsTools = createFilesystemTools({ config, auth });
   const guiTools = createWindowsGuiTools({ config, auth });
+  const cuaTools = createDesktopCuaTools({ config, auth });
   const agentTools = createAgentTools({ config, auth, agentHub });
 
   const byName = new Map();
-  for (const tool of [...systemTools, ...diagTools, ...fsTools, ...guiTools, ...agentTools]) {
+  for (const tool of [...systemTools, ...diagTools, ...fsTools, ...guiTools, ...cuaTools, ...agentTools]) {
     byName.set(tool.name, tool);
   }
 
@@ -44,6 +46,8 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
     "mouse_click",
     "press_keys",
     "type_text",
+    "desktop_inspect",
+    "desktop_act",
     "agent_list",
     "agent_register",
     "agent_dispatch",

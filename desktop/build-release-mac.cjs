@@ -3,7 +3,7 @@
 const { execFileSync, execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { ensureCloudflaredBinary, ensureReleaseFrpcBinary } = require("./release-bins.cjs");
+const { ensureCloudflaredBinary, ensureCuaDriverBinaries, ensureReleaseFrpcBinary } = require("./release-bins.cjs");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
@@ -88,6 +88,12 @@ async function main() {
     copyFileChecked(frpcSrc, path.join(binDir, "frpc"));
     fs.chmodSync(path.join(binDir, "frpc"), 0o755);
 
+    const cuaBins = await ensureCuaDriverBinaries({ rootDir: ROOT_DIR, platform: "darwin", arch: "arm64" });
+    for (const item of cuaBins) {
+      copyFileChecked(item.full, path.join(binDir, item.name));
+      fs.chmodSync(path.join(binDir, item.name), 0o755);
+    }
+
     const { createAppIconPng } = require("./icon-gen.cjs");
     fs.writeFileSync(iconPng, createAppIconPng(512, null));
 
@@ -100,7 +106,8 @@ async function main() {
         app: stageDir,
         output: RELEASE_DIR,
       },
-      extraResources: [{ from: binDir, to: "bin", filter: ["cloudflared", "frpc"] }],
+      electronLanguages: ["en", "zh_CN", "zh_TW"],
+      extraResources: [{ from: binDir, to: "bin", filter: ["cloudflared", "frpc", "cua-driver"] }],
       mac: {
         category: "public.app-category.developer-tools",
         icon: iconPng,

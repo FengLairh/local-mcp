@@ -70,13 +70,13 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
-      assert.equal((await client.listTools()).tools.length, 26);
+      assert.equal((await client.listTools()).tools.length, 28);
       assert.equal((await client.callTool({ name: "computer_status", arguments: {} })).structuredContent.platform, process.platform);
     } finally {
       await client.close();
     }
     const tools = (await rpc("tools/list")).tools.map(tool => tool.name);
-    assert.equal(tools.length, 26);
+    assert.equal(tools.length, 28);
     assert.deepEqual((await rpc("tools/list", {}, true)).tools.map(tool => tool.name), tools);
     const invalidRoute = await post({ jsonrpc: "2.0", id: 5, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } }, { "mcp-method": "server/discover" });
     assert.equal(invalidRoute.status, 400);
@@ -934,5 +934,67 @@ test("community prompt triggers on 5 calls or 2nd launch, snoozes 3 days, fires 
     assert.equal(manager2.getCommunityPromptState(2000).shouldShow, true);
   } finally {
     await manager2.dispose();
+  }
+});
+
+test("desktop_inspect and desktop_act enforce permissions and call bundled Cua Driver when available", async t => {
+  const dir = await temporary(t);
+  const { resolveCuaDriverBinary, disposeCuaClient } = await import("../src/tools/desktop-cua.js");
+  t.after(() => disposeCuaClient());
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: {
+      ...process.env,
+      LOCAL_CONTROL_ROOTS: dir,
+      ALLOW_GUI: "0",
+      ALLOW_SCREENSHOT: "0",
+      SECRET_KEY: "test-cua-key-1234",
+    },
+  });
+  const auth = createAuthService(config);
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const agentHub = createAgentHub({ baseDir: config.state.artifactDir });
+  const registry = createToolRegistry({ config, auth, audit, agentHub });
+  const names = registry.descriptors.map((d) => d.name);
+  assert.ok(names.includes("desktop_inspect"));
+  assert.ok(names.includes("desktop_act"));
+
+  const denied = await registry.callTool(
+    { params: { name: "desktop_act", arguments: { tool: "click", arguments: { pid: 1, x: 1, y: 1 } } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(denied.isError, true);
+
+  const bin = resolveCuaDriverBinary();
+  if (bin) {
+    const enabledConfig = createRuntimeConfig({
+      cwd: dir,
+      env: {
+        ...process.env,
+        LOCAL_CONTROL_ROOTS: dir,
+        ALLOW_GUI: "1",
+        ALLOW_SCREENSHOT: "1",
+        SECRET_KEY: "test-cua-key-1234",
+      },
+    });
+    const enabledRegistry = createToolRegistry({
+      config: enabledConfig,
+      auth: createAuthService(enabledConfig),
+      audit,
+      agentHub,
+    });
+    const blockedTool = await enabledRegistry.callTool(
+      { params: { name: "desktop_act", arguments: { tool: "install_extension", arguments: {} } } },
+      { kind: "secret-key" }
+    );
+    assert.equal(blockedTool.isError, true);
+
+    const listed = await enabledRegistry.callTool(
+      { params: { name: "desktop_inspect", arguments: { action: "list_windows" } } },
+      { kind: "secret-key" }
+    );
+    assert.notEqual(listed.isError, true, JSON.stringify(listed));
+    const text = listed.content?.[0]?.text || "";
+    assert.ok(text.length > 10);
   }
 });

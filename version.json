@@ -1,18 +1,18 @@
 ﻿{
-    "version":  "0.0.16",
+    "version":  "0.0.17",
     "releasedAt":  "2026-12-06",
     "releasePage":  "https://github.com/ssesweb/local-mcp/releases/latest",
     "notes":  [
-                  "社区与作者引导升级为页内居中悬浮弹窗（内嵌高清 QQ 群二维码 801123215 + 调用次数展示 + 一键复制群号/微信号 + 已加群不再提示），系统设置内也可随时「扫码进群」",
-                  "包含多源并发检查更新（不再受单一 CDN 缓存卡住）、进「系统设置」自动静默查更新、顶栏恢复极简与「关于与联系」移入设置页",
-                  "包含 Cloudflare 域名前缀 + 自动识别主域名授权流程、以及自定义 FRP 配置文件导入与一键测通"
+                  "Windows / macOS 双端内置 Cua Driver 0.73.1 后台桌面无障碍引擎，新增 desktop_inspect 与 desktop_act 两个 MCP 工具：后台读取原生无障碍树、后台点击与输入，不抢用户鼠标和焦点，且自动禁用遥测",
+                  "安装包瘦身对冲：Windows 裁掉 50 国无用 Chromium 语言包与 5.4MB 许可证冗余文件，macOS 仅保留中英语言包，抵消内置 Cua Driver 体积",
+                  "权限页双端统一暴露「后台桌面与键鼠控制 (Cua)」开关并默认启用，CLI stop 等待超时放宽以提升 macOS 稳定性"
               ],
     "downloads":  {
-                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-app-patch.zip",
-                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/patch-manifest.json",
-                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-win-x64-setup.exe",
-                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-win-x64-setup.exe",
-                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-win-x64-portable.zip",
-                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.16/LocalMCP-0.0.16-mac-arm64.dmg"
+                      "patch":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.17/LocalMCP-0.0.17-app-patch.zip",
+                      "patchManifest":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.17/patch-manifest.json",
+                      "winSetup":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.17/LocalMCP-0.0.17-win-x64-setup.exe",
+                      "winMsi":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.17/LocalMCP-0.0.17-win-x64-setup.exe",
+                      "winPortable":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.17/LocalMCP-0.0.17-win-x64-portable.zip",
+                      "macDmg":  "https://github.com/ssesweb/local-mcp/releases/download/v0.0.17/LocalMCP-0.0.17-mac-arm64.dmg"
                   }
 }

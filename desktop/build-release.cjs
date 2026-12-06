@@ -7,6 +7,7 @@ const rceditMod = require("rcedit");
 const { buildWindowsIcon } = require("./build-ico.cjs");
 const {
   ensureCloudflaredBinary,
+  ensureCuaDriverBinaries,
   ensureReleaseFrpcBinary,
   resolveWindowsOpenSsh,
 } = require("./release-bins.cjs");
@@ -69,6 +70,21 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
     fs.rmSync(defaultAsar, { force: true });
   }
 
+  // Prune unused Chromium locale packs (keep zh-CN, zh-TW, en-US, en-GB) and 5MB license dump to offset bundled Cua Driver size.
+  const localesDir = path.join(targetDir, "locales");
+  if (fs.existsSync(localesDir)) {
+    const keepLocales = new Set(["zh-CN.pak", "zh-TW.pak", "en-US.pak", "en-GB.pak"]);
+    for (const file of fs.readdirSync(localesDir)) {
+      if (!keepLocales.has(file)) {
+        fs.rmSync(path.join(localesDir, file), { force: true });
+      }
+    }
+  }
+  const chromiumLicenses = path.join(targetDir, "LICENSES.chromium.html");
+  if (fs.existsSync(chromiumLicenses)) {
+    fs.rmSync(chromiumLicenses, { force: true });
+  }
+
   const appResDir = path.join(targetDir, "resources", "app");
   fs.mkdirSync(path.join(appResDir, "desktop"), { recursive: true });
 
@@ -128,6 +144,11 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
 
   const frpcSrc = await ensureReleaseFrpcBinary({ rootDir: ROOT_DIR, platform: "win32", arch: "x64" });
   copyFileChecked(frpcSrc, path.join(binDir, "frpc.exe"));
+
+  const cuaBins = await ensureCuaDriverBinaries({ rootDir: ROOT_DIR, platform: "win32", arch: "x64" });
+  for (const item of cuaBins) {
+    copyFileChecked(item.full, path.join(binDir, item.name));
+  }
 
   for (const forbidden of ["GUIDE.md", ".env"]) {
     if (fs.existsSync(path.join(appResDir, forbidden))) {

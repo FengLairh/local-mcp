@@ -6,6 +6,7 @@ const path = require("node:path");
 const { FRP_VERSION, resolveFrpcBinary } = require("./frp-helper.cjs");
 
 const CLOUDFLARED_VERSION = process.env.CLOUDFLARED_VERSION || "2026.11.2";
+const CUA_DRIVER_VERSION = process.env.CUA_DRIVER_VERSION || "0.73.1";
 const MIN_BINARY_BYTES = 1024 * 1024;
 
 function isValidBinary(filePath) {
@@ -250,12 +251,71 @@ function resolveWindowsOpenSsh() {
   return null;
 }
 
+function getCuaDriverAssetInfo(platform = process.platform, arch = process.arch) {
+  const ver = CUA_DRIVER_VERSION;
+  const tag = `cua-driver-rs-v${ver}`;
+  if (platform === "win32") {
+    const a = arch === "arm64" ? "arm64" : "x86_64";
+    return {
+      filename: `cua-driver-rs-${ver}-windows-${a}-binary.zip`,
+      wantedFiles: ["cua-driver.exe", "cua-driver-uia.exe"],
+      url: `https://github.com/trycua/cua/releases/download/${tag}/cua-driver-rs-${ver}-windows-${a}-binary.zip`,
+    };
+  }
+  if (platform === "darwin") {
+    return {
+      filename: `cua-driver-rs-${ver}-darwin-universal-binary.tar.gz`,
+      wantedFiles: ["cua-driver"],
+      url: `https://github.com/trycua/cua/releases/download/${tag}/cua-driver-rs-${ver}-darwin-universal-binary.tar.gz`,
+    };
+  }
+  const a = arch === "arm64" ? "arm64" : "x86_64";
+  return {
+    filename: `cua-driver-rs-${ver}-linux-${a}-binary.tar.gz`,
+    wantedFiles: ["cua-driver"],
+    url: `https://github.com/trycua/cua/releases/download/${tag}/cua-driver-rs-${ver}-linux-${a}-binary.tar.gz`,
+  };
+}
+
+async function ensureCuaDriverBinaries({
+  rootDir,
+  platform = process.platform,
+  arch = process.arch,
+} = {}) {
+  const asset = getCuaDriverAssetInfo(platform, arch);
+  const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin", `cua-driver-${CUA_DRIVER_VERSION}-${platform}-${arch}`);
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  const targets = asset.wantedFiles.map((name) => ({ name, full: path.join(cacheDir, name) }));
+  if (targets.every((t) => isValidBinary(t.full))) {
+    return targets;
+  }
+
+  const archivePath = path.join(cacheDir, asset.filename);
+  console.log(`[release-bins] Downloading pinned cua-driver v${CUA_DRIVER_VERSION} (${platform}/${arch})...`);
+  await downloadWithRetry(asset.url, archivePath, { attempts: 3, timeoutMs: 120000 });
+  try {
+    for (const t of targets) {
+      extractBinaryFromArchive(archivePath, t.full, t.name);
+      if (!isValidBinary(t.full)) {
+        throw new Error(`Invalid cua-driver binary at ${t.full}`);
+      }
+    }
+  } finally {
+    fs.rmSync(archivePath, { force: true });
+  }
+  return targets;
+}
+
 module.exports = {
   CLOUDFLARED_VERSION,
+  CUA_DRIVER_VERSION,
   FRP_VERSION,
   ensureCloudflaredBinary,
+  ensureCuaDriverBinaries,
   ensureReleaseFrpcBinary,
   getCloudflaredAssetInfo,
+  getCuaDriverAssetInfo,
   getFrpAssetInfo,
   resolveWindowsOpenSsh,
 };

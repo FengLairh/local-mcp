@@ -657,7 +657,7 @@ class RuntimeManager extends EventEmitter {
         ALLOW_SHELL: seed.ALLOW_SHELL !== undefined ? seed.ALLOW_SHELL === "1" : true,
         ALLOW_SCREENSHOT: seed.ALLOW_SCREENSHOT !== undefined ? seed.ALLOW_SCREENSHOT === "1" : true,
         ALLOW_OPEN: seed.ALLOW_OPEN !== undefined ? seed.ALLOW_OPEN === "1" : true,
-        ALLOW_GUI: seed.ALLOW_GUI !== undefined ? seed.ALLOW_GUI === "1" : process.platform === "win32",
+        ALLOW_GUI: seed.ALLOW_GUI !== undefined ? seed.ALLOW_GUI === "1" : true,
         ALLOW_APPLESCRIPT:
           seed.ALLOW_APPLESCRIPT !== undefined
             ? seed.ALLOW_APPLESCRIPT === "1"
@@ -995,6 +995,7 @@ class RuntimeManager extends EventEmitter {
       `ALLOW_GUI=${p.ALLOW_GUI ? "1" : "0"}`,
       `ALLOW_APPLESCRIPT=${p.ALLOW_APPLESCRIPT ? "1" : "0"}`,
       `ALLOW_AGENTS=${p.ALLOW_AGENTS !== false ? "1" : "0"}`,
+      ...(this.binDir ? [`LOCAL_MCP_BIN_DIR=${this.binDir}`] : []),
       "",
     ];
     fs.writeFileSync(this.sessionEnvPath, lines.join(os.EOL), "utf8");

@@ -103,12 +103,11 @@ function getPermDefs(platform) {
     { key: "ALLOW_SHELL", title: "命令执行", code: "SH.EXEC" },
     { key: "ALLOW_SCREENSHOT", title: "屏幕截图", code: "UI.CAP" },
     { key: "ALLOW_OPEN", title: "打开应用与链接", code: "OS.OPEN" },
+    { key: "ALLOW_GUI", title: "后台桌面与键鼠控制 (Cua)", code: "UI.CUA" },
   ];
-  list.push(
-    platform === "darwin"
-      ? { key: "ALLOW_APPLESCRIPT", title: "AppleScript 自动化", code: "OS.AS" }
-      : { key: "ALLOW_GUI", title: "键鼠控制", code: "UI.HID" }
-  );
+  if (platform === "darwin") {
+    list.push({ key: "ALLOW_APPLESCRIPT", title: "AppleScript 自动化", code: "OS.AS" });
+  }
   list.push({ key: "ALLOW_AGENTS", title: "智能体调度与通知", code: "AG.HUB" });
   return list;
 }
@@ -1719,7 +1718,7 @@ export default function App() {
                       <div className="flex items-baseline gap-2">
                         <span className="text-[13px] text-foreground">应用版本</span>
                         <span className="font-mono text-xs text-muted-foreground">
-                          v{state.updateInfo?.currentVersion || "0.0.16"}
+                          v{state.updateInfo?.currentVersion || "0.0.17"}
                         </span>
                         {state.updateInfo?.hasUpdate && (
                           <span className="hg-accent-chip px-1.5 py-0.5 font-mono text-[10px] font-semibold">
