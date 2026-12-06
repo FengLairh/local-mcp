@@ -317,6 +317,7 @@ ${pinInput}
     requireReadAuth,
     requireControlAuth,
     requireCapability,
+    publicOrigin,
     protectedResourceMetadata,
     oauthMetadata,
     handleRegister,

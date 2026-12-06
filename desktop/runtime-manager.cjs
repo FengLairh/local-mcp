@@ -1032,16 +1032,28 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
-  writeSessionEnvFile(port, secret) {
+  writeSessionEnvFile(port, secret, options = {}) {
     const p = this.settings.permissions;
+    const tunnelMode = String(
+      options.tunnelMode ||
+        (this.settings.connectionMode === "local"
+          ? "local"
+          : this.publicOrigin && this.activeProvider
+          ? this.activeProvider
+          : "cloudflare_quick")
+    ).trim();
+    const publicMcpUrl = String(
+      options.publicMcpUrl ??
+        (this.settings.connectionMode !== "local" && this.publicOrigin ? `${this.publicOrigin}/mcp` : "")
+    ).trim();
     const lines = [
       `PORT=${port}`,
       "HOST=127.0.0.1",
       "MCP_PATH=/mcp",
       "CONNECTION_MODE=" + this.settings.connectionMode,
       "DESKTOP_PRIMARY_SKILL_DIR=" + Buffer.from(this.settings.primarySkillDir || "").toString("base64"),
-      "TUNNEL_MODE=cloudflare",
-      "PUBLIC_MCP_URL=",
+      `TUNNEL_MODE=${tunnelMode}`,
+      `PUBLIC_MCP_URL=${publicMcpUrl}`,
       `SECRET_KEY=${secret}`,
       `MCP_SERVER_NAME=${String(this.settings.deviceName || "").trim()}`,
       `LOCAL_CONTROL_ROOTS=${this.settings.allowedRoots.join(path.delimiter)}`,
@@ -1116,6 +1128,11 @@ class RuntimeManager extends EventEmitter {
       if (this.generation !== gen) return this.getSnapshot();
 
       this.publicOrigin = origin;
+      this.writeSessionEnvFile(port, secret, {
+        tunnelMode: this.settings.connectionMode === "local" ? "local" : this.activeProvider || "cloudflare_quick",
+        publicMcpUrl: this.settings.connectionMode === "local" || !origin ? "" : `${origin}/mcp`,
+      });
+      await this.notifyBackendReload(port, secret);
       this.phase = "connected";
       this.phaseDetail = "";
       this.connectedAt = new Date().toISOString();
@@ -1184,7 +1201,24 @@ class RuntimeManager extends EventEmitter {
     await Promise.all(children.map(stop));
   }
 
+  async notifyBackendReload(port, secret) {
+    if (!port || !secret) return;
+    try {
+      await fetch(`http://127.0.0.1:${port}/__local_admin/reload`, {
+        method: "POST",
+        headers: { "x-secret-key": secret },
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {}
+  }
+
   async spawnBackend(gen, port) {
+    if (this.publicOrigin && this.sessionSecret) {
+      this.writeSessionEnvFile(port, this.sessionSecret, {
+        tunnelMode: this.settings.connectionMode === "local" ? "local" : this.activeProvider || "cloudflare_quick",
+        publicMcpUrl: this.settings.connectionMode === "local" ? "" : `${this.publicOrigin}/mcp`,
+      });
+    }
     const useElectronAsNode =
       Boolean(process.versions.electron) && (this.isBundled || !fs.existsSync(this.nodeBinary));
     const bin = useElectronAsNode ? process.execPath : this.nodeBinary;
@@ -1197,7 +1231,6 @@ class RuntimeManager extends EventEmitter {
       MCP_PATH: "/mcp",
       CONNECTION_MODE: this.settings.connectionMode,
       PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
-      TUNNEL_MODE: "cloudflare",
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
       LOCAL_CONTROL_ROOTS: this.settings.allowedRoots.join(path.delimiter),
@@ -1801,6 +1834,11 @@ class RuntimeManager extends EventEmitter {
         if (this.generation !== gen) return;
         this.reconnectAttempt = 0;
         this.publicOrigin = origin;
+        this.writeSessionEnvFile(this.sessionPort, this.sessionSecret, {
+          tunnelMode: this.activeProvider || "cloudflare_quick",
+          publicMcpUrl: origin ? `${origin}/mcp` : "",
+        });
+        await this.notifyBackendReload(this.sessionPort, this.sessionSecret);
         this.phase = "connected";
         this.phaseDetail = "";
         this.errorMessage = "";

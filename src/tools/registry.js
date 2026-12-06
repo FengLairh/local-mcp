@@ -63,6 +63,17 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
 
   const descriptors = orderedTools.map(({ handler: _handler, ...descriptor }) => descriptor);
 
+  function descriptorsFor(authContext) {
+    if (authContext?.kind === "oauth" && config.getCapabilities().oauth) {
+      return descriptors;
+    }
+    return descriptors.map((descriptor) => {
+      if (!descriptor._meta?.securitySchemes) return descriptor;
+      const { securitySchemes: _omit, ...restMeta } = descriptor._meta;
+      return { ...descriptor, _meta: restMeta };
+    });
+  }
+
   function getInstructions() {
     return buildServerInstructions({ config });
   }
@@ -73,7 +84,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
       { capabilities: { tools: {} }, instructions: getInstructions() }
     );
 
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: descriptors }));
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: descriptorsFor(authContext) }));
 
     server.setRequestHandler(CallToolRequestSchema, request => callTool(request, authContext));
 
@@ -117,6 +128,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
   return {
     callTool,
     descriptors,
+    descriptorsFor,
     getInstructions,
     createStatelessMcpServer,
   };

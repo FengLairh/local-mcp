@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { TUNNEL_PROVIDERS, startTunnel } from "./tunnel.js";
+import { isQuickTunnelMode } from "../core/config.js";
 import { renderQrTerminal } from "../ui/qr.js";
 
 export const home = path.join(os.homedir(), ".local-mcp");
@@ -127,6 +128,7 @@ async function runServer(config) {
       activeProvider = tunnelHandle.provider;
       url = `${tunnelHandle.origin}/mcp?secret-key=${encodeURIComponent(key)}`;
       serverConfig.state.publicMcpUrl = url;
+      serverConfig.state.quickTunnel = isQuickTunnelMode(activeProvider);
       const cleanup = () => { try { tunnelHandle?.stop(); } catch {} };
       process.once("SIGTERM", () => { cleanup(); process.exit(0); });
       process.once("SIGINT", () => { cleanup(); process.exit(0); });

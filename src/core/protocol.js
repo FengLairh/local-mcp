@@ -98,7 +98,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
       result = { supportedVersions, capabilities: { tools: {} }, instructions: registry.getInstructions() };
       break;
     case "tools/list":
-      result = { tools: registry.descriptors };
+      result = { tools: registry.descriptorsFor ? registry.descriptorsFor(authContext) : registry.descriptors };
       break;
     case "tools/call":
       result = await registry.callTool(body, authContext);

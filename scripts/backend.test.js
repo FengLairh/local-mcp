@@ -1074,3 +1074,91 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
   assert.equal(spawned[2].opts.env.__MCP_UPD_APP, "/Applications/本地智控.app");
   assert.equal(spawned[2].opts.env.__MCP_UPD_RECONNECT, "1");
 });
+
+test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking unauthenticated MCP and exposing OAuth discovery on named tunnels", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  const namedOrigin = ["https", "://", "mcp-fixed.invalid"].join("");
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.sessionSecret = randomUUID();
+  manager.activeProvider = "cloudflare_auth";
+  manager.publicOrigin = namedOrigin;
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret, {
+    tunnelMode: "cloudflare_auth",
+    publicMcpUrl: namedOrigin + "/mcp",
+  });
+
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const origin = ["http", "://127.0.0.1:", String(port)].join("");
+
+    // 1. Named tunnel exposes oauth: true and serves /.well-known/* without secret-key
+    const health = await (await fetch(origin + "/health")).json();
+    assert.equal(health.quickTunnelProtected, false);
+    assert.equal(health.oauth, true);
+
+    const prmRes = await fetch(origin + "/.well-known/oauth-protected-resource");
+    assert.equal(prmRes.status, 200);
+    const prm = await prmRes.json();
+    assert.equal(prm.resource, namedOrigin + "/mcp");
+    assert.deepEqual(prm.authorization_servers, [namedOrigin]);
+
+    const asRes = await fetch(origin + "/.well-known/oauth-authorization-server");
+    assert.equal(asRes.status, 200);
+    const asMeta = await asRes.json();
+    assert.equal(asMeta.issuer, namedOrigin);
+
+    // 2. Unauthenticated POST /mcp (initialize / tools/list) is strictly blocked with 401 + WWW-Authenticate
+    const unauthPost = await fetch(origin + "/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "probe", version: "1.0" } },
+      }),
+    });
+    assert.equal(unauthPost.status, 401);
+    assert.ok(
+      (unauthPost.headers.get("www-authenticate") || "").includes(
+        `resource_metadata="${namedOrigin}/.well-known/oauth-protected-resource/mcp"`
+      )
+    );
+
+    // 3. Secret-key authenticated tools/list omits _meta.securitySchemes so ChatGPT NONE auth never triggers mixed-auth error
+    const keyUrl = `${origin}/mcp?secret-key=${encodeURIComponent(manager.sessionSecret)}`;
+    const listClassic = await fetch(keyUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+    });
+    assert.equal(listClassic.status, 200);
+    const toolsClassic = (await listClassic.json()).result.tools;
+    assert.equal(toolsClassic.length, 28);
+    assert.ok(toolsClassic.every(tool => tool._meta?.securitySchemes === undefined));
+
+    const listModern = await fetch(keyUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "tools/list",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/list",
+        params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } },
+      }),
+    });
+    assert.equal(listModern.status, 200);
+    const toolsModern = (await listModern.json()).result.tools;
+    assert.ok(toolsModern.every(tool => tool._meta?.securitySchemes === undefined));
+  } finally {
+    await manager.dispose();
+  }
+});

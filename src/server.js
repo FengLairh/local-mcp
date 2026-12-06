@@ -189,29 +189,44 @@ async function route(req, res) {
     return;
   }
 
-  // Stateless MCP 2026-07-28: reject standalone GET SSE stream immediately with 405
-  if (url.pathname === mcpPath && req.method === "GET") {
-    sendJson(
-      res,
-      405,
-      {
-        jsonrpc: "2.0",
-        error: {
-          code: -32000,
-          message: "Method Not Allowed: LocalMCP runs in stateless JSON POST mode and does not expose GET SSE streams.",
-        },
-        id: null,
-      },
-      { Allow: "POST, DELETE, OPTIONS" }
-    );
-    return;
-  }
+  if (url.pathname === mcpPath && (req.method === "GET" || req.method === "POST" || req.method === "DELETE")) {
+    const authContext = auth.authenticateRequest(req, url);
+    if (authContext.kind === "anonymous") {
+      const extraHeaders =
+        config.state.connectionMode !== "local" && !quickTunnel
+          ? {
+              "WWW-Authenticate": `Bearer resource_metadata="${auth.publicOrigin(req)}/.well-known/oauth-protected-resource${mcpPath}"`,
+            }
+          : {};
+      sendJson(
+        res,
+        401,
+        { error: "Authorization required (valid secret-key or OAuth Bearer token)." },
+        extraHeaders
+      );
+      return;
+    }
 
-  if (url.pathname === mcpPath && (req.method === "POST" || req.method === "DELETE")) {
+    // Stateless MCP 2026-07-28: reject standalone GET SSE stream immediately with 405
+    if (req.method === "GET") {
+      sendJson(
+        res,
+        405,
+        {
+          jsonrpc: "2.0",
+          error: {
+            code: -32000,
+            message: "Method Not Allowed: LocalMCP runs in stateless JSON POST mode and does not expose GET SSE streams.",
+          },
+          id: null,
+        },
+        { Allow: "POST, DELETE, OPTIONS" }
+      );
+      return;
+    }
+
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
-
-    const authContext = auth.authenticateRequest(req, url);
     let body;
     if (req.method === "POST") {
       if (req.headers["content-type"]?.split(";")[0].trim() !== "application/json") return sendJson(res, 415, { error: "Expected JSON" });

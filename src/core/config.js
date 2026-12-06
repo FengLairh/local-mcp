@@ -92,6 +92,11 @@ export function isPathInside(root, target) {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
+export function isQuickTunnelMode(rawMode) {
+  const mode = String(rawMode ?? "").trim().toLowerCase();
+  return mode === "cloudflare" || mode === "cloudflare_quick" || mode === "tunnl_gg" || mode === "localhost_run";
+}
+
 export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } = {}) {
   const platform = process.platform;
   const envFilePath = env.DOTENV_CONFIG_PATH
@@ -153,7 +158,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     mcpPath: String(env.MCP_PATH ?? "/mcp").trim() || "/mcp",
     secretKey: resolveOrCreateSecretKey(),
     publicMcpUrl: String(env.PUBLIC_MCP_URL ?? "").trim(),
-    quickTunnel: env.CONNECTION_MODE !== "local" && env.TUNNEL_MODE === "cloudflare",
+    quickTunnel: env.CONNECTION_MODE !== "local" && isQuickTunnelMode(env.TUNNEL_MODE),
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
     allowWrites: env.ALLOW_WRITES === "1",
@@ -199,7 +204,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
       if (parsed.DESKTOP_PRIMARY_SKILL_DIR !== undefined) state.primarySkillDir = Buffer.from(parsed.DESKTOP_PRIMARY_SKILL_DIR, "base64").toString("utf8");
       state.secretKey = pick("SECRET_KEY") || state.secretKey;
-      state.quickTunnel = state.connectionMode !== "local" && pick("TUNNEL_MODE") === "cloudflare";
+      state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
 
       if (pick("LOCAL_CONTROL_ROOTS") !== undefined) {
