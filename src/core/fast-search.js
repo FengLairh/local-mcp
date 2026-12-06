@@ -315,10 +315,26 @@ function isRootCoveredByEmbedded(rootDir, meta) {
   return meta.folders.some((folder) => isSubPath(folder, rootDir));
 }
 
+function resolvePersistentEverythingDir(artifactDir = "") {
+  if (process.env.LOCAL_MCP_EVERYTHING_RUNTIME_DIR) {
+    return path.resolve(process.env.LOCAL_MCP_EVERYTHING_RUNTIME_DIR);
+  }
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  if (localAppData) {
+    return path.join(localAppData, "local-mcp", "everything");
+  }
+  return path.join(artifactDir || os.tmpdir(), "everything");
+}
+
 async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
+  if (process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1") {
+    if (process.env.CI || (artifactDir && isTempPath(artifactDir))) {
+      return null;
+    }
+  }
   const port = Number(process.env.LOCAL_MCP_EVERYTHING_PORT) || EVERYTHING_DEFAULT_PORT;
   const baseUrl = `http://127.0.0.1:${port}/`;
-  const serverDir = path.join(artifactDir, "everything");
+  const serverDir = resolvePersistentEverythingDir(artifactDir);
   const metaPath = path.join(serverDir, "scope-meta.json");
 
   const readMeta = () => {
@@ -392,17 +408,39 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
     }
 
     try {
-      const child = spawn(
-        runExe,
-        ["-instance", EVERYTHING_EMBEDDED_INSTANCE, "-startup", "-config", instanceIni, "-db", dbPath],
+      // Launch via Start-Process (bInheritHandles=FALSE) so Everything never holds parent Node stdio pipes open
+      const launchArgs = [
+        "-instance",
+        EVERYTHING_EMBEDDED_INSTANCE,
+        "-startup",
+        "-config",
+        instanceIni,
+        "-db",
+        dbPath,
+      ];
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          "$argList = $env:__MCP_EV_ARGS | ConvertFrom-Json; Start-Process -FilePath $env:__MCP_EV_EXE -ArgumentList $argList -WorkingDirectory $env:__MCP_EV_DIR -WindowStyle Hidden",
+        ],
         {
-          cwd: serverDir,
-          detached: true,
-          stdio: "ignore",
+          timeout: 6000,
           windowsHide: true,
+          stdio: "ignore",
+          env: {
+            ...process.env,
+            __MCP_EV_EXE: runExe,
+            __MCP_EV_DIR: serverDir,
+            __MCP_EV_ARGS: JSON.stringify(launchArgs),
+          },
         }
       );
-      child.unref();
     } catch {
       return null;
     }
@@ -676,7 +714,7 @@ export async function fastSearchCandidateFiles({
 export function warmFastSearchIndex({ artifactDir = "", allowedRoots = [] } = {}) {
   if (process.platform !== "win32" || !artifactDir) return;
   if (process.env.LOCAL_MCP_DISABLE_FAST_SEARCH === "1") return;
-  if (process.env.NODE_TEST_CONTEXT) return;
+  if (process.env.NODE_TEST_CONTEXT || process.env.CI || isTempPath(artifactDir)) return;
   setTimeout(() => {
     const localHttp = discoverLocalEverythingHttpUrl();
     if (localHttp) return;

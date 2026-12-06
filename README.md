@@ -42,9 +42,9 @@
 
 | 平台 | 类型 | 直接下载 |
 | :--- | :--- | :--- |
-| Windows x64 | 安装版（一键静默安装） | [LocalMCP-0.1.4-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.4/LocalMCP-0.1.4-win-x64-setup.exe) |
-| Windows x64 | 绿色便携版（解压即用） | [LocalMCP-0.1.4-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.4/LocalMCP-0.1.4-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-0.1.4-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.4/LocalMCP-0.1.4-mac-arm64.dmg) |
+| Windows x64 | 安装版（一键静默安装） | [LocalMCP-0.1.5-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.5/LocalMCP-0.1.5-win-x64-setup.exe) |
+| Windows x64 | 绿色便携版（解压即用） | [LocalMCP-0.1.5-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.5/LocalMCP-0.1.5-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-0.1.5-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.5/LocalMCP-0.1.5-mac-arm64.dmg) |
 
 > macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可。历史版本与 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
 
