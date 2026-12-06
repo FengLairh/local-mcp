@@ -17,6 +17,11 @@ const versionJsonPath = path.join(ROOT, "version.json");
 if (existsSync(versionJsonPath)) {
   const vj = JSON.parse(readFileSync(versionJsonPath, "utf8"));
   vj.version = ver;
+  if (vj.notesI18n && Array.isArray(vj.notesI18n.zh) && vj.notesI18n.zh.length > 0) {
+    vj.notes = [...vj.notesI18n.zh];
+  } else if (Array.isArray(vj.notes) && vj.notes.length > 0 && !vj.notesI18n) {
+    vj.notesI18n = { zh: [...vj.notes], en: [...vj.notes], ja: [...vj.notes] };
+  }
   vj.downloads = {
     patch: `${dlBase}/LocalMCP-${ver}-app-patch.zip`,
     patchManifest: `${dlBase}/patch-manifest.json`,

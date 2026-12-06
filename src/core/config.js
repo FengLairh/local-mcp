@@ -160,6 +160,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     publicMcpUrl: String(env.PUBLIC_MCP_URL ?? "").trim(),
     quickTunnel: env.CONNECTION_MODE !== "local" && isQuickTunnelMode(env.TUNNEL_MODE),
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
+    uiLanguage: String(env.UI_LANGUAGE || "auto").trim().toLowerCase() || "auto",
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
     allowWrites: env.ALLOW_WRITES === "1",
     allowShell: env.ALLOW_SHELL === "1",
@@ -206,6 +207,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.secretKey = pick("SECRET_KEY") || state.secretKey;
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
+      state.uiLanguage = String(pick("UI_LANGUAGE") || "auto").trim().toLowerCase() || "auto";
 
       if (pick("LOCAL_CONTROL_ROOTS") !== undefined) {
         state.allowedRoots = parseRoots(pick("LOCAL_CONTROL_ROOTS"));

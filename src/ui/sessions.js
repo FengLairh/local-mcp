@@ -64,8 +64,12 @@ function readJsonLinesWindow(filePath, { headBytes = 32768, tailBytes = 98304 } 
 
 function stripInjectedXml(raw) {
   let text = String(raw || "");
-  text = text.replace(/<(?:SYSTEM_MESSAGE|ADDITIONAL_METADATA|environment_context|permissions_instructions|collaboration_mode|skills_instructions|user_instructions)>[\s\S]*?<\/(?:SYSTEM_MESSAGE|ADDITIONAL_METADATA|environment_context|permissions_instructions|collaboration_mode|skills_instructions|user_instructions)>/gi, "");
+  text = text.replace(
+    /<(?:system-reminder|SYSTEM_MESSAGE|ADDITIONAL_METADATA|environment_context|permissions_instructions|collaboration_mode|skills_instructions|user_instructions|EPHEMERAL_MESSAGE)>[\s\S]*?<\/(?:system-reminder|SYSTEM_MESSAGE|ADDITIONAL_METADATA|environment_context|permissions_instructions|collaboration_mode|skills_instructions|user_instructions|EPHEMERAL_MESSAGE)>/gi,
+    ""
+  );
   text = text.replace(/^#\s*AGENTS\.md instructions for[^\n]*\n[\s\S]*?<\/INSTRUCTIONS>\s*/i, "");
+  text = text.replace(/^Time sampled while preparing turn \d+[^\n]*(?:\nBrowser time zone[^\n]*)?(?:\nElapsed since[^\n]*)?\s*/i, "");
   const reqMatch = text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i);
   if (reqMatch) text = reqMatch[1];
   return sanitizeSensitiveText(text).trim();
@@ -89,7 +93,10 @@ function extractContentText(content) {
     if (typeof item === "string") {
       parts.push(item);
     } else if (item && typeof item === "object") {
-      if ((item.type === "text" || item.type === "input_text" || item.type === "output_text") && typeof item.text === "string") {
+      if (
+        (item.type === "text" || item.type === "input_text" || item.type === "output_text") &&
+        typeof item.text === "string"
+      ) {
         parts.push(item.text);
       }
     }
@@ -97,43 +104,531 @@ function extractContentText(content) {
   return parts.join("\n");
 }
 
-function foldTimelineItems(rawItems, maxItems = 40) {
-  const folded = [];
-  let pendingTools = [];
+const DETAIL_PRIORITY_KEYS = [
+  "description",
+  "title",
+  "objective",
+  "task",
+  "question",
+  "command",
+  "cmd",
+  "script",
+  "query",
+  "queries",
+  "pattern",
+  "url",
+  "file_path",
+  "TargetFile",
+  "AbsolutePath",
+  "DirectoryPath",
+  "SearchPath",
+  "SearchDirectory",
+  "path",
+  "target",
+  "agent",
+  "action",
+  "prompt",
+  "message",
+];
 
-  const flushTools = () => {
-    if (!pendingTools.length) return;
+function classifyToolVariant(rawName) {
+  const raw = String(rawName || "tool").trim();
+  const base = raw.includes(":") ? raw.split(":").pop() : raw.includes("__") ? raw.split("__").pop() : raw;
+  const n = base.toLowerCase();
+
+  if (
+    n === "read" ||
+    n === "read_file" ||
+    n === "read_image" ||
+    n === "view_file" ||
+    n === "list_directory" ||
+    n === "list_dir" ||
+    n === "computer_status" ||
+    n.endsWith("_inspect") ||
+    n === "get_goal" ||
+    n === "schedule_list" ||
+    n === "schedule_view" ||
+    n === "job_list" ||
+    n === "job_output" ||
+    n === "terminal_read" ||
+    n === "terminal_list"
+  ) {
+    return "read";
+  }
+  if (
+    n === "edit" ||
+    n === "edit_file" ||
+    n === "apply_patch" ||
+    n === "replace_file_content" ||
+    n === "multi_replace_file_content" ||
+    n === "multi_edit" ||
+    n === "notebook_edit"
+  ) {
+    return "edit";
+  }
+  if (n === "write" || n === "write_file" || n === "write_to_file" || n === "transfer_file") {
+    return "write";
+  }
+  if (
+    n === "bash" ||
+    n === "pwsh" ||
+    n === "shell" ||
+    n === "run_shell" ||
+    n === "run_powershell" ||
+    n === "run_command" ||
+    n === "exec_command" ||
+    n === "write_stdin" ||
+    n === "local_shell_call" ||
+    n === "code_diagnostics" ||
+    n === "run_code" ||
+    n === "cua_run_code" ||
+    n === "terminal_open"
+  ) {
+    return "bash";
+  }
+  if (
+    n === "grep" ||
+    n === "glob" ||
+    n === "search_files" ||
+    n === "find_by_name" ||
+    n === "grep_search" ||
+    n === "cache_search"
+  ) {
+    return "search";
+  }
+  if (
+    n === "web_search" ||
+    n === "web_fetch" ||
+    n === "multi_search" ||
+    n === "platform_search" ||
+    n === "advanced_search" ||
+    n === "domain_search" ||
+    n === "video_search" ||
+    n === "research" ||
+    n === "weather" ||
+    n === "search" ||
+    n === "browse"
+  ) {
+    return "web";
+  }
+  if (
+    n === "subagent" ||
+    n === "subagent_fork" ||
+    n.startsWith("agent_") ||
+    n === "send_message" ||
+    n === "list_agents" ||
+    n === "wait_agent" ||
+    n === "spawn_teammate" ||
+    n === "workflow" ||
+    n === "invoke_subagent"
+  ) {
+    return "agent";
+  }
+  if (n === "todo_write" || n === "update_plan" || n === "create_goal" || n === "update_goal") {
+    return "todo";
+  }
+  if (n === "ask_user_question" || n === "ask_question" || n === "request_user_input") {
+    return "ask";
+  }
+  return "others";
+}
+
+function parseArgsSafe(rawArgs) {
+  if (!rawArgs) return { obj: null, rawText: "" };
+  if (typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+    try {
+      return { obj: rawArgs, rawText: JSON.stringify(rawArgs, null, 2) };
+    } catch {
+      return { obj: rawArgs, rawText: "" };
+    }
+  }
+  const str = String(rawArgs).trim();
+  if (!str) return { obj: null, rawText: "" };
+  if (str.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(str);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return { obj: parsed, rawText: str };
+      }
+    } catch {}
+  }
+  return { obj: null, rawText: str };
+}
+
+function formatCompactPath(filePath, cwd = "") {
+  const raw = String(filePath || "").trim();
+  if (!raw) return "";
+  const normRaw = raw.replace(/\\/g, "/");
+  const normCwd = String(cwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normCwd && normRaw.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
+    return normRaw.slice(normCwd.length + 1);
+  }
+  const parts = normRaw.split("/").filter(Boolean);
+  if (parts.length <= 3) return normRaw;
+  return `.../${parts.slice(-3).join("/")}`;
+}
+
+function extractPatchMeta(patchText, cwd = "") {
+  const lines = String(patchText || "").replace(/\r\n/g, "\n").split("\n");
+  const files = [];
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    const m1 = line.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/);
+    const m2 = !m1 ? line.match(/^\+\+\+\s+(?:b\/)?(.+)$/) : null;
+    const target = (m1?.[1] || m2?.[1] || "").trim();
+    if (target && target !== "/dev/null") {
+      const cleanTarget = formatCompactPath(target, cwd);
+      if (cleanTarget && !files.includes(cleanTarget)) files.push(cleanTarget);
+    }
+    if (line.startsWith("+") && !line.startsWith("+++")) added += 1;
+    else if (line.startsWith("-") && !line.startsWith("---")) removed += 1;
+  }
+  return {
+    files,
+    added,
+    removed,
+    preview: lines.slice(0, 48).join("\n").slice(0, 1600),
+  };
+}
+
+function buildEditDiffPreview(oldStr, newStr) {
+  const oldLines = String(oldStr || "").replace(/\r\n/g, "\n").split("\n");
+  const newLines = String(newStr || "").replace(/\r\n/g, "\n").split("\n");
+  const removed = oldStr ? oldLines.length : 0;
+  const added = newStr ? newLines.length : 0;
+  const previewLines = [];
+  for (const l of oldLines.slice(0, 18)) previewLines.push(`-${l}`);
+  if (oldLines.length > 18) previewLines.push(`... (-${oldLines.length - 18} lines)`);
+  for (const l of newLines.slice(0, 22)) previewLines.push(`+${l}`);
+  if (newLines.length > 22) previewLines.push(`... (+${newLines.length - 22} lines)`);
+  return {
+    added,
+    removed,
+    preview: previewLines.join("\n").slice(0, 1600),
+  };
+}
+
+function extractExitCode(outputText, metaDetail = "") {
+  const combined = `${metaDetail || ""}\n${outputText || ""}`;
+  const m =
+    combined.match(/\[exit code:\s*(-?\d+)\]/i) ||
+    combined.match(/\bexit code:\s*(-?\d+)\b/i) ||
+    combined.match(/Process exited with code\s+(-?\d+)/i) ||
+    combined.match(/"exit_?code"\s*:\s*(-?\d+)/i);
+  if (!m) return null;
+  const code = Number(m[1]);
+  return Number.isFinite(code) ? code : null;
+}
+
+function cleanToolOutput(rawOutput) {
+  let txt = String(rawOutput || "");
+  if (!txt) return "";
+  // Unwrap DSH <path>...<content> wrapper cleanly if present
+  const contentMatch = txt.match(/<content>\n?([\s\S]*?)(?:\n?\(End of file[^\n]*\))?\s*<\/content>/i);
+  if (contentMatch) txt = contentMatch[1];
+  txt = sanitizeSensitiveText(txt).trim();
+  if (txt.length <= 1600) return txt;
+  return `${txt.slice(0, 900)}\n...\n${txt.slice(-600)}`;
+}
+
+function normalizeToolStep(raw, cwd = "") {
+  const rawName = String(raw.name || "tool").trim();
+  const shortName = rawName.includes("__") ? rawName.split("__").pop() : rawName;
+  const variant = classifyToolVariant(shortName);
+  const { obj, rawText } = parseArgsSafe(raw.arguments ?? raw.detail ?? "");
+
+  let summary = "";
+  let suffix = "";
+  let diffAdded = 0;
+  let diffRemoved = 0;
+  let inputPreview = "";
+  let isDiff = false;
+
+  if (variant === "read") {
+    const p = obj?.file_path || obj?.path || obj?.AbsolutePath || obj?.DirectoryPath || "";
+    summary = formatCompactPath(p, cwd);
+    const start = obj?.offset ?? obj?.startLine ?? obj?.StartLine;
+    const limit = obj?.limit ?? obj?.maxLines;
+    const end = obj?.endLine ?? obj?.EndLine ?? (start && limit ? Number(start) + Number(limit) - 1 : null);
+    if (start && end) suffix = `L${start}-${end}`;
+    else if (start) suffix = `L${start}+`;
+  } else if (variant === "edit") {
+    const patchStr = obj?.patch || (!obj && rawText.includes("*** Begin Patch") ? rawText : "");
+    if (patchStr) {
+      const pm = extractPatchMeta(patchStr, cwd);
+      summary = pm.files.slice(0, 2).join(", ") + (pm.files.length > 2 ? ` +${pm.files.length - 2}` : "");
+      diffAdded = pm.added;
+      diffRemoved = pm.removed;
+      inputPreview = pm.preview;
+      isDiff = true;
+    } else {
+      const p = obj?.file_path || obj?.path || obj?.TargetFile || "";
+      summary = formatCompactPath(p, cwd);
+      const oldS = obj?.old_string ?? obj?.TargetContent ?? "";
+      const newS = obj?.new_string ?? obj?.ReplacementContent ?? obj?.content ?? "";
+      if (oldS || newS) {
+        const dm = buildEditDiffPreview(oldS, newS);
+        diffAdded = dm.added;
+        diffRemoved = dm.removed;
+        inputPreview = dm.preview;
+        isDiff = true;
+      } else if (Array.isArray(obj?.edits) && obj.edits.length > 0) {
+        suffix = `${obj.edits.length} edits`;
+        const dm = buildEditDiffPreview(obj.edits[0].old_string || "", obj.edits[0].new_string || "");
+        diffAdded = dm.added;
+        diffRemoved = dm.removed;
+        inputPreview = dm.preview;
+        isDiff = true;
+      }
+    }
+  } else if (variant === "write") {
+    const p = obj?.file_path || obj?.path || obj?.TargetFile || "";
+    summary = formatCompactPath(p, cwd);
+    if (typeof obj?.content === "string" || typeof obj?.Content === "string") {
+      const body = obj.content ?? obj.Content;
+      diffAdded = body.split(/\r?\n/).length;
+      inputPreview = body.slice(0, 1200);
+    }
+  } else if (variant === "bash") {
+    const cmd =
+      obj?.command ||
+      obj?.cmd ||
+      obj?.script ||
+      obj?.CommandLine ||
+      (Array.isArray(obj?.command) ? obj.command.join(" ") : "") ||
+      (!obj ? rawText : "");
+    const cmdStr = Array.isArray(cmd) ? cmd.join(" ") : String(cmd || "").trim();
+    const desc = String(obj?.description || obj?.intent || "").trim();
+    summary = (desc || cmdStr.replace(/\s+/g, " ")).slice(0, 140);
+    if (cmdStr) inputPreview = `$ ${cmdStr.slice(0, 1200)}`;
+  } else if (variant === "search") {
+    const pat = obj?.pattern || obj?.query || obj?.Pattern || obj?.Query || "";
+    const target = formatCompactPath(obj?.path || obj?.SearchPath || obj?.SearchDirectory || "", cwd);
+    summary = String(pat || target || "").slice(0, 120);
+    if (pat && target) suffix = target;
+  } else if (variant === "web") {
+    if (Array.isArray(obj?.queries) && obj.queries.length > 0) {
+      summary = obj.queries.join(", ").slice(0, 130);
+    } else if (obj?.query || obj?.question) {
+      summary = String(obj.query || obj.question).slice(0, 130);
+    } else if (obj?.url) {
+      summary = String(obj.url).replace(/^https?:\/\//i, "").slice(0, 120);
+    }
+  } else if (variant === "todo" && Array.isArray(obj?.todos)) {
+    const done = obj.todos.filter((t) => t?.status === "completed").length;
+    const active = obj.todos.find((t) => t?.status === "in_progress");
+    summary = active?.content ? String(active.content).slice(0, 110) : `${done}/${obj.todos.length}`;
+    if (active?.content) suffix = `${done}/${obj.todos.length}`;
+    inputPreview = obj.todos
+      .map((t) => `[${t?.status === "completed" ? "x" : t?.status === "in_progress" ? "/" : " "}] ${t?.content || ""}`)
+      .join("\n")
+      .slice(0, 1200);
+  } else if (variant === "ask" && Array.isArray(obj?.questions) && obj.questions[0]?.question) {
+    summary = String(obj.questions[0].question).slice(0, 130);
+  }
+
+  if (!summary && obj) {
+    for (const k of DETAIL_PRIORITY_KEYS) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) {
+        summary = val.replace(/\s+/g, " ").trim().slice(0, 130);
+        break;
+      } else if (Array.isArray(val) && val.length > 0 && typeof val[0] === "string") {
+        summary = val.join(", ").slice(0, 130);
+        break;
+      }
+    }
+  }
+  if (!summary) {
+    summary = (!obj && rawText ? rawText.replace(/\s+/g, " ").slice(0, 120) : "") || shortName;
+  }
+
+  if (!inputPreview && rawText) {
+    if (obj) {
+      try {
+        inputPreview = sanitizeSensitiveText(JSON.stringify(obj, null, 2)).slice(0, 1200);
+      } catch {
+        inputPreview = sanitizeSensitiveText(rawText).slice(0, 1200);
+      }
+    } else {
+      inputPreview = sanitizeSensitiveText(rawText).slice(0, 1200);
+    }
+  } else if (inputPreview) {
+    inputPreview = sanitizeSensitiveText(inputPreview);
+  }
+
+  const outputPreview = cleanToolOutput(raw.output || "");
+  const exitCode = raw.exitCode !== undefined && raw.exitCode !== null
+    ? Number(raw.exitCode)
+    : extractExitCode(raw.output || "", raw.metaDetail || "");
+
+  let status = raw.status || "ok";
+  if (raw.isError || (exitCode !== null && exitCode !== 0)) {
+    status = "error";
+  }
+
+  return {
+    stepKind: "tool",
+    id: String(raw.id || ""),
+    name: shortName,
+    variant,
+    summary: sanitizeSensitiveText(summary),
+    suffix: sanitizeSensitiveText(suffix),
+    diffAdded,
+    diffRemoved,
+    exitCode,
+    durationMs: Number.isFinite(raw.durationMs) && raw.durationMs > 0 ? Math.round(raw.durationMs) : 0,
+    status,
+    isDiff,
+    inputPreview,
+    outputPreview,
+    time: raw.time || "",
+  };
+}
+
+function summarizeThinkingPreview(text) {
+  const clean = stripInjectedXml(text).replace(/\*\*/g, "").trim();
+  if (!clean) return "";
+  const firstLine = clean.split(/\r?\n/).find((l) => l.trim()) || clean;
+  return firstLine.trim().slice(0, 120);
+}
+
+function foldTimelineItems(rawItems, opts = {}) {
+  const maxItems = typeof opts === "number" ? opts : opts.maxItems || 48;
+  const sessionStatus = typeof opts === "object" && opts ? opts.sessionStatus || "ready" : "ready";
+  const cwd = typeof opts === "object" && opts ? opts.cwd || "" : "";
+
+  const folded = [];
+  let pendingSteps = [];
+  let groupStartTime = "";
+  let groupEndTime = "";
+  let explicitDurationMs = 0;
+
+  const flushProcessGroup = (hasSubsequentRecoveryOrAnswer = false) => {
+    if (!pendingSteps.length) return;
+    const tools = pendingSteps.filter((s) => s.stepKind === "tool");
+    const thinkingSteps = pendingSteps.filter((s) => s.stepKind === "thinking");
+
+    // Silent recovered-error denoising (DSH / Codex rule):
+    // If an earlier tool failed, and a later tool succeeded or an assistant reply followed cleanly, mark intermediate errors as recovered.
+    for (let i = 0; i < tools.length; i += 1) {
+      if (tools[i].status === "error") {
+        const laterToolOk = tools.slice(i + 1).some((t) => t.status === "ok");
+        if (laterToolOk || (hasSubsequentRecoveryOrAnswer && sessionStatus !== "error")) {
+          tools[i].recovered = true;
+        }
+      }
+    }
+
+    const catMap = new Map();
+    for (const t of tools) {
+      catMap.set(t.variant, (catMap.get(t.variant) || 0) + 1);
+    }
+    const categories = Array.from(catMap.entries())
+      .map(([category, count]) => ({ category, count }))
+      .sort((a, b) => b.count - a.count);
+
+    let durationMs = explicitDurationMs;
+    if (!durationMs && groupStartTime && groupEndTime) {
+      const delta = Date.parse(groupEndTime) - Date.parse(groupStartTime);
+      if (Number.isFinite(delta) && delta >= 1000 && delta < 7_200_000) {
+        durationMs = delta;
+      }
+    }
+    if (!durationMs) {
+      durationMs = tools.reduce((acc, t) => acc + (t.durationMs || 0), 0);
+    }
+
+    const lastStep = pendingSteps[pendingSteps.length - 1];
+    const latestSummary =
+      lastStep.stepKind === "tool"
+        ? { variant: lastStep.variant, text: lastStep.summary }
+        : { variant: "thinking", text: lastStep.preview || "" };
+
+    const unrecoveredError = tools.some((t) => t.status === "error" && !t.recovered);
+
     folded.push({
-      kind: "tool_group",
-      count: pendingTools.length,
-      tools: pendingTools.slice(0, 24),
-      time: pendingTools[pendingTools.length - 1].time || "",
+      kind: "process_group",
+      count: tools.length,
+      stepCount: pendingSteps.length,
+      thinkingCount: thinkingSteps.length,
+      categories,
+      durationMs,
+      active: false,
+      unrecoveredError,
+      latestSummary,
+      steps: pendingSteps.slice(-36),
+      tools: tools.slice(-36),
+      time: groupEndTime || groupStartTime || "",
     });
-    pendingTools = [];
+
+    pendingSteps = [];
+    groupStartTime = "";
+    groupEndTime = "";
+    explicitDurationMs = 0;
   };
 
   for (const item of rawItems) {
     if (!item) continue;
-    if (item.kind === "tool") {
-      pendingTools.push({
-        name: String(item.name || "tool"),
-        detail: String(item.detail || "").slice(0, 140),
-        time: item.time || "",
-      });
+    if (item.kind === "turn_duration" && Number.isFinite(item.durationMs) && item.durationMs > 0) {
+      explicitDurationMs = Math.max(explicitDurationMs, Math.round(item.durationMs));
       continue;
     }
+    if (item.kind === "thinking") {
+      const cleanThink = stripInjectedXml(item.text || "");
+      if (!cleanThink) continue;
+      if (!groupStartTime && item.time) groupStartTime = item.time;
+      if (item.time) groupEndTime = item.time;
+      const prevStep = pendingSteps[pendingSteps.length - 1];
+      if (prevStep && prevStep.stepKind === "thinking") {
+        prevStep.text = `${prevStep.text}\n\n${cleanThink}`.slice(0, 2400);
+        prevStep.preview = summarizeThinkingPreview(prevStep.text);
+      } else {
+        pendingSteps.push({
+          stepKind: "thinking",
+          text: cleanThink.slice(0, 2400),
+          preview: summarizeThinkingPreview(cleanThink),
+          time: item.time || "",
+        });
+      }
+      continue;
+    }
+    if (item.kind === "tool") {
+      if (!groupStartTime && item.time) groupStartTime = item.time;
+      if (item.time) groupEndTime = item.time;
+      pendingSteps.push(item.stepKind === "tool" ? item : normalizeToolStep(item, cwd));
+      continue;
+    }
+
     const cleanText = stripInjectedXml(item.text || "");
     if (!cleanText) continue;
-    flushTools();
+
+    // Assistant reply or new User input closes the current process group
+    flushProcessGroup(item.kind === "assistant");
+
     const prev = folded[folded.length - 1];
     if (prev && prev.kind === item.kind && prev.text === cleanText) continue;
     folded.push({
       kind: item.kind,
-      text: cleanText.slice(0, 4000),
+      text: cleanText.slice(0, 8000),
+      isStageReply: Boolean(item.isStageReply),
       time: item.time || "",
     });
   }
-  flushTools();
+
+  flushProcessGroup(false);
+
+  // If the session is currently running/waiting and the tail item is a process_group, mark it live/active!
+  const tail = folded[folded.length - 1];
+  if (tail && tail.kind === "process_group" && (sessionStatus === "running" || sessionStatus === "waiting")) {
+    tail.active = true;
+    const lastStep = tail.steps[tail.steps.length - 1];
+    if (lastStep && lastStep.stepKind === "tool" && !lastStep.outputPreview && lastStep.status === "ok") {
+      lastStep.status = "running";
+    }
+  }
+
   return folded.slice(-maxItems);
 }
 
@@ -143,7 +638,6 @@ function withSummaryCache(cacheKey, mtimeMs, needFull, compute) {
   if (!needFull) {
     const hit = SUMMARY_CACHE.get(cacheKey);
     if (hit && hit.mtimeMs === mtimeMs) {
-      // Refresh status if mtime aged past active window since cached
       const summary = { ...hit.summary };
       if (summary.status === "running" && Date.now() - mtimeMs >= ACTIVE_MTIME_WINDOW_MS) {
         summary.status = "ready";
@@ -185,86 +679,112 @@ function scanAntigravitySessions(homeDir, detailTargetId = "") {
   return dirs.map((d) => {
     const needFull = detailTargetId === `antigravity:${d.id}`;
     return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
-    const win = readJsonLinesWindow(d.logFile, {
-      headBytes: 32768,
-      tailBytes: needFull ? 131072 : 32768,
-    });
-    let title = "";
-    for (const line of win.headLines) {
-      try {
-        const obj = JSON.parse(line);
-        if (obj.source === "USER" || obj.type === "USER_INPUT" || (obj.type === "GENERIC" && obj.source === "USER")) {
-          title = summarizeTitle(obj.content);
-          if (title) break;
+      const win = readJsonLinesWindow(d.logFile, {
+        headBytes: 32768,
+        tailBytes: needFull ? 163840 : 32768,
+      });
+      let title = "";
+      for (const line of win.headLines) {
+        try {
+          const obj = JSON.parse(line);
+          if (obj.source === "USER" || obj.type === "USER_INPUT" || (obj.type === "GENERIC" && obj.source === "USER")) {
+            title = summarizeTitle(obj.content);
+            if (title) break;
+          }
+        } catch {}
+      }
+
+      const entries = [];
+      for (const line of win.tailLines) {
+        try { entries.push(JSON.parse(line)); } catch {}
+      }
+      const last = entries[entries.length - 1];
+      const ageMs = Date.now() - win.mtimeMs;
+      let status = "ready";
+      let preview = "";
+
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const c = stripInjectedXml(entries[i]?.content || "");
+        if (c) {
+          preview = c.replace(/\s+/g, " ").slice(0, 140);
+          break;
         }
-      } catch {}
-    }
-
-    const entries = [];
-    for (const line of win.tailLines) {
-      try { entries.push(JSON.parse(line)); } catch {}
-    }
-    const last = entries[entries.length - 1];
-    const ageMs = Date.now() - win.mtimeMs;
-    let status = "ready";
-    let preview = "";
-
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const c = stripInjectedXml(entries[i]?.content || "");
-      if (c) {
-        preview = c.replace(/\s+/g, " ").slice(0, 140);
-        break;
       }
-    }
 
-    if (last) {
-      const toolCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
-      const hasAsk = toolCalls.some((tc) => tc?.name === "ask_question");
-      if (hasAsk && ageMs < 86_400_000) {
-        status = "waiting";
-      } else if (
-        ageMs < ACTIVE_MTIME_WINDOW_MS &&
-        !(last.type === "PLANNER_RESPONSE" && toolCalls.length === 0 && last.status === "DONE")
-      ) {
-        status = "running";
+      if (last) {
+        const toolCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
+        const hasAsk = toolCalls.some((tc) => tc?.name === "ask_question");
+        if (hasAsk && ageMs < 86_400_000) {
+          status = "waiting";
+        } else if (
+          ageMs < ACTIVE_MTIME_WINDOW_MS &&
+          !(last.type === "PLANNER_RESPONSE" && toolCalls.length === 0 && last.status === "DONE")
+        ) {
+          status = "running";
+        }
       }
-    }
 
-    let timeline = undefined;
-    if (needFull) {
-      const rawItems = [];
-      for (const e of entries) {
-        const time = e.created_at || "";
-        if (e.source === "USER" || e.type === "USER_INPUT") {
-          rawItems.push({ kind: "user", text: e.content || "", time });
-        } else if (e.type === "PLANNER_RESPONSE") {
-          if (e.content) rawItems.push({ kind: "assistant", text: e.content, time });
-          if (Array.isArray(e.tool_calls)) {
-            for (const tc of e.tool_calls) {
-              rawItems.push({ kind: "tool", name: tc?.name || "tool", detail: "", time });
+      let timeline = undefined;
+      if (needFull) {
+        const rawItems = [];
+        const toolMap = new Map();
+        for (const e of entries) {
+          const time = e.created_at || "";
+          if (e.source === "USER" || e.type === "USER_INPUT") {
+            rawItems.push({ kind: "user", text: e.content || "", time });
+          } else if (e.type === "PLANNER_RESPONSE") {
+            if (e.thought || e.thinking) {
+              rawItems.push({ kind: "thinking", text: e.thought || e.thinking, time });
+            }
+            const tcs = Array.isArray(e.tool_calls) ? e.tool_calls : [];
+            if (e.content) {
+              rawItems.push({
+                kind: "assistant",
+                text: e.content,
+                isStageReply: tcs.length > 0,
+                time,
+              });
+            }
+            for (const tc of tcs) {
+              const step = normalizeToolStep(
+                {
+                  id: tc?.id || "",
+                  name: tc?.name || "tool",
+                  arguments: tc?.args ?? tc?.arguments ?? "",
+                  time,
+                },
+                ""
+              );
+              rawItems.push({ kind: "tool", ...step });
+              if (step.id) toolMap.set(step.id, step);
+            }
+          } else if ((e.type === "TOOL_RESPONSE" || e.source === "TOOL") && e.tool_call_id) {
+            const target = toolMap.get(String(e.tool_call_id));
+            if (target) {
+              target.outputPreview = cleanToolOutput(e.content || e.output || "");
+              if (e.is_error || e.status === "ERROR") target.status = "error";
             }
           }
         }
+        timeline = foldTimelineItems(rawItems, { sessionStatus: status });
       }
-      timeline = foldTimelineItems(rawItems);
-    }
 
-    if (!title) title = summarizeTitle(preview, `会话 ${d.id.slice(0, 8)}`);
+      if (!title) title = summarizeTitle(preview, `会话 ${d.id.slice(0, 8)}`);
 
-    return {
-      id: `antigravity:${d.id}`,
-      sessionId: d.id,
-      engine: "antigravity",
-      title,
-      cwd: "",
-      status,
-      updatedAt: new Date(win.mtimeMs).toISOString(),
-      mtimeMs: win.mtimeMs,
-      preview,
-      canReply: true,
-      canStop: false,
-      timeline,
-    };
+      return {
+        id: `antigravity:${d.id}`,
+        sessionId: d.id,
+        engine: "antigravity",
+        title,
+        cwd: "",
+        status,
+        updatedAt: new Date(win.mtimeMs).toISOString(),
+        mtimeMs: win.mtimeMs,
+        preview,
+        canReply: true,
+        canStop: false,
+        timeline,
+      };
     });
   });
 }
@@ -303,7 +823,6 @@ function listRecentCodexFiles(codexRoot, limit = MAX_SESSIONS_PER_ENGINE) {
 }
 
 function extractCodexHeadMeta(filePath, fileName) {
-  // First line can exceed 16 KB due to base_instructions; read first 3 KB and regex-extract fields before base_instructions.
   const slice = readByteSlice(filePath, 0, 4096).text;
   const sidMatch = slice.match(/"session_id"\s*:\s*"([^"]+)"/) || slice.match(/"id"\s*:\s*"([0-9a-f-]{36})"/i);
   const cwdMatch = slice.match(/"cwd"\s*:\s*"((?:\\.|[^"\\])*)"/);
@@ -324,102 +843,141 @@ function scanCodexSessions(homeDir, detailTargetId = "") {
     const fullId = `codex:${sessionId}`;
     const needFull = detailTargetId === fullId;
     return withSummaryCache(`codex:${f.full}`, f.mtimeMs, needFull, () => {
+      const headChunk = readByteSlice(f.full, 0, 229376).text;
+      const headLines = headChunk.split(/\r?\n/);
+      headLines.pop();
+      const tailBytes = needFull ? 262144 : 65536;
+      const tailSlice = readByteSlice(f.full, -tailBytes, tailBytes);
+      const tailLines = tailSlice.text.split(/\r?\n/);
+      if (tailSlice.truncatedHead) tailLines.shift();
 
-    // Read up to 224 KB from head to skip developer/AGENTS.md blocks and grab real initial user prompt
-    const headChunk = readByteSlice(f.full, 0, 229376).text;
-    const headLines = headChunk.split(/\r?\n/);
-    headLines.pop();
-    const tailSlice = readByteSlice(f.full, needFull ? -196608 : -65536, needFull ? 196608 : 65536);
-    const tailLines = tailSlice.text.split(/\r?\n/);
-    if (tailSlice.truncatedHead) tailLines.shift();
-
-    let title = "";
-    for (let idx = 1; idx < headLines.length; idx++) {
-      const line = headLines[idx];
-      if (!line) continue;
-      try {
-        const obj = JSON.parse(line);
-        if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
-          const cand = summarizeTitle(obj.payload.message);
-          if (cand) { title = cand; break; }
-        }
-        if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
-          const cand = summarizeTitle(extractContentText(obj.payload.content));
-          if (cand) { title = cand; break; }
-        }
-      } catch {}
-    }
-
-    let lastMeaningfulType = "";
-    let preview = "";
-    const rawItems = [];
-
-    for (const line of tailLines) {
-      if (!line) continue;
-      try {
-        const obj = JSON.parse(line);
-        const time = obj.timestamp || "";
-        if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
-          lastMeaningfulType = "task_complete";
-          if (obj.payload.last_agent_message) {
-            preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
+      let title = "";
+      for (let idx = 1; idx < headLines.length; idx++) {
+        const line = headLines[idx];
+        if (!line) continue;
+        try {
+          const obj = JSON.parse(line);
+          if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
+            const cand = summarizeTitle(obj.payload.message);
+            if (cand) { title = cand; break; }
           }
-        } else if (obj.type === "response_item" && obj.payload) {
-          const p = obj.payload;
-          if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-            const txt = extractContentText(p.content);
-            const clean = stripInjectedXml(txt);
-            if (clean) {
-              lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
-              preview = clean.replace(/\s+/g, " ").slice(0, 140);
-              if (!title && p.role === "user") title = summarizeTitle(clean);
-              if (needFull) rawItems.push({ kind: p.role, text: clean, time });
-            }
-          } else if (
-            p.type === "custom_tool_call" ||
-            p.type === "function_call" ||
-            p.type === "local_shell_call"
-          ) {
-            lastMeaningfulType = "tool_call";
-            if (needFull) {
-              rawItems.push({
-                kind: "tool",
-                name: p.name || (p.type === "local_shell_call" ? "shell" : "tool"),
-                detail: typeof p.input === "string" ? p.input : "",
-                time,
-              });
-            }
-          } else if (p.type === "reasoning") {
-            lastMeaningfulType = "reasoning";
+          if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
+            const cand = summarizeTitle(extractContentText(obj.payload.content));
+            if (cand) { title = cand; break; }
           }
-        }
-      } catch {}
-    }
+        } catch {}
+      }
 
-    const ageMs = Date.now() - f.mtimeMs;
-    const status =
-      ageMs < ACTIVE_MTIME_WINDOW_MS && lastMeaningfulType && lastMeaningfulType !== "task_complete"
-        ? "running"
-        : "ready";
+      let lastMeaningfulType = "";
+      let preview = "";
+      const rawItems = [];
+      const callMap = new Map();
 
-    if (!title) {
-      title = cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Codex ${sessionId.slice(0, 8)}`;
-    }
+      for (const line of tailLines) {
+        if (!line) continue;
+        try {
+          const obj = JSON.parse(line);
+          const time = obj.timestamp || "";
+          if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
+            lastMeaningfulType = "task_complete";
+            if (obj.payload.last_agent_message) {
+              preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
+            }
+          } else if (obj.type === "response_item" && obj.payload) {
+            const p = obj.payload;
+            if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
+              const txt = extractContentText(p.content);
+              const clean = stripInjectedXml(txt);
+              if (clean) {
+                lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
+                preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                if (!title && p.role === "user") title = summarizeTitle(clean);
+                if (needFull) {
+                  rawItems.push({
+                    kind: p.role,
+                    text: clean,
+                    isStageReply: p.phase === "commentary",
+                    time,
+                  });
+                }
+              }
+            } else if (p.type === "reasoning") {
+              lastMeaningfulType = "reasoning";
+              if (needFull && Array.isArray(p.summary)) {
+                const sTxt = p.summary
+                  .map((s) => (typeof s?.text === "string" ? s.text : ""))
+                  .filter(Boolean)
+                  .join("\n");
+                if (sTxt) rawItems.push({ kind: "thinking", text: sTxt, time });
+              }
+            } else if (
+              p.type === "custom_tool_call" ||
+              p.type === "function_call" ||
+              p.type === "local_shell_call"
+            ) {
+              lastMeaningfulType = "tool_call";
+              if (needFull) {
+                const argsVal =
+                  p.arguments ??
+                  p.input ??
+                  (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : "");
+                const step = normalizeToolStep(
+                  {
+                    id: p.call_id || p.id || "",
+                    name: p.name || (p.type === "local_shell_call" ? "shell" : "tool"),
+                    arguments: argsVal,
+                    time,
+                  },
+                  cwd
+                );
+                rawItems.push({ kind: "tool", ...step });
+                if (step.id) callMap.set(step.id, step);
+              }
+            } else if (
+              needFull &&
+              (p.type === "custom_tool_call_output" ||
+                p.type === "function_call_output" ||
+                p.type === "local_shell_call_output")
+            ) {
+              const target = callMap.get(String(p.call_id || ""));
+              if (target) {
+                const outStr = typeof p.output === "string" ? p.output : JSON.stringify(p.output || "");
+                target.outputPreview = cleanToolOutput(outStr);
+                const code = extractExitCode(outStr);
+                if (code !== null) {
+                  target.exitCode = code;
+                  if (code !== 0) target.status = "error";
+                }
+              }
+            }
+          }
+        } catch {}
+      }
 
-    return {
-      id: fullId,
-      sessionId,
-      engine: "codex",
-      title,
-      cwd,
-      status,
-      updatedAt: new Date(f.mtimeMs).toISOString(),
-      mtimeMs: f.mtimeMs,
-      preview,
-      canReply: true,
-      canStop: false,
-      timeline: needFull ? foldTimelineItems(rawItems) : undefined,
-    };
+      const ageMs = Date.now() - f.mtimeMs;
+      const status =
+        ageMs < ACTIVE_MTIME_WINDOW_MS && lastMeaningfulType && lastMeaningfulType !== "task_complete"
+          ? "running"
+          : "ready";
+
+      if (!title) {
+        title = cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Codex ${sessionId.slice(0, 8)}`;
+      }
+
+      return {
+        id: fullId,
+        sessionId,
+        engine: "codex",
+        title,
+        cwd,
+        status,
+        updatedAt: new Date(f.mtimeMs).toISOString(),
+        mtimeMs: f.mtimeMs,
+        preview,
+        canReply: true,
+        canStop: false,
+        timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
+      };
     });
   });
 }
@@ -454,108 +1012,152 @@ function scanClaudeSessions(homeDir, detailTargetId = "") {
     const fullId = `claude:${sessionId}`;
     const needFull = detailTargetId === fullId;
     return withSummaryCache(`claude:${f.full}`, f.mtimeMs, needFull, () => {
-    const win = readJsonLinesWindow(f.full, {
-      headBytes: 32768,
-      tailBytes: needFull ? 163840 : 49152,
-    });
+      const win = readJsonLinesWindow(f.full, {
+        headBytes: 32768,
+        tailBytes: needFull ? 229376 : 49152,
+      });
 
-    let cwd = "";
-    let customTitle = "";
-    let firstPrompt = "";
+      let cwd = "";
+      let customTitle = "";
+      let firstPrompt = "";
 
-    for (const line of win.headLines) {
-      try {
-        const obj = JSON.parse(line);
-        if (!cwd && obj.cwd) cwd = String(obj.cwd);
-        if (obj.type === "custom-title" && obj.customTitle) customTitle = String(obj.customTitle);
-        if (!firstPrompt && obj.type === "user" && obj.message?.content) {
-          const txt = extractContentText(obj.message.content);
-          const clean = summarizeTitle(txt);
-          if (clean) firstPrompt = clean;
-        }
-      } catch {}
-    }
-
-    let preview = "";
-    let lastTurnRole = "";
-    const rawItems = [];
-
-    for (const line of win.tailLines) {
-      try {
-        const obj = JSON.parse(line);
-        if (!cwd && obj.cwd) cwd = String(obj.cwd);
-        if (obj.type === "custom-title" && obj.customTitle) customTitle = String(obj.customTitle);
-        const time = obj.timestamp || "";
-        if (obj.type === "user" && obj.message) {
-          const content = obj.message.content;
-          const isToolResultOnly =
-            Array.isArray(content) && content.length > 0 && content.every((c) => c?.type === "tool_result");
-          if (!isToolResultOnly) {
-            const txt = stripInjectedXml(extractContentText(content));
-            if (txt) {
-              lastTurnRole = "user";
-              preview = txt.replace(/\s+/g, " ").slice(0, 140);
-              if (needFull) rawItems.push({ kind: "user", text: txt, time });
-            }
+      for (const line of win.headLines) {
+        try {
+          const obj = JSON.parse(line);
+          if (!cwd && obj.cwd) cwd = String(obj.cwd);
+          if (obj.type === "custom-title" && obj.customTitle) customTitle = String(obj.customTitle);
+          if (!firstPrompt && obj.type === "user" && obj.message?.content) {
+            const txt = extractContentText(obj.message.content);
+            const clean = summarizeTitle(txt);
+            if (clean) firstPrompt = clean;
           }
-        } else if (obj.type === "assistant" && obj.message) {
-          const content = obj.message.content;
-          if (Array.isArray(content)) {
-            for (const block of content) {
-              if (block?.type === "tool_use") {
-                lastTurnRole = "tool_use";
-                if (needFull) rawItems.push({ kind: "tool", name: block.name || "tool", detail: "", time });
-              } else if (block?.type === "text" && block.text) {
-                const clean = stripInjectedXml(block.text);
-                if (clean) {
-                  lastTurnRole = "assistant";
-                  preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                  if (needFull) rawItems.push({ kind: "assistant", text: clean, time });
+        } catch {}
+      }
+
+      let preview = "";
+      let lastTurnRole = "";
+      const rawItems = [];
+      const toolMap = new Map();
+
+      for (const line of win.tailLines) {
+        try {
+          const obj = JSON.parse(line);
+          if (!cwd && obj.cwd) cwd = String(obj.cwd);
+          if (obj.type === "custom-title" && obj.customTitle) customTitle = String(obj.customTitle);
+          const time = obj.timestamp || "";
+          if (obj.type === "user" && obj.message) {
+            const content = obj.message.content;
+            if (Array.isArray(content) && needFull) {
+              for (const c of content) {
+                if (c?.type === "tool_result" && c.tool_use_id) {
+                  const target = toolMap.get(String(c.tool_use_id));
+                  if (target) {
+                    const outStr = extractContentText(c.content) || String(c.content || "");
+                    target.outputPreview = cleanToolOutput(outStr);
+                    if (c.is_error) target.status = "error";
+                  }
                 }
               }
             }
-          } else if (typeof content === "string") {
-            const clean = stripInjectedXml(content);
-            if (clean) {
-              lastTurnRole = "assistant";
-              preview = clean.replace(/\s+/g, " ").slice(0, 140);
-              if (needFull) rawItems.push({ kind: "assistant", text: clean, time });
+            const isToolResultOnly =
+              Array.isArray(content) && content.length > 0 && content.every((c) => c?.type === "tool_result");
+            if (!isToolResultOnly) {
+              const txt = stripInjectedXml(extractContentText(content));
+              if (txt) {
+                lastTurnRole = "user";
+                preview = txt.replace(/\s+/g, " ").slice(0, 140);
+                if (needFull) rawItems.push({ kind: "user", text: txt, time });
+              }
+            }
+          } else if (obj.type === "assistant" && obj.message) {
+            const content = obj.message.content;
+            if (Array.isArray(content)) {
+              const hasToolUse = content.some((b) => b?.type === "tool_use");
+              for (const block of content) {
+                if (block?.type === "thinking" && block.thinking && needFull) {
+                  rawItems.push({ kind: "thinking", text: block.thinking, time });
+                } else if (block?.type === "tool_use") {
+                  lastTurnRole = "tool_use";
+                  if (needFull) {
+                    const step = normalizeToolStep(
+                      {
+                        id: block.id || "",
+                        name: block.name || "tool",
+                        arguments: block.input || {},
+                        time,
+                      },
+                      cwd
+                    );
+                    rawItems.push({ kind: "tool", ...step });
+                    if (step.id) toolMap.set(step.id, step);
+                  }
+                } else if (block?.type === "text" && block.text) {
+                  const clean = stripInjectedXml(block.text);
+                  if (clean) {
+                    lastTurnRole = "assistant";
+                    preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                    if (needFull) {
+                      rawItems.push({
+                        kind: "assistant",
+                        text: clean,
+                        isStageReply: hasToolUse,
+                        time,
+                      });
+                    }
+                  }
+                }
+              }
+            } else if (typeof content === "string") {
+              const clean = stripInjectedXml(content);
+              if (clean) {
+                lastTurnRole = "assistant";
+                preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                if (needFull) rawItems.push({ kind: "assistant", text: clean, time });
+              }
             }
           }
-        }
-      } catch {}
-    }
+        } catch {}
+      }
 
-    const ageMs = Date.now() - f.mtimeMs;
-    const status =
-      ageMs < ACTIVE_MTIME_WINDOW_MS && (lastTurnRole === "user" || lastTurnRole === "tool_use")
-        ? "running"
-        : "ready";
+      const ageMs = Date.now() - f.mtimeMs;
+      const status =
+        ageMs < ACTIVE_MTIME_WINDOW_MS && (lastTurnRole === "user" || lastTurnRole === "tool_use")
+          ? "running"
+          : "ready";
 
-    const title =
-      summarizeTitle(customTitle) ||
-      firstPrompt ||
-      (cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Claude ${sessionId.slice(0, 8)}`);
+      const title =
+        summarizeTitle(customTitle) ||
+        firstPrompt ||
+        (cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Claude ${sessionId.slice(0, 8)}`);
 
-    return {
-      id: fullId,
-      sessionId,
-      engine: "claude",
-      title,
-      cwd,
-      status,
-      updatedAt: new Date(f.mtimeMs).toISOString(),
-      mtimeMs: f.mtimeMs,
-      preview,
-      canReply: true,
-      canStop: false,
-      timeline: needFull ? foldTimelineItems(rawItems) : undefined,
-    };
+      return {
+        id: fullId,
+        sessionId,
+        engine: "claude",
+        title,
+        cwd,
+        status,
+        updatedAt: new Date(f.mtimeMs).toISOString(),
+        mtimeMs: f.mtimeMs,
+        preview,
+        canReply: true,
+        canStop: false,
+        timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
+      };
     });
   });
 }
 
 // 4. DSH (DeepSeek Harness) scanner
+const DSH_IGNORED_USER_SOURCES = new Set([
+  "agent-instructions",
+  "runtime-context",
+  "skill-catalog",
+  "time-context",
+  "dsh-session-title-llm",
+  "user-approval",
+]);
+
 function scanDshSessions(homeDir, detailTargetId = "") {
   const sessRoot = path.join(homeDir, ".dsh", "sessions");
   if (!existsSync(sessRoot)) return [];
@@ -569,12 +1171,13 @@ function scanDshSessions(homeDir, detailTargetId = "") {
       try { wst = statSync(wsDir); } catch { continue; }
       if (!wst.isDirectory()) continue;
       for (const sDirName of readdirSync(wsDir)) {
-        if (!sDirName.startsWith("session-")) continue;
-        const sessionId = sDirName.slice("session-".length);
+        const isPrefixed = sDirName.startsWith("session-");
+        if (!isPrefixed && !isUuid(sDirName)) continue;
+        const sessionId = isPrefixed ? sDirName.slice("session-".length) : sDirName;
         const zstdFile = path.join(wsDir, sDirName, "session.v4.jsonl.zstd");
         try {
           const zst = statSync(zstdFile);
-          candidates.push({ sessionId, zstdFile, mtimeMs: zst.mtimeMs, size: zst.size });
+          candidates.push({ sessionId, dirName: sDirName, zstdFile, mtimeMs: zst.mtimeMs, size: zst.size });
         } catch {}
       }
     }
@@ -589,93 +1192,178 @@ function scanDshSessions(homeDir, detailTargetId = "") {
     const fullId = `dsh:${c.sessionId}`;
     const needFull = detailTargetId === fullId;
     return withSummaryCache(`dsh:${c.zstdFile}`, c.mtimeMs, needFull, () => {
-    let cwd = "";
-    let openTurn = false;
-    const cacheFile = path.join(cacheRoot, `${c.sessionId}.json`);
-    if (existsSync(cacheFile)) {
-      try {
-        const meta = JSON.parse(readFileSync(cacheFile, "utf8"));
-        cwd = String(meta?.record?.identity?.cwd || "");
-        openTurn = meta?.record?.rows?.turnBoundary?.val?.openTurnStartSeq != null;
-      } catch {}
-    }
-
-    let title = "";
-    let preview = "";
-    const rawItems = [];
-
-    if (canDecompress && c.size > 0 && c.size <= 2 * 1024 * 1024) {
-      try {
-        const rawText = zlib.zstdDecompressSync(readFileSync(c.zstdFile), {
-          maxOutputLength: 6 * 1024 * 1024,
-        }).toString("utf8");
-        const lines = rawText.split(/\r?\n/).filter(Boolean);
-        for (const line of lines) {
+      let cwd = "";
+      let openTurn = false;
+      let title = "";
+      for (const cacheName of [`${c.sessionId}.json`, `${c.dirName}.json`]) {
+        const cacheFile = path.join(cacheRoot, cacheName);
+        if (existsSync(cacheFile)) {
           try {
-            const obj = JSON.parse(line);
-            const t = obj.time ? new Date(obj.time).toISOString() : "";
-            if (obj.type === "session" && !cwd && obj.cwd) cwd = String(obj.cwd);
-            if (obj.type === "session/title" && obj.data?.title) {
-              title = summarizeTitle(obj.data.title);
-            } else if (obj.type === "user/message" && obj.data) {
-              const txt = extractContentText(obj.data.content) || String(obj.data.content || "");
-              const clean = stripInjectedXml(txt);
-              if (clean) {
-                if (!title) title = summarizeTitle(clean);
-                preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                if (needFull) rawItems.push({ kind: "user", text: clean, time: t });
-              }
-            } else if (obj.type === "assistant/message" && obj.data?.message) {
-              const txt = extractContentText(obj.data.message.content ?? obj.data.message);
-              const clean = stripInjectedXml(txt);
-              if (clean) {
-                preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                if (needFull) rawItems.push({ kind: "assistant", text: clean, time: t });
-              }
-            } else if (obj.type === "tool/call" && needFull) {
-              rawItems.push({ kind: "tool", name: obj.data?.name || "tool", detail: "", time: t });
-            } else if (obj.type === "turn/start") {
-              openTurn = true;
-            } else if (obj.type === "turn/end") {
-              openTurn = false;
-            }
+            const meta = JSON.parse(readFileSync(cacheFile, "utf8"));
+            cwd = String(meta?.record?.identity?.cwd || cwd || "");
+            openTurn = meta?.record?.rows?.turnBoundary?.val?.openTurnStartSeq != null;
+            const cachedTitle = meta?.record?.rows?.title?.val?.title || meta?.record?.rows?.sessionTitle?.val?.title;
+            if (cachedTitle) title = summarizeTitle(cachedTitle);
+            break;
           } catch {}
         }
-      } catch {}
-    }
+      }
 
-    const ageMs = Date.now() - c.mtimeMs;
-    const status = openTurn && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
-    if (!title) {
-      title = cwd ? `${path.basename(cwd)} · ${c.sessionId.slice(0, 8)}` : `DSH ${c.sessionId.slice(0, 8)}`;
-    }
+      let preview = "";
+      const rawItems = [];
+      const toolMap = new Map();
+      let currentTurnStartMs = 0;
 
-    return {
-      id: fullId,
-      sessionId: c.sessionId,
-      engine: "dsh",
-      title,
-      cwd,
-      status,
-      updatedAt: new Date(c.mtimeMs).toISOString(),
-      mtimeMs: c.mtimeMs,
-      preview,
-      canReply: false,
-      canStop: false,
-      timeline: needFull ? foldTimelineItems(rawItems) : undefined,
-    };
+      const sizeLimit = needFull ? 8 * 1024 * 1024 : 3 * 1024 * 1024;
+      if (canDecompress && c.size > 0 && c.size <= sizeLimit) {
+        try {
+          const rawText = zlib
+            .zstdDecompressSync(readFileSync(c.zstdFile), {
+              maxOutputLength: needFull ? 24 * 1024 * 1024 : 8 * 1024 * 1024,
+            })
+            .toString("utf8");
+          const lines = rawText.split(/\r?\n/).filter(Boolean);
+          for (const line of lines) {
+            try {
+              const obj = JSON.parse(line);
+              const t = obj.time ? new Date(obj.time).toISOString() : "";
+              if (obj.type === "session" && !cwd && obj.cwd) {
+                cwd = String(obj.cwd);
+              } else if (obj.type === "session/title" && obj.data?.title) {
+                title = summarizeTitle(obj.data.title);
+              } else if (obj.type === "turn/start") {
+                openTurn = true;
+                currentTurnStartMs = Number(obj.time) || 0;
+              } else if (obj.type === "turn/end") {
+                openTurn = false;
+                if (needFull && currentTurnStartMs > 0 && Number(obj.time) > currentTurnStartMs) {
+                  rawItems.push({
+                    kind: "turn_duration",
+                    durationMs: Number(obj.time) - currentTurnStartMs,
+                    time: t,
+                  });
+                }
+                currentTurnStartMs = 0;
+              } else if (obj.type === "user/message" && obj.data) {
+                const srcKind = String(obj.data?.source?.kind || "user");
+                if (DSH_IGNORED_USER_SOURCES.has(srcKind)) continue;
+                const txt = extractContentText(obj.data.content) || String(obj.data.content || "");
+                const clean = stripInjectedXml(txt);
+                if (clean) {
+                  if (!title) title = summarizeTitle(clean);
+                  preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                  if (needFull) rawItems.push({ kind: "user", text: clean, time: t });
+                }
+              } else if (obj.type === "assistant/message" && obj.data?.message) {
+                const content = obj.data.message.content ?? obj.data.message;
+                if (Array.isArray(content)) {
+                  const hasToolCalls =
+                    obj.data.message?.source?.replayState?.response?.stopReason === "toolUse" ||
+                    content.some((b) => b?.type === "tool-call" || b?.type === "tool_use");
+                  for (const block of content) {
+                    if ((block?.type === "thinking" || block?.type === "reasoning") && needFull) {
+                      const th = block.thinking || block.text || "";
+                      if (th) rawItems.push({ kind: "thinking", text: th, time: t });
+                    } else if (block?.type === "text" && typeof block.text === "string") {
+                      const clean = stripInjectedXml(block.text);
+                      if (clean) {
+                        preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                        if (needFull) {
+                          rawItems.push({
+                            kind: "assistant",
+                            text: clean,
+                            isStageReply: hasToolCalls,
+                            time: t,
+                          });
+                        }
+                      }
+                    }
+                  }
+                } else {
+                  const txt = extractContentText(content);
+                  const clean = stripInjectedXml(txt);
+                  if (clean) {
+                    preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                    if (needFull) rawItems.push({ kind: "assistant", text: clean, time: t });
+                  }
+                }
+              } else if (obj.type === "tool/call" && needFull) {
+                const callId = String(obj.data?.callId || "");
+                const step = normalizeToolStep(
+                  {
+                    id: callId,
+                    name: obj.data?.name || "tool",
+                    arguments: obj.data?.arguments || "",
+                    time: t,
+                  },
+                  cwd
+                );
+                rawItems.push({ kind: "tool", ...step });
+                if (callId) toolMap.set(callId, step);
+              } else if (obj.type === "job/settled" && needFull) {
+                const callId = String(obj.data?.toolCall?.callId || obj.data?.toolCall?.rootCallId || "");
+                const target = callId ? toolMap.get(callId) : null;
+                if (target) {
+                  if (Number(obj.data?.finishedAt) > Number(obj.data?.startedAt)) {
+                    target.durationMs = Math.round(Number(obj.data.finishedAt) - Number(obj.data.startedAt));
+                  }
+                  const code = extractExitCode("", String(obj.data?.detail || ""));
+                  if (code !== null) {
+                    target.exitCode = code;
+                    if (code !== 0) target.status = "error";
+                  }
+                }
+              } else if (obj.type === "tool/result" && needFull) {
+                const callId = String(obj.data?.message?.toolCallId || obj.data?.message?.source?.callId || "");
+                const target = callId ? toolMap.get(callId) : null;
+                if (target) {
+                  const outTxt = extractContentText(obj.data?.message?.content);
+                  target.outputPreview = cleanToolOutput(outTxt);
+                  const code = extractExitCode(outTxt);
+                  if (code !== null) target.exitCode = code;
+                  if (obj.data?.message?.isError || (target.exitCode !== null && target.exitCode !== 0)) {
+                    target.status = "error";
+                  }
+                }
+              }
+            } catch {}
+          }
+        } catch {}
+      }
+
+      const ageMs = Date.now() - c.mtimeMs;
+      const status = openTurn && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
+      if (!title) {
+        title = cwd ? `${path.basename(cwd)} · ${c.sessionId.slice(0, 8)}` : `DSH ${c.sessionId.slice(0, 8)}`;
+      }
+
+      return {
+        id: fullId,
+        sessionId: c.sessionId,
+        engine: "dsh",
+        title,
+        cwd,
+        status,
+        updatedAt: new Date(c.mtimeMs).toISOString(),
+        mtimeMs: c.mtimeMs,
+        preview,
+        canReply: false,
+        canStop: false,
+        timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
+      };
     });
   });
 }
 
 // 5. OpenCode scanner
-function scanOpenCodeSessions(homeDir) {
-  const storageRoot = path.join(homeDir, ".local", "share", "opencode", "storage", "session");
-  if (!existsSync(storageRoot)) return [];
+function scanOpenCodeSessions(homeDir, detailTargetId = "") {
+  const storageRoot = path.join(homeDir, ".local", "share", "opencode", "storage");
+  const sessionRoot = path.join(storageRoot, "session");
+  if (!existsSync(sessionRoot)) return [];
   const items = [];
   try {
-    for (const proj of readdirSync(storageRoot)) {
-      const pDir = path.join(storageRoot, proj);
+    for (const proj of readdirSync(sessionRoot)) {
+      const pDir = path.join(sessionRoot, proj);
       let st;
       try { st = statSync(pDir); } catch { continue; }
       if (!st.isDirectory()) continue;
@@ -687,25 +1375,89 @@ function scanOpenCodeSessions(homeDir) {
           const data = JSON.parse(readFileSync(full, "utf8"));
           const sid = String(data.id || f.replace(/\.json$/i, ""));
           items.push({
-            id: `opencode:${sid}`,
-            sessionId: sid,
-            engine: "opencode",
+            sid,
             title: summarizeTitle(data.title || "", `OpenCode ${sid.slice(0, 8)}`),
             cwd: String(data.directory || ""),
-            status: "ready",
-            updatedAt: new Date(data.time?.updated || fst.mtimeMs).toISOString(),
             mtimeMs: Number(data.time?.updated) || fst.mtimeMs,
-            preview: "",
-            canReply: false,
-            canStop: false,
           });
         } catch {}
       }
     }
   } catch {}
-  return items.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SESSIONS_PER_ENGINE);
-}
 
+  return items
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, MAX_SESSIONS_PER_ENGINE)
+    .map((item) => {
+      const fullId = `opencode:${item.sid}`;
+      const needFull = detailTargetId === fullId;
+      let preview = "";
+      let timeline = undefined;
+      if (needFull) {
+        const msgDir = path.join(storageRoot, "message", item.sid);
+        const rawItems = [];
+        if (existsSync(msgDir)) {
+          try {
+            const msgFiles = readdirSync(msgDir)
+              .filter((x) => x.endsWith(".json"))
+              .map((x) => JSON.parse(readFileSync(path.join(msgDir, x), "utf8")))
+              .sort((a, b) => (Number(a.time?.created) || 0) - (Number(b.time?.created) || 0))
+              .slice(-30);
+            for (const msg of msgFiles) {
+              const role = msg.role === "user" ? "user" : "assistant";
+              const t = msg.time?.created ? new Date(msg.time.created).toISOString() : "";
+              const partDir = path.join(storageRoot, "part", String(msg.id || ""));
+              if (!existsSync(partDir)) continue;
+              const parts = readdirSync(partDir)
+                .filter((x) => x.endsWith(".json"))
+                .map((x) => JSON.parse(readFileSync(path.join(partDir, x), "utf8")));
+              for (const part of parts) {
+                if (part.type === "text" && part.text) {
+                  const clean = stripInjectedXml(part.text);
+                  if (clean) {
+                    preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                    rawItems.push({ kind: role, text: clean, time: t });
+                  }
+                } else if (part.type === "reasoning" && part.text) {
+                  rawItems.push({ kind: "thinking", text: part.text, time: t });
+                } else if (part.type === "tool" && part.tool) {
+                  rawItems.push({
+                    kind: "tool",
+                    ...normalizeToolStep(
+                      {
+                        id: part.callID || part.id || "",
+                        name: part.tool,
+                        arguments: part.state?.input || {},
+                        output: part.state?.output || part.state?.error || "",
+                        isError: part.state?.status === "error",
+                        time: t,
+                      },
+                      item.cwd
+                    ),
+                  });
+                }
+              }
+            }
+          } catch {}
+        }
+        timeline = foldTimelineItems(rawItems, { sessionStatus: "ready", cwd: item.cwd });
+      }
+      return {
+        id: fullId,
+        sessionId: item.sid,
+        engine: "opencode",
+        title: item.title,
+        cwd: item.cwd,
+        status: "ready",
+        updatedAt: new Date(item.mtimeMs).toISOString(),
+        mtimeMs: item.mtimeMs,
+        preview,
+        canReply: false,
+        canStop: false,
+        timeline,
+      };
+    });
+}
 export function createSessionController({ config, agentHub, homeDir = os.homedir() }) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
@@ -739,7 +1491,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       ...scanCodexSessions(homeDir, detailId),
       ...scanClaudeSessions(homeDir, detailId),
       ...scanDshSessions(homeDir, detailId),
-      ...scanOpenCodeSessions(homeDir),
+      ...scanOpenCodeSessions(homeDir, detailId),
     ];
 
     // Check if any DSH registered agent matches cwd/engine for inbox reply

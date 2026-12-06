@@ -170,10 +170,27 @@ jobs:
 
           $v = Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json
           $noteLines = @("## LocalMCP $tagName", "")
-          if ($v.notes) {
+          if ($v.notesI18n) {
+            if ($v.notesI18n.zh) {
+              $noteLines += "### 简体中文"
+              foreach ($line in $v.notesI18n.zh) { $noteLines += "- $line" }
+              $noteLines += ""
+            }
+            if ($v.notesI18n.en) {
+              $noteLines += "### English"
+              foreach ($line in $v.notesI18n.en) { $noteLines += "- $line" }
+              $noteLines += ""
+            }
+            if ($v.notesI18n.ja) {
+              $noteLines += "### 日本語"
+              foreach ($line in $v.notesI18n.ja) { $noteLines += "- $line" }
+              $noteLines += ""
+            }
+          } elseif ($v.notes) {
             foreach ($line in $v.notes) { $noteLines += "- $line" }
+            $noteLines += ""
           }
-          $noteLines += @("", "### SHA-256 Checksums", '```text')
+          $noteLines += @("### SHA-256 Checksums", '```text')
           $noteLines += (Get-Content "release-out/SHA256SUMS.txt")
           $noteLines += '```'
           [System.IO.File]::WriteAllLines("release-notes.md", $noteLines, [System.Text.UTF8Encoding]::new($false))

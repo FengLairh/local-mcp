@@ -60,6 +60,47 @@ function compareSemver(a, b) {
   return 0;
 }
 
+function parseReleaseMarkdownNotes(rawBody) {
+  const clean = String(rawBody || "").split(/###\s*SHA-256/i)[0];
+  const lines = clean.split(/\r?\n/);
+  const notesI18n = {};
+  let currentLang = "";
+  const flat = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("```")) continue;
+    if (/^###\s*(简体中文|中文)\b/i.test(line)) {
+      currentLang = "zh";
+      notesI18n.zh = notesI18n.zh || [];
+      continue;
+    }
+    if (/^###\s*English\b/i.test(line)) {
+      currentLang = "en";
+      notesI18n.en = notesI18n.en || [];
+      continue;
+    }
+    if (/^###\s*(日本語|Japanese)\b/i.test(line)) {
+      currentLang = "ja";
+      notesI18n.ja = notesI18n.ja || [];
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(line)) {
+      currentLang = "";
+      continue;
+    }
+    const item = line.replace(/^[-*]\s*/, "").trim();
+    if (!item) continue;
+    if (currentLang) {
+      notesI18n[currentLang].push(item);
+    } else {
+      flat.push(item);
+    }
+  }
+  const primary = notesI18n.zh?.length ? notesI18n.zh : flat.slice(0, 6);
+  return { notes: primary, notesI18n };
+}
+
 class RuntimeManager extends EventEmitter {
   constructor(rootDir, options = {}) {
     super();
@@ -77,6 +118,7 @@ class RuntimeManager extends EventEmitter {
       hasUpdate: false,
       readyToApply: false,
       notes: [],
+      notesI18n: {},
       releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
       downloadUrl: "",
       patchUrl: "",
@@ -203,15 +245,24 @@ class RuntimeManager extends EventEmitter {
       const data = await res.json();
       let latestVersion = "";
       let notes = [];
+      let notesI18n = {};
       let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
       let downloadUrl = releasePage;
       let patchUrl = "";
       let patchManifestUrl = "";
       let hasManifestDownloads = false;
+      let sourceKind = "manifest";
 
       if (data?.version) {
         latestVersion = String(data.version).replace(/^v/i, "").trim();
-        notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
+        if (data.notesI18n && typeof data.notesI18n === "object") {
+          for (const k of ["zh", "en", "ja"]) {
+            if (Array.isArray(data.notesI18n[k]) && data.notesI18n[k].length > 0) {
+              notesI18n[k] = data.notesI18n[k].map(String);
+            }
+          }
+        }
+        notes = Array.isArray(data.notes) ? data.notes.map(String) : notesI18n.zh || [];
         releasePage = data.releasePage || releasePage;
         downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
         patchUrl =
@@ -222,12 +273,11 @@ class RuntimeManager extends EventEmitter {
           `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
         hasManifestDownloads = Boolean(data.downloads);
       } else if (data?.tag_name) {
+        sourceKind = "github_release";
         latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
-        notes = String(data.body || "")
-          .split(/\r?\n/)
-          .map((l) => l.replace(/^[-*]\s*/, "").trim())
-          .filter(Boolean)
-          .slice(0, 6);
+        const parsed = parseReleaseMarkdownNotes(data.body);
+        notes = parsed.notes;
+        notesI18n = parsed.notesI18n;
         releasePage = data.html_url || releasePage;
         const assetDownloads = {};
         if (Array.isArray(data.assets)) {
@@ -239,11 +289,17 @@ class RuntimeManager extends EventEmitter {
             else if (name.endsWith("-win-x64-portable.zip")) assetDownloads.winPortable = dl;
             else if (name.endsWith("-mac-arm64.zip")) assetDownloads.macZip = dl;
             else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
+            else if (name.endsWith("-app-patch.zip")) assetDownloads.patch = dl;
+            else if (name === "patch-manifest.json") assetDownloads.patchManifest = dl;
           }
         }
         downloadUrl = this.pickPlatformDownloadUrl(assetDownloads, releasePage);
-        patchUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
-        patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+        patchUrl =
+          assetDownloads.patch ||
+          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+        patchManifestUrl =
+          assetDownloads.patchManifest ||
+          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       }
 
       if (!latestVersion) {
@@ -252,14 +308,45 @@ class RuntimeManager extends EventEmitter {
       return {
         latestVersion,
         notes,
+        notesI18n,
         releasePage,
         downloadUrl,
         patchUrl,
         patchManifestUrl,
         hasManifestDownloads,
+        sourceKind,
       };
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  async verifyReleaseAssetsPublished(cand) {
+    if (!cand || cand.sourceKind === "github_release") return true;
+    const probeUrl = cand.patchManifestUrl || cand.downloadUrl;
+    if (!probeUrl || probeUrl === cand.releasePage) return true;
+    try {
+      const res = await fetch(probeUrl, {
+        method: "HEAD",
+        redirect: "follow",
+        signal: AbortSignal.timeout(4000),
+        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+      });
+      if (res.status === 404) {
+        if (cand.downloadUrl && cand.downloadUrl !== probeUrl && cand.downloadUrl !== cand.releasePage) {
+          const fallbackRes = await fetch(cand.downloadUrl, {
+            method: "HEAD",
+            redirect: "follow",
+            signal: AbortSignal.timeout(4000),
+            headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+          });
+          return fallbackRes.status !== 404;
+        }
+        return false;
+      }
+      return true;
+    } catch {
+      return true;
     }
   }
 
@@ -271,22 +358,45 @@ class RuntimeManager extends EventEmitter {
     const sources = this.updateSources || UPDATE_SOURCES;
     const settled = await Promise.allSettled(sources.map((url) => this.fetchSingleUpdateSource(url)));
 
-    let best = null;
+    const valid = [];
     let lastErr = "";
     for (const item of settled) {
       if (item.status === "rejected") {
         lastErr = item.reason instanceof Error ? item.reason.message : String(item.reason);
         continue;
       }
-      const cand = item.value;
-      if (!best) {
-        best = cand;
+      valid.push(item.value);
+    }
+
+    // Group by version so version.json notesI18n enriches github_release of the same version
+    const byVersion = new Map();
+    for (const cand of valid) {
+      const prev = byVersion.get(cand.latestVersion);
+      if (!prev) {
+        byVersion.set(cand.latestVersion, { ...cand });
         continue;
       }
-      const cmp = compareSemver(cand.latestVersion, best.latestVersion);
-      if (cmp > 0 || (cmp === 0 && cand.hasManifestDownloads && !best.hasManifestDownloads)) {
-        best = cand;
+      byVersion.set(cand.latestVersion, {
+        ...prev,
+        ...(cand.hasManifestDownloads ? cand : {}),
+        notes: cand.notes?.length ? cand.notes : prev.notes,
+        notesI18n: Object.keys(cand.notesI18n || {}).length ? cand.notesI18n : prev.notesI18n,
+        sourceKind: prev.sourceKind === "github_release" || cand.sourceKind === "github_release" ? "github_release" : prev.sourceKind,
+      });
+    }
+
+    const sorted = Array.from(byVersion.values()).sort((a, b) => compareSemver(b.latestVersion, a.latestVersion));
+    let best = null;
+    for (const cand of sorted) {
+      if (compareSemver(cand.latestVersion, this.appVersion) > 0) {
+        const published = await this.verifyReleaseAssetsPublished(cand);
+        if (!published) continue;
       }
+      best = cand;
+      break;
+    }
+    if (!best && sorted.length > 0) {
+      best = sorted[sorted.length - 1];
     }
 
     if (best) {
@@ -298,7 +408,8 @@ class RuntimeManager extends EventEmitter {
         latestVersion: best.latestVersion,
         hasUpdate,
         readyToApply,
-        notes: best.notes,
+        notes: best.notes || [],
+        notesI18n: best.notesI18n || {},
         releasePage: best.releasePage,
         downloadUrl: best.downloadUrl,
         patchUrl: best.patchUrl,
@@ -377,7 +488,10 @@ class RuntimeManager extends EventEmitter {
         headers: { Accept: "application/json", "User-Agent": `LocalMCP/${this.appVersion}` },
       });
       if (!mRes.ok) {
-        return { mode: "full", reason: `manifest_http_${mRes.status}` };
+        if (mRes.status === 404) {
+          return { mode: "full", reason: "manifest_http_404" };
+        }
+        return { mode: "error", reason: `manifest_http_${mRes.status}` };
       }
       const manifest = await mRes.json();
       const currentAbi = this.getRuntimeAbi();
@@ -396,7 +510,11 @@ class RuntimeManager extends EventEmitter {
         headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
       });
       if (!pRes.ok) {
-        return { mode: "full", reason: `patch_http_${pRes.status}` };
+        if (!silent) {
+          this.updateInfo = { ...this.updateInfo, downloading: false };
+          this.emitState();
+        }
+        return { mode: "error", reason: `patch_http_${pRes.status}` };
       }
       const arrayBuf = await pRes.arrayBuffer();
       const zipBuffer = Buffer.from(arrayBuf);
@@ -427,8 +545,8 @@ class RuntimeManager extends EventEmitter {
         this.updateInfo = { ...this.updateInfo, downloading: false };
         this.emitState();
       }
-      this.writeAppLog("warn", `Hot-update stage skipped, falling back to full installer: ${err?.message || err}`);
-      return { mode: "full", reason: err?.message || String(err) };
+      this.writeAppLog("warn", `Hot-update stage failed: ${err?.message || err}`);
+      return { mode: "error", reason: err?.message || String(err) };
     } finally {
       clearTimeout(timer);
     }
@@ -653,6 +771,7 @@ class RuntimeManager extends EventEmitter {
       connectionMode: seed.CONNECTION_MODE === "local" ? "local" : "tunnel",
       primarySkillDir: seed.PRIMARY_SKILL_DIR || "",
       theme: "auto",
+      language: "auto",
       tunnelProvider: "auto",
       deviceName: String(seed.MCP_SERVER_NAME || "").trim(),
       cfAuthHostname: seedCfHost,
@@ -792,6 +911,10 @@ class RuntimeManager extends EventEmitter {
     if (rest.deviceName !== undefined) {
       rest.deviceName = String(rest.deviceName || "").trim();
     }
+    if (rest.language !== undefined) {
+      const cleanLang = String(rest.language || "auto").trim().toLowerCase();
+      rest.language = ["auto", "zh", "en", "ja"].includes(cleanLang) ? cleanLang : "auto";
+    }
     if (rest.cfAuthHostname !== undefined) {
       rest.cfAuthHostname = String(rest.cfAuthHostname || "")
         .trim()
@@ -830,8 +953,14 @@ class RuntimeManager extends EventEmitter {
       this.sessionSecret = this.settings.persistedSecretKey;
       this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
       this.ensureBackendSse(this.sessionPort, this.sessionSecret);
-    } else if (partial.deviceName !== undefined && this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+    } else if (
+      (partial.deviceName !== undefined || partial.language !== undefined) &&
+      this.phase === "connected" &&
+      this.sessionPort &&
+      this.sessionSecret
+    ) {
       this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
+      void this.notifyBackendReload(this.sessionPort, this.sessionSecret);
     }
 
     return this.settings;
@@ -961,6 +1090,7 @@ class RuntimeManager extends EventEmitter {
         connectionMode: this.settings.connectionMode,
         primarySkillDir: this.settings.primarySkillDir,
         theme: this.settings.theme,
+        language: this.settings.language || "auto",
         tunnelProvider: this.settings.tunnelProvider || "auto",
         deviceName: this.settings.deviceName || "",
         defaultDeviceName: this.getDefaultDeviceName(),
@@ -1056,6 +1186,7 @@ class RuntimeManager extends EventEmitter {
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
       `SECRET_KEY=${secret}`,
       `MCP_SERVER_NAME=${String(this.settings.deviceName || "").trim()}`,
+      `UI_LANGUAGE=${String(this.settings.language || "auto").trim()}`,
       `LOCAL_CONTROL_ROOTS=${this.settings.allowedRoots.join(path.delimiter)}`,
       `ALLOW_WRITES=${p.ALLOW_WRITES ? "1" : "0"}`,
       `ALLOW_SHELL=${p.ALLOW_SHELL ? "1" : "0"}`,
@@ -1233,6 +1364,7 @@ class RuntimeManager extends EventEmitter {
       PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
+      UI_LANGUAGE: String(this.settings.language || "auto").trim(),
       LOCAL_CONTROL_ROOTS: this.settings.allowedRoots.join(path.delimiter),
       ALLOW_WRITES: this.settings.permissions.ALLOW_WRITES ? "1" : "0",
       ALLOW_SHELL: this.settings.permissions.ALLOW_SHELL ? "1" : "0",
@@ -1307,6 +1439,7 @@ class RuntimeManager extends EventEmitter {
           hasUpdate: Boolean(info.hasUpdate),
           readyToApply: Boolean(info.readyToApply),
           notes: info.notes || [],
+          notesI18n: info.notesI18n || {},
           releasePage: info.releasePage,
           checkedAt: info.checkedAt,
           ...(info.error ? { error: info.error } : {}),
@@ -1327,6 +1460,19 @@ class RuntimeManager extends EventEmitter {
       }
 
       const stageRes = await this.stageHotUpdateIfCompatible({ silent: false });
+      if (stageRes?.mode === "error") {
+        reply(true, {
+          ok: false,
+          updated: false,
+          retryable: true,
+          reason: stageRes?.reason || "hot_patch_download_failed",
+          currentVersion: this.appVersion,
+          latestVersion: info.latestVersion,
+          releasePage: info.releasePage,
+          message: `增量更新包下载或校验未成功 (${stageRes?.reason || "network_error"})，请稍后重试。`,
+        });
+        return;
+      }
       if (stageRes?.mode !== "hot") {
         reply(true, {
           ok: false,

@@ -129,6 +129,7 @@ class McpDesktopApplication {
     this.overrideRendererIndex = "";
     this.lastTrayLevel = "";
     this.rendererWatcher = null;
+    this.uiCopyMod = null;
     const paths = resolveRuntimePaths();
     this.runtimePaths = paths;
     this.runtime = new RuntimeManager(paths.appDir, {
@@ -184,6 +185,9 @@ class McpDesktopApplication {
 
   async bootstrap() {
     Menu.setApplicationMenu(null);
+    try {
+      this.uiCopyMod = await import("../src/ui/copy.js");
+    } catch {}
     this.registerIpcHandlers();
     this.bindRuntimeEvents();
     const silent = IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup);
@@ -403,6 +407,21 @@ class McpDesktopApplication {
     this.rebuildTrayMenu(snap);
   }
 
+  getTrayCopy(snapshot) {
+    const pref = snapshot?.settings?.language || this.runtime.settings?.language || "auto";
+    const sysLocale = (() => {
+      try {
+        return app.getLocale();
+      } catch {
+        return "zh";
+      }
+    })();
+    if (this.uiCopyMod?.getUiCopy) {
+      return this.uiCopyMod.getUiCopy(pref, sysLocale);
+    }
+    return null;
+  }
+
   updateTray(snapshot) {
     if (!this.tray) return;
     const level = snapshot.trayLevel || "stopped";
@@ -410,29 +429,39 @@ class McpDesktopApplication {
       this.tray.setImage(this.trayIcons[level] || this.trayIcons.stopped);
       this.lastTrayLevel = level;
     }
-    const labels = {
+    const copy = this.getTrayCopy(snapshot);
+    const t = copy?.desktop?.tray || {
       idle: "未连接",
       connecting: "正在建立隧道",
       connected: "已连接",
       disconnecting: "正在断开",
       error: "连接未成功",
     };
-    this.tray.setToolTip(`${APP_DISPLAY_NAME} - ${labels[snapshot.phase] || "未连接"}`);
-    this.rebuildTrayMenu(snapshot);
+    const appTitle = copy?.brand?.name || APP_DISPLAY_NAME;
+    this.tray.setToolTip(`${appTitle} - ${t[snapshot.phase] || t.idle}`);
+    this.rebuildTrayMenu(snapshot, copy);
   }
 
-  rebuildTrayMenu(snapshot) {
+  rebuildTrayMenu(snapshot, copy = this.getTrayCopy(snapshot)) {
     if (!this.tray) return;
     const isConnected = snapshot.phase === "connected";
     const isBusy = snapshot.phase === "connecting" || snapshot.phase === "disconnecting";
+    const t = copy?.desktop?.tray || {
+      showWindow: "显示主窗口",
+      copyUrl: "复制连接地址",
+      openCockpit: "打开远程工作台",
+      disconnect: "断开连接",
+      connectLast: "开启连接 (沿用上次权限)",
+      quit: "退出",
+    };
 
     const menu = Menu.buildFromTemplate([
       {
-        label: "显示主窗口",
+        label: t.showWindow,
         click: () => this.showMainWindow(),
       },
       {
-        label: "复制连接地址",
+        label: t.copyUrl,
         enabled: snapshot.hasConnectorUrl,
         click: () => {
           const full = this.runtime.getConnectorUrl({ masked: false });
@@ -440,7 +469,7 @@ class McpDesktopApplication {
         },
       },
       {
-        label: "打开远程工作台",
+        label: t.openCockpit,
         enabled: snapshot.hasConnectorUrl,
         click: () => {
           const uiUrl = this.runtime.getWebUiUrl({ masked: false });
@@ -449,7 +478,7 @@ class McpDesktopApplication {
       },
       { type: "separator" },
       {
-        label: isConnected ? "断开连接" : "开启连接 (沿用上次权限)",
+        label: isConnected ? t.disconnect : t.connectLast,
         enabled: !isBusy,
         click: () => {
           if (isConnected) {
@@ -462,7 +491,7 @@ class McpDesktopApplication {
       },
       { type: "separator" },
       {
-        label: "退出",
+        label: t.quit,
         click: () => {
           this.quitting = true;
           app.quit();
@@ -684,6 +713,9 @@ class McpDesktopApplication {
         case "installUpdate": {
           if (!payload?.forceFull) {
             const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
+            if (hotRes?.mode === "error") {
+              throw new Error(`增量更新包下载失败 (${hotRes.reason || "network_error"})，请稍后重试`);
+            }
             if (hotRes?.mode === "hot") {
               if (this.runtime.phase === "connected") {
                 const swapRes = await this.applyOrRelaunchHotUpdate({ forceSilent: false });

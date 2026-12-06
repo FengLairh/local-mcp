@@ -42,9 +42,9 @@
 
 | OS | 種類 | 直接ダウンロード |
 | :--- | :--- | :--- |
-| Windows x64 | インストーラー版（ワンクリック更新対応） | [LocalMCP-0.1.2-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-win-x64-setup.exe) |
-| Windows x64 | ポータブル版（ZIP） | [LocalMCP-0.1.2-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-0.1.2-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.2/LocalMCP-0.1.2-mac-arm64.dmg) |
+| Windows x64 | インストーラー版（ワンクリック更新対応） | [LocalMCP-0.1.3-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.3/LocalMCP-0.1.3-win-x64-setup.exe) |
+| Windows x64 | ポータブル版（ZIP） | [LocalMCP-0.1.3-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.3/LocalMCP-0.1.3-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-0.1.3-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.3/LocalMCP-0.1.3-mac-arm64.dmg) |
 
 ### CLI 版
 

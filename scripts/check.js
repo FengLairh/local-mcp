@@ -36,5 +36,22 @@ if (existsSync("docs/badges/version.svg")) {
     process.exit(1);
   }
 }
+if (existsSync("version.json")) {
+  const vj = JSON.parse(readFileSync("version.json", "utf8"));
+  if (String(vj.version || "").trim() !== ver) {
+    console.error(`Version drift in version.json: expected ${ver}, got ${vj.version} (run: npm run version:sync)`);
+    process.exit(1);
+  }
+  if (!Array.isArray(vj.notes) || vj.notes.length === 0) {
+    console.error("version.json must include a non-empty notes array.");
+    process.exit(1);
+  }
+  for (const locale of ["zh", "en", "ja"]) {
+    if (!Array.isArray(vj.notesI18n?.[locale]) || vj.notesI18n[locale].length === 0) {
+      console.error(`version.json missing localized release notes: notesI18n.${locale}`);
+      process.exit(1);
+    }
+  }
+}
 
 console.log(`Syntax & version links OK: ${files.length} files (v${ver})`);

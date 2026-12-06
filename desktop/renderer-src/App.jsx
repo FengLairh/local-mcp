@@ -30,7 +30,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 import qqGroupQr from "./assets/qq-group-qr.webp";
-import { UI_COPY } from "../../src/ui/copy.js";
+import { getUiCopy, pickLocalizedNotes, resolveUiLocale } from "../../src/ui/copy.js";
 import { renderQrSvg } from "../../src/ui/qr.js";
 
 const VERNIER_TICKS = Array.from({ length: 60 }, (_, i) => i);
@@ -69,7 +69,7 @@ function formatShortTime(iso) {
   return d.toTimeString().slice(0, 8);
 }
 
-function formatAuditEntry(rec, idx = 0) {
+function formatAuditEntry(rec, idx = 0, logsCopy) {
   if (!rec || typeof rec !== "object") return rec;
   if (rec.raw && String(rec.raw).trim().startsWith("{")) {
     try {
@@ -80,14 +80,14 @@ function formatAuditEntry(rec, idx = 0) {
           obj.status === "error" ||
           (typeof obj.exitCode === "number" && obj.exitCode !== 0);
         const parts = [];
-        if (isError) parts.push("调用失败");
+        if (isError) parts.push(logsCopy?.auditFailed || "调用失败");
         if (typeof obj.durationMs === "number") parts.push(`${obj.durationMs}ms`);
         if (obj.authKind) {
           parts.push(
             obj.authKind === "secret-key"
-              ? "密钥鉴权"
+              ? logsCopy?.authSecret || "密钥鉴权"
               : obj.authKind === "ui-session"
-              ? "远程工作台"
+              ? logsCopy?.authCockpit || "远程工作台"
               : obj.authKind === "oauth"
               ? "OAuth"
               : String(obj.authKind)
@@ -107,66 +107,29 @@ function formatAuditEntry(rec, idx = 0) {
   return rec;
 }
 
-function getPermDefs(platform) {
+function getPermDefs(platform, permsCopy) {
+  const p = permsCopy || {};
   const list = [
-    { key: "ALLOW_WRITES", code: "FS.WRITE", title: "文件写入" },
-    { key: "ALLOW_SHELL", code: "SH.EXEC", title: "命令执行" },
-    { key: "ALLOW_SCREENSHOT", code: "UI.SNAP", title: "屏幕截图" },
-    { key: "ALLOW_OPEN", code: "OS.OPEN", title: "打开应用与链接" },
-    { key: "ALLOW_GUI", code: "UI.CTRL", title: "后台桌面与键鼠控制" },
+    { key: "ALLOW_WRITES", code: "FS.WRITE", title: p.writes || "文件写入" },
+    { key: "ALLOW_SHELL", code: "SH.EXEC", title: p.shell || "命令执行" },
+    { key: "ALLOW_SCREENSHOT", code: "UI.SNAP", title: p.screenshot || "屏幕截图" },
+    { key: "ALLOW_OPEN", code: "OS.OPEN", title: p.open || "打开应用与链接" },
+    { key: "ALLOW_GUI", code: "UI.CTRL", title: p.gui || "后台桌面与键鼠控制" },
   ];
   if (platform === "darwin") {
-    list.push({ key: "ALLOW_APPLESCRIPT", code: "OS.ASCR", title: "AppleScript 自动化" });
+    list.push({ key: "ALLOW_APPLESCRIPT", code: "OS.ASCR", title: p.applescript || "AppleScript 自动化" });
   }
-  list.push({ key: "ALLOW_AGENTS", code: "AG.HUB", title: "智能体调度与通知" });
+  list.push({ key: "ALLOW_AGENTS", code: "AG.HUB", title: p.agents || "智能体调度与通知" });
   return list;
 }
 
-const TUNNEL_PROVIDERS = [
-  {
-    id: "auto",
-    name: "智能路由",
-    short: "自动择优",
-    meta: "断线自动切备",
-  },
-  {
-    id: "tunnl_gg",
-    name: "Tunnl.gg",
-    short: "免注册 · 24h",
-    meta: "SSH · 5GB/天",
-  },
-  {
-    id: "localhost_run",
-    name: "localhost.run",
-    short: "免注册 · 备用",
-    meta: "SSH 即开即用",
-  },
-  {
-    id: "cloudflare_quick",
-    name: "CF 临时隧道",
-    short: "免登录 · 直连快",
-    meta: "随机访问地址",
-  },
-  {
-    id: "cloudflare_auth",
-    name: "CF 账号授权",
-    short: "固定域名 · 不变",
-    meta: "需已托管域名",
-  },
-  {
-    id: "frp_custom",
-    name: "自定义 FRP",
-    short: "自建节点 · 稳定",
-    meta: "固定公网入口",
-  },
-];
-
-const GUIDE_QUICK_CHIPS = [
-  { label: "+ 中文回复", text: "- 默认使用简洁中文回复，先给结论再给步骤。" },
-  { label: "+ 修改前先确认", text: "- 修改或覆盖本地文件前，先说明改动范围。" },
-  { label: "+ 删除仅移回收站", text: "- 删除文件时优先移动到回收站，避免直接永久删除。" },
-  { label: "+ 优先复用本地技能", text: "- 执行复杂任务前，优先检索并复用本机已安装的技能。" },
-  { label: "+ 禁止回显密钥", text: "- 读取配置文件或日志时，禁止回显任何密钥、密码或令牌。" },
+const TUNNEL_PROVIDER_IDS = [
+  "auto",
+  "tunnl_gg",
+  "localhost_run",
+  "cloudflare_quick",
+  "cloudflare_auth",
+  "frp_custom",
 ];
 
 const agentNames = {
@@ -178,7 +141,7 @@ const agentNames = {
   dsh: "DSH",
 };
 
-function LibraryPage({ view }) {
+function LibraryPage({ view, libCopy }) {
   const [library, setLibrary] = useState(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -241,10 +204,10 @@ function LibraryPage({ view }) {
             <div className={heading}>
               <div className="flex items-baseline gap-2.5">
                 <span className="font-mono text-[13px] text-muted-foreground">[ 04 // AGENTS ]</span>
-                <h2 className={title}>已发现智能体</h2>
+                <h2 className={title}>{libCopy.agentsHeading}</h2>
               </div>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>
-                重新扫描
+                {libCopy.rescanBtn}
               </Button>
             </div>
             <div className={rows}>
@@ -258,7 +221,7 @@ function LibraryPage({ view }) {
                         : "font-mono text-[13.5px] text-muted-foreground"
                     }
                   >
-                    {agent.running ? "运行中" : agent.installed ? "已安装" : "未检测"}
+                    {agent.running ? libCopy.running : agent.installed ? libCopy.installed : libCopy.notDetected}
                   </span>
                 </div>
               ))}
@@ -268,7 +231,7 @@ function LibraryPage({ view }) {
             <div className={heading}>
               <div className="flex items-baseline gap-2.5">
                 <span className="font-mono text-[13px] text-muted-foreground">[ MESH // SKILL ]</span>
-                <h2 className={title}>跨工具协作技能</h2>
+                <h2 className={title}>{libCopy.meshHeading}</h2>
               </div>
               <Button
                 size="sm"
@@ -277,7 +240,7 @@ function LibraryPage({ view }) {
                   refresh(library.installed ? "uninstallMesh" : "installMesh", { targets })
                 }
               >
-                {library?.installed ? "一键移除" : "一键写入"}
+                {library?.installed ? libCopy.meshRemoveBtn : libCopy.meshInstallBtn}
               </Button>
             </div>
             <div className="flex flex-wrap gap-x-5 gap-y-3 py-4">
@@ -307,7 +270,7 @@ function LibraryPage({ view }) {
                         <Check size={12} />
                       </Checkbox.Indicator>
                     </Checkbox.Root>
-                    {primary ? "主目录（默认）" : agentNames[id]}
+                    {primary ? libCopy.meshPrimary : agentNames[id]}
                   </label>
                 );
               })}
@@ -320,7 +283,7 @@ function LibraryPage({ view }) {
             <div className={heading}>
               <div className="flex items-baseline gap-2.5">
                 <span className="font-mono text-[13px] text-muted-foreground">[ 05 // SKILLS ]</span>
-                <h2 className={title}>技能主目录</h2>
+                <h2 className={title}>{libCopy.skillsHeading}</h2>
               </div>
               <div className="flex gap-2">
                 <Button
@@ -329,7 +292,7 @@ function LibraryPage({ view }) {
                   disabled={busy}
                   onClick={() => refresh("setPrimarySkillDir", { reset: false })}
                 >
-                  更改目录
+                  {libCopy.changeDirBtn}
                 </Button>
                 <Button
                   size="sm"
@@ -337,7 +300,7 @@ function LibraryPage({ view }) {
                   disabled={busy}
                   onClick={() => refresh("setPrimarySkillDir", { reset: true })}
                 >
-                  恢复默认
+                  {libCopy.resetDirBtn}
                 </Button>
               </div>
             </div>
@@ -349,7 +312,7 @@ function LibraryPage({ view }) {
             <div className={heading}>
               <div className="flex items-baseline gap-2.5">
                 <span className="font-mono text-[13px] text-muted-foreground">[ SYNC // DIRS ]</span>
-                <h2 className={title}>目录同步状态</h2>
+                <h2 className={title}>{libCopy.syncHeading}</h2>
               </div>
             </div>
             <div className={rows}>
@@ -359,7 +322,7 @@ function LibraryPage({ view }) {
                     {dir.path}
                   </span>
                   <span className="shrink-0 text-[13.5px] text-muted-foreground">
-                    {dir.linked ? "已关联" : "未关联"}
+                    {dir.linked ? libCopy.linked : libCopy.unlinked}
                   </span>
                 </div>
               ))}
@@ -370,7 +333,7 @@ function LibraryPage({ view }) {
               <div className={heading}>
                 <div className="flex items-baseline gap-2.5">
                   <span className="font-mono text-[13px] text-muted-foreground">[ INDEX // {library.skills.length} ]</span>
-                  <h2 className={title}>已识别技能（{library.skills.length}）</h2>
+                  <h2 className={title}>{libCopy.indexHeading.replace("{n}", String(library.skills.length))}</h2>
                 </div>
               </div>
               <div className={rows}>
@@ -514,6 +477,15 @@ export default function App() {
     }, 2200);
   };
 
+  const langPref = state?.settings?.language || "auto";
+  const resolvedLang = useMemo(() => resolveUiLocale(langPref), [langPref]);
+  const UI_COPY = useMemo(() => getUiCopy(langPref), [langPref]);
+  const dCopy = UI_COPY.desktop;
+
+  useEffect(() => {
+    document.documentElement.lang = resolvedLang === "zh" ? "zh-CN" : resolvedLang;
+  }, [resolvedLang]);
+
   useEffect(() => {
     if (!api) return undefined;
     let mounted = true;
@@ -547,9 +519,10 @@ export default function App() {
       setState(next);
       if (next.phase !== "connected") setRemoteQrOpen(false);
       if (becameConnected) {
+        const nextCopy = getUiCopy(next?.settings?.language || "auto");
         api
           .invoke("copyConnectorUrl")
-          .then(() => pushToast("已连接并自动复制地址"))
+          .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
           .catch(() => {});
       }
     });
@@ -615,7 +588,7 @@ export default function App() {
     try {
       const { records } = await api.invoke("getLogs", { source: src, limit: 300 });
       const list = Array.isArray(records) ? records : [];
-      setLogRecords(src === "audit" ? list.map(formatAuditEntry) : list);
+      setLogRecords(src === "audit" ? list.map((r, i) => formatAuditEntry(r, i, dCopy.logs)) : list);
     } catch (err) {
       pushToast(err.message || String(err), true);
     }
@@ -644,7 +617,19 @@ export default function App() {
     }
   }, [logRecords, logKeyword, followTail]);
 
-  const permDefs = useMemo(() => getPermDefs(state?.platform || "win32"), [state?.platform]);
+  const permDefs = useMemo(
+    () => getPermDefs(state?.platform || "win32", dCopy.perms),
+    [state?.platform, dCopy.perms]
+  );
+
+  const tunnelProviders = useMemo(
+    () =>
+      TUNNEL_PROVIDER_IDS.map((id) => ({
+        id,
+        ...(dCopy.connect.providers[id] || { name: id, short: "", meta: "" }),
+      })),
+    [dCopy.connect.providers]
+  );
 
   const filteredLogs = useMemo(() => {
     const kw = logKeyword.trim().toLowerCase();
@@ -680,13 +665,13 @@ export default function App() {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 bg-[#111110] p-8 text-[#f2efe9]">
         <div className="font-mono text-[13.5px] text-[#dfb053]">[ SYS // RELOAD REQUIRED ]</div>
-        <div className="text-[16px] font-semibold">桌面桥接刚刚完成热切换，请重启应用窗口恢复连接</div>
+        <div className="text-[16px] font-semibold">{dCopy.win.reloadTitle}</div>
         <button
           type="button"
           className="mt-1 rounded-[2px] border border-[#dfb053] bg-[#dfb053] px-4 py-1.5 text-[14px] font-semibold text-[#16130d]"
           onClick={() => window.location.reload()}
         >
-          立即刷新窗口
+          {dCopy.win.reloadBtn}
         </button>
       </div>
     );
@@ -701,8 +686,8 @@ export default function App() {
       ? "cloudflare_quick"
       : state.settings.tunnelProvider || "auto";
   const activeProviderMeta =
-    TUNNEL_PROVIDERS.find((p) => p.id === curProvider) || TUNNEL_PROVIDERS[0];
-  const resolvedProviderMeta = TUNNEL_PROVIDERS.find((p) => p.id === state.activeProvider);
+    tunnelProviders.find((p) => p.id === curProvider) || tunnelProviders[0];
+  const resolvedProviderMeta = tunnelProviders.find((p) => p.id === state.activeProvider);
 
   const handleCoreClick = async () => {
     if (state.phase === "disconnecting") return;
@@ -752,12 +737,12 @@ export default function App() {
     const cleaned = secretDraft.trim();
     if (cleaned === (state.settings.customSecretKey || "")) return;
     if (cleaned.length < 8 || /\s/.test(cleaned)) {
-      pushToast("密钥至少 8 位且不能含空格", true);
+      pushToast(dCopy.connect.keyMinLenToast, true);
       setSecretDraft(state.settings.customSecretKey || "");
       return;
     }
     const ok = await updateSetting({ customSecretKey: cleaned });
-    if (ok) pushToast("自定义密钥已保存");
+    if (ok) pushToast(dCopy.connect.keySavedToast);
   };
 
   const commitCfPrefix = async (overridePrefix) => {
@@ -775,8 +760,8 @@ export default function App() {
     if (next) {
       pushToast(
         next.settings?.cfAuthHostname
-          ? `已绑定 ${next.settings.cfAuthHostname}`
-          : "域名前缀已保存"
+          ? dCopy.settings.cfBoundToast.replace("{host}", next.settings.cfAuthHostname)
+          : dCopy.settings.cfPrefixSavedToast
       );
     }
   };
@@ -797,9 +782,13 @@ export default function App() {
         setCfPrefixDraft(deriveCfPrefix(next.settings));
       }
       if (res?.zoneName) {
-        pushToast(`已授权 ${res.zoneName}，绑定 ${res.hostname || next?.settings?.cfAuthHostname}`);
+        pushToast(
+          dCopy.settings.cfAuthorizedZoneToast
+            .replace("{zone}", res.zoneName)
+            .replace("{host}", res.hostname || next?.settings?.cfAuthHostname || "")
+        );
       } else {
-        pushToast("域名授权已完成");
+        pushToast(dCopy.settings.cfAuthDoneToast);
       }
     } catch (err) {
       pushToast(err.message || String(err), true);
@@ -811,7 +800,7 @@ export default function App() {
   const applyImportedFrp = async (found, label) => {
     if (!found?.found) {
       if (!found?.canceled) {
-        pushToast(found?.error || "未识别到有效的服务器配置", true);
+        pushToast(found?.error || dCopy.settings.frpInvalidConfigToast, true);
       }
       return;
     }
@@ -830,7 +819,7 @@ export default function App() {
       frpAuthToken: nextPatch.frpAuthToken,
     }));
     await updateSetting(nextPatch);
-    pushToast(label || `已导入 ${found.sourceName || "服务器配置"}`);
+    pushToast(label || dCopy.settings.frpImportedPrefix.replace("{name}", found.sourceName || "FRP"));
   };
 
   const coreFrameClass =
@@ -857,33 +846,35 @@ export default function App() {
     state.phase === "connected"
       ? clockText
       : state.phase === "connecting"
-      ? "连接中"
+      ? dCopy.connect.coreConnecting
       : state.phase === "disconnecting"
-      ? "断开中"
+      ? dCopy.connect.coreDisconnecting
       : state.phase === "error"
-      ? "点击重试"
-      : "开启连接";
+      ? dCopy.connect.coreRetry
+      : dCopy.connect.coreStart;
 
   const coreHint =
     state.phase === "connected"
-      ? "点击断开连接"
+      ? dCopy.connect.hintConnected
       : state.phase === "connecting"
-      ? state.phaseDetail || (local ? "启动本机服务" : "建立外部连接")
+      ? state.phaseDetail || (local ? dCopy.connect.hintStartingLocal : dCopy.connect.hintStartingTunnel)
       : state.phase === "disconnecting"
-      ? "正在停止服务"
+      ? dCopy.connect.hintStopping
       : state.phase === "error"
-      ? state.errorMessage || "连接异常"
-      : "点击即可启动";
+      ? state.errorMessage || dCopy.connect.hintError
+      : dCopy.connect.hintIdle;
 
   const navItems = [
-    { id: "connect", code: "01", label: "接入", icon: Power },
-    { id: "perms", code: "02", label: "权限", icon: Shield },
-    { id: "dirs", code: "03", label: "工作区", icon: Folder },
-    { id: "agents", code: "04", label: "智能体", icon: Bot },
-    { id: "skills", code: "05", label: "技能", icon: BookOpen },
-    { id: "logs", code: "06", label: "日志", icon: Terminal },
-    { id: "guide", code: "07", label: "引导", icon: FileText },
+    { id: "connect", code: "01", label: dCopy.nav.connect, icon: Power },
+    { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
+    { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
+    { id: "agents", code: "04", label: dCopy.nav.agents, icon: Bot },
+    { id: "skills", code: "05", label: dCopy.nav.skills, icon: BookOpen },
+    { id: "logs", code: "06", label: dCopy.nav.logs, icon: Terminal },
+    { id: "guide", code: "07", label: dCopy.nav.guide, icon: FileText },
   ];
+
+  const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
 
   const guideRuleCount = guideText
     .split(/\r?\n/)
@@ -934,7 +925,7 @@ export default function App() {
               <button
                 type="button"
                 className="win-btn"
-                aria-label="最小化"
+                aria-label={dCopy.win.minimize}
                 onClick={() => api.invoke("winMinimize")}
               >
                 <Minus size={14} strokeWidth={1.7} />
@@ -942,7 +933,7 @@ export default function App() {
               <button
                 type="button"
                 className="win-btn"
-                aria-label="最大化"
+                aria-label={dCopy.win.maximize}
                 onClick={() => api.invoke("winToggleMaximize")}
               >
                 <Square size={11} strokeWidth={1.7} />
@@ -950,7 +941,7 @@ export default function App() {
               <button
                 type="button"
                 className="win-btn is-close"
-                aria-label="隐藏到托盘"
+                aria-label={dCopy.win.hideToTray}
                 onClick={() => api.invoke("winClose")}
               >
                 <X size={14} strokeWidth={1.7} />
@@ -962,8 +953,8 @@ export default function App() {
 
       <div className="flex min-h-0 flex-1">
         <aside
-          className="hg-rail flex w-[158px] shrink-0 flex-col border-r border-border"
-          aria-label="主导航"
+          className="hg-rail flex w-[168px] shrink-0 flex-col border-r border-border"
+          aria-label={dCopy.nav.ariaLabel}
         >
           <div className="flex flex-col border-b border-border py-1.5">
             {navItems.map((item) => {
@@ -1034,11 +1025,11 @@ export default function App() {
                 </motion.span>
               )}
               <SlidersHorizontal size={15} strokeWidth={1.7} className="relative z-10" />
-              <span className="relative z-10">系统设置</span>
+              <span className="relative z-10 truncate">{dCopy.nav.settings}</span>
               {state.updateInfo?.hasUpdate && (
                 <span
-                  className="relative z-10 ml-auto size-2 rounded-full bg-[#e0ac42] dark:bg-[#dfb053]"
-                  title={`发现新版本 v${state.updateInfo.latestVersion}`}
+                  className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[#e0ac42] dark:bg-[#dfb053]"
+                  title={dCopy.nav.newVersionTip.replace("{ver}", state.updateInfo.latestVersion)}
                 />
               )}
             </button>
@@ -1220,14 +1211,14 @@ export default function App() {
                       <div className="flex items-baseline gap-2 whitespace-nowrap">
                         <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
                         <span className="text-[14px] font-semibold text-foreground">
-                          {state.phase === "connected" ? "连接已就绪" : "连接方式"}
+                          {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
                       <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
                         [
                         {state.phase === "connected" && resolvedProviderMeta
                           ? curProvider === "auto"
-                            ? ` 智能 · ${resolvedProviderMeta.name} `
+                            ? ` ${dCopy.connect.smartPrefix}${resolvedProviderMeta.name} `
                             : ` ${resolvedProviderMeta.name} `
                           : local
                           ? ` ${UI_COPY.connection.localMode} `
@@ -1239,7 +1230,7 @@ export default function App() {
                     <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-2.5">
                       <div
                         role="group"
-                        aria-label="接入模式"
+                        aria-label={dCopy.connect.modeAria}
                         className="mb-2 flex shrink-0 rounded-[2px] border border-border bg-muted/40 p-0.5"
                       >
                         {[
@@ -1263,7 +1254,7 @@ export default function App() {
                       </div>
                       {local && (
                         <p className="mb-1.5 text-[13px] text-muted-foreground">
-                          仅监听本机 127.0.0.1，免密钥直连
+                          {dCopy.connect.localOnlyHint}
                         </p>
                       )}
                       {state.phase === "connected" ? (
@@ -1278,8 +1269,8 @@ export default function App() {
                               <button
                                 type="button"
                                 className="mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
-                                aria-label={showUrlSecret ? "隐藏密钥" : "显示明文密钥"}
-                                title={showUrlSecret ? "隐藏密钥" : "显示明文密钥"}
+                                aria-label={showUrlSecret ? dCopy.connect.hideSecret : dCopy.connect.showSecret}
+                                title={showUrlSecret ? dCopy.connect.hideSecret : dCopy.connect.showSecret}
                                 onClick={() => setShowUrlSecret((v) => !v)}
                               >
                                 {showUrlSecret ? (
@@ -1298,11 +1289,11 @@ export default function App() {
                               onClick={async () => {
                                 await api.invoke("copyConnectorUrl");
                                 setCopiedFlag(true);
-                                pushToast(local ? "已复制本机地址" : "已复制连接地址");
+                                pushToast(local ? dCopy.connect.copiedLocalToast : dCopy.connect.copiedTunnelToast);
                                 setTimeout(() => setCopiedFlag(false), 1600);
                               }}
                             >
-                              {copiedFlag ? "已复制地址" : "复制连接地址"}
+                              {copiedFlag ? dCopy.connect.copiedUrl : dCopy.connect.copyUrl}
                             </Button>
                             <Button
                               type="button"
@@ -1352,7 +1343,7 @@ export default function App() {
                               className="w-[540px] overflow-hidden p-0"
                             >
                               <div className="grid grid-cols-3 border-collapse">
-                                {TUNNEL_PROVIDERS.map((p, idx) => {
+                                {tunnelProviders.map((p, idx) => {
                                   const selected = curProvider === p.id;
                                   return (
                                     <button
@@ -1410,7 +1401,7 @@ export default function App() {
                                 type="text"
                                 className="h-7.5 w-[96px] px-2 font-mono text-[13.5px]"
                                 placeholder="mcp"
-                                title="子域名前缀（留空则直接使用主域名）"
+                                title={dCopy.connect.cfPrefixTitle}
                                 value={cfPrefixDraft}
                                 onChange={(e) => setCfPrefixDraft(e.target.value)}
                                 onBlur={() => {
@@ -1428,10 +1419,10 @@ export default function App() {
                               <span
                                 className="min-w-0 flex-1 truncate font-mono text-[13px] text-muted-foreground"
                                 title={
-                                  state.settings.cfAuthZoneName || "授权后自动读取你的主域名"
+                                  state.settings.cfAuthZoneName || dCopy.connect.cfDomainPending
                                 }
                               >
-                                .{state.settings.cfAuthZoneName || "授权后自动读取域名"}
+                                .{state.settings.cfAuthZoneName || dCopy.connect.cfDomainPending}
                               </span>
                               <Button
                                 type="button"
@@ -1440,18 +1431,18 @@ export default function App() {
                                 className="shrink-0"
                                 onClick={() => void randomizeCfPrefix()}
                               >
-                                随机
+                                {dCopy.connect.randomBtn}
                               </Button>
                             </div>
                             <div className="flex items-center justify-between gap-2 text-[13px]">
                               <span className="truncate text-muted-foreground">
                                 {cfAuthorizing
-                                  ? "请在浏览器选择域名并确认"
+                                  ? dCopy.connect.cfBrowserPrompt
                                   : state.settings.cfAuthAuthorized
                                   ? state.settings.cfAuthHostname
-                                    ? `已就绪 · ${state.settings.cfAuthHostname}`
-                                    : "已授权 · 填写前缀后即可连接"
-                                  : "需先在浏览器完成域名授权"}
+                                    ? `${dCopy.connect.cfReadyPrefix}${state.settings.cfAuthHostname}`
+                                    : dCopy.connect.cfFillPrefix
+                                  : dCopy.connect.cfNeedAuth}
                               </span>
                               <div className="flex shrink-0 items-center gap-1">
                                 {cfAuthorizing && state.settings.cfAuthLoginUrl && (
@@ -1465,7 +1456,7 @@ export default function App() {
                                       })
                                     }
                                   >
-                                    打开链接
+                                    {dCopy.connect.openLinkBtn}
                                   </Button>
                                 )}
                                 {cfAuthorizing ? (
@@ -1475,7 +1466,7 @@ export default function App() {
                                     size="xs"
                                     onClick={() => void api.invoke("cancelCloudflareAuth")}
                                   >
-                                    取消
+                                    {dCopy.connect.cancelBtn}
                                   </Button>
                                 ) : (
                                   <Button
@@ -1486,7 +1477,7 @@ export default function App() {
                                       void startCfAuth(Boolean(state.settings.cfAuthAuthorized))
                                     }
                                   >
-                                    {state.settings.cfAuthAuthorized ? "换域名" : "去授权"}
+                                    {state.settings.cfAuthAuthorized ? dCopy.connect.switchDomainBtn : dCopy.connect.goAuthBtn}
                                   </Button>
                                 )}
                               </div>
@@ -1500,7 +1491,7 @@ export default function App() {
                         !state.settings.frpConfigured && (
                           <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[3px] border border-border bg-muted/35 px-3 py-2 text-[13px]">
                             <span className="truncate text-muted-foreground">
-                              尚未完成服务器地址配置
+                              {dCopy.connect.frpUnconfigured}
                             </span>
                             <Button
                               type="button"
@@ -1508,7 +1499,7 @@ export default function App() {
                               className="shrink-0"
                               onClick={() => setView("settings")}
                             >
-                              去配置
+                              {dCopy.connect.goConfigBtn}
                             </Button>
                           </div>
                         )}
@@ -1516,7 +1507,7 @@ export default function App() {
                       <Separator className="mt-2" />
 
                       <div className="flex h-9 shrink-0 items-center justify-between">
-                        <span className="text-[14px] text-muted-foreground">文件写入</span>
+                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.permWrites}</span>
                         <Switch
                           checked={Boolean(state.permissions.ALLOW_WRITES)}
                           onCheckedChange={(checked) => toggleSinglePerm("ALLOW_WRITES", checked)}
@@ -1525,7 +1516,7 @@ export default function App() {
                       <Separator />
 
                       <div className="flex h-9 shrink-0 items-center justify-between">
-                        <span className="text-[14px] text-muted-foreground">命令执行</span>
+                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.permShell}</span>
                         <Switch
                           checked={Boolean(state.permissions.ALLOW_SHELL)}
                           onCheckedChange={(checked) => toggleSinglePerm("ALLOW_SHELL", checked)}
@@ -1534,7 +1525,7 @@ export default function App() {
                       <Separator />
 
                       <div className="flex h-9 shrink-0 items-center justify-between">
-                        <span className="text-[14px] text-muted-foreground">截屏与键鼠</span>
+                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.permScreenGui}</span>
                         <Switch
                           checked={Boolean(
                             state.permissions.ALLOW_SCREENSHOT || state.permissions[uiKey]
@@ -1546,7 +1537,7 @@ export default function App() {
 
                       {!local && (
                         <div className="flex h-9 shrink-0 items-center justify-between">
-                          <span className="text-[14px] text-muted-foreground">每次换新密钥</span>
+                          <span className="text-[14px] text-muted-foreground">{dCopy.connect.rotateKey}</span>
                           <Switch
                             checked={Boolean(state.settings.rotateKeyEachSession)}
                             onCheckedChange={(checked) =>
@@ -1563,7 +1554,7 @@ export default function App() {
                               className={`h-8 w-full pr-8 text-[13.5px] ${
                                 showKeyInput ? "font-mono" : "font-sans tracking-wider"
                               }`}
-                              placeholder="自定义密钥 (至少8位)"
+                              placeholder={dCopy.connect.customKeyPlaceholder}
                               value={secretDraft}
                               onChange={(e) => setSecretDraft(e.target.value)}
                               onBlur={commitSecretDraft}
@@ -1576,7 +1567,7 @@ export default function App() {
                             <button
                               type="button"
                               className="absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
-                              aria-label={showKeyInput ? "隐藏密钥" : "显示明文密钥"}
+                              aria-label={showKeyInput ? dCopy.connect.hideSecret : dCopy.connect.showSecret}
                               onClick={() => setShowKeyInput((v) => !v)}
                             >
                               {showKeyInput ? (
@@ -1593,10 +1584,10 @@ export default function App() {
                             className="h-8 shrink-0"
                             onClick={async () => {
                               const ok = await updateSetting({ randomizeSecretKey: true });
-                              if (ok) pushToast("已随机生成新密钥");
+                              if (ok) pushToast(dCopy.connect.keyRandomizedToast);
                             }}
                           >
-                            随机
+                            {dCopy.connect.randomBtn}
                           </Button>
                         </div>
                       )}
@@ -1607,9 +1598,9 @@ export default function App() {
                         className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
                         onClick={() => setView("dirs")}
                       >
-                        <span className="text-[14px] text-muted-foreground">授权目录</span>
+                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.dirsLabel}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
-                          {state.allowedRoots.length} 个目录
+                          {dCopy.connect.dirsCount.replace("{n}", String(state.allowedRoots.length))}
                           <ChevronRight size={14} strokeWidth={1.7} />
                         </span>
                       </button>
@@ -1620,9 +1611,9 @@ export default function App() {
                         className="flex h-9 w-full shrink-0 cursor-pointer items-center justify-between text-left transition-colors hover:text-foreground"
                         onClick={() => setView("guide")}
                       >
-                        <span className="text-[14px] text-muted-foreground">连接引导</span>
+                        <span className="text-[14px] text-muted-foreground">{dCopy.connect.guideLabel}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
-                          {guideRuleCount > 0 ? `${guideRuleCount} 条规则` : "去填写"}
+                          {guideRuleCount > 0 ? dCopy.connect.guideCount.replace("{n}", String(guideRuleCount)) : dCopy.connect.guideFill}
                           <ChevronRight size={14} strokeWidth={1.7} />
                         </span>
                       </button>
@@ -1644,7 +1635,7 @@ export default function App() {
                     <span className="font-mono text-[13px] text-muted-foreground">
                       [ 02 // PERMISSIONS ]
                     </span>
-                    <h2 className="text-[16px] font-semibold">默认与实时权限</h2>
+                    <h2 className="text-[16px] font-semibold">{dCopy.perms.heading}</h2>
                   </div>
                   <div className="hg-panel flex flex-col divide-y divide-border rounded-[2px] px-4">
                     {permDefs.map((d) => (
@@ -1679,7 +1670,7 @@ export default function App() {
                       <span className="font-mono text-[13px] text-muted-foreground">
                         [ 03 // ROOTS ]
                       </span>
-                      <h2 className="text-[16px] font-semibold">工作区目录</h2>
+                      <h2 className="text-[16px] font-semibold">{dCopy.dirs.heading}</h2>
                     </div>
                     <Button
                       type="button"
@@ -1694,17 +1685,17 @@ export default function App() {
                         setState(next);
                       }}
                     >
-                      + 添加目录
+                      {dCopy.dirs.addBtn}
                     </Button>
                   </div>
                   <div className="hg-panel flex h-12 items-center justify-between rounded-[3px] px-4">
-                    <span className="text-[14px] text-foreground">自动授权全部磁盘</span>
+                    <span className="text-[14px] text-foreground">{dCopy.dirs.autoScan}</span>
                     <Switch
                       checked={Boolean(state.settings.autoScanDrives)}
                       onCheckedChange={async (checked) => {
                         const next = await api.invoke("setAutoScanDrives", { enabled: checked });
                         setState(next);
-                        pushToast(checked ? "已开启自动全盘授权" : "已切换为手动目录");
+                        pushToast(checked ? dCopy.dirs.autoScanOnToast : dCopy.dirs.autoScanOffToast);
                       }}
                     />
                   </div>
@@ -1735,7 +1726,7 @@ export default function App() {
                               size="xs"
                               onClick={() => api.invoke("openPath", { path: dir })}
                             >
-                              打开
+                              {dCopy.dirs.openBtn}
                             </Button>
                             {!isAutoDrive && state.allowedRoots.length > 1 && (
                               <Button
@@ -1749,7 +1740,7 @@ export default function App() {
                                   setState(next);
                                 }}
                               >
-                                移除
+                                {dCopy.dirs.removeBtn}
                               </Button>
                             )}
                           </div>
@@ -1761,7 +1752,7 @@ export default function App() {
               )}
 
               {(view === "agents" || view === "skills") && (
-                <LibraryPage key="library" view={view} />
+                <LibraryPage key="library" view={view} libCopy={dCopy.library} />
               )}
 
               {view === "guide" && (
@@ -1778,7 +1769,7 @@ export default function App() {
                       <span className="font-mono text-[13px] text-muted-foreground">
                         [ 07 // GUIDE.MD ]
                       </span>
-                      <h2 className="text-[16px] font-semibold">连接首步引导</h2>
+                      <h2 className="text-[16px] font-semibold">{dCopy.guide.heading}</h2>
                     </div>
                     <Button
                       type="button"
@@ -1790,28 +1781,31 @@ export default function App() {
                           await updateSetting({ deviceName: nextName });
                         }
                         await api.invoke("saveGuide", { content: guideText });
-                        pushToast("配置已保存");
+                        pushToast(dCopy.guide.savedToast);
                       }}
                     >
-                      保存配置
+                      {dCopy.guide.saveBtn}
                     </Button>
                   </div>
 
                   <div className="hg-panel flex items-center justify-between gap-3 rounded-[3px] px-3.5 py-2.5">
                     <span className="shrink-0 text-[14px] font-medium text-muted-foreground">
-                      设备名称
+                      {dCopy.guide.deviceNameLabel}
                     </span>
                     <Input
                       type="text"
                       className="h-8 max-w-[360px] flex-1 font-mono text-[13.5px]"
-                      placeholder={`留空默认：${state.settings.defaultDeviceName || "LocalMCP"}`}
+                      placeholder={dCopy.guide.devicePlaceholder.replace(
+                        "{name}",
+                        state.settings.defaultDeviceName || "LocalMCP"
+                      )}
                       value={deviceNameDraft}
                       onChange={(e) => setDeviceNameDraft(e.target.value)}
                       onBlur={() => {
                         const nextName = deviceNameDraft.trim();
                         if (nextName !== (state.settings.deviceName || "")) {
                           void updateSetting({ deviceName: nextName });
-                          pushToast(nextName ? "设备名称已更新" : "已恢复默认主机名");
+                          pushToast(nextName ? dCopy.guide.deviceUpdatedToast : dCopy.guide.deviceResetToast);
                         }
                       }}
                     />
@@ -1822,11 +1816,11 @@ export default function App() {
                     spellCheck={false}
                     value={guideText}
                     onChange={(e) => setGuideText(e.target.value)}
-                    placeholder="选填：每行一条偏好规则（留空即可默认使用）"
+                    placeholder={dCopy.guide.guidePlaceholder}
                   />
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {GUIDE_QUICK_CHIPS.map((chip) => (
+                    {dCopy.guide.chips.map((chip) => (
                       <Button
                         key={chip.label}
                         type="button"
@@ -1863,9 +1857,9 @@ export default function App() {
                     </span>
                     <div className="inline-flex rounded-[2px] border border-border bg-card p-0.5">
                       {[
-                        { id: "audit", label: "调用" },
-                        { id: "tunnel", label: "通道" },
-                        { id: "backend", label: "服务" },
+                        { id: "audit", label: dCopy.logs.audit },
+                        { id: "tunnel", label: dCopy.logs.tunnel },
+                        { id: "backend", label: dCopy.logs.backend },
                       ].map((s) => (
                         <Button
                           key={s.id}
@@ -1885,13 +1879,13 @@ export default function App() {
                         aria-pressed={agentsOnly}
                         onClick={() => setAgentsOnly((active) => !active)}
                       >
-                        智能体
+                        {dCopy.logs.agentsFilter}
                       </Button>
                     )}
                     <Input
                       type="search"
                       className="h-8 max-w-[190px] text-[13.5px]"
-                      placeholder="筛选日志"
+                      placeholder={dCopy.logs.searchPlaceholder}
                       value={logKeyword}
                       onChange={(e) => setLogKeyword(e.target.value)}
                     />
@@ -1904,10 +1898,10 @@ export default function App() {
                           await api.invoke("copyText", {
                             text: filteredLogs.map((r) => r.raw || r.message).join("\n"),
                           });
-                          pushToast("已复制日志");
+                          pushToast(dCopy.logs.copiedToast);
                         }}
                       >
-                        复制
+                        {dCopy.logs.copyBtn}
                       </Button>
                       <Button
                         type="button"
@@ -1916,10 +1910,10 @@ export default function App() {
                         onClick={async () => {
                           await api.invoke("clearLogs", { source: logSource });
                           await loadLogs(logSource);
-                          pushToast("已清空");
+                          pushToast(dCopy.logs.clearedToast);
                         }}
                       >
-                        清空
+                        {dCopy.logs.clearBtn}
                       </Button>
                       <Button
                         type="button"
@@ -1931,7 +1925,7 @@ export default function App() {
                           })
                         }
                       >
-                        目录
+                        {dCopy.logs.dirBtn}
                       </Button>
                     </div>
                   </div>
@@ -1939,7 +1933,7 @@ export default function App() {
                   <div className="hg-panel relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[3px]">
                     {!followTail && (
                       <div className="absolute right-3 bottom-3 z-10 flex items-center gap-2 rounded-[3px] border border-border bg-popover px-3 py-1.5 text-[13px] shadow-sm">
-                        <span className="text-muted-foreground">已暂停滚动</span>
+                        <span className="text-muted-foreground">{dCopy.logs.pausedScroll}</span>
                         <Button
                           type="button"
                           variant="link"
@@ -1952,7 +1946,7 @@ export default function App() {
                             }
                           }}
                         >
-                          查看最新
+                          {dCopy.logs.jumpLatest}
                         </Button>
                       </div>
                     )}
@@ -1965,7 +1959,7 @@ export default function App() {
                       }}
                     >
                       {filteredLogs.length === 0 ? (
-                        <div className="text-muted-foreground">暂无日志记录</div>
+                        <div className="text-muted-foreground">{dCopy.logs.empty}</div>
                       ) : (
                         filteredLogs.map((r) => (
                           <div key={r.id} className="break-all py-0.5">
@@ -1981,7 +1975,7 @@ export default function App() {
                                   : "text-[#b8821e] dark:text-[#dfb053]"
                               }`}
                             >
-                              {r.level === "error" ? "错误" : "记录"}
+                              {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
                             </span>
                             <span>{r.message}</span>
                           </div>
@@ -2005,216 +1999,354 @@ export default function App() {
                     <span className="font-mono text-[13px] text-muted-foreground">
                       [ SYS // CONFIG ]
                     </span>
-                    <h2 className="text-[16px] font-semibold">系统设置</h2>
+                    <h2 className="text-[16px] font-semibold">{dCopy.settings.heading}</h2>
                   </div>
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[2px] px-4">
-                    <div className="flex flex-col gap-2 py-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-baseline gap-2.5">
-                          <span className="text-[14px] text-foreground">应用版本</span>
-                          <span className="font-mono text-[13.5px] text-muted-foreground">
-                            v{state.updateInfo?.currentVersion || "0.1.1"}
-                            {state.updateInfo?.baseVersion &&
-                            state.updateInfo.baseVersion !== state.updateInfo.currentVersion
-                              ? ` · 底层 v${state.updateInfo.baseVersion}`
-                              : ""}
-                          </span>
-                          {state.updateInfo?.hasUpdate && (
-                            <span className="hg-accent-chip rounded-[2px] px-2 py-0.5 font-mono text-[13px] font-semibold">
-                              新版本 v{state.updateInfo.latestVersion}
+
+                  {/* Block 01: Version & Updates */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 01 // UPDATE ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secUpdate}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex flex-col gap-2 py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-baseline gap-2.5">
+                            <span className="text-[14px] text-foreground">{dCopy.settings.appVersion}</span>
+                            <span className="font-mono text-[13.5px] text-muted-foreground">
+                              v{state.updateInfo?.currentVersion || "0.1.3"}
+                              {state.updateInfo?.baseVersion &&
+                              state.updateInfo.baseVersion !== state.updateInfo.currentVersion
+                                ? `${dCopy.settings.baseVersionPrefix}${state.updateInfo.baseVersion}`
+                                : ""}
                             </span>
-                          )}
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            className="gap-1 text-muted-foreground hover:text-foreground"
-                            title="打开 GitHub 仓库"
-                            onClick={() =>
-                              api.invoke("openExternalUrl", {
-                                url: "https://github.com/ssesweb/local-mcp",
-                              })
-                            }
-                          >
-                            <span>GitHub</span>
-                            <ArrowUpRight size={13} strokeWidth={2} />
-                          </Button>
-                          {(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              disabled={Boolean(state.updateInfo?.downloading)}
-                              className="hg-accent-chip border border-foreground/15 font-semibold hover:opacity-90"
-                              onClick={async () => {
-                                try {
-                                  const res = await api.invoke("installUpdate", {
-                                    forceFull: Boolean(
-                                      !state.updateInfo?.hasUpdate &&
-                                        state.updateInfo?.needsFullInstaller
-                                    ),
-                                  });
-                                  if (res?.inPlace) {
-                                    pushToast(`已无损更新至 v${res.version}`);
-                                  } else if (res?.hotApplied) {
-                                    pushToast("更新就绪，正在重启生效...");
-                                  } else if (res?.launchedInstaller) {
-                                    pushToast(
-                                      res?.silent
-                                        ? "更新包下载完成，正在后台静默升级并重启..."
-                                        : "更新包下载完成，正在自动升级..."
-                                    );
-                                  } else {
-                                    pushToast("更新包已下载并打开");
-                                  }
-                                } catch {
-                                  void api.invoke("openExternalUrl", {
-                                    url:
-                                      state.updateInfo.downloadUrl || state.updateInfo.releasePage,
-                                  });
-                                }
-                              }}
-                            >
-                              {state.updateInfo?.downloading
-                                ? `下载中 ${state.updateInfo.downloadProgress || 0}%`
-                                : state.updateInfo?.hasUpdate
-                                ? "立即更新"
-                                : "补全完整安装包"}
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            disabled={Boolean(state.updateInfo?.checking)}
-                            onClick={async () => {
-                              const info = await api.invoke("checkUpdates");
-                              if (info?.error) {
-                                pushToast(info.error, true);
-                              } else if (info?.hasUpdate) {
-                                pushToast(`发现新版本 v${info.latestVersion}`);
-                              } else {
-                                pushToast("当前已是最新版本");
-                              }
-                            }}
-                          >
-                            {state.updateInfo?.checking ? "检查中..." : "检查更新"}
-                          </Button>
-                        </div>
-                      </div>
-                      {state.updateInfo?.needsFullInstaller && (
-                        <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                          当前底座需升级至最新单用户免弹窗目录或补齐后台驱动，点击上方按钮将自动静默完成升级并重启。
-                        </div>
-                      )}
-                      {state.updateInfo?.hasUpdate && state.updateInfo.notes?.length > 0 && (
-                        <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                          {state.updateInfo.notes.map((line, i) => (
-                            <div key={i}>- {line}</div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">固定连接密钥（至少 8 位）</span>
-                      <div className="flex items-center gap-1.5">
-                        <div className="relative">
-                          <Input
-                            type={showKeyInput ? "text" : "password"}
-                            className={`h-8 w-[196px] pr-8 text-[13.5px] ${
-                              showKeyInput ? "font-mono" : "font-sans tracking-wider"
-                            }`}
-                            placeholder="输入 8 位以上密钥"
-                            value={secretDraft}
-                            onChange={(e) => setSecretDraft(e.target.value)}
-                            onBlur={commitSecretDraft}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.currentTarget.blur();
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
-                            aria-label={showKeyInput ? "隐藏密钥" : "显示明文密钥"}
-                            onClick={() => setShowKeyInput((v) => !v)}
-                          >
-                            {showKeyInput ? (
-                              <Eye size={14} strokeWidth={1.8} />
-                            ) : (
-                              <EyeOff size={14} strokeWidth={1.8} />
+                            {state.updateInfo?.hasUpdate && (
+                              <span className="hg-accent-chip rounded-[2px] px-2 py-0.5 font-mono text-[13px] font-semibold">
+                                {dCopy.settings.newVersionPrefix}{state.updateInfo.latestVersion}
+                              </span>
                             )}
-                          </button>
-                        </div>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="h-8 shrink-0"
-                          onClick={async () => {
-                            const ok = await updateSetting({ randomizeSecretKey: true });
-                            if (ok) pushToast("已随机生成新密钥");
-                          }}
-                        >
-                          随机
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="flex flex-col gap-2 py-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-baseline gap-2.5">
-                          <span className="text-[14px] text-foreground">自有域名绑定</span>
-                          <span className="text-[13px] text-muted-foreground">
-                            {state.settings.cfAuthAuthorized
-                              ? state.settings.cfAuthZoneName
-                                ? `已授权 · ${state.settings.cfAuthZoneName}`
-                                : "已授权"
-                              : "未授权"}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {cfAuthorizing && state.settings.cfAuthLoginUrl && (
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <Button
                               type="button"
                               variant="outline"
                               size="xs"
+                              className="gap-1 text-muted-foreground hover:text-foreground"
+                              title={dCopy.settings.githubRepoTitle}
                               onClick={() =>
                                 api.invoke("openExternalUrl", {
-                                  url: state.settings.cfAuthLoginUrl,
+                                  url: "https://github.com/ssesweb/local-mcp",
                                 })
                               }
                             >
-                              打开授权页
+                              <span>GitHub</span>
+                              <ArrowUpRight size={13} strokeWidth={2} />
                             </Button>
-                          )}
-                          {cfAuthorizing ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => void api.invoke("cancelCloudflareAuth")}
-                            >
-                              取消
-                            </Button>
-                          ) : (
+                            {(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                disabled={Boolean(state.updateInfo?.downloading)}
+                                className="hg-accent-chip border border-foreground/15 font-semibold hover:opacity-90"
+                                onClick={async () => {
+                                  try {
+                                    const res = await api.invoke("installUpdate", {
+                                      forceFull: Boolean(
+                                        !state.updateInfo?.hasUpdate &&
+                                          state.updateInfo?.needsFullInstaller
+                                      ),
+                                    });
+                                    if (res?.inPlace) {
+                                      pushToast(dCopy.settings.inPlaceUpdatedToast.replace("{ver}", res.version));
+                                    } else if (res?.hotApplied) {
+                                      pushToast(dCopy.settings.restartingToast);
+                                    } else if (res?.launchedInstaller) {
+                                      pushToast(
+                                        res?.silent
+                                          ? dCopy.settings.silentInstallingToast
+                                          : dCopy.settings.autoInstallingToast
+                                      );
+                                    } else {
+                                      pushToast(dCopy.settings.openedInstallerToast);
+                                    }
+                                  } catch (err) {
+                                    pushToast(err?.message || String(err), true);
+                                  }
+                                }}
+                              >
+                                {state.updateInfo?.downloading
+                                  ? `${dCopy.settings.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
+                                  : state.updateInfo?.hasUpdate
+                                  ? state.updateInfo?.readyToApply
+                                    ? dCopy.settings.applyReadyBtn
+                                    : dCopy.settings.updateNowBtn
+                                  : dCopy.settings.repairInstallerBtn}
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               variant="outline"
                               size="xs"
-                              onClick={() =>
-                                void startCfAuth(Boolean(state.settings.cfAuthAuthorized))
-                              }
+                              disabled={Boolean(state.updateInfo?.checking)}
+                              onClick={async () => {
+                                const info = await api.invoke("checkUpdates");
+                                if (info?.error) {
+                                  pushToast(info.error, true);
+                                } else if (info?.hasUpdate) {
+                                  pushToast(dCopy.settings.foundUpdateToast.replace("{ver}", info.latestVersion));
+                                } else {
+                                  pushToast(dCopy.settings.upToDateToast);
+                                }
+                              }}
                             >
-                              {state.settings.cfAuthAuthorized ? "重新授权 / 换域名" : "去授权登录"}
+                              {state.updateInfo?.checking ? dCopy.settings.checkingBtn : dCopy.settings.checkBtn}
                             </Button>
-                          )}
+                          </div>
+                        </div>
+                        {state.updateInfo?.needsFullInstaller && (
+                          <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                            {dCopy.settings.needsFullHint}
+                          </div>
+                        )}
+                        {state.updateInfo?.hasUpdate && localizedNotes.length > 0 && (
+                          <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                            {localizedNotes.map((line, i) => (
+                              <div key={i}>- {line}</div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.autoUpdateLabel}</span>
+                        <Switch
+                          checked={state.settings.autoUpdate !== false}
+                          onCheckedChange={(checked) => {
+                            void updateSetting({ autoUpdate: checked });
+                            pushToast(checked ? dCopy.settings.autoUpdateOnToast : dCopy.settings.autoUpdateOffToast);
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Block 02: Display & Language */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 02 // DISPLAY ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secDisplay}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.languageLabel}</span>
+                        <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto", label: UI_COPY.lang.auto },
+                            { id: "zh", label: UI_COPY.lang.zh },
+                            { id: "en", label: UI_COPY.lang.en },
+                            { id: "ja", label: UI_COPY.lang.ja },
+                          ].map((l) => (
+                            <Button
+                              key={l.id}
+                              type="button"
+                              variant={(state.settings.language || "auto") === l.id ? "default" : "ghost"}
+                              size="xs"
+                              onClick={() => updateSetting({ language: l.id })}
+                            >
+                              {l.label}
+                            </Button>
+                          ))}
                         </div>
                       </div>
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[13.5px] text-muted-foreground">
-                          域名前缀（留空直接使用主域名）
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.appearanceLabel}</span>
+                        <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto", label: UI_COPY.theme.auto },
+                            { id: "light", label: UI_COPY.theme.light },
+                            { id: "dark", label: UI_COPY.theme.dark },
+                          ].map((t) => (
+                            <Button
+                              key={t.id}
+                              type="button"
+                              variant={state.settings.theme === t.id ? "default" : "ghost"}
+                              size="xs"
+                              onClick={() => updateSetting({ theme: t.id })}
+                            >
+                              {t.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Block 03: Startup & Tray Behavior */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 03 // STARTUP ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secStartup}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.autoConnectLabel}</span>
+                        <Switch
+                          checked={Boolean(state.settings.autoConnect)}
+                          onCheckedChange={(checked) => updateSetting({ autoConnect: checked })}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.launchAtStartupLabel}</span>
+                        <Switch
+                          checked={Boolean(state.settings.launchAtStartup)}
+                          onCheckedChange={(checked) => updateSetting({ launchAtStartup: checked })}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.silentStartupLabel}</span>
+                        <Switch
+                          checked={Boolean(state.settings.silentStartup)}
+                          onCheckedChange={(checked) => updateSetting({ silentStartup: checked })}
+                        />
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.lightweightCloseLabel}</span>
+                        <Switch
+                          checked={state.settings.lightweightModeOnClose !== false}
+                          onCheckedChange={(checked) =>
+                            updateSetting({ lightweightModeOnClose: checked })
+                          }
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Block 04: Access Key */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 04 // AUTH ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secAuth}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.fixedKeyLabel}</span>
+                        <div className="flex items-center gap-1.5">
+                          <div className="relative">
+                            <Input
+                              type={showKeyInput ? "text" : "password"}
+                              className={`h-8 w-[196px] pr-8 text-[13.5px] ${
+                                showKeyInput ? "font-mono" : "font-sans tracking-wider"
+                              }`}
+                              placeholder={dCopy.settings.fixedKeyPlaceholder}
+                              value={secretDraft}
+                              onChange={(e) => setSecretDraft(e.target.value)}
+                              onBlur={commitSecretDraft}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") {
+                                  e.currentTarget.blur();
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="absolute top-1/2 right-2 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+                              aria-label={showKeyInput ? dCopy.connect.hideSecret : dCopy.connect.showSecret}
+                              onClick={() => setShowKeyInput((v) => !v)}
+                            >
+                              {showKeyInput ? (
+                                <Eye size={14} strokeWidth={1.8} />
+                              ) : (
+                                <EyeOff size={14} strokeWidth={1.8} />
+                              )}
+                            </button>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="h-8 shrink-0"
+                            onClick={async () => {
+                              const ok = await updateSetting({ randomizeSecretKey: true });
+                              if (ok) pushToast(dCopy.connect.keyRandomizedToast);
+                            }}
+                          >
+                            {dCopy.connect.randomBtn}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.connect.rotateKey}</span>
+                        <Switch
+                          checked={Boolean(state.settings.rotateKeyEachSession)}
+                          onCheckedChange={(checked) => updateSetting({ rotateKeyEachSession: checked })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Block 05: Cloudflare Custom Domain */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2.5">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 05 // CLOUDFLARE ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secCloudflare}</span>
+                        <span className="font-mono text-[13px] text-muted-foreground">
+                          {state.settings.cfAuthAuthorized
+                            ? state.settings.cfAuthZoneName
+                              ? `${dCopy.settings.cfAuthorized} · ${state.settings.cfAuthZoneName}`
+                              : dCopy.settings.cfAuthorized
+                            : dCopy.settings.cfUnauthorized}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {cfAuthorizing && state.settings.cfAuthLoginUrl && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() =>
+                              api.invoke("openExternalUrl", {
+                                url: state.settings.cfAuthLoginUrl,
+                              })
+                            }
+                          >
+                            {dCopy.settings.cfOpenAuthPage}
+                          </Button>
+                        )}
+                        {cfAuthorizing ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => void api.invoke("cancelCloudflareAuth")}
+                          >
+                            {dCopy.connect.cancelBtn}
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() =>
+                              void startCfAuth(Boolean(state.settings.cfAuthAuthorized))
+                            }
+                          >
+                            {state.settings.cfAuthAuthorized ? dCopy.settings.cfReauthBtn : dCopy.settings.cfGoAuthBtn}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">
+                          {dCopy.settings.cfPrefixLabel}
                         </span>
                         <div className="flex items-center gap-1.5">
                           <Input
@@ -2246,214 +2378,43 @@ export default function App() {
                             className="h-8 shrink-0"
                             onClick={() => void randomizeCfPrefix()}
                           >
-                            随机
+                            {dCopy.connect.randomBtn}
                           </Button>
                         </div>
                       </div>
                       {!state.settings.cfAuthZoneName && (
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-[13.5px] text-muted-foreground">
-                            或手动填写完整域名
+                        <div className="flex h-12 items-center justify-between gap-3">
+                          <span className="text-[14px] text-foreground">
+                            {dCopy.settings.cfManualHostLabel}
                           </span>
                           <Input
                             type="text"
                             className="h-8 w-[220px] font-mono text-[13.5px]"
-                            placeholder="mcp.你的域名.com"
+                            placeholder={dCopy.settings.cfManualHostPlaceholder}
                             value={cfHostDraft}
                             onChange={(e) => setCfHostDraft(e.target.value)}
                             onBlur={() => {
                               if (cfHostDraft.trim() !== (state.settings.cfAuthHostname || "")) {
                                 void updateSetting({ cfAuthHostname: cfHostDraft.trim() });
-                                pushToast("绑定域名已保存");
+                                pushToast(dCopy.settings.cfHostSavedToast);
                               }
                             }}
                           />
                         </div>
                       )}
                     </div>
-                    <div className="flex h-12 items-center justify-between">
-                      <span className="text-[14px] text-foreground">自动检查并静默更新</span>
-                      <Switch
-                        checked={state.settings.autoUpdate !== false}
-                        onCheckedChange={(checked) => {
-                          void updateSetting({ autoUpdate: checked });
-                          pushToast(checked ? "已开启自动检查与静默更新" : "已关闭自动更新");
-                        }}
-                      />
-                    </div>
-                    <div className="flex h-12 items-center justify-between">
-                      <span className="text-[14px] text-foreground">启动时自动建立连接</span>
-                      <Switch
-                        checked={Boolean(state.settings.autoConnect)}
-                        onCheckedChange={(checked) => updateSetting({ autoConnect: checked })}
-                      />
-                    </div>
-                    <div className="flex h-12 items-center justify-between">
-                      <span className="text-[14px] text-foreground">登录系统时开机自启</span>
-                      <Switch
-                        checked={Boolean(state.settings.launchAtStartup)}
-                        onCheckedChange={(checked) => updateSetting({ launchAtStartup: checked })}
-                      />
-                    </div>
-                    <div className="flex h-12 items-center justify-between">
-                      <span className="text-[14px] text-foreground">启动时静默驻留托盘</span>
-                      <Switch
-                        checked={Boolean(state.settings.silentStartup)}
-                        onCheckedChange={(checked) => updateSetting({ silentStartup: checked })}
-                      />
-                    </div>
-                    <div className="flex h-12 items-center justify-between">
-                      <span className="text-[14px] text-foreground">关闭窗口进入轻量模式</span>
-                      <Switch
-                        checked={state.settings.lightweightModeOnClose !== false}
-                        onCheckedChange={(checked) =>
-                          updateSetting({ lightweightModeOnClose: checked })
-                        }
-                      />
-                    </div>
-                    <div className="flex h-12 items-center justify-between">
-                      <span className="text-[14px] text-foreground">界面外观</span>
-                      <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
-                        {[
-                          { id: "auto", label: UI_COPY.theme.auto },
-                          { id: "light", label: UI_COPY.theme.light },
-                          { id: "dark", label: UI_COPY.theme.dark },
-                        ].map((t) => (
-                          <Button
-                            key={t.id}
-                            type="button"
-                            variant={state.settings.theme === t.id ? "default" : "ghost"}
-                            size="xs"
-                            onClick={() => updateSetting({ theme: t.id })}
-                          >
-                            {t.label}
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
                   </div>
 
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
-                    <div className="flex flex-col gap-2 py-3">
-                      <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-baseline gap-2.5">
-                          <span className="text-[14px] font-medium text-foreground">
-                            关于与联系
-                          </span>
-                          <span className="font-mono text-[13px] text-muted-foreground">
-                            Tong Li (QuietPhoenix) · MIT
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            className="gap-1 text-muted-foreground hover:text-foreground"
-                            onClick={() =>
-                              api.invoke("openExternalUrl", {
-                                url: "https://www.quietphoenix.top",
-                              })
-                            }
-                          >
-                            <span>个人博客</span>
-                            <ArrowUpRight size={13} strokeWidth={2} />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            className="gap-1 text-muted-foreground hover:text-foreground"
-                            onClick={() =>
-                              api.invoke("openExternalUrl", {
-                                url: "https://github.com/ssesweb",
-                              })
-                            }
-                          >
-                            <span>GitHub</span>
-                            <ArrowUpRight size={13} strokeWidth={2} />
-                          </Button>
-                        </div>
-                      </div>
-                      <p className="text-[13.5px] leading-relaxed text-muted-foreground">
-                        由 Tong Li 独立设计与维护。定制开发、企业接入、技术交流或团队机会，欢迎直接联系或进群沟通。
-                      </p>
-                    </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">QQ 交流群</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono text-[13.5px] text-muted-foreground">
-                          {AUTHOR_QQ_GROUP}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={() => setManualCommunityOpen(true)}
-                        >
-                          扫码进群
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={async () => {
-                            await api.invoke("copyText", { text: AUTHOR_QQ_GROUP });
-                            pushToast(`已复制 QQ 群号: ${AUTHOR_QQ_GROUP}`);
-                          }}
-                        >
-                          复制
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">作者微信</span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[13.5px] text-muted-foreground">
-                          {AUTHOR_WECHAT}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={async () => {
-                            await api.invoke("copyText", { text: AUTHOR_WECHAT });
-                            pushToast(`已复制微信号: ${AUTHOR_WECHAT}`);
-                          }}
-                        >
-                          复制
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">联系邮箱</span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[13.5px] text-muted-foreground">
-                          {getAuthorEmail()}
-                        </span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          onClick={async () => {
-                            await api.invoke("copyText", { text: getAuthorEmail() });
-                            pushToast("已复制联系邮箱");
-                          }}
-                        >
-                          复制
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="hg-panel flex flex-col divide-y divide-border rounded-[3px] px-4">
-                    <div className="flex h-12 items-center justify-between gap-3">
+                  {/* Block 06: Custom FRP Tunnel */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
-                        <span className="text-[14px] font-medium text-foreground">
-                          自定义服务器通道
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 06 // FRP ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {dCopy.settings.secFrp}
                         </span>
-                        <span className="text-[13px] text-muted-foreground">
-                          {state.settings.frpConfigured ? "已配置" : "未配置"}
+                        <span className="font-mono text-[13px] text-muted-foreground">
+                          {state.settings.frpConfigured ? dCopy.settings.frpConfigured : dCopy.settings.frpUnconfigured}
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -2470,9 +2431,9 @@ export default function App() {
                                 serverPort: parseInt(frpDraft.frpServerPort, 10) || 7000,
                               });
                               if (res?.ok) {
-                                pushToast(`服务器连通正常 (${res.latencyMs}ms)`);
+                                pushToast(dCopy.settings.frpReachableToast.replace("{ms}", String(res.latencyMs)));
                               } else {
-                                pushToast(res?.error || "服务器无法连通", true);
+                                pushToast(res?.error || dCopy.settings.frpUnreachableToast, true);
                               }
                             } catch (err) {
                               pushToast(err.message || String(err), true);
@@ -2481,7 +2442,7 @@ export default function App() {
                             }
                           }}
                         >
-                          {frpTesting ? "测试中..." : "测试连通"}
+                          {frpTesting ? dCopy.settings.frpTestingBtn : dCopy.settings.frpTestBtn}
                         </Button>
                         <Button
                           type="button"
@@ -2496,7 +2457,7 @@ export default function App() {
                             }
                           }}
                         >
-                          导入配置
+                          {dCopy.settings.frpImportFileBtn}
                         </Button>
                         <Button
                           type="button"
@@ -2505,165 +2466,282 @@ export default function App() {
                           onClick={async () => {
                             try {
                               const found = await api.invoke("importLocalFrpcConfig");
-                              await applyImportedFrp(found, "已导入本机配置");
+                              await applyImportedFrp(found, dCopy.settings.frpImportedLocalToast);
                             } catch (err) {
                               pushToast(err.message || String(err), true);
                             }
                           }}
                         >
-                          读取本机配置
+                          {dCopy.settings.frpImportLocalBtn}
                         </Button>
                       </div>
                     </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">服务器地址与端口</span>
-                      <div className="flex items-center gap-1.5">
-                        <Input
-                          type="text"
-                          className="h-8 w-[172px] font-mono text-[13.5px]"
-                          placeholder="frp.example.com"
-                          value={frpDraft.frpServerAddr}
-                          onChange={(e) =>
-                            setFrpDraft((p) => ({ ...p, frpServerAddr: e.target.value }))
-                          }
-                          onBlur={() => {
-                            const v = frpDraft.frpServerAddr.trim();
-                            if (v !== (state.settings.frpServerAddr || "")) {
-                              void updateSetting({ frpServerAddr: v });
-                              pushToast("服务器地址已保存");
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.frpAddrPortLabel}</span>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            type="text"
+                            className="h-8 w-[172px] font-mono text-[13.5px]"
+                            placeholder="frp.example.com"
+                            value={frpDraft.frpServerAddr}
+                            onChange={(e) =>
+                              setFrpDraft((p) => ({ ...p, frpServerAddr: e.target.value }))
                             }
-                          }}
-                        />
-                        <Input
-                          type="text"
-                          className="h-8 w-[72px] font-mono text-[13.5px]"
-                          placeholder="7000"
-                          value={frpDraft.frpServerPort}
-                          onChange={(e) =>
-                            setFrpDraft((p) => ({ ...p, frpServerPort: e.target.value }))
-                          }
-                          onBlur={() => {
-                            const n = parseInt(frpDraft.frpServerPort, 10) || 7000;
-                            if (n !== (state.settings.frpServerPort || 7000)) {
-                              void updateSetting({ frpServerPort: n });
-                              pushToast("端口已保存");
+                            onBlur={() => {
+                              const v = frpDraft.frpServerAddr.trim();
+                              if (v !== (state.settings.frpServerAddr || "")) {
+                                void updateSetting({ frpServerAddr: v });
+                                pushToast(dCopy.settings.frpAddrSavedToast);
+                              }
+                            }}
+                          />
+                          <Input
+                            type="text"
+                            className="h-8 w-[72px] font-mono text-[13.5px]"
+                            placeholder="7000"
+                            value={frpDraft.frpServerPort}
+                            onChange={(e) =>
+                              setFrpDraft((p) => ({ ...p, frpServerPort: e.target.value }))
                             }
-                          }}
-                        />
-                      </div>
-                    </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">服务器连接令牌</span>
-                      <div className="relative flex items-center">
-                        <Input
-                          type={showFrpToken ? "text" : "password"}
-                          className={`h-8 w-[248px] pr-8 text-[13.5px] ${
-                            showFrpToken ? "font-mono" : "font-sans tracking-wider"
-                          }`}
-                          placeholder="留空表示无需令牌"
-                          value={frpDraft.frpAuthToken}
-                          onChange={(e) =>
-                            setFrpDraft((p) => ({ ...p, frpAuthToken: e.target.value }))
-                          }
-                          onBlur={() => {
-                            const v = frpDraft.frpAuthToken.trim();
-                            if (v !== (state.settings.frpAuthToken || "")) {
-                              void updateSetting({ frpAuthToken: v });
-                              pushToast("连接令牌已保存");
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
-                          aria-label={showFrpToken ? "隐藏令牌" : "显示令牌"}
-                          onClick={() => setShowFrpToken((v) => !v)}
-                        >
-                          {showFrpToken ? (
-                            <Eye size={14} strokeWidth={1.8} />
-                          ) : (
-                            <EyeOff size={14} strokeWidth={1.8} />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">映射协议与端口</span>
-                      <div className="flex items-center gap-1.5">
-                        <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
-                          {[
-                            { id: "http", label: "HTTP" },
-                            { id: "tcp", label: "TCP" },
-                          ].map((m) => (
-                            <Button
-                              key={m.id}
-                              type="button"
-                              variant={frpDraft.frpProxyType === m.id ? "default" : "ghost"}
-                              size="xs"
-                              onClick={() => {
-                                setFrpDraft((p) => ({ ...p, frpProxyType: m.id }));
-                                void updateSetting({ frpProxyType: m.id });
-                              }}
-                            >
-                              {m.label}
-                            </Button>
-                          ))}
+                            onBlur={() => {
+                              const n = parseInt(frpDraft.frpServerPort, 10) || 7000;
+                              if (n !== (state.settings.frpServerPort || 7000)) {
+                                void updateSetting({ frpServerPort: n });
+                                pushToast(dCopy.settings.frpPortSavedToast);
+                              }
+                            }}
+                          />
                         </div>
-                        {frpDraft.frpProxyType === "tcp" ? (
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.frpTokenLabel}</span>
+                        <div className="relative flex items-center">
                           <Input
-                            type="text"
-                            className="h-8 w-[148px] font-mono text-[13.5px]"
-                            placeholder="远端端口 如 18787"
-                            value={frpDraft.frpRemotePort}
+                            type={showFrpToken ? "text" : "password"}
+                            className={`h-8 w-[248px] pr-8 text-[13.5px] ${
+                              showFrpToken ? "font-mono" : "font-sans tracking-wider"
+                            }`}
+                            placeholder={dCopy.settings.frpTokenPlaceholder}
+                            value={frpDraft.frpAuthToken}
                             onChange={(e) =>
-                              setFrpDraft((p) => ({ ...p, frpRemotePort: e.target.value }))
+                              setFrpDraft((p) => ({ ...p, frpAuthToken: e.target.value }))
                             }
                             onBlur={() => {
-                              const v = frpDraft.frpRemotePort.trim();
-                              if (v !== (state.settings.frpRemotePort || "")) {
-                                void updateSetting({ frpRemotePort: v });
-                                pushToast("远端端口已保存");
+                              const v = frpDraft.frpAuthToken.trim();
+                              if (v !== (state.settings.frpAuthToken || "")) {
+                                void updateSetting({ frpAuthToken: v });
+                                pushToast(dCopy.settings.frpTokenSavedToast);
                               }
                             }}
                           />
-                        ) : (
-                          <Input
-                            type="text"
-                            className="h-8 w-[148px] font-mono text-[13.5px]"
-                            placeholder="绑定域名或子域"
-                            value={frpDraft.frpCustomDomain}
-                            onChange={(e) =>
-                              setFrpDraft((p) => ({ ...p, frpCustomDomain: e.target.value }))
-                            }
-                            onBlur={() => {
-                              const v = frpDraft.frpCustomDomain.trim();
-                              if (v !== (state.settings.frpCustomDomain || "")) {
-                                void updateSetting({ frpCustomDomain: v });
-                                pushToast("代理域名已保存");
+                          <button
+                            type="button"
+                            className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center text-muted-foreground transition-colors hover:text-foreground"
+                            aria-label={showFrpToken ? dCopy.settings.frpHideToken : dCopy.settings.frpShowToken}
+                            onClick={() => setShowFrpToken((v) => !v)}
+                          >
+                            {showFrpToken ? (
+                              <Eye size={14} strokeWidth={1.8} />
+                            ) : (
+                              <EyeOff size={14} strokeWidth={1.8} />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.frpProtoPortLabel}</span>
+                        <div className="flex items-center gap-1.5">
+                          <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
+                            {[
+                              { id: "http", label: "HTTP" },
+                              { id: "tcp", label: "TCP" },
+                            ].map((m) => (
+                              <Button
+                                key={m.id}
+                                type="button"
+                                variant={frpDraft.frpProxyType === m.id ? "default" : "ghost"}
+                                size="xs"
+                                onClick={() => {
+                                  setFrpDraft((p) => ({ ...p, frpProxyType: m.id }));
+                                  void updateSetting({ frpProxyType: m.id });
+                                }}
+                              >
+                                {m.label}
+                              </Button>
+                            ))}
+                          </div>
+                          {frpDraft.frpProxyType === "tcp" ? (
+                            <Input
+                              type="text"
+                              className="h-8 w-[148px] font-mono text-[13.5px]"
+                              placeholder={dCopy.settings.frpRemotePortPlaceholder}
+                              value={frpDraft.frpRemotePort}
+                              onChange={(e) =>
+                                setFrpDraft((p) => ({ ...p, frpRemotePort: e.target.value }))
                               }
-                            }}
-                          />
-                        )}
+                              onBlur={() => {
+                                const v = frpDraft.frpRemotePort.trim();
+                                if (v !== (state.settings.frpRemotePort || "")) {
+                                  void updateSetting({ frpRemotePort: v });
+                                  pushToast(dCopy.settings.frpRemotePortSavedToast);
+                                }
+                              }}
+                            />
+                          ) : (
+                            <Input
+                              type="text"
+                              className="h-8 w-[148px] font-mono text-[13.5px]"
+                              placeholder={dCopy.settings.frpDomainPlaceholder}
+                              value={frpDraft.frpCustomDomain}
+                              onChange={(e) =>
+                                setFrpDraft((p) => ({ ...p, frpCustomDomain: e.target.value }))
+                              }
+                              onBlur={() => {
+                                const v = frpDraft.frpCustomDomain.trim();
+                                if (v !== (state.settings.frpCustomDomain || "")) {
+                                  void updateSetting({ frpCustomDomain: v });
+                                  pushToast(dCopy.settings.frpDomainSavedToast);
+                                }
+                              }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.frpPublicUrlLabel}</span>
+                        <Input
+                          type="text"
+                          className="h-8 w-[248px] font-mono text-[13.5px]"
+                          placeholder="mcp.example.com"
+                          value={frpDraft.frpPublicUrl}
+                          onChange={(e) =>
+                            setFrpDraft((p) => ({ ...p, frpPublicUrl: e.target.value }))
+                          }
+                          onBlur={() => {
+                            const v = frpDraft.frpPublicUrl.trim();
+                            if (v !== (state.settings.frpPublicUrl || "")) {
+                              void updateSetting({ frpPublicUrl: v });
+                              pushToast(dCopy.settings.frpPublicUrlSavedToast);
+                            }
+                          }}
+                        />
                       </div>
                     </div>
-                    <div className="flex h-12 items-center justify-between gap-3">
-                      <span className="text-[14px] text-foreground">外部访问地址</span>
-                      <Input
-                        type="text"
-                        className="h-8 w-[248px] font-mono text-[13.5px]"
-                        placeholder="https://mcp.example.com"
-                        value={frpDraft.frpPublicUrl}
-                        onChange={(e) =>
-                          setFrpDraft((p) => ({ ...p, frpPublicUrl: e.target.value }))
-                        }
-                        onBlur={() => {
-                          const v = frpDraft.frpPublicUrl.trim();
-                          if (v !== (state.settings.frpPublicUrl || "")) {
-                            void updateSetting({ frpPublicUrl: v });
-                            pushToast("外部访问地址已保存");
+                  </div>
+
+                  {/* Block 07: About & Contact */}
+                  <div className="hg-panel flex flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2.5">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 07 // ABOUT ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {dCopy.settings.secAbout}
+                        </span>
+                        <span className="font-mono text-[13px] text-muted-foreground">
+                          Tong Li (QuietPhoenix) · MIT
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="gap-1 text-muted-foreground hover:text-foreground"
+                          onClick={() =>
+                            api.invoke("openExternalUrl", {
+                              url: "https://www.quietphoenix.top",
+                            })
                           }
-                        }}
-                      />
+                        >
+                          <span>{dCopy.settings.blogBtn}</span>
+                          <ArrowUpRight size={13} strokeWidth={2} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="gap-1 text-muted-foreground hover:text-foreground"
+                          onClick={() =>
+                            api.invoke("openExternalUrl", {
+                              url: "https://github.com/ssesweb",
+                            })
+                          }
+                        >
+                          <span>GitHub</span>
+                          <ArrowUpRight size={13} strokeWidth={2} />
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <p className="py-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                        {dCopy.settings.aboutDesc}
+                      </p>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.qqGroupLabel}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[13.5px] text-muted-foreground">
+                            {AUTHOR_QQ_GROUP}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => setManualCommunityOpen(true)}
+                          >
+                            {dCopy.settings.scanJoinBtn}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={async () => {
+                              await api.invoke("copyText", { text: AUTHOR_QQ_GROUP });
+                              pushToast(dCopy.settings.copiedQqToast.replace("{val}", AUTHOR_QQ_GROUP));
+                            }}
+                          >
+                            {dCopy.settings.copyBtn}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.wechatLabel}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[13.5px] text-muted-foreground">
+                            {AUTHOR_WECHAT}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={async () => {
+                              await api.invoke("copyText", { text: AUTHOR_WECHAT });
+                              pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
+                            }}
+                          >
+                            {dCopy.settings.copyBtn}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.emailLabel}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[13.5px] text-muted-foreground">
+                            {getAuthorEmail()}
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={async () => {
+                              await api.invoke("copyText", { text: getAuthorEmail() });
+                              pushToast(dCopy.settings.copiedEmailToast);
+                            }}
+                          >
+                            {dCopy.settings.copyBtn}
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </motion.section>
@@ -2728,7 +2806,7 @@ export default function App() {
                   {remoteQrDataUri && (
                     <img
                       src={remoteQrDataUri}
-                      alt="远程工作台二维码"
+                      alt={UI_COPY.remoteModal.qrAlt}
                       className="block size-[168px] select-none"
                       draggable={false}
                     />
@@ -2796,7 +2874,7 @@ export default function App() {
             <motion.div
               role="dialog"
               aria-modal="true"
-              aria-label="加入本地智控交流群"
+              aria-label={dCopy.community.ariaLabel}
               className="w-full max-w-[512px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
               initial={{ opacity: 0, scale: 0.96, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -2811,13 +2889,13 @@ export default function App() {
                     [ COMMUNITY ]
                   </span>
                   <span className="text-[15px] font-semibold text-foreground">
-                    本地智控 · 交流群与作者联系
+                    {dCopy.community.title}
                   </span>
                 </div>
                 <button
                   type="button"
-                  aria-label="关闭"
-                  title={manualCommunityOpen ? "关闭" : "本次忽略（3 天后再提醒）"}
+                  aria-label={dCopy.community.close}
+                  title={manualCommunityOpen ? dCopy.community.close : dCopy.community.snoozeTitle}
                   className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   onClick={async () => {
                     if (manualCommunityOpen) {
@@ -2837,12 +2915,12 @@ export default function App() {
                   <div className="overflow-hidden rounded-[3px] border border-border bg-[#22211e] p-1.5 shadow-sm">
                     <img
                       src={qqGroupQr}
-                      alt="本地智控 QQ 交流群二维码"
+                      alt={dCopy.community.ariaLabel}
                       className="block size-[152px] select-none object-cover"
                       draggable={false}
                     />
                   </div>
-                  <span className="text-[13px] text-muted-foreground">手机 QQ 扫码进群</span>
+                  <span className="text-[13px] text-muted-foreground">{dCopy.community.scanHint}</span>
                 </div>
 
                 <div className="flex min-w-0 flex-1 flex-col gap-3">
@@ -2850,24 +2928,24 @@ export default function App() {
                     <div className="text-[15px] font-semibold tracking-tight text-foreground">
                       {state.communityPrompt?.totalToolCalls > 0 ? (
                         <>
-                          已为你完成{" "}
+                          {dCopy.community.callsPrefix}
                           <span className="font-mono text-[#b8821e] dark:text-[#dfb053]">
                             {state.communityPrompt.totalToolCalls.toLocaleString()}
-                          </span>{" "}
-                          次本地调用
+                          </span>
+                          {dCopy.community.callsSuffix}
                         </>
                       ) : (
-                        "欢迎使用本地智控"
+                        dCopy.community.welcomeTitle
                       )}
                     </div>
                     <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted-foreground">
-                      交流用法、反馈问题、提新功能，或有定制开发与团队机会，欢迎扫码进群或直接联系作者。
+                      {dCopy.community.desc}
                     </p>
                   </div>
 
                   <div className="divide-y divide-border rounded-[3px] border border-border bg-muted/25 px-3 text-[13.5px]">
                     <div className="flex h-9 items-center justify-between gap-2">
-                      <span className="text-muted-foreground">QQ 群</span>
+                      <span className="text-muted-foreground">{dCopy.community.qqLabel}</span>
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-medium text-foreground">
                           {state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP}
@@ -2878,15 +2956,15 @@ export default function App() {
                           onClick={async () => {
                             const grp = state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP;
                             await api.invoke("copyText", { text: grp });
-                            pushToast(`已复制 QQ 群号: ${grp}`);
+                            pushToast(dCopy.settings.copiedQqToast.replace("{val}", grp));
                           }}
                         >
-                          复制
+                          {dCopy.settings.copyBtn}
                         </button>
                       </div>
                     </div>
                     <div className="flex h-9 items-center justify-between gap-2">
-                      <span className="text-muted-foreground">微信</span>
+                      <span className="text-muted-foreground">{dCopy.community.wechatLabel}</span>
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-medium text-foreground">
                           {AUTHOR_WECHAT}
@@ -2896,15 +2974,15 @@ export default function App() {
                           className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
                           onClick={async () => {
                             await api.invoke("copyText", { text: AUTHOR_WECHAT });
-                            pushToast(`已复制微信号: ${AUTHOR_WECHAT}`);
+                            pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
                           }}
                         >
-                          复制
+                          {dCopy.settings.copyBtn}
                         </button>
                       </div>
                     </div>
                     <div className="flex h-9 items-center justify-between gap-2">
-                      <span className="text-muted-foreground">作者</span>
+                      <span className="text-muted-foreground">{dCopy.community.authorLabel}</span>
                       <span className="truncate font-mono text-[13px] text-foreground">
                         Tong Li (QuietPhoenix)
                       </span>
@@ -2921,7 +2999,7 @@ export default function App() {
                     onClick={async () => {
                       const grp = state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP;
                       await api.invoke("copyText", { text: grp });
-                      pushToast(`已复制 QQ 群号: ${grp}`);
+                      pushToast(dCopy.settings.copiedQqToast.replace("{val}", grp));
                       if (manualCommunityOpen) {
                         setManualCommunityOpen(false);
                       } else {
@@ -2932,7 +3010,7 @@ export default function App() {
                       }
                     }}
                   >
-                    复制 QQ 群号
+                    {dCopy.community.copyQqBtn}
                   </Button>
                   <Button
                     type="button"
@@ -2949,7 +3027,7 @@ export default function App() {
                       }
                     }}
                   >
-                    更多联系方式
+                    {dCopy.community.moreContactBtn}
                   </Button>
                 </div>
                 {manualCommunityOpen ? (
@@ -2958,7 +3036,7 @@ export default function App() {
                     className="cursor-pointer text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
                     onClick={() => setManualCommunityOpen(false)}
                   >
-                    关闭
+                    {dCopy.community.close}
                   </button>
                 ) : (
                   <button
@@ -2969,10 +3047,10 @@ export default function App() {
                         action: "dismiss",
                       });
                       if (next) setState(next);
-                      pushToast("已关闭提示，随时可在「系统设置」扫码进群");
+                      pushToast(dCopy.community.dismissedToast);
                     }}
                   >
-                    已加群 / 不再提示
+                    {dCopy.community.dismissBtn}
                   </button>
                 )}
               </div>

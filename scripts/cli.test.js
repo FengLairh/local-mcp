@@ -37,6 +37,8 @@ test("isolated daemon starts, reports the actual server, stops and resumes", asy
   assert.ok(uiOut.includes("\u2588"));
   const uiHtml = await (await fetch(new URL("/ui", url))).text();
   assert.match(uiHtml, /远程工作台/);
+  const uiMdJs = await fetch(new URL("/ui/markdown.js", url));
+  assert.equal(uiMdJs.status, 200);
   const uiBoot = await (await fetch(new URL("/api/ui/bootstrap", url))).json();
   assert.equal(uiBoot.ok, true);
   assert.ok(Array.isArray(uiBoot.sessions));

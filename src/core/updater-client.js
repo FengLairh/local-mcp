@@ -1,10 +1,52 @@
 import { randomUUID } from "node:crypto";
+import { pickLocalizedNotes } from "../ui/copy.js";
 
 const DEFAULT_UPDATE_SOURCES = [
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
 ];
+
+function parseReleaseBodyNotes(rawBody) {
+  const clean = String(rawBody || "").split(/###\s*SHA-256/i)[0];
+  const lines = clean.split(/\r?\n/);
+  const notesI18n = {};
+  let currentLang = "";
+  const flat = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("```")) continue;
+    if (/^###\s*(简体中文|中文)\b/i.test(line)) {
+      currentLang = "zh";
+      notesI18n.zh = notesI18n.zh || [];
+      continue;
+    }
+    if (/^###\s*English\b/i.test(line)) {
+      currentLang = "en";
+      notesI18n.en = notesI18n.en || [];
+      continue;
+    }
+    if (/^###\s*(日本語|Japanese)\b/i.test(line)) {
+      currentLang = "ja";
+      notesI18n.ja = notesI18n.ja || [];
+      continue;
+    }
+    if (/^#{1,3}\s+/.test(line)) {
+      currentLang = "";
+      continue;
+    }
+    const item = line.replace(/^[-*]\s*/, "").trim();
+    if (!item) continue;
+    if (currentLang) {
+      notesI18n[currentLang].push(item);
+    } else {
+      flat.push(item);
+    }
+  }
+  const primary = notesI18n.zh?.length ? notesI18n.zh : flat.slice(0, 6);
+  return { notes: primary, notesI18n };
+}
 
 export function compareSemver(a, b) {
   const pa = String(a || "0.0.0")
@@ -41,13 +83,21 @@ export async function checkRemoteVersion(currentVersion, { sources = DEFAULT_UPD
       const data = await res.json();
       let latestVersion = "";
       let notes = [];
+      let notesI18n = {};
       let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
       let patchUrl = "";
       let patchManifestUrl = "";
 
       if (data?.version) {
         latestVersion = String(data.version).replace(/^v/i, "").trim();
-        notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
+        if (data.notesI18n && typeof data.notesI18n === "object") {
+          for (const k of ["zh", "en", "ja"]) {
+            if (Array.isArray(data.notesI18n[k]) && data.notesI18n[k].length > 0) {
+              notesI18n[k] = data.notesI18n[k].map(String);
+            }
+          }
+        }
+        notes = Array.isArray(data.notes) ? data.notes.map(String) : notesI18n.zh || [];
         releasePage = data.releasePage || releasePage;
         patchUrl =
           data.downloads?.patch ||
@@ -57,23 +107,24 @@ export async function checkRemoteVersion(currentVersion, { sources = DEFAULT_UPD
           `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       } else if (data?.tag_name) {
         latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
-        notes = String(data.body || "")
-          .split(/\r?\n/)
-          .map((l) => l.replace(/^[-*]\s*/, "").trim())
-          .filter(Boolean)
-          .slice(0, 6);
+        const parsed = parseReleaseBodyNotes(data.body);
+        notes = parsed.notes;
+        notesI18n = parsed.notesI18n;
         releasePage = data.html_url || releasePage;
         patchUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       }
 
       if (!latestVersion) continue;
+      const sysLocale = process.env.UI_LANGUAGE || process.env.LC_ALL || process.env.LANG || "zh";
+      const localizedNotes = pickLocalizedNotes({ notes, notesI18n }, sysLocale, sysLocale);
       return {
         ok: true,
         currentVersion,
         latestVersion,
         hasUpdate: compareSemver(latestVersion, currentVersion) > 0,
-        notes,
+        notes: localizedNotes.length > 0 ? localizedNotes : notes,
+        notesI18n,
         releasePage,
         patchUrl,
         patchManifestUrl,

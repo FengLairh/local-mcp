@@ -1162,3 +1162,90 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     await manager.dispose();
   }
 });
+
+test("multi-language copy, localized release notes, and release-asset readiness verification", async t => {
+  const { getUiCopy, pickLocalizedNotes, resolveUiLocale } = await import("../src/ui/copy.js");
+
+  assert.equal(resolveUiLocale("auto", "zh-CN"), "zh");
+  assert.equal(resolveUiLocale("auto", "ja-JP"), "ja");
+  assert.equal(resolveUiLocale("auto", "en-US"), "en");
+  assert.equal(resolveUiLocale("auto", "fr-FR"), "en");
+  assert.equal(resolveUiLocale("ja", "zh-CN"), "ja");
+
+  assert.equal(getUiCopy("zh").desktop.settings.secDisplay, "界面与语言");
+  assert.equal(getUiCopy("en").desktop.settings.secDisplay, "Display & Language");
+  assert.equal(getUiCopy("ja").desktop.settings.secDisplay, "表示と言語");
+
+  const sampleUpdate = {
+    notes: ["中文说明"],
+    notesI18n: {
+      zh: ["中文说明"],
+      en: ["English note"],
+      ja: ["日本語の更新内容"],
+    },
+  };
+  assert.deepEqual(pickLocalizedNotes(sampleUpdate, "zh"), ["中文说明"]);
+  assert.deepEqual(pickLocalizedNotes(sampleUpdate, "en"), ["English note"]);
+  assert.deepEqual(pickLocalizedNotes(sampleUpdate, "ja"), ["日本語の更新内容"]);
+
+  // Verify checkForUpdates skips unreleased 404 manifests and selects published release with notesI18n
+  const dir = await temporary(t);
+  let srvOrigin = "";
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/unreleased-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "99.0.0",
+          notes: ["未构建完的版本"],
+          notesI18n: { zh: ["未构建完的版本"], en: ["Pending build"], ja: ["ビルド中"] },
+          releasePage: srvOrigin + "/releases",
+          downloads: {
+            patchManifest: srvOrigin + "/missing-99-manifest.json",
+            winSetup: srvOrigin + "/missing-99-setup.exe",
+            macZip: srvOrigin + "/missing-99-mac.zip",
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/published-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "98.0.0",
+          notes: ["已就绪中文更新"],
+          notesI18n: { zh: ["已就绪中文更新"], en: ["Published EN note"], ja: ["公開済み更新"] },
+          releasePage: srvOrigin + "/releases",
+          downloads: {
+            patchManifest: srvOrigin + "/ready-98-manifest.json",
+            winSetup: srvOrigin + "/ready-98-setup.exe",
+            macZip: srvOrigin + "/ready-98-mac.zip",
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/ready-98-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: "98.0.0" }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => srv.close());
+  srvOrigin = ["http", "://127.0.0.1:", String(srv.address().port)].join("");
+
+  const manager = new RuntimeManager(root, {
+    dataDir: dir,
+    updateSources: [srvOrigin + "/unreleased-version.json", srvOrigin + "/published-version.json"],
+  });
+  manager.saveSettings({ language: "ja" });
+  assert.equal(manager.getSnapshot().settings.language, "ja");
+
+  const upd = await manager.checkForUpdates({ silent: false });
+  assert.equal(upd.hasUpdate, true);
+  assert.equal(upd.latestVersion, "98.0.0");
+  assert.deepEqual(upd.notesI18n.ja, ["公開済み更新"]);
+});

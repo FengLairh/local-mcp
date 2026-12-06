@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { sendJson } from "../core/protocol.js";
-import { UI_COPY } from "./copy.js";
+import { getUiCopy } from "./copy.js";
 import { renderQrSvg } from "./qr.js";
 import { createSessionController } from "./sessions.js";
 
@@ -71,8 +71,12 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
   const loginFailures = new Map();
   const sseClients = new Set();
   const sessionCtl = createSessionController({ config, agentHub, homeDir });
+  const copyModuleSource = readFileSync(path.join(UI_DIR, "copy.js"));
 
-  const copyModuleSource = `export const UI_COPY = ${JSON.stringify(UI_COPY, null, 2)};\n`;
+  function requestCopy(req) {
+    const acceptLang = String(req.headers["accept-language"] || "").split(",")[0].trim();
+    return getUiCopy(config.state.uiLanguage || "auto", acceptLang);
+  }
 
   function signSessionToken(expiresAtMs) {
     const payload = String(expiresAtMs);
@@ -164,6 +168,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         serveStaticAsset(res, "app.js", "application/javascript; charset=utf-8");
         return true;
       }
+      if (pathname === "/ui/markdown.js") {
+        serveStaticAsset(res, "markdown.js", "application/javascript; charset=utf-8");
+        return true;
+      }
       if (pathname === "/ui/copy.js") {
         res.writeHead(200, {
           ...SECURITY_HEADERS,
@@ -191,11 +199,12 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
 
     // 2. Auth endpoints
     if (req.method === "POST" && pathname === "/api/ui/login") {
+      const copy = requestCopy(req);
       const ip = clientIp(req);
       const now = Date.now();
       const bucket = loginFailures.get(ip);
       if (bucket && bucket.resetAt > now && bucket.count >= LOGIN_MAX_FAILURES) {
-        sendJson(res, 429, { ok: false, error: UI_COPY.auth.rateLimited }, SECURITY_HEADERS);
+        sendJson(res, 429, { ok: false, error: copy.auth.rateLimited }, SECURITY_HEADERS);
         return true;
       }
 
@@ -203,7 +212,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       try {
         body = await readJsonBody(req, 8192);
       } catch {
-        sendJson(res, 400, { ok: false, error: "请求格式错误" }, SECURITY_HEADERS);
+        sendJson(res, 400, { ok: false, error: "Invalid request payload" }, SECURITY_HEADERS);
         return true;
       }
 
@@ -215,7 +224,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       if (!valid) {
         const nextCount = bucket && bucket.resetAt > now ? bucket.count + 1 : 1;
         loginFailures.set(ip, { count: nextCount, resetAt: now + LOGIN_WINDOW_MS });
-        sendJson(res, 401, { ok: false, error: UI_COPY.auth.invalidKey }, SECURITY_HEADERS);
+        sendJson(res, 401, { ok: false, error: copy.auth.invalidKey }, SECURITY_HEADERS);
         return true;
       }
 
@@ -242,6 +251,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           authenticated: isUiAuthenticated(req, url),
           connectionMode: config.state.connectionMode,
           serverName: config.state.serverName,
+          language: config.state.uiLanguage || "auto",
         },
         SECURITY_HEADERS
       );
@@ -250,7 +260,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
 
     // All endpoints below require authenticated UI session
     if (!isUiAuthenticated(req, url)) {
-      sendJson(res, 401, { ok: false, error: UI_COPY.auth.sessionExpired }, SECURITY_HEADERS);
+      sendJson(res, 401, { ok: false, error: requestCopy(req).auth.sessionExpired }, SECURITY_HEADERS);
       return true;
     }
 
@@ -267,6 +277,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           serverName: config.state.serverName,
           version: config.state.version,
           connectionMode: config.state.connectionMode,
+          language: config.state.uiLanguage || "auto",
           isLoopback: auth.isDirectLoopback(req),
           allowedRoots: config.state.allowedRoots,
           capabilities: config.getCapabilities(),
