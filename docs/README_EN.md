@@ -54,27 +54,22 @@ On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints th
 
 ## Quick Start
 
-1. Launch **LocalMCP** and click the center ring to establish an encrypted HTTPS tunnel in 1 second (no Tailscale login required).
-2. Click **Copy URL** to paste into Gemini Web/Mobile, ChatGPT, or Claude (`No authentication` — secret key embedded), or click **Mobile Remote** to scan the `/ui` QR code from your phone.
-3. Closing the main window keeps the MCP server and tunnel running lightweight in the system tray / menu bar.
+1. Open **LocalMCP** and click the center ring to connect
+2. Click **Copy URL** for Gemini / ChatGPT, or **Mobile Remote** to scan the QR code
+3. Close the window to keep it running in the tray with live folder and permission switches
 
 <br>
 
-## Injected Agent Context & 28 Built-in Tools
+## Built-in Tools
 
-### Default Injected Context (`MCP Instructions`)
+On connect, LocalMCP injects host OS, allowed roots, `GUIDE.md` rules, and local skill indexes (`~/.agents`, `~/.codex`, `~/.claude`), exposing 28 permission-gated tools:
 
-Upon connection, LocalMCP automatically injects:
-- Host OS, server version, and active **allowed root directories**.
-- Default editing & shell rules (`edit_file` / `apply_patch` first, paginated `read_file`, chunked `transfer_file`, zero-drop `self_update`, native UTF-8 shell practices).
-- Custom user rules from `GUIDE.md` and auto-discovered local skill libraries (`~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills`, `~/.cursor/skills`, etc.).
-
-### 28 Guarded Tools
-
-- **Files & Patching (7)**: `list_directory` (list folder tree), `read_file` (paginated line/byte reads), `write_file` (create/overwrite/append), `edit_file` (exact partial replacement), `apply_patch` (atomic multi-file diff), `transfer_file` (chunked binary I/O & URL transfer), `search_files` (glob & regex search)
-- **Shell & Diagnostics (6)**: `computer_status` (host status, rules & skills), `code_diagnostics` (`tsc` / `ESLint` / `ruff`), `run_shell` (cross-platform UTF-8 shell), `run_powershell` (Windows `pwsh 7`), `run_command` (shell-free exec), `self_update` (~370 KB zero-drop live update)
-- **Cua Background Accessibility & Desktop (10)**: `desktop_inspect` (background app/window list & native UIA/AX tree), `desktop_act` (bundled Cua background click/type/hotkey without stealing cursor), `take_screenshot`, `open_target`, `run_applescript`, `get_cursor_position`, `move_mouse`, `mouse_click`, `press_keys`, `type_text`
-- **Cross-Agent Orchestration (5)**: `agent_list` (discover Antigravity / Codex / Claude Code / DSH sessions), `agent_register`, `agent_dispatch` (async task dispatch), `agent_result` (non-blocking status & output), `agent_notify` (cross-session push & inbox)
+| Group | Tools | Purpose |
+| :--- | :--- | :--- |
+| Files | `list_directory` `read_file` `write_file` `edit_file` `apply_patch` `transfer_file` `search_files` | Paginated I/O, partial edits, multi-file diffs, chunked transfer, regex search |
+| Shell | `computer_status` `code_diagnostics` `run_shell` `run_powershell` `run_command` `self_update` | UTF-8 shell, `tsc` / `ESLint` / `ruff` checks, zero-drop live update |
+| Desktop | `desktop_inspect` `desktop_act` `take_screenshot` `open_target` `run_applescript` + pointer fallback | Background Cua accessibility tree & click/type without stealing cursor |
+| Agents | `agent_list` `agent_register` `agent_dispatch` `agent_result` `agent_notify` | Orchestrate local Antigravity, Codex, Claude Code, and DSH sessions |
 
 <br>
 

@@ -54,26 +54,22 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 
 ## 使い方
 
-1. **LocalMCP** を起動し、中央リングをクリックして暗号化トンネルを接続（Tailscale 登録不要）。
-2. **URL をコピー** して Web/アプリ版 Gemini・ChatGPT に貼り付けるか、**スマホリモコン** から QR を読み取って `/ui` 管理パネルを開きます。
-3. ウィンドウを閉じてもトレイ／メニューバーに軽量常駐し、フォルダや権限スイッチを即時切り替えられます。
+1. **LocalMCP** を開き、中央リングをクリックして接続
+2. **URL をコピー** して Gemini / ChatGPT に貼るか、**スマホリモコン** で QR を読取
+3. ウィンドウを閉じるとトレイに常駐し、フォルダと権限を即時切替
 
 <br>
 
-## 自動注入コンテキスト＆内蔵 28 ツール
+## 内蔵ツール
 
-### 接続時に AI へ自動注入される情報（`MCP Instructions`）
+接続時に OS・許可フォルダ・`GUIDE.md`・ローカル Skill 索引（`~/.agents` / `~/.codex` / `~/.claude`）を自動注入し、28 ツールを制御公開します：
 
-- 実行 OS、バージョン、許可されたルートフォルダ一覧。
-- 安全操作ルール（`edit_file` / `apply_patch` 優先、分割読込 `read_file`、無瞬断更新 `self_update`、UTF-8 シェル規約）。
-- `GUIDE.md` のカスタム指示とローカル Skill ディレクトリ（`Codex` / `Claude Code` / `Antigravity` / `Cursor` / `Agents` / `DSH`）の自動検出索引。
-
-### 公開される 28 個の制御ツール
-
-- **ファイル・パッチ（7）**：`list_directory`（一覧）、`read_file`（分割読込）、`write_file`（書込）、`edit_file`（部分置換）、`apply_patch`（複数ファイル差分適用）、`transfer_file`（チャンク転送・URL 送受信）、`search_files`（ファイル名・正規表現検索）
-- **シェル・診断（6）**：`computer_status`（状態・権限確認）、`code_diagnostics`（`tsc` / `ESLint` / `ruff` 診断）、`run_shell`（UTF-8 シェル）、`run_powershell`（Windows `pwsh 7`）、`run_command`（直接実行）、`self_update`（無瞬断ホット更新）
-- **Cua 背景操作・デスクトップ（10）**：`desktop_inspect`（裏でウィンドウ・アクセシビリティツリー取得）、`desktop_act`（マウスを奪わない Cua 背景クリック・入力）、`take_screenshot`、`open_target`、`run_applescript`、`get_cursor_position`、`move_mouse`、`mouse_click`、`press_keys`、`type_text`
-- **マルチエージェント連携（5）**：`agent_list`（ローカルセッション検出）、`agent_register`、`agent_dispatch`（非同期タスク委譲）、`agent_result`（進捗・出力取得）、`agent_notify`（セッション間通知）
+| 分類 | ツール | 用途 |
+| :--- | :--- | :--- |
+| ファイル | `list_directory` `read_file` `write_file` `edit_file` `apply_patch` `transfer_file` `search_files` | 分割読込、部分置換、複数差分適用、チャンク転送、正規表現検索 |
+| シェル | `computer_status` `code_diagnostics` `run_shell` `run_powershell` `run_command` `self_update` | UTF-8 シェル、`tsc` / `ESLint` / `ruff` 診断、無瞬断更新 |
+| デスクトップ | `desktop_inspect` `desktop_act` `take_screenshot` `open_target` `run_applescript` ほか | マウスを奪わない Cua 背景ツリー読取・操作、スクショ、自動化 |
+| エージェント | `agent_list` `agent_register` `agent_dispatch` `agent_result` `agent_notify` | Antigravity・Codex・Claude Code・DSH の進行確認と委譲 |
 
 <br>
 

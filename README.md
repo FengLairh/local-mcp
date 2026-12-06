@@ -56,55 +56,22 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务（执行 `npx 
 
 ## 快速使用
 
-1. 启动 **本地智控（LocalMCP）**，点击中心圆环一键建立加密隧道连接（无需注册登录 Tailscale）。
-2. 点击 **复制连接地址** 粘贴至网页版/手机版 Gemini、ChatGPT 等 MCP 客户端；或点击 **手机遥控** 扫码进入内置网页工作台（`/ui`），随时查看、追问或停止本机会话。
-3. 关闭主窗口自动转入后台托盘/菜单栏轻量常驻，随时通过独立开关热控目录与操作权限。
+1. 打开 **本地智控**，点击中心圆环连接
+2. 点击 **复制连接地址** 填入 Gemini / ChatGPT，或点 **手机遥控** 扫码
+3. 关闭窗口自动驻留托盘，在面板随时开关目录与权限
 
 <br>
 
-## 默认注入上下文与内置工具
+## 内置工具
 
-### 连接后默认注入给 AI 的指令（`MCP Instructions`）
+连接后自动向 AI 注入系统环境、授权目录、`GUIDE.md` 规则与本机 Skill 索引（`~/.agents`、`~/.codex`、`~/.claude`），并按开关开放 28 个工具：
 
-客户端连上后会自动向大模型声明以下本机上下文，省去每次对话重复交代环境：
-
-- **本机身份与边界**：当前操作系统、LocalMCP 版本号与已勾选的**授权根目录白名单**。
-- **默认操作规范**：修改现有文件优先用 `edit_file` / `apply_patch` 局部替换；读大文件用 `read_file` 分页、二进制与大文件传输用 `transfer_file`；支持 `self_update` 不断连热更；按 Windows PowerShell 7 或 macOS/Linux 原生 Shell 规范执行脚本，删除文件优先移入回收站。
-- **本地自定义引导（`GUIDE.md`）**：自动读取并注入你在「连接引导」面板填写的个人规则与常用路径。
-- **本机技能库自动索引**：自动扫描并上报 `~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills`、`~/.cursor/skills` 等目录中的本地 Skill 列表，AI 按需调用 `read_file` 读取对应 `SKILL.md`。
-
-### 暴露给 AI 的 28 个受控工具
-
-所有工具均受授权目录白名单与面板权限开关实时管控：
-
-- **文件与补丁（7 个）**
-  - `list_directory`：列出目录层级与文件结构
-  - `read_file`：按行号或字节偏移分页读取文件
-  - `write_file`：新建、覆盖或追加写入文件
-  - `edit_file`：精确匹配局部替换或按行号区间修改
-  - `apply_patch`：原子应用多文件补丁（支持 Codex / Unified Diff 格式）
-  - `transfer_file`：大文件分片读写、复制移动删除及 HTTP 上传下载
-  - `search_files`：按文件名通配符或正则表达式检索文件内容
-- **终端与诊断（6 个）**
-  - `computer_status`：查看本机状态、开启的权限开关、引导规则与本地技能库
-  - `code_diagnostics`：对项目目录运行 `tsc`、`ESLint`、`ruff` 并返回结构化诊断
-  - `run_shell`：执行跨平台 UTF-8 终端命令或脚本
-  - `run_powershell`：执行 Windows PowerShell（优先 `pwsh 7`）脚本
-  - `run_command`：免 Shell 直接运行指定可执行程序与参数数组
-  - `self_update`：检查新版本并执行约 370KB 在线不断连无损热更新
-- **Cua 后台无障碍与桌面控制（10 个）**
-  - `desktop_inspect`：后台列出运行中应用、窗口及读取原生无障碍控件树（不抢焦点）
-  - `desktop_act`：通过内置 Cua 引擎在后台静默点击、输入、快捷键与批量步进（不抢鼠标）
-  - `take_screenshot`：截取当前桌面画面
-  - `open_target`：在本机打开指定网址、文件、目录或应用程序
-  - `run_applescript`：在 macOS 上执行原生 AppleScript 自动化
-  - `get_cursor_position` / `move_mouse` / `mouse_click` / `press_keys` / `type_text`：Windows 屏幕坐标键鼠兜底操作
-- **跨智能体协同（5 个）**
-  - `agent_list`：发现本机 Antigravity、Codex、Claude Code、DSH 等引擎与活跃会话
-  - `agent_register`：注册或续期命名智能体实例与别名
-  - `agent_dispatch`：向本机指定编程智能体异步派发任务并返回持久化句柄
-  - `agent_result`：非阻塞查询子任务五态进度、分页输出或取消运行中任务
-  - `agent_notify`：跨会话实时唤醒推送或本地收件箱留言
+| 分类 | 工具 | 作用 |
+| :--- | :--- | :--- |
+| 文件 | `list_directory` `read_file` `write_file` `edit_file` `apply_patch` `transfer_file` `search_files` | 分页读写、局部替换、多文件补丁、分片传输与正则检索 |
+| 终端 | `computer_status` `code_diagnostics` `run_shell` `run_powershell` `run_command` `self_update` | UTF-8 脚本、`tsc` / `ESLint` / `ruff` 诊断与不断连热更 |
+| 桌面 | `desktop_inspect` `desktop_act` `take_screenshot` `open_target` `run_applescript` 及键鼠兜底 | Cua 后台读无障碍树与静默点按（不抢鼠标）、截屏与自动化 |
+| 协同 | `agent_list` `agent_register` `agent_dispatch` `agent_result` `agent_notify` | 调度本机 Antigravity、Codex、Claude Code、DSH 会话与通知 |
 
 <br>
 
