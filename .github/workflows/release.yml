@@ -227,13 +227,16 @@ jobs:
           test "$ARCH" = "arm64"
           VER="$(node -p "require('./package.json').version")"
           DMG_PATH="dist-release/LocalMCP-${VER}-mac-arm64.dmg"
-          test -f "$DMG_PATH"
-          SIZE="$(stat -f%z "$DMG_PATH")"
-          if [ "$SIZE" -lt 41943040 ]; then
-            echo "DMG unexpectedly small: $SIZE bytes" >&2
-            exit 1
-          fi
-          echo "OK: $DMG_PATH ($SIZE bytes)"
+          ZIP_PATH="dist-release/LocalMCP-${VER}-mac-arm64.zip"
+          for ART in "$DMG_PATH" "$ZIP_PATH"; do
+            test -f "$ART"
+            SIZE="$(stat -f%z "$ART")"
+            if [ "$SIZE" -lt 41943040 ]; then
+              echo "macOS artifact unexpectedly small ($ART): $SIZE bytes" >&2
+              exit 1
+            fi
+            echo "OK: $ART ($SIZE bytes)"
+          done
 
           APP_DIR="$(find dist-release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -n 1)"
           test -n "$APP_DIR"
@@ -256,7 +259,7 @@ jobs:
           done
 
           mkdir -p release-out
-          cp "$DMG_PATH" release-out/
+          cp "$DMG_PATH" "$ZIP_PATH" release-out/
           shasum -a 256 release-out/*
 
       - name: Upload macOS release artifact

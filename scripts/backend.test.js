@@ -998,3 +998,79 @@ test("desktop_inspect and desktop_act enforce permissions and call bundled Cua D
     assert.ok(text.length > 10);
   }
 });
+
+test("silent single-user updater handoff covers Windows /S user-dir, legacy takeover, and macOS .app.zip swap", async t => {
+  const dir = await temporary(t);
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const hu = req("../desktop/hot-updater.cjs");
+
+  assert.equal(hu.isLegacyProgramFilesInstall("C:\\Program Files\\LocalMCP\\LocalMCP.exe", "win32", { ProgramFiles: "C:\\Program Files" }), true);
+  assert.equal(hu.isLegacyProgramFilesInstall("C:\\Users\\alice\\AppData\\Local\\Programs\\LocalMCP\\LocalMCP.exe", "win32", { ProgramFiles: "C:\\Program Files" }), false);
+  assert.equal(hu.resolveMacAppBundlePath("/Applications/本地智控.app/Contents/MacOS/本地智控"), "/Applications/本地智控.app");
+  assert.equal(hu.resolveMacAppBundlePath("/usr/local/bin/node"), "");
+
+  assert.equal(hu.consumeReconnectMarker(dir), false);
+  hu.writeReconnectMarker(dir);
+  assert.equal(hu.consumeReconnectMarker(dir), true);
+  assert.equal(hu.consumeReconnectMarker(dir), false);
+
+  const spawned = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    spawned.push({ cmd, args, opts });
+    return { unref() {} };
+  };
+
+  const winRes = hu.launchWindowsSilentInstaller({
+    installerPath: path.join(dir, "setup.bin"),
+    currentPid: 42424,
+    relaunchArgs: ["--silent", "--reconnect-once"],
+    env: { LOCALAPPDATA: path.join(dir, "LocalAppData") },
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  assert.ok(winRes.targetExe.endsWith(path.join("Programs", "LocalMCP", "LocalMCP.exe")));
+  const winScript = await readFile(winRes.scriptPath, "utf8");
+  assert.ok(winScript.includes("'@('/S')'") === false && winScript.includes("@('/S')"));
+  assert.equal(spawned[0].opts.env.__MCP_UPD_PID, "42424");
+  assert.ok(spawned[0].opts.env.__MCP_UPD_ARGS_JSON.includes("--reconnect-once"));
+
+  const fakePfRoot = path.join(dir, "FakeProgramFiles");
+  const fakeLegacyDir = path.join(fakePfRoot, "LocalMCP");
+  await mkdir(fakeLegacyDir, { recursive: true });
+  await writeFile(path.join(fakeLegacyDir, "Uninstall LocalMCP.exe"), "stub");
+  const clean1 = hu.cleanupLegacyProgramFilesInstall({
+    execPath: winRes.targetExe,
+    dataDir: dir,
+    platform: "win32",
+    env: { ProgramFiles: fakePfRoot },
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  assert.equal(clean1.triggered, true);
+  const clean2 = hu.cleanupLegacyProgramFilesInstall({
+    execPath: winRes.targetExe,
+    dataDir: dir,
+    platform: "win32",
+    env: { ProgramFiles: fakePfRoot },
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  assert.equal(clean2.triggered, false);
+  assert.equal(clean2.reason, "already_attempted");
+
+  const macRes = hu.launchMacSilentInstaller({
+    zipPath: path.join(dir, "LocalMCP-mac-arm64.zip"),
+    currentPid: 51515,
+    appBundlePath: "/Applications/本地智控.app",
+    relaunchArgs: ["--reconnect-once"],
+    env: {},
+    spawnFn: fakeSpawn,
+    tmpDir: dir,
+  });
+  const macScript = await readFile(macRes.scriptPath, "utf8");
+  assert.ok(macScript.includes("/usr/bin/ditto -x -k"));
+  assert.ok(macScript.includes("/usr/bin/xattr -cr"));
+  assert.equal(spawned[2].opts.env.__MCP_UPD_APP, "/Applications/本地智控.app");
+  assert.equal(spawned[2].opts.env.__MCP_UPD_RECONNECT, "1");
+});

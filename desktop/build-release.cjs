@@ -224,10 +224,10 @@ async function main() {
         executableName: ASCII_NAME,
       },
       nsis: {
-        oneClick: false,
+        oneClick: true,
         perMachine: false,
-        allowElevation: true,
-        allowToChangeInstallationDirectory: true,
+        packElevateHelper: false,
+        include: "desktop/nsis-installer.nsh",
         unicode: true,
         multiLanguageInstaller: true,
         installerLanguages: ["zh_CN", "en_US"],
@@ -241,7 +241,7 @@ async function main() {
         uninstallDisplayName: `${DISPLAY_NAME} (${ASCII_NAME})`,
         runAfterFinish: true,
         deleteAppDataOnUninstall: false,
-        differentialPackage: true,
+        differentialPackage: false,
         artifactName: setupExeName,
       },
     };

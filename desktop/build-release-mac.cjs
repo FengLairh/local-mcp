@@ -128,6 +128,22 @@ async function main() {
         CSC_IDENTITY_AUTO_DISCOVERY: "false",
       },
     });
+
+    const macOutDir = path.join(RELEASE_DIR, "mac-arm64");
+    const appEntry = fs
+      .readdirSync(macOutDir, { withFileTypes: true })
+      .find((entry) => entry.isDirectory() && entry.name.endsWith(".app"));
+    if (!appEntry) {
+      throw new Error(`Built .app bundle not found inside ${macOutDir}`);
+    }
+    const appBundlePath = path.join(macOutDir, appEntry.name);
+    const macZipPath = path.join(RELEASE_DIR, `${ASCII_NAME}-${PKG_VERSION}-mac-arm64.zip`);
+    fs.rmSync(macZipPath, { force: true });
+    console.log(`[mac-release] Packaging silent-update archive: ${macZipPath}`);
+    execFileSync("/usr/bin/ditto", ["-c", "-k", "--sequesterRsrc", "--keepParent", appBundlePath, macZipPath], {
+      cwd: ROOT_DIR,
+      stdio: "inherit",
+    });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
     fs.rmSync(binDir, { recursive: true, force: true });

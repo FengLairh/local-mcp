@@ -2060,7 +2060,11 @@ export default function App() {
                                   } else if (res?.hotApplied) {
                                     pushToast("更新就绪，正在重启生效...");
                                   } else if (res?.launchedInstaller) {
-                                    pushToast("完整安装包下载完成，正在启动安装向导...");
+                                    pushToast(
+                                      res?.silent
+                                        ? "更新包下载完成，正在后台静默升级并重启..."
+                                        : "更新包下载完成，正在自动升级..."
+                                    );
                                   } else {
                                     pushToast("更新包已下载并打开");
                                   }
@@ -2101,7 +2105,7 @@ export default function App() {
                       </div>
                       {state.updateInfo?.needsFullInstaller && (
                         <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                          当前底层主程序仍为旧版（v{state.updateInfo.baseVersion || "0.0.8"}），缺少新增的后台桌面驱动组件；点击上方更新按钮将自动下载并运行一次完整安装包，之后恢复秒级增量更新。
+                          当前底座需升级至最新单用户免弹窗目录或补齐后台驱动，点击上方按钮将自动静默完成升级并重启。
                         </div>
                       )}
                       {state.updateInfo?.hasUpdate && state.updateInfo.notes?.length > 0 && (

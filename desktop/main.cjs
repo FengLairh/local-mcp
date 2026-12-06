@@ -15,7 +15,17 @@ const {
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { activateStagedHotPatch, isSafeIdleWindow, tryBootHotOverride } = require("./hot-updater.cjs");
+const {
+  activateStagedHotPatch,
+  cleanupLegacyProgramFilesInstall,
+  consumeReconnectMarker,
+  isSafeIdleWindow,
+  launchMacSilentInstaller,
+  launchWindowsSilentInstaller,
+  resolveMacAppBundlePath,
+  tryBootHotOverride,
+  writeReconnectMarker,
+} = require("./hot-updater.cjs");
 
 if (tryBootHotOverride(__dirname)) {
   return;
@@ -34,6 +44,7 @@ const IS_DEV_REPO = fs.existsSync(path.join(APP_DIR, ".git")) && !IS_PORTABLE_MO
 const IS_SILENT_LAUNCH = process.argv.includes("--silent");
 const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
 const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
+const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
 
 // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
 app.setName(APP_DISPLAY_NAME);
@@ -189,7 +200,19 @@ class McpDesktopApplication {
     await this.runtime.initialize();
     this.updateTray(this.runtime.getSnapshot());
     if (!IS_SMOKE_TEST) {
-      if (this.runtime.settings.autoConnect) {
+      if (this.runtimePaths.mode === "installed") {
+        if (this.runtime.settings.launchAtStartup) {
+          this.applyAutoLaunchSetting(true, this.runtime.settings.silentStartup);
+        }
+        try {
+          cleanupLegacyProgramFilesInstall({
+            execPath: process.execPath,
+            dataDir: this.runtimePaths.dataDir,
+          });
+        } catch {}
+      }
+      const shouldReconnect = IS_RECONNECT_ONCE || consumeReconnectMarker(this.runtimePaths.dataDir);
+      if (this.runtime.settings.autoConnect || shouldReconnect) {
         void this.runtime.startSession();
       }
       const pollAndStage = async () => {
@@ -673,17 +696,42 @@ class McpDesktopApplication {
             }
           }
           const prep = await this.runtime.downloadAndPrepareUpdate();
+          const wasConnected = this.runtime.phase === "connected";
+          const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
+          const relaunchArgs = [];
+          if (!wasVisible) relaunchArgs.push("--silent");
+          if (wasConnected) {
+            relaunchArgs.push("--reconnect-once");
+            writeReconnectMarker(this.runtimePaths.dataDir);
+          }
+
           if (process.platform === "win32" && prep.ext === ".exe" && this.runtimePaths.mode === "installed") {
-            const child = spawn(prep.installerPath, [], {
-              detached: true,
-              stdio: "ignore",
+            launchWindowsSilentInstaller({
+              installerPath: prep.installerPath,
+              currentPid: process.pid,
+              relaunchArgs,
             });
-            child.unref();
             setTimeout(() => {
               this.quitting = true;
               app.quit();
-            }, 450);
-            return { ok: true, launchedInstaller: true, installerPath: prep.installerPath };
+            }, 350);
+            return { ok: true, launchedInstaller: true, silent: true, installerPath: prep.installerPath };
+          }
+          if (process.platform === "darwin" && prep.ext === ".zip") {
+            const appBundlePath = resolveMacAppBundlePath(process.execPath);
+            if (appBundlePath) {
+              launchMacSilentInstaller({
+                zipPath: prep.installerPath,
+                currentPid: process.pid,
+                appBundlePath,
+                relaunchArgs,
+              });
+              setTimeout(() => {
+                this.quitting = true;
+                app.quit();
+              }, 350);
+              return { ok: true, launchedInstaller: true, silent: true, installerPath: prep.installerPath };
+            }
           }
           await shell.openPath(prep.installerPath);
           return { ok: true, launchedInstaller: false, installerPath: prep.installerPath };

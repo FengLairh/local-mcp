@@ -26,6 +26,7 @@ const {
   activateStagedHotPatch,
   computeRuntimeAbi,
   getHotUpdatePaths,
+  isLegacyProgramFilesInstall,
   stageHotPatch,
 } = require("./hot-updater.cjs");
 
@@ -179,7 +180,7 @@ class RuntimeManager extends EventEmitter {
 
   pickPlatformDownloadUrl(downloads, fallbackPage) {
     if (!downloads || typeof downloads !== "object") return fallbackPage;
-    if (process.platform === "darwin") return downloads.macDmg || fallbackPage;
+    if (process.platform === "darwin") return downloads.macZip || downloads.macDmg || fallbackPage;
     if (this.mode === "portable") return downloads.winPortable || downloads.winSetup || downloads.winMsi || fallbackPage;
     return downloads.winSetup || downloads.winMsi || downloads.winPortable || fallbackPage;
   }
@@ -228,7 +229,19 @@ class RuntimeManager extends EventEmitter {
           .filter(Boolean)
           .slice(0, 6);
         releasePage = data.html_url || releasePage;
-        downloadUrl = releasePage;
+        const assetDownloads = {};
+        if (Array.isArray(data.assets)) {
+          for (const a of data.assets) {
+            const name = String(a?.name || "");
+            const dl = String(a?.browser_download_url || "");
+            if (!name || !dl) continue;
+            if (name.includes("-win-x64-setup.")) assetDownloads.winSetup = dl;
+            else if (name.endsWith("-win-x64-portable.zip")) assetDownloads.winPortable = dl;
+            else if (name.endsWith("-mac-arm64.zip")) assetDownloads.macZip = dl;
+            else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
+          }
+        }
+        downloadUrl = this.pickPlatformDownloadUrl(assetDownloads, releasePage);
         patchUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl = `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       }
@@ -330,6 +343,9 @@ class RuntimeManager extends EventEmitter {
     }
     if (!this.allowLoopbackPatchForTests && !this.hasBundledCuaDriver()) {
       return { mode: "full", reason: "missing_cua_driver_binary" };
+    }
+    if (!this.allowLoopbackPatchForTests && this.mode === "installed" && isLegacyProgramFilesInstall()) {
+      return { mode: "full", reason: "legacy_program_files_install" };
     }
     if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
       await this.checkForUpdates({ silent: true });
@@ -935,7 +951,9 @@ class RuntimeManager extends EventEmitter {
         ...this.updateInfo,
         baseVersion: this.readBundledBaseVersion(),
         needsFullInstaller: Boolean(
-          this.isBundled && this.mode !== "dev" && !this.hasBundledCuaDriver()
+          this.isBundled &&
+            this.mode !== "dev" &&
+            (!this.hasBundledCuaDriver() || (this.mode === "installed" && isLegacyProgramFilesInstall()))
         ),
       },
       communityPrompt: this.getCommunityPromptState(),

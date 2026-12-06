@@ -25,10 +25,12 @@
 - **标题自解释与零冗余副文**：页面标题、表单标签、开关项与操作按钮保持单行直白自解释；次级文本仅用于展示动态业务状态值（如当前绑定域名、版本号、目录数量、规则条数）。
 - **字号基准**：桌面端与 `/ui` 全部可见文字字号保持 `13px` 及以上。
 
-## 3. 双轨更新机制（增量热更新 + 完整安装包）
+## 3. 单人单机双轨静默更新机制（增量热更新 + 免向导底座更新）
 
-- **增量热更新路径**：纯 JavaScript 逻辑与界面调整通过 `LocalMCP-<version>-app-patch.zip`（约 370KB）下发；清理历史补丁目录时始终保留当前生效版本、上一回滚版本，以及 `process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE` 指向的当前活跃窗口桥接目录；原地热切换时动态遍历绑定 `RuntimeManager.prototype` 的全部实例方法。
-- **完整安装包升级路径**：新增或升级 `resources/bin/` 下的原生二进制组件（如 `cua-driver`、`cloudflared`、`frpc`、`ssh`）、变更 `package.json` 生产依赖或升级 Electron 主版本时，同步递增 `desktop/hot-updater.cjs` 中 `computeRuntimeAbi` 的代际标识（如 `b2 -> b3`），并在 `stageHotUpdateIfCompatible` 中校验必需二进制文件完整性，使旧底座客户端自动下载并启动完整安装向导完成底座升级，升级完成后自动恢复增量热更新。
+- **增量热更新路径（日常迭代）**：纯 JavaScript 逻辑与界面调整通过 `LocalMCP-<version>-app-patch.zip`（约 370KB）下发；清理历史补丁目录时始终保留当前生效版本、上一回滚版本，以及 `process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE` 指向的当前活跃窗口桥接目录；原地热切换时动态遍历绑定 `RuntimeManager.prototype` 的全部实例方法。
+- **底座静默升级路径（原生二进制或运行时变更）**：新增或升级 `resources/bin/` 原生二进制组件（`cua-driver`、`cloudflared`、`frpc`、`ssh`）、变更生产依赖或升级 Electron 主版本时，同步递增 `desktop/hot-updater.cjs` 中 `computeRuntimeAbi` 的代际标识（当前为 `b3`），由客户端一键静默完成升级并在重启后自动恢复原有连接状态（`reconnect-after-update.json`）：
+  - **Windows 单用户免弹窗模式**：NSIS 安装包配置 `oneClick: true`、`perMachine: false` 并通过 `desktop/nsis-installer.nsh` 固定安装至当前用户目录 `%LOCALAPPDATA%\Programs\LocalMCP`；应用内点击更新后由隐藏后台脚本等待旧进程退出、以 `/S` 纯静默参数覆盖安装并自动重启，首次迁入用户目录时自动静默清理历史 `Program Files` 残留目录并保留桌面与开始菜单快捷方式。
+  - **macOS 原地包替换模式**：构建阶段同时产出首次安装所用的 `.dmg` 与应用内更新所用的 `.app.zip`（`ditto --sequesterRsrc --keepParent`）；应用内点击更新后后台自动拉取 `.zip`，通过 `ditto -x -k` 解压、`xattr -cr` 清除隔离属性、原子替换当前 `.app` 包（含备份回滚）并通过 `open -a` 自动重启。
 
 ## 4. 打包不变量与验证流程
 

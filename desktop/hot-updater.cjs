@@ -1,8 +1,9 @@
 "use strict";
 
-const { execFileSync } = require("node:child_process");
+const { execFileSync, spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 function compareSemver(a, b) {
@@ -30,7 +31,7 @@ function computeRuntimeAbi(pkg, electronVersion) {
     .filter(([k]) => k !== "cloudflared")
     .sort(([a], [b]) => a.localeCompare(b));
   const digest = crypto.createHash("sha256").update(JSON.stringify(deps)).digest("hex").slice(0, 16);
-  return `abi-e${electronMajor}-b2-${digest}`;
+  return `abi-e${electronMajor}-b3-${digest}`;
 }
 
 function getHotUpdatePaths(dataDir) {
@@ -310,6 +311,253 @@ function tryBootHotOverride(bundledDesktopDir) {
   }
 }
 
+function isLegacyProgramFilesInstall(execPath = process.execPath, platform = process.platform, env = process.env) {
+  if (platform !== "win32" || !execPath) return false;
+  const norm = path.win32.normalize(String(execPath)).toLowerCase();
+  const pfCandidates = [env.ProgramFiles, env["ProgramFiles(x86)"], "C:\\Program Files", "C:\\Program Files (x86)"]
+    .filter(Boolean)
+    .map((p) => {
+      const clean = path.win32.normalize(String(p)).toLowerCase();
+      return clean.endsWith("\\") ? clean : `${clean}\\`;
+    });
+  return pfCandidates.some((prefix) => norm.startsWith(prefix));
+}
+
+function resolveMacAppBundlePath(execPath = process.execPath) {
+  if (!execPath) return "";
+  const normalized = String(execPath).replace(/\\/g, "/");
+  const idx = normalized.lastIndexOf(".app/Contents/MacOS/");
+  if (idx <= 0) return "";
+  return normalized.slice(0, idx + 4);
+}
+
+function getReconnectMarkerPath(dataDir) {
+  return path.join(dataDir, ".mcp-artifacts", "reconnect-after-update.json");
+}
+
+function writeReconnectMarker(dataDir) {
+  if (!dataDir) return;
+  try {
+    const markerPath = getReconnectMarkerPath(dataDir);
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({ createdAt: Date.now() }), "utf8");
+  } catch {}
+}
+
+function consumeReconnectMarker(dataDir, maxAgeMs = 180_000) {
+  if (!dataDir) return false;
+  const markerPath = getReconnectMarkerPath(dataDir);
+  try {
+    if (!fs.existsSync(markerPath)) return false;
+    const raw = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+    fs.rmSync(markerPath, { force: true });
+    const ts = Number(raw?.createdAt) || 0;
+    return ts > 0 && Date.now() - ts <= maxAgeMs;
+  } catch {
+    try { fs.rmSync(markerPath, { force: true }); } catch {}
+    return false;
+  }
+}
+
+function buildWindowsSilentUpdateScript() {
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$targetPid = [int]$env:__MCP_UPD_PID",
+    "$installer = $env:__MCP_UPD_INSTALLER",
+    "$targetExe = $env:__MCP_UPD_TARGET_EXE",
+    "$argsJson = $env:__MCP_UPD_ARGS_JSON",
+    "for ($i = 0; $i -lt 120; $i++) {",
+    "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 250",
+    "}",
+    "if ($installer -and (Test-Path -LiteralPath $installer)) {",
+    "  Start-Process -FilePath $installer -ArgumentList @('/S') -Wait -WindowStyle Hidden",
+    "  Start-Sleep -Milliseconds 400",
+    "  if ($targetExe -and (Test-Path -LiteralPath $targetExe)) {",
+    "    $running = Get-Process -Name 'LocalMCP' -ErrorAction SilentlyContinue",
+    "    if (-not $running) {",
+    "      $relaunchArgs = @()",
+    "      if ($argsJson) { $relaunchArgs = @($argsJson | ConvertFrom-Json) }",
+    "      if ($relaunchArgs.Count -gt 0) {",
+    "        Start-Process -FilePath $targetExe -ArgumentList $relaunchArgs",
+    "      } else {",
+    "        Start-Process -FilePath $targetExe",
+    "      }",
+    "    }",
+    "  }",
+    "  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue",
+    "}",
+    "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+  ].join("\r\n");
+}
+
+function launchWindowsSilentInstaller({
+  installerPath,
+  currentPid = process.pid,
+  relaunchArgs = [],
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const targetExe = path.join(localAppData, "Programs", "LocalMCP", "LocalMCP.exe");
+  const scriptPath = path.join(tmpDir, `localmcp-win-update-${Date.now()}.ps1`);
+  fs.writeFileSync(scriptPath, "\uFEFF" + buildWindowsSilentUpdateScript() + "\r\n", "utf8");
+  const child = spawnFn(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: {
+        ...env,
+        __MCP_UPD_PID: String(currentPid),
+        __MCP_UPD_INSTALLER: installerPath,
+        __MCP_UPD_TARGET_EXE: targetExe,
+        __MCP_UPD_ARGS_JSON: JSON.stringify(Array.isArray(relaunchArgs) ? relaunchArgs : []),
+      },
+    }
+  );
+  child?.unref?.();
+  return { scriptPath, targetExe };
+}
+
+function cleanupLegacyProgramFilesInstall({
+  execPath = process.execPath,
+  dataDir,
+  platform = process.platform,
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  if (platform !== "win32" || !dataDir) return { triggered: false, reason: "non_win32" };
+  if (isLegacyProgramFilesInstall(execPath, platform, env)) {
+    return { triggered: false, reason: "still_running_in_program_files" };
+  }
+  const flagPath = path.join(dataDir, ".mcp-artifacts", "legacy-pf-cleanup-attempted.flag");
+  if (fs.existsSync(flagPath)) {
+    return { triggered: false, reason: "already_attempted" };
+  }
+  const pfDir = path.join(env.ProgramFiles || "C:\\Program Files", "LocalMCP");
+  const legacyUninstaller = path.join(pfDir, "Uninstall LocalMCP.exe");
+  if (!fs.existsSync(legacyUninstaller)) {
+    return { triggered: false, reason: "no_legacy_uninstaller" };
+  }
+
+  fs.mkdirSync(path.dirname(flagPath), { recursive: true });
+  fs.writeFileSync(flagPath, `${new Date().toISOString()}\n`, "utf8");
+
+  const psLines = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$uninst = $env:__MCP_LEGACY_UNINST",
+    "$desktopLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'",
+    "$startLnk = Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'",
+    "$deskBytes = if (Test-Path -LiteralPath $desktopLnk) { [IO.File]::ReadAllBytes($desktopLnk) } else { $null }",
+    "$startBytes = if (Test-Path -LiteralPath $startLnk) { [IO.File]::ReadAllBytes($startLnk) } else { $null }",
+    "if ($uninst -and (Test-Path -LiteralPath $uninst)) {",
+    "  try { Start-Process -FilePath $uninst -ArgumentList @('/S') -Wait -ErrorAction Stop } catch {}",
+    "}",
+    "if ($deskBytes -and -not (Test-Path -LiteralPath $desktopLnk)) { [IO.File]::WriteAllBytes($desktopLnk, $deskBytes) }",
+    "if ($startBytes -and -not (Test-Path -LiteralPath $startLnk)) { [IO.File]::WriteAllBytes($startLnk, $startBytes) }",
+    "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+  ].join("\r\n");
+
+  const scriptPath = path.join(tmpDir, `localmcp-legacy-cleanup-${Date.now()}.ps1`);
+  fs.writeFileSync(scriptPath, "\uFEFF" + psLines + "\r\n", "utf8");
+  const child = spawnFn(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: { ...env, __MCP_LEGACY_UNINST: legacyUninstaller },
+    }
+  );
+  child?.unref?.();
+  return { triggered: true, scriptPath, legacyUninstaller };
+}
+
+function buildMacSilentUpdateScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 120 ]; do",
+    "  if ! kill -0 \"$__MCP_UPD_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.25",
+    "  i=$((i + 1))",
+    "done",
+    "rm -rf \"$__MCP_UPD_STAGE\"",
+    "mkdir -p \"$__MCP_UPD_STAGE\"",
+    "if /usr/bin/ditto -x -k \"$__MCP_UPD_ZIP\" \"$__MCP_UPD_STAGE\"; then",
+    "  NEW_APP=$(find \"$__MCP_UPD_STAGE\" -maxdepth 2 -name '*.app' -type d | head -n 1)",
+    "  if [ -n \"$NEW_APP\" ] && [ -d \"$NEW_APP/Contents/MacOS\" ]; then",
+    "    /usr/bin/xattr -cr \"$NEW_APP\" 2>/dev/null || true",
+    "    BACKUP_APP=\"${__MCP_UPD_APP}.bak.$$\"",
+    "    rm -rf \"$BACKUP_APP\"",
+    "    if [ ! -e \"$__MCP_UPD_APP\" ] || mv \"$__MCP_UPD_APP\" \"$BACKUP_APP\"; then",
+    "      if mv \"$NEW_APP\" \"$__MCP_UPD_APP\" 2>/dev/null || /usr/bin/ditto \"$NEW_APP\" \"$__MCP_UPD_APP\"; then",
+    "        rm -rf \"$BACKUP_APP\"",
+    "      elif [ -d \"$BACKUP_APP\" ]; then",
+    "        rm -rf \"$__MCP_UPD_APP\"",
+    "        mv \"$BACKUP_APP\" \"$__MCP_UPD_APP\"",
+    "      fi",
+    "    fi",
+    "  fi",
+    "fi",
+    "rm -rf \"$__MCP_UPD_STAGE\" \"$__MCP_UPD_ZIP\"",
+    "if [ -d \"$__MCP_UPD_APP\" ]; then",
+    "  if [ \"$__MCP_UPD_SILENT\" = \"1\" ] && [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
+    "    /usr/bin/open -g -j -a \"$__MCP_UPD_APP\" --args --silent --reconnect-once",
+    "  elif [ \"$__MCP_UPD_SILENT\" = \"1\" ]; then",
+    "    /usr/bin/open -g -j -a \"$__MCP_UPD_APP\" --args --silent",
+    "  elif [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
+    "    /usr/bin/open -a \"$__MCP_UPD_APP\" --args --reconnect-once",
+    "  else",
+    "    /usr/bin/open -a \"$__MCP_UPD_APP\"",
+    "  fi",
+    "fi",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function launchMacSilentInstaller({
+  zipPath,
+  currentPid = process.pid,
+  appBundlePath,
+  relaunchArgs = [],
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  if (!appBundlePath) {
+    throw new Error("Unable to resolve current macOS .app bundle path.");
+  }
+  const scriptPath = path.join(tmpDir, `localmcp-mac-update-${Date.now()}.sh`);
+  const stageDir = path.join(tmpDir, `localmcp-mac-stage-${Date.now()}`);
+  fs.writeFileSync(scriptPath, buildMacSilentUpdateScript() + "\n", { encoding: "utf8", mode: 0o700 });
+  fs.chmodSync(scriptPath, 0o700);
+  const args = Array.isArray(relaunchArgs) ? relaunchArgs : [];
+  const child = spawnFn("/bin/sh", [scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...env,
+      __MCP_UPD_PID: String(currentPid),
+      __MCP_UPD_ZIP: zipPath,
+      __MCP_UPD_APP: appBundlePath,
+      __MCP_UPD_STAGE: stageDir,
+      __MCP_UPD_SILENT: args.includes("--silent") ? "1" : "0",
+      __MCP_UPD_RECONNECT: args.includes("--reconnect-once") ? "1" : "0",
+    },
+  });
+  child?.unref?.();
+  return { scriptPath, stageDir, appBundlePath };
+}
+
 module.exports = {
   compareSemver,
   computeRuntimeAbi,
@@ -321,4 +569,13 @@ module.exports = {
   activateStagedHotPatch,
   isSafeIdleWindow,
   tryBootHotOverride,
+  isLegacyProgramFilesInstall,
+  resolveMacAppBundlePath,
+  writeReconnectMarker,
+  consumeReconnectMarker,
+  buildWindowsSilentUpdateScript,
+  launchWindowsSilentInstaller,
+  cleanupLegacyProgramFilesInstall,
+  buildMacSilentUpdateScript,
+  launchMacSilentInstaller,
 };
