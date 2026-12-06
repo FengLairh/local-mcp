@@ -1,12 +1,24 @@
-# LocalMCP · 本地智控
+<div align="center">
 
-安全可控的本地无状态 MCP（Model Context Protocol）服务端与跨平台桌面客户端，让 **网页版/手机版 Gemini、ChatGPT、Claude** 以及本机 **Codex、Claude Code、Antigravity、DSH** 通过细粒度权限操控你的 Windows / macOS 电脑——**内置 Cua 后台无障碍引擎（不抢鼠标焦点）与一键公网穿透，免配 Tailscale 与命令行**。
+<h1>LocalMCP · 本地智控</h1>
 
-[![CI](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml) · [![npm](https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli)](https://www.npmjs.com/package/localmcp-cli) · **MIT License** · [下载安装包](#下载) · [快速使用](#快速使用) · [核心能力](#核心能力) · [关于与联系](#关于与联系)
+<p><strong>一键把本地电脑接进云端 Gemini / ChatGPT 的开源桌面端</strong></p>
 
-> **English**: Open-source desktop & CLI MCP server for Windows, macOS, and Linux (`npx localmcp-cli`). Connect cloud AI (Gemini Web/App, ChatGPT, Claude) to your local machine in 1 click via built-in Cloudflare/FRP tunnels (or zero-auth localhost mode) — bundling **Cua Driver (`v0.73.1`)** for background accessibility computer-use without hijacking your cursor, granular folder/write/shell switches, and cross-agent dispatch (`Claude Code` / `Codex` / `Antigravity` / `DSH`).
->
-> **日本語**: Tailscale や複雑な CLI 設定なしで、Web/アプリ版 Gemini・ChatGPT・Claude から自宅の Windows / macOS を安全に操作できる MIT オープンソースのデスクトップアプリ（CLI版: `npx localmcp-cli`）。ワンクリック HTTPS トンネル発行、フォルダ・権限の GUI スイッチ管理、マウスを奪わないバックグラウンド操作エンジン **Cua Driver** を標準同梱しています。
+<p>免登录穿透 · Cua 无障碍控制桌面 · 手机扫码遥控 · 细粒度权限锁</p>
+
+<p>
+  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
+  <img src="docs/badges/platform.svg" alt="platform" />
+  <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
+  <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="MIT License" /></a>
+</p>
+
+<p>
+  简体中文 | <a href="docs/README_EN.md">English</a> | <a href="docs/README_JA.md">日本語</a> | <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> | <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
+</p>
+
+</div>
 
 <br>
 
