@@ -14,6 +14,10 @@ on:
         description: "Optional release tag name (used only when dry_run=false; defaults to v<package.json version>)"
         type: string
         default: ""
+      aliases_only:
+        description: "Only backfill unversioned latest-download alias assets onto an existing release tag"
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.event_name }}
@@ -28,6 +32,7 @@ env:
 
 jobs:
   publish-npm:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +54,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   build-windows:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build Windows x64 + Hot-Patch & Publish Release
     runs-on: windows-latest
     timeout-minutes: 30
@@ -143,6 +149,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item $setupPath -Destination "release-out/"
           Copy-Item $zipPath -Destination "release-out/"
+          Copy-Item $setupPath -Destination "release-out/LocalMCP-win-x64-setup.exe"
+          Copy-Item $zipPath -Destination "release-out/LocalMCP-win-x64-portable.zip"
           Copy-Item $patchZip -Destination "release-out/"
           Copy-Item $patchManifest -Destination "release-out/"
           $hashes = Get-FileHash "release-out/*" -Algorithm SHA256
@@ -210,6 +218,7 @@ jobs:
           }
 
   build-macos:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build macOS arm64 (DMG) & Attach to Release
     runs-on: macos-latest
     continue-on-error: true
@@ -283,6 +292,7 @@ jobs:
 
           mkdir -p release-out
           cp "$DMG_PATH" "$ZIP_PATH" release-out/
+          cp "$DMG_PATH" "release-out/LocalMCP-mac-arm64.dmg"
           shasum -a 256 release-out/*
 
       - name: Upload macOS release artifact
@@ -318,3 +328,38 @@ jobs:
             sleep 10
           done
           gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
+
+  sync-latest-aliases:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.aliases_only == true }}
+    name: Sync Unversioned Latest-Download Aliases
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Backfill unversioned alias assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          TAG_NAME="${INPUT_TAG:-v${PKG_VER}}"
+          VER="${TAG_NAME#v}"
+          mkdir -p alias-tmp
+          gh release download "$TAG_NAME" -D alias-tmp \
+            -p "LocalMCP-${VER}-win-x64-setup.exe" \
+            -p "LocalMCP-${VER}-win-x64-portable.zip" \
+            -p "LocalMCP-${VER}-mac-arm64.dmg"
+          mv "alias-tmp/LocalMCP-${VER}-win-x64-setup.exe" "alias-tmp/LocalMCP-win-x64-setup.exe"
+          mv "alias-tmp/LocalMCP-${VER}-win-x64-portable.zip" "alias-tmp/LocalMCP-win-x64-portable.zip"
+          mv "alias-tmp/LocalMCP-${VER}-mac-arm64.dmg" "alias-tmp/LocalMCP-mac-arm64.dmg"
+          gh release upload "$TAG_NAME" \
+            "alias-tmp/LocalMCP-win-x64-setup.exe" \
+            "alias-tmp/LocalMCP-win-x64-portable.zip" \
+            "alias-tmp/LocalMCP-mac-arm64.dmg" \
+            --clobber

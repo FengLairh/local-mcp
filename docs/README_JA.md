@@ -44,11 +44,11 @@
 
 ### デスクトップ版（ランタイム・トンネル・検索エンジン同梱）
 
-| OS | 種類 | 直接ダウンロード |
+| OS | 種類 | 直接ダウンロード（常に最新版） |
 | :--- | :--- | :--- |
-| Windows x64 | インストーラー版（サイレント更新対応） | [LocalMCP-0.1.7-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-setup.exe) |
-| Windows x64 | ポータブル版（ZIP） | [LocalMCP-0.1.7-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-0.1.7-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg) |
+| Windows x64 | インストーラー版（サイレント更新対応） | [LocalMCP-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-setup.exe) |
+| Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
 > macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択してください。
 >

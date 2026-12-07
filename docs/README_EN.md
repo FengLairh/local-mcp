@@ -44,11 +44,11 @@
 
 ### Desktop App (Bundled Runtime, Tunnel & Search Binaries)
 
-| Platform | Type | Direct Download |
+| Platform | Type | Direct Download (Always Latest) |
 | :--- | :--- | :--- |
-| Windows x64 | One-Click Silent Installer | [LocalMCP-0.1.7-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-setup.exe) |
-| Windows x64 | Portable ZIP | [LocalMCP-0.1.7-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip) |
-| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-0.1.7-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg) |
+| Windows x64 | One-Click Silent Installer | [LocalMCP-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-setup.exe) |
+| Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
+| macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
 > On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**.
 >
