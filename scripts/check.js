@@ -22,9 +22,10 @@ for (const doc of ["README.md", "docs/README_EN.md", "docs/README_JA.md"]) {
   if (!existsSync(doc)) continue;
   const text = readFileSync(doc, "utf8");
   for (const suffix of ["win-x64-setup.exe", "win-x64-portable.zip", "mac-arm64.dmg"]) {
-    const expected = `releases/download/v${ver}/LocalMCP-${ver}-${suffix}`;
-    if (!text.includes(expected)) {
-      console.error(`Version drift in ${doc}: missing ${expected} (run: npm run version:sync)`);
+    const permanent = `releases/latest/download/LocalMCP-${suffix}`;
+    const versioned = `releases/download/v${ver}/LocalMCP-${ver}-${suffix}`;
+    if (!text.includes(permanent) && !text.includes(versioned)) {
+      console.error(`Version drift in ${doc}: missing ${permanent} (run: npm run version:sync)`);
       process.exit(1);
     }
   }
