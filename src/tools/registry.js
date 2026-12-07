@@ -9,6 +9,7 @@ import { createDesktopCuaTools } from "./desktop-cua.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
 import { createFilesystemTools } from "./filesystem.js";
 import { createWindowsGuiTools } from "./gui-windows.js";
+import { createPortProxyTools } from "./port-proxy.js";
 import { createSystemTools } from "./system.js";
 
 const WIN_ONLY_TOOLS = new Set([
@@ -38,16 +39,17 @@ function stripControlPinFromSchema(schema) {
   return { ...schema, properties: restProps };
 }
 
-export function createToolRegistry({ config, auth, audit, agentHub }) {
+export function createToolRegistry({ config, auth, audit, agentHub, portProxy }) {
   const systemTools = createSystemTools({ config, auth });
   const diagTools = createDiagnosticsTools({ config, auth });
   const fsTools = createFilesystemTools({ config, auth });
   const guiTools = createWindowsGuiTools({ config, auth });
   const cuaTools = createDesktopCuaTools({ config, auth });
   const agentTools = createAgentTools({ config, auth, agentHub });
+  const proxyTools = createPortProxyTools({ config, auth, portProxy });
 
   const byName = new Map();
-  for (const tool of [...systemTools, ...diagTools, ...fsTools, ...guiTools, ...cuaTools, ...agentTools]) {
+  for (const tool of [...systemTools, ...diagTools, ...fsTools, ...guiTools, ...cuaTools, ...agentTools, ...proxyTools]) {
     byName.set(tool.name, tool);
   }
 
@@ -67,6 +69,7 @@ export function createToolRegistry({ config, auth, audit, agentHub }) {
     "run_command",
     "take_screenshot",
     "open_target",
+    "expose_port",
     "run_applescript",
     "run_powershell",
     "get_cursor_position",

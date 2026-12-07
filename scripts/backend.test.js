@@ -67,7 +67,7 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).protocolVersion, "2025-11-25");
     assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
     assert.ok((await rpc("server/discover", {}, true)).supportedVersions.includes("2026-07-28"));
-    const expectedPlatformToolCount = process.platform === "win32" ? 27 : process.platform === "darwin" ? 22 : 21;
+    const expectedPlatformToolCount = process.platform === "win32" ? 28 : process.platform === "darwin" ? 23 : 22;
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
@@ -1138,7 +1138,7 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     });
     assert.equal(listClassic.status, 200);
     const toolsClassic = (await listClassic.json()).result.tools;
-    const expectedPlatformToolCount = process.platform === "win32" ? 27 : process.platform === "darwin" ? 22 : 21;
+    const expectedPlatformToolCount = process.platform === "win32" ? 28 : process.platform === "darwin" ? 23 : 22;
     assert.equal(toolsClassic.length, expectedPlatformToolCount);
     assert.equal(toolsClassic.some(tool => tool.name === "run_applescript"), process.platform === "darwin");
     assert.equal(toolsClassic.some(tool => tool.name === "run_powershell"), process.platform === "win32");
@@ -1615,5 +1615,390 @@ test("multi-hop hot-update flattens node_modules junctions across pruning and de
   assert.equal(settingsPanels.length, 7);
   for (const panel of settingsPanels) {
     assert.ok(panel.includes("shrink-0"), `Settings panel missing shrink-0: ${panel}`);
+  }
+});
+
+test("expose_port proxies local HTTP, redirects, and WebSocket through LocalMCP tunnel with strict guards", async t => {
+  const dir = await temporary(t);
+  const upstream = createHttpServer((req, res) => {
+    if (req.url.startsWith("/hello")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        url: req.url,
+        host: req.headers.host,
+        secretHeader: req.headers["x-secret-key"] || null,
+      }));
+      return;
+    }
+    if (req.url === "/echo" && req.method === "POST") {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end(Buffer.concat(chunks));
+      });
+      return;
+    }
+    if (req.url === "/redir") {
+      res.writeHead(302, { location: "/done?from=redir" });
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  upstream.on("upgrade", (req, socket) => {
+    const key = req.headers["sec-websocket-key"];
+    if (!key || req.url !== "/ws") {
+      socket.destroy();
+      return;
+    }
+    const accept = createHash("sha1")
+      .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+      .digest("base64");
+    socket.write(
+      "HTTP/1.1 101 Switching Protocols\r\n" +
+      "Upgrade: websocket\r\n" +
+      "Connection: Upgrade\r\n" +
+      `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+    );
+    socket.on("data", (buf) => {
+      if (buf.length < 2) return;
+      const opcode = buf[0] & 0x0f;
+      if (opcode === 0x8) {
+        socket.end();
+        return;
+      }
+      if (opcode !== 0x1) return;
+      const masked = (buf[1] & 0x80) !== 0;
+      const len = buf[1] & 0x7f;
+      const offset = masked ? 6 : 2;
+      const payload = Buffer.alloc(len);
+      if (masked) {
+        const mask = buf.subarray(2, 6);
+        for (let i = 0; i < len; i += 1) payload[i] = buf[offset + i] ^ mask[i % 4];
+      } else {
+        buf.copy(payload, 0, offset, offset + len);
+      }
+      const reply = Buffer.from("echo:" + payload.toString("utf8"));
+      const frame = Buffer.concat([Buffer.from([0x81, reply.length]), reply]);
+      socket.write(frame);
+    });
+  });
+
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const upstreamPort = upstream.address().port;
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.settings.permissions.ALLOW_OPEN = true;
+  manager.sessionSecret = randomUUID();
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const origin = ["http", "://127.0.0.1:", String(port)].join("");
+    const wsOrigin = ["ws", "://127.0.0.1:", String(port)].join("");
+    const headers = {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const callTool = async (name, args) => {
+      const res = await fetch(origin + "/mcp", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      return (await res.json()).result;
+    };
+
+    // 1. Open tunnel and verify idempotent reuse on same port
+    const opened = await callTool("expose_port", { action: "open", port: upstreamPort, ttlMinutes: 10, label: "demo" });
+    assert.equal(opened.isError, undefined);
+    const { token, pathPrefix } = opened.structuredContent;
+    assert.ok(token && token.length >= 16);
+    assert.equal(pathPrefix, `/p/${token}/`);
+
+    const reopened = await callTool("expose_port", { action: "open", port: upstreamPort });
+    assert.equal(reopened.structuredContent.token, token);
+
+    // 2. List active tunnels
+    const listed = await callTool("expose_port", { action: "list" });
+    assert.equal(listed.structuredContent.count, 1);
+    assert.equal(listed.structuredContent.tunnels[0].port, upstreamPort);
+
+    // 3. Bare /p/<token> redirects to /p/<token>/
+    const bareRes = await fetch(`${origin}/p/${token}`, { redirect: "manual" });
+    assert.equal(bareRes.status, 302);
+    assert.equal(bareRes.headers.get("location"), `/p/${token}/`);
+
+    // 4. Proxied GET strips x-secret-key and adds x-robots-tag
+    const helloRes = await fetch(`${origin}/p/${token}/hello?x=1`, {
+      headers: { "x-secret-key": manager.sessionSecret },
+    });
+    assert.equal(helloRes.status, 200);
+    assert.equal(helloRes.headers.get("x-robots-tag"), "noindex, nofollow");
+    const helloJson = await helloRes.json();
+    assert.equal(helloJson.url, "/hello?x=1");
+    assert.equal(helloJson.secretHeader, null);
+
+    // 5. Proxied POST preserves body
+    const echoRes = await fetch(`${origin}/p/${token}/echo`, { method: "POST", body: "hello-tunnel" });
+    assert.equal(echoRes.status, 200);
+    assert.equal(await echoRes.text(), "hello-tunnel");
+
+    // 6. Upstream relative Location redirect is rewritten under /p/<token>/
+    const redirRes = await fetch(`${origin}/p/${token}/redir`, { redirect: "manual" });
+    assert.equal(redirRes.status, 302);
+    assert.equal(redirRes.headers.get("location"), `/p/${token}/done?from=redir`);
+
+    // 7. WebSocket upgrade passthrough works end-to-end
+    const wsReply = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`${wsOrigin}/p/${token}/ws`);
+      const timer = setTimeout(() => reject(new Error("WebSocket echo timed out")), 5000);
+      ws.addEventListener("open", () => ws.send("ping-tunnel"));
+      ws.addEventListener("message", (ev) => {
+        clearTimeout(timer);
+        ws.close();
+        resolve(String(ev.data));
+      });
+      ws.addEventListener("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+    assert.equal(wsReply, "echo:ping-tunnel");
+
+    // 8. Guard: cannot expose LocalMCP's own port
+    const selfBlocked = await callTool("expose_port", { action: "open", port });
+    assert.equal(selfBlocked.isError, true);
+
+    // 9. Close tunnel and verify immediate 404
+    const closed = await callTool("expose_port", { action: "close", token });
+    assert.equal(closed.structuredContent.removedCount, 1);
+    const afterClose = await fetch(`${origin}/p/${token}/hello`);
+    assert.equal(afterClose.status, 404);
+
+    // 10. Guard: ALLOW_OPEN=false blocks open while list still works
+    manager.settings.permissions.ALLOW_OPEN = false;
+    manager.writeSessionEnvFile(port, manager.sessionSecret);
+    assert.equal((await fetch(origin + "/__local_admin/reload", { method: "POST", headers })).status, 200);
+    const blockedByPerm = await callTool("expose_port", { action: "open", port: upstreamPort });
+    assert.equal(blockedByPerm.isError, true);
+    const listStillWorks = await callTool("expose_port", { action: "list" });
+    assert.equal(listStillWorks.isError, undefined);
+    assert.equal(listStillWorks.structuredContent.count, 0);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+
+test("expose_port mode='reverse' relays HTTP over authenticated WebSocket from remote sandbox", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.settings.permissions.ALLOW_OPEN = true;
+  manager.sessionSecret = randomUUID();
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const origin = ["http", "://127.0.0.1:", String(port)].join("");
+    const headers = {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const callTool = async (name, args) => {
+      const res = await fetch(origin + "/mcp", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      return (await res.json()).result;
+    };
+
+    // 1. Open reverse relay without specifying a local port
+    const opened = await callTool("expose_port", { action: "open", mode: "reverse", ttlMinutes: 10, label: "linux-sandbox" });
+    assert.equal(opened.isError, undefined);
+    const { token, relayUrl, relayKey, connected } = opened.structuredContent;
+    assert.ok(token && token.length >= 16);
+    assert.ok(relayKey && relayKey.length >= 16);
+    assert.ok(relayUrl.includes(`/r/${token}?key=`));
+    assert.equal(connected, false);
+
+    // 2. Before client connects, preview returns 502
+    const beforeConn = await fetch(`${origin}/p/${token}/`);
+    assert.equal(beforeConn.status, 502);
+
+    // 3. list() must not expose relayKey
+    const listedBefore = await callTool("expose_port", { action: "list" });
+    assert.equal(listedBefore.structuredContent.tunnels[0].relayKey, undefined);
+    assert.equal(listedBefore.structuredContent.tunnels[0].connected, false);
+
+    // 4. Wrong relay key is rejected
+    const badWsRejected = await new Promise((resolve) => {
+      const badWs = new WebSocket(relayUrl.replace(relayKey, "wrong-key"));
+      badWs.addEventListener("open", () => { badWs.close(); resolve(false); });
+      badWs.addEventListener("error", () => resolve(true));
+      badWs.addEventListener("close", () => resolve(true));
+    });
+    assert.equal(badWsRejected, true);
+
+    // 5. Connect authenticated reverse relay client
+    const ws = new WebSocket(relayUrl);
+    t.after(() => { try { ws.close(); } catch {} });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("relay ready timed out")), 5000);
+      ws.addEventListener("message", (ev) => {
+        const msg = JSON.parse(String(ev.data));
+        if (msg.type === "ready") {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      ws.addEventListener("error", (err) => { clearTimeout(timer); reject(err); });
+    });
+
+    ws.addEventListener("message", (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.type !== "http_req") return;
+      if (msg.path === "/redir") {
+        ws.send(JSON.stringify({
+          type: "http_res",
+          id: msg.id,
+          status: 302,
+          headers: { location: "/target" },
+          bodyBase64: "",
+        }));
+        return;
+      }
+      const reqBody = msg.bodyBase64 ? Buffer.from(msg.bodyBase64, "base64").toString("utf8") : "";
+      const out = JSON.stringify({ method: msg.method, path: msg.path, body: reqBody, secretHeader: msg.headers["x-secret-key"] || null });
+      ws.send(JSON.stringify({
+        type: "http_res",
+        id: msg.id,
+        status: 200,
+        headers: { "content-type": "application/json" },
+        bodyBase64: Buffer.from(out, "utf8").toString("base64"),
+      }));
+    });
+
+    const listedConnected = await callTool("expose_port", { action: "list" });
+    assert.equal(listedConnected.structuredContent.tunnels[0].connected, true);
+
+    // 6. GET, POST, and relative redirect all work end-to-end
+    const getRes = await fetch(`${origin}/p/${token}/index.html?v=1`, { headers: { "x-secret-key": manager.sessionSecret } });
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get("x-robots-tag"), "noindex, nofollow");
+    const getJson = await getRes.json();
+    assert.equal(getJson.path, "/index.html?v=1");
+    assert.equal(getJson.secretHeader, null);
+
+    const postRes = await fetch(`${origin}/p/${token}/echo`, { method: "POST", body: "from-browser" });
+    assert.equal(postRes.status, 200);
+    assert.equal((await postRes.json()).body, "from-browser");
+
+    const redirRes = await fetch(`${origin}/p/${token}/redir`, { redirect: "manual" });
+    assert.equal(redirRes.status, 302);
+    assert.equal(redirRes.headers.get("location"), `/p/${token}/target`);
+
+    // 7. Close tears down relay and returns 404
+    const closed = await callTool("expose_port", { action: "close", token });
+    assert.equal(closed.structuredContent.removedCount, 1);
+    const afterClose = await fetch(`${origin}/p/${token}/`);
+    assert.equal(afterClose.status, 404);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+
+test("expose_port mode='reverse' relays HTTP over HTTPS long-poll + POST fallback", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.settings.permissions.ALLOW_OPEN = true;
+  manager.sessionSecret = randomUUID();
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const origin = ["http", "://127.0.0.1:", String(port)].join("");
+    const headers = {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+    const callTool = async (name, args) => {
+      const res = await fetch(origin + "/mcp", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      return (await res.json()).result;
+    };
+
+    const opened = await callTool("expose_port", { action: "open", mode: "reverse", ttlMinutes: 10, label: "poll-sandbox" });
+    assert.equal(opened.isError, undefined);
+    const { token, relayHttpUrl, relayKey } = opened.structuredContent;
+    assert.ok(relayHttpUrl && relayHttpUrl.includes(`/r/${token}?key=`));
+
+    // Wrong key rejected with 403
+    const badPoll = await fetch(relayHttpUrl.replace(relayKey, "bad-key"));
+    assert.equal(badPoll.status, 403);
+
+    // Start one long-poll GET, then fire browser request and submit POST response
+    const pollPromise = fetch(relayHttpUrl);
+    await delay(50);
+
+    const listed = await callTool("expose_port", { action: "list" });
+    assert.equal(listed.structuredContent.tunnels[0].connected, true);
+
+    const browserPromise = fetch(`${origin}/p/${token}/hello?via=poll`, {
+      method: "POST",
+      body: "ping-poll",
+    });
+
+    const pollRes = await pollPromise;
+    assert.equal(pollRes.status, 200);
+    const reqMsg = await pollRes.json();
+    assert.equal(reqMsg.type, "http_req");
+    assert.equal(reqMsg.path, "/hello?via=poll");
+    assert.equal(Buffer.from(reqMsg.bodyBase64, "base64").toString("utf8"), "ping-poll");
+
+    const postRes = await fetch(relayHttpUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "http_res",
+        id: reqMsg.id,
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+        bodyBase64: Buffer.from("pong-poll", "utf8").toString("base64"),
+      }),
+    });
+    assert.equal(postRes.status, 200);
+
+    const browserRes = await browserPromise;
+    assert.equal(browserRes.status, 200);
+    assert.equal(browserRes.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(await browserRes.text(), "pong-poll");
+
+    await callTool("expose_port", { action: "close", token });
+    assert.equal((await fetch(relayHttpUrl)).status, 404);
+  } finally {
+    await manager.dispose();
   }
 });

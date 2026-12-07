@@ -7,6 +7,7 @@ import { createAuthService } from "./core/auth.js";
 import { createRuntimeConfig } from "./core/config.js";
 import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
+import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createUiRouter } from "./ui/api.js";
@@ -22,7 +23,8 @@ const agentHub = createAgentHub({
     config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: true }),
 });
 
-const registry = createToolRegistry({ config, auth, audit, agentHub });
+const portProxy = createPortProxy({ config });
+const registry = createToolRegistry({ config, auth, audit, agentHub, portProxy });
 const uiRouter = createUiRouter({ config, auth, audit, agentHub });
 
 function handleLocalAdmin(req, res, url) {
@@ -106,14 +108,19 @@ async function route(req, res) {
     if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) return res.writeHead(404).end();
   } else if (req.headers.origin) {
     const isUiRoute = url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/");
+    const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
     const allowed = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
     if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin);
-    if (!isUiRoute && !allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
+    if (!isUiRoute && !isPreviewRoute && !allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
   }
 
   if (url.pathname.startsWith("/__local_admin/")) {
     handleLocalAdmin(req, res, url);
     return;
+  }
+
+  if (url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/")) {
+    if (portProxy.handleHttp(req, res, url)) return;
   }
 
   if (url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/")) {
@@ -273,6 +280,10 @@ const httpServer = createServer((req, res) => {
   });
 });
 
+httpServer.on("upgrade", (req, socket, head) => {
+  portProxy.handleUpgrade(req, socket, head);
+});
+
 httpServer.listen(config.state.port, config.state.host, () => {
   console.log("LocalMCP ready.");
   warmFastSearchIndex({
@@ -282,6 +293,7 @@ httpServer.listen(config.state.port, config.state.host, () => {
 });
 
 const shutdown = () => {
+  portProxy.dispose();
   uiRouter.close();
   httpServer.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
