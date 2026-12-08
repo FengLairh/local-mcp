@@ -9,6 +9,7 @@ const {
   Menu,
   nativeImage,
   nativeTheme,
+  screen,
   shell,
   Tray,
 } = require("electron");
@@ -21,10 +22,14 @@ const {
   cleanupLegacyNsisUserInstall,
   cleanupLegacyProgramFilesInstall,
   consumeReconnectMarker,
+  ejectMountedLocalMcpDmgs,
+  isRunningFromMacDmgVolume,
   isSafeIdleWindow,
+  launchMacDmgMoveToApplications,
   launchMacSilentInstaller,
   launchWindowsSilentInstaller,
   resolveMacAppBundlePath,
+  resolveMacDmgVolumePath,
   tryBootHotOverride,
   writeReconnectMarker,
 } = require("./hot-updater.cjs");
@@ -133,6 +138,9 @@ class McpDesktopApplication {
     this.lastTrayLevel = "";
     this.rendererWatcher = null;
     this.uiCopyMod = null;
+    this.cfAuthOverlayWin = null;
+    this.cfAuthOverlayKey = "";
+    this.macDmgPromptShown = false;
     const paths = resolveRuntimePaths();
     this.runtimePaths = paths;
     this.runtime = new RuntimeManager(paths.appDir, {
@@ -223,6 +231,20 @@ class McpDesktopApplication {
           });
         } catch {}
       }
+      if (process.platform === "darwin") {
+        const ejectTimer = setTimeout(() => {
+          try {
+            ejectMountedLocalMcpDmgs();
+          } catch {}
+        }, 1500);
+        ejectTimer.unref?.();
+        if (isRunningFromMacDmgVolume()) {
+          const dmgPromptTimer = setTimeout(() => {
+            void this.promptMoveFromMacDmg();
+          }, 600);
+          dmgPromptTimer.unref?.();
+        }
+      }
       const shouldReconnect = IS_RECONNECT_ONCE || consumeReconnectMarker(this.runtimePaths.dataDir);
       if (this.runtime.settings.autoConnect || shouldReconnect) {
         void this.runtime.startSession();
@@ -287,11 +309,265 @@ class McpDesktopApplication {
         );
         this.quitting = true;
         this.disposedDone = true;
+        this.closeCfAuthOverlay();
         this.rendererWatcher?.close?.();
         await this.runtime.dispose();
         app.exit(0);
       }, 900);
     }
+  }
+
+  async promptMoveFromMacDmg() {
+    if (this.macDmgPromptShown || this.quitting || IS_SMOKE_TEST) return;
+    if (!isRunningFromMacDmgVolume()) return;
+    this.macDmgPromptShown = true;
+    const copy = this.getTrayCopy(this.runtime.getSnapshot());
+    const p = copy?.desktop?.dmgPrompt || {
+      title: "本地智控 · 磁盘映像运行提示",
+      message: "当前正在只读 DMG 磁盘映像内运行",
+      detail:
+        "直接从 DMG 磁盘运行会导致桌面残留挂载磁盘，且无法保存自动更新。是否一键移入「应用程序」文件夹、清除隔离标记并推出磁盘？",
+      confirmBtn: "一键移入应用程序并推出磁盘",
+      cancelBtn: "暂不",
+    };
+    const parentWin = this.win && !this.win.isDestroyed() ? this.win : undefined;
+    try {
+      const result = await dialog.showMessageBox(parentWin, {
+        type: "info",
+        title: p.title,
+        message: p.message,
+        detail: p.detail,
+        buttons: [p.confirmBtn, p.cancelBtn],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (result.response !== 0) return;
+      const currentAppPath = resolveMacAppBundlePath(process.execPath);
+      const volumePath = resolveMacDmgVolumePath(process.execPath);
+      if (!currentAppPath) return;
+      launchMacDmgMoveToApplications({
+        currentAppPath,
+        volumePath,
+        targetAppPath: "/Applications/本地智控.app",
+        currentPid: process.pid,
+      });
+      setTimeout(() => {
+        this.quitting = true;
+        app.quit();
+      }, 250);
+    } catch (err) {
+      this.runtime.writeAppLog("error", `DMG move prompt failed: ${err?.message || err}`);
+    }
+  }
+
+  buildCfAuthOverlayHtml({ dark, copy }) {
+    const esc = (s) =>
+      String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const bg = dark ? "#191815" : "#ffffff";
+    const fg = dark ? "#f2efe9" : "#161513";
+    const muted = dark ? "#9e988e" : "#5e5a52";
+    const border = dark ? "rgba(223, 176, 83, 0.45)" : "rgba(22, 21, 19, 0.2)";
+    const cancelBg = dark ? "#24221d" : "#efede7";
+    const cancelFg = dark ? "#dcd6cb" : "#2f2d29";
+    return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: ${bg};
+    color: ${fg};
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  }
+  .shell {
+    width: 100%;
+    height: 100%;
+    border: 1px solid ${border};
+    border-top: 3px solid #dfb053;
+    padding: 9px 12px 10px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    -webkit-app-region: drag;
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #dfb053;
+    flex: 0 0 auto;
+  }
+  .desc {
+    font-size: 13px;
+    line-height: 1.32;
+    color: ${muted};
+    margin: 2px 0 4px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    -webkit-app-region: no-drag;
+  }
+  button {
+    border: 0;
+    border-radius: 2px;
+    height: 30px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0 12px;
+    font-family: inherit;
+  }
+  .primary {
+    flex: 1 1 auto;
+    background: #dfb053;
+    color: #16130d;
+  }
+  .primary:hover { filter: brightness(1.04); }
+  .cancel {
+    flex: 0 0 auto;
+    background: ${cancelBg};
+    color: ${cancelFg};
+  }
+  .cancel:hover { filter: brightness(0.95); }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <div>
+      <div class="head"><span class="dot"></span><span>${esc(copy.title)}</span></div>
+      <div class="desc">${esc(copy.desc)}</div>
+    </div>
+    <div class="actions">
+      <button type="button" class="primary" id="btn-go">${esc(copy.primaryBtn)}</button>
+      <button type="button" class="cancel" id="btn-cancel">${esc(copy.cancelBtn)}</button>
+    </div>
+  </div>
+  <script>
+    document.getElementById("btn-go").addEventListener("click", function () {
+      window.mcpDesktop && window.mcpDesktop.invoke("continueCloudflareAuth");
+    });
+    document.getElementById("btn-cancel").addEventListener("click", function () {
+      window.mcpDesktop && window.mcpDesktop.invoke("cancelCloudflareAuth");
+    });
+  </script>
+</body>
+</html>`;
+  }
+
+  closeCfAuthOverlay() {
+    this.cfAuthOverlayKey = "";
+    const overlay = this.cfAuthOverlayWin;
+    this.cfAuthOverlayWin = null;
+    if (overlay && !overlay.isDestroyed()) {
+      try {
+        overlay.destroy();
+      } catch {
+        try {
+          overlay.close();
+        } catch {}
+      }
+    }
+  }
+
+  showCfAuthOverlay(authUrl, snapshot) {
+    if (IS_SMOKE_TEST || this.quitting || !authUrl) return;
+    const dark = this.isEffectiveDark();
+    const copyRoot = this.getTrayCopy(snapshot);
+    const copy = copyRoot?.desktop?.cfOverlay || {
+      title: "等待 Cloudflare 域名授权…",
+      desc: "若首次登录完停在了 Cloudflare 首页，点下方按钮直接进入选域名页（无需重新发起）：",
+      primaryBtn: "已登录 → 继续选域名 ↗",
+      cancelBtn: "取消",
+    };
+    const renderKey = `${dark ? "dark" : "light"}|${copy.title}|${copy.primaryBtn}`;
+    const html = this.buildCfAuthOverlayHtml({ dark, copy });
+    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+
+    if (this.cfAuthOverlayWin && !this.cfAuthOverlayWin.isDestroyed()) {
+      if (this.cfAuthOverlayKey !== renderKey) {
+        this.cfAuthOverlayKey = renderKey;
+        void this.cfAuthOverlayWin.loadURL(dataUrl);
+      }
+      return;
+    }
+
+    const width = 390;
+    const height = 124;
+    let x = 40;
+    let y = 40;
+    try {
+      const workArea = screen.getPrimaryDisplay().workArea;
+      x = Math.max(workArea.x + 8, workArea.x + workArea.width - width - 16);
+      y = Math.max(workArea.y + 8, workArea.y + workArea.height - height - 16);
+    } catch {}
+
+    const overlay = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      show: false,
+      frame: false,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: true,
+      backgroundColor: dark ? "#191815" : "#ffffff",
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+    try {
+      overlay.setAlwaysOnTop(true, "floating");
+    } catch {}
+    this.cfAuthOverlayWin = overlay;
+    this.cfAuthOverlayKey = renderKey;
+    overlay.once("ready-to-show", () => {
+      if (!overlay.isDestroyed() && this.cfAuthOverlayWin === overlay) {
+        try {
+          overlay.showInactive();
+        } catch {
+          overlay.show();
+        }
+      }
+    });
+    overlay.on("closed", () => {
+      if (this.cfAuthOverlayWin === overlay) {
+        this.cfAuthOverlayWin = null;
+        this.cfAuthOverlayKey = "";
+      }
+    });
+    void overlay.loadURL(dataUrl);
   }
 
   resolveRendererIndex() {
@@ -601,8 +877,22 @@ async function doOpenDir(){
     this.runtime.on("state", (state) => {
       this.updateTray(state);
       this.syncWindowOverlayTheme();
+      if (!IS_SMOKE_TEST && !this.quitting) {
+        const cfAuthUrl = String(state?.settings?.cfAuthLoginUrl || "").trim();
+        if (cfAuthUrl) {
+          this.showCfAuthOverlay(cfAuthUrl, state);
+        } else {
+          this.closeCfAuthOverlay();
+        }
+      }
       if (this.win && !this.win.isDestroyed()) {
         this.win.webContents.send("mcp-desktop:state", state);
+      }
+    });
+    this.runtime.on("cf-auth-succeeded", () => {
+      this.closeCfAuthOverlay();
+      if (!IS_SMOKE_TEST && !this.quitting) {
+        this.showMainWindow();
       }
     });
     this.runtime.on("audit-event", (entry) => {
@@ -710,7 +1000,16 @@ async function doOpenDir(){
         case "authorizeCloudflare":
           return await this.runtime.authorizeCloudflareLogin({ reset: Boolean(payload?.reset) });
         case "cancelCloudflareAuth":
+          this.closeCfAuthOverlay();
           return this.runtime.cancelCloudflareAuth();
+        case "continueCloudflareAuth": {
+          const cfUrl = String(this.runtime.cfAuthLoginUrl || "").trim();
+          if (cfUrl && /^https:\/\/[a-zA-Z0-9.-]+/.test(cfUrl)) {
+            await shell.openExternal(cfUrl);
+            return { ok: true };
+          }
+          return { ok: false };
+        }
         case "copyConnectorUrl": {
           const full = this.runtime.getConnectorUrl({ masked: false });
           if (!full) throw new Error("当前尚未建立连接");
@@ -971,6 +1270,7 @@ if (gotSingleInstanceLock) {
       event.preventDefault();
       desktopApp.quitting = true;
       desktopApp.disposedDone = true;
+      desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
       void desktopApp.runtime.dispose().finally(() => {
         app.exit(0);

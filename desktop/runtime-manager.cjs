@@ -107,6 +107,47 @@ function parseReleaseMarkdownNotes(rawBody) {
   return { notes: primary, notesI18n };
 }
 
+function adoptDownloadedCloudflareCert({
+  startedAt = 0,
+  homeDir = os.homedir(),
+  downloadsDir,
+  targetCertPath,
+} = {}) {
+  const certPath = targetCertPath || path.join(homeDir, ".cloudflared", "cert.pem");
+  if (fs.existsSync(certPath)) {
+    return { adopted: false, exists: true, certPath };
+  }
+  const dlPath = path.join(downloadsDir || path.join(homeDir, "Downloads"), "cert.pem");
+  if (!fs.existsSync(dlPath)) {
+    return { adopted: false, exists: false, certPath, reason: "missing" };
+  }
+  try {
+    const st = fs.statSync(dlPath);
+    if (!st.isFile()) {
+      return { adopted: false, exists: false, certPath, reason: "not_file" };
+    }
+    if (startedAt && st.mtimeMs < startedAt - 2000) {
+      return { adopted: false, exists: false, certPath, reason: "stale" };
+    }
+    const content = fs.readFileSync(dlPath, "utf8");
+    if (!content.includes("ARGO TUNNEL TOKEN")) {
+      return { adopted: false, exists: false, certPath, reason: "invalid_token" };
+    }
+    fs.mkdirSync(path.dirname(certPath), { recursive: true });
+    try {
+      fs.renameSync(dlPath, certPath);
+    } catch {
+      fs.copyFileSync(dlPath, certPath);
+      try {
+        fs.unlinkSync(dlPath);
+      } catch {}
+    }
+    return { adopted: true, exists: true, certPath, sourcePath: dlPath };
+  } catch (err) {
+    return { adopted: false, exists: false, certPath, reason: err?.message || "error" };
+  }
+}
+
 class RuntimeManager extends EventEmitter {
   constructor(rootDir, options = {}) {
     super();
@@ -2245,6 +2286,14 @@ class RuntimeManager extends EventEmitter {
     return fs.existsSync(path.join(os.homedir(), ".cloudflared", "cert.pem"));
   }
 
+  tryAdoptDownloadedCloudflareCert(opts = {}) {
+    const res = adoptDownloadedCloudflareCert(opts);
+    if (res.adopted) {
+      this.writeAppLog("info", `Adopted browser-downloaded Cloudflare cert into ${res.certPath}`);
+    }
+    return res;
+  }
+
   readCloudflareCertMeta() {
     const certPath = path.join(os.homedir(), ".cloudflared", "cert.pem");
     if (!fs.existsSync(certPath)) return null;
@@ -2325,6 +2374,7 @@ class RuntimeManager extends EventEmitter {
       } catch {}
     }
     this.cancelCloudflareAuth();
+    const startedAt = Date.now();
     return await new Promise((resolve, reject) => {
       let settled = false;
       const child = spawn(cfBin, ["tunnel", "login"], {
@@ -2355,10 +2405,15 @@ class RuntimeManager extends EventEmitter {
           zoneInfo = await this.resolveCloudflareZoneInfo({ force: true });
         } catch {}
         this.emitState();
+        this.emit("cf-auth-succeeded", zoneInfo);
         resolve({ ok: true, ...zoneInfo });
       };
       const poll = setInterval(() => {
-        if (!settled && this.hasCloudflareCert()) {
+        if (settled) return;
+        if (!this.hasCloudflareCert()) {
+          this.tryAdoptDownloadedCloudflareCert({ startedAt });
+        }
+        if (this.hasCloudflareCert()) {
           settled = true;
           clearInterval(poll);
           setTimeout(() => {
@@ -2385,7 +2440,10 @@ class RuntimeManager extends EventEmitter {
         settled = true;
         this.cfAuthChild = null;
         this.cfAuthLoginUrl = "";
-        if (code === 0 && this.hasCloudflareCert()) {
+        const adoptRes = this.hasCloudflareCert()
+          ? { adopted: false }
+          : this.tryAdoptDownloadedCloudflareCert({ startedAt });
+        if (this.hasCloudflareCert() && (code === 0 || adoptRes.adopted)) {
           void finishSuccess();
         } else {
           this.emitState();
@@ -3726,4 +3784,5 @@ class RuntimeManager extends EventEmitter {
 
 module.exports = {
   RuntimeManager,
+  adoptDownloadedCloudflareCert,
 };

@@ -93,6 +93,12 @@ else
   sudo /usr/bin/xattr -cr "$TARGET_APP" || true
 fi
 
+for vol in /Volumes/本地智控* /Volumes/LocalMCP*; do
+  if [ -d "$vol" ]; then
+    /usr/bin/hdiutil detach "$vol" -quiet 2>/dev/null || true
+  fi
+done
+
 echo "[LocalMCP] Launching ${TARGET_APP}..."
 open "$TARGET_APP"
 echo "[LocalMCP] Installed successfully (v${VER})."

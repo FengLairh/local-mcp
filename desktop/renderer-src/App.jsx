@@ -1879,7 +1879,7 @@ export default function App() {
                             </div>
                             <div className="flex items-center justify-between gap-2 text-[13px]">
                               <span className="truncate text-muted-foreground">
-                                {cfAuthorizing
+                                {cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl)
                                   ? dCopy.connect.cfBrowserPrompt
                                   : state.settings.cfAuthAuthorized
                                   ? state.settings.cfAuthHostname
@@ -1888,10 +1888,10 @@ export default function App() {
                                   : dCopy.connect.cfNeedAuth}
                               </span>
                               <div className="flex shrink-0 items-center gap-1">
-                                {cfAuthorizing && state.settings.cfAuthLoginUrl && (
+                                {(cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl)) && state.settings.cfAuthLoginUrl && (
                                   <Button
                                     type="button"
-                                    variant="outline"
+                                    variant="default"
                                     size="xs"
                                     onClick={() =>
                                       api.invoke("openExternalUrl", {
@@ -1899,10 +1899,10 @@ export default function App() {
                                       })
                                     }
                                   >
-                                    {dCopy.connect.openLinkBtn}
+                                    {dCopy.connect.cfContinuePickBtn}
                                   </Button>
                                 )}
-                                {cfAuthorizing ? (
+                                {cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl) ? (
                                   <Button
                                     type="button"
                                     variant="ghost"
@@ -1925,6 +1925,11 @@ export default function App() {
                                 )}
                               </div>
                             </div>
+                            {(cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl)) && state.settings.cfAuthLoginUrl && (
+                              <div className="text-[13px] text-muted-foreground">
+                                {dCopy.connect.cfContinuePickHint}
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -2842,10 +2847,10 @@ export default function App() {
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        {cfAuthorizing && state.settings.cfAuthLoginUrl && (
+                        {(cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl)) && state.settings.cfAuthLoginUrl && (
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="default"
                             size="xs"
                             onClick={() =>
                               api.invoke("openExternalUrl", {
@@ -2856,7 +2861,7 @@ export default function App() {
                             {dCopy.settings.cfOpenAuthPage}
                           </Button>
                         )}
-                        {cfAuthorizing ? (
+                        {cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl) ? (
                           <Button
                             type="button"
                             variant="ghost"
@@ -2879,6 +2884,11 @@ export default function App() {
                         )}
                       </div>
                     </div>
+                    {(cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl)) && state.settings.cfAuthLoginUrl && (
+                      <div className="border-b border-border bg-muted/40 px-4 py-2 text-[13px] text-muted-foreground">
+                        {dCopy.settings.cfContinuePickHint}
+                      </div>
+                    )}
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">

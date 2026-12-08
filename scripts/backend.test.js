@@ -2339,3 +2339,127 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   assert.ok(winSilentScript.includes("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"));
   assert.ok(winSilentScript.includes("WindowsInstaller -ne 1"));
 });
+
+test("macOS DMG guide generator, auto-eject, DMG run detection, and Downloads cert.pem adoption", async t => {
+  const dir = await temporary(t);
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const dmgGen = req("../desktop/dmg-guide-gen.cjs");
+  const hu = req("../desktop/hot-updater.cjs");
+  const { adoptDownloadedCloudflareCert } = req("../desktop/runtime-manager.cjs");
+
+  // 1. DMG background PNG header & dimensions
+  const pngBuf = dmgGen.createMacDmgBackgroundPng({ width: 540, height: 380 });
+  assert.ok(Buffer.isBuffer(pngBuf) && pngBuf.length > 100);
+  assert.equal(pngBuf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(pngBuf.subarray(12, 16).toString("ascii"), "IHDR");
+  assert.equal(pngBuf.readUInt32BE(16), 540);
+  assert.equal(pngBuf.readUInt32BE(20), 380);
+
+  // 2. Offline DMG Install Helper HTML includes zh/en/ja copy, xattr -cr, hdiutil detach, and install.sh fallback
+  const helperHtml = dmgGen.createMacDmgInstallHelperHtml({ version: "0.1.10" });
+  assert.ok(helperHtml.includes("简体中文"));
+  assert.ok(helperHtml.includes("English"));
+  assert.ok(helperHtml.includes("日本語"));
+  assert.ok(helperHtml.includes("已复制！请打开终端 Command+V 回车"));
+  assert.ok(helperHtml.includes("Copied! Open Terminal"));
+  assert.ok(helperHtml.includes("コピー完了！ターミナルで"));
+  assert.ok(helperHtml.includes('xattr -cr "/Applications/本地智控.app"'));
+  assert.ok(helperHtml.includes('hdiutil detach "$VOL" -quiet'));
+  assert.ok(helperHtml.includes("https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh"));
+
+  // 3. isRunningFromMacDmgVolume & ejectMountedLocalMcpDmgs
+  assert.equal(
+    hu.isRunningFromMacDmgVolume("/Volumes/本地智控 v0.1.10/本地智控.app/Contents/MacOS/本地智控", "darwin"),
+    true
+  );
+  assert.equal(
+    hu.isRunningFromMacDmgVolume("/Applications/本地智控.app/Contents/MacOS/本地智控", "darwin"),
+    false
+  );
+  assert.equal(
+    hu.isRunningFromMacDmgVolume("/Volumes/本地智控 v0.1.10/本地智控.app/Contents/MacOS/本地智控", "win32"),
+    false
+  );
+
+  const fakeVolumes = path.join(dir, "Volumes");
+  await mkdir(path.join(fakeVolumes, "Macintosh HD"), { recursive: true });
+  await mkdir(path.join(fakeVolumes, "本地智控 v0.1.9"), { recursive: true });
+  await mkdir(path.join(fakeVolumes, "本地智控 v0.1.10"), { recursive: true });
+  await mkdir(path.join(fakeVolumes, "LocalMCP 0.1.8"), { recursive: true });
+  await mkdir(path.join(fakeVolumes, "OtherDisk"), { recursive: true });
+
+  const detachCalls = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    detachCalls.push({ cmd, args, opts });
+    return { unref() {} };
+  };
+
+  const skipWin = hu.ejectMountedLocalMcpDmgs({
+    execPath: "/Applications/本地智控.app/Contents/MacOS/本地智控",
+    platform: "win32",
+    volumesDir: fakeVolumes,
+    spawnFn: fakeSpawn,
+  });
+  assert.equal(skipWin.skipped, true);
+  assert.equal(detachCalls.length, 0);
+
+  const ejectRes = hu.ejectMountedLocalMcpDmgs({
+    execPath: "/Volumes/本地智控 v0.1.10/本地智控.app/Contents/MacOS/本地智控",
+    platform: "darwin",
+    volumesDir: fakeVolumes,
+    spawnFn: fakeSpawn,
+  });
+  assert.equal(ejectRes.skipped, false);
+  assert.deepEqual(ejectRes.skippedVolumes, ["本地智控 v0.1.10"]);
+  assert.equal(detachCalls.length, 2);
+  for (const call of detachCalls) {
+    assert.equal(call.cmd, "/usr/bin/hdiutil");
+    assert.equal(call.args[0], "detach");
+    assert.equal(call.args[2], "-quiet");
+    assert.equal(call.opts.detached, true);
+    assert.equal(call.opts.stdio, "ignore");
+  }
+  const detachedNames = detachCalls.map(c => path.basename(c.args[1])).sort();
+  assert.deepEqual(detachedNames, ["LocalMCP 0.1.8", "本地智控 v0.1.9"]);
+
+  const macUpdateScript = hu.buildMacSilentUpdateScript();
+  assert.ok(macUpdateScript.includes("/usr/bin/hdiutil detach"));
+  const macMoveScript = hu.buildMacMoveFromDmgScript();
+  assert.ok(macMoveScript.includes("/usr/bin/ditto"));
+  assert.ok(macMoveScript.includes("/usr/bin/xattr -cr"));
+  assert.ok(macMoveScript.includes("/usr/bin/hdiutil detach"));
+
+  // 4. Downloads/cert.pem fallback adoption
+  const fakeHome = path.join(dir, "fake-home");
+  const fakeDownloads = path.join(fakeHome, "Downloads");
+  await mkdir(fakeDownloads, { recursive: true });
+  const dlCert = path.join(fakeDownloads, "cert.pem");
+  const targetCert = path.join(fakeHome, ".cloudflared", "cert.pem");
+  const sessionStart = Date.now();
+
+  // Stale cert should be ignored
+  await writeFile(dlCert, "-----BEGIN ARGO TUNNEL TOKEN-----\nabc\n-----END ARGO TUNNEL TOKEN-----\n");
+  const staleTime = new Date(sessionStart - 10_000);
+  await utimes(dlCert, staleTime, staleTime);
+  const staleRes = adoptDownloadedCloudflareCert({ startedAt: sessionStart, homeDir: fakeHome });
+  assert.equal(staleRes.adopted, false);
+  assert.equal(staleRes.reason, "stale");
+
+  // Invalid content should be ignored
+  await writeFile(dlCert, "not a cloudflare tunnel token");
+  const freshTime = new Date(sessionStart + 500);
+  await utimes(dlCert, freshTime, freshTime);
+  const badRes = adoptDownloadedCloudflareCert({ startedAt: sessionStart, homeDir: fakeHome });
+  assert.equal(badRes.adopted, false);
+  assert.equal(badRes.reason, "invalid_token");
+
+  // Valid fresh cert should be moved into ~/.cloudflared/cert.pem
+  const validCert = "-----BEGIN ARGO TUNNEL TOKEN-----\nVALIDTOKEN==\n-----END ARGO TUNNEL TOKEN-----\n";
+  await writeFile(dlCert, validCert);
+  await utimes(dlCert, freshTime, freshTime);
+  const okRes = adoptDownloadedCloudflareCert({ startedAt: sessionStart, homeDir: fakeHome });
+  assert.equal(okRes.adopted, true);
+  assert.equal(await readFile(targetCert, "utf8"), validCert);
+  await assert.rejects(() => stat(dlCert));
+});

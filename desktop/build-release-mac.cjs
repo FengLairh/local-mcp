@@ -4,6 +4,7 @@ const { execFileSync, execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { ensureCloudflaredBinary, ensureCuaDriverBinaries } = require("./release-bins.cjs");
+const { createMacDmgBackgroundPng, createMacDmgInstallHelperHtml } = require("./dmg-guide-gen.cjs");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
@@ -63,6 +64,8 @@ async function main() {
   const stageDir = path.join(RELEASE_DIR, "_mac-stage");
   const binDir = path.join(RELEASE_DIR, "_mac-extra-bin");
   const iconPng = path.join(RELEASE_DIR, "_mac-icon-512.png");
+  const dmgBgPng = path.join(RELEASE_DIR, "_mac-dmg-bg.png");
+  const helperHtmlPath = path.join(RELEASE_DIR, "_mac-install-helper.html");
   const ebConfigPath = path.join(RELEASE_DIR, "_eb-mac.json");
 
   fs.rmSync(stageDir, { recursive: true, force: true });
@@ -133,6 +136,8 @@ async function main() {
 
     const { createAppIconPng } = require("./icon-gen.cjs");
     fs.writeFileSync(iconPng, createAppIconPng(512, null));
+    fs.writeFileSync(dmgBgPng, createMacDmgBackgroundPng({ width: 540, height: 380 }));
+    fs.writeFileSync(helperHtmlPath, createMacDmgInstallHelperHtml({ version: PKG_VERSION }), "utf8");
 
     const ebConfig = {
       appId: "dev.localmcp.desktop",
@@ -145,6 +150,17 @@ async function main() {
       },
       electronLanguages: ["en", "zh_CN", "zh_TW"],
       extraResources: [{ from: binDir, to: "bin", filter: ["cloudflared", "cua-driver"] }],
+      dmg: {
+        title: `${DISPLAY_NAME} v${PKG_VERSION}`,
+        background: dmgBgPng,
+        window: { width: 540, height: 408 },
+        iconSize: 84,
+        contents: [
+          { x: 145, y: 128, type: "file" },
+          { x: 395, y: 128, type: "link", path: "/Applications" },
+          { x: 270, y: 292, type: "file", path: helperHtmlPath, name: "Install Helper · 安装助手.html" },
+        ],
+      },
       mac: {
         category: "public.app-category.developer-tools",
         icon: iconPng,
@@ -186,6 +202,8 @@ async function main() {
     fs.rmSync(binDir, { recursive: true, force: true });
     fs.rmSync(ebConfigPath, { force: true });
     fs.rmSync(iconPng, { force: true });
+    fs.rmSync(dmgBgPng, { force: true });
+    fs.rmSync(helperHtmlPath, { force: true });
   }
   console.log("[mac-release] Done! Output directory:", RELEASE_DIR);
 }

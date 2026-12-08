@@ -372,6 +372,131 @@ function resolveMacAppBundlePath(execPath = process.execPath) {
   return normalized.slice(0, idx + 4);
 }
 
+function isRunningFromMacDmgVolume(execPath = process.execPath, platform = process.platform) {
+  if (platform !== "darwin" || !execPath) return false;
+  const normalized = String(execPath).replace(/\\/g, "/");
+  return normalized.startsWith("/Volumes/") && normalized.includes(".app/Contents/MacOS/");
+}
+
+function resolveMacDmgVolumePath(execPath = process.execPath, volumesDir = "/Volumes") {
+  if (!execPath) return "";
+  const normalized = String(execPath).replace(/\\/g, "/");
+  const normRoot = String(volumesDir || "/Volumes").replace(/\\/g, "/").replace(/\/+$/, "");
+  for (const prefix of [normRoot, "/Volumes"]) {
+    if (prefix && normalized.startsWith(`${prefix}/`)) {
+      const rest = normalized.slice(prefix.length + 1);
+      const volName = rest.split("/")[0];
+      if (volName) {
+        return prefix === "/Volumes" ? `/Volumes/${volName}` : path.join(volumesDir, volName);
+      }
+    }
+  }
+  return "";
+}
+
+function ejectMountedLocalMcpDmgs({
+  execPath = process.execPath,
+  platform = process.platform,
+  volumesDir = "/Volumes",
+  spawnFn = spawn,
+} = {}) {
+  if (platform !== "darwin") {
+    return { skipped: true, reason: "not_darwin", ejected: [] };
+  }
+  if (!volumesDir || !fs.existsSync(volumesDir)) {
+    return { skipped: true, reason: "volumes_dir_missing", ejected: [] };
+  }
+
+  const runningVolPath = resolveMacDmgVolumePath(execPath, volumesDir);
+  const runningVolName = runningVolPath ? path.basename(runningVolPath.replace(/\\/g, "/")) : "";
+  const volumeNameRe = /^(本地智控|LocalMCP)(\s|$)/i;
+  const ejected = [];
+  const skippedVolumes = [];
+
+  let entries = [];
+  try {
+    entries = fs.readdirSync(volumesDir, { withFileTypes: true });
+  } catch {
+    return { skipped: true, reason: "read_failed", ejected: [] };
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (!volumeNameRe.test(entry.name)) continue;
+    if (runningVolName && entry.name === runningVolName) {
+      skippedVolumes.push(entry.name);
+      continue;
+    }
+    const volPath = volumesDir === "/Volumes" ? `/Volumes/${entry.name}` : path.join(volumesDir, entry.name);
+    try {
+      const child = spawnFn("/usr/bin/hdiutil", ["detach", volPath, "-quiet"], {
+        stdio: "ignore",
+        detached: true,
+      });
+      child?.unref?.();
+      ejected.push(volPath);
+    } catch {}
+  }
+
+  return { skipped: false, ejected, skippedVolumes };
+}
+
+function buildMacMoveFromDmgScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 120 ]; do",
+    "  if ! kill -0 \"$__MCP_DMG_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.25",
+    "  i=$((i + 1))",
+    "done",
+    "if [ -n \"$__MCP_DMG_SRC_APP\" ] && [ -d \"$__MCP_DMG_SRC_APP\" ]; then",
+    "  rm -rf \"$__MCP_DMG_TARGET_APP\"",
+    "  /usr/bin/ditto \"$__MCP_DMG_SRC_APP\" \"$__MCP_DMG_TARGET_APP\"",
+    "  /usr/bin/xattr -cr \"$__MCP_DMG_TARGET_APP\" 2>/dev/null || true",
+    "fi",
+    "if [ -n \"$__MCP_DMG_VOL\" ] && [ -d \"$__MCP_DMG_VOL\" ]; then",
+    "  /usr/bin/hdiutil detach \"$__MCP_DMG_VOL\" -quiet 2>/dev/null || true",
+    "fi",
+    "if [ -d \"$__MCP_DMG_TARGET_APP\" ]; then",
+    "  /usr/bin/open \"$__MCP_DMG_TARGET_APP\"",
+    "fi",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function launchMacDmgMoveToApplications({
+  currentAppPath,
+  volumePath,
+  targetAppPath = "/Applications/本地智控.app",
+  currentPid = process.pid,
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+} = {}) {
+  if (!currentAppPath) {
+    throw new Error("Unable to resolve current macOS .app path inside DMG.");
+  }
+  const scriptPath = path.join(tmpDir, `localmcp-dmg-move-${Date.now()}.sh`);
+  fs.writeFileSync(scriptPath, buildMacMoveFromDmgScript() + "\n", { encoding: "utf8", mode: 0o700 });
+  fs.chmodSync(scriptPath, 0o700);
+  const child = spawnFn("/bin/sh", [scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...env,
+      __MCP_DMG_PID: String(currentPid),
+      __MCP_DMG_SRC_APP: currentAppPath,
+      __MCP_DMG_TARGET_APP: targetAppPath,
+      __MCP_DMG_VOL: volumePath || "",
+    },
+  });
+  child?.unref?.();
+  return { scriptPath, currentAppPath, targetAppPath, volumePath: volumePath || "" };
+}
+
 function getReconnectMarkerPath(dataDir) {
   return path.join(dataDir, ".mcp-artifacts", "reconnect-after-update.json");
 }
@@ -728,6 +853,14 @@ function buildMacSilentUpdateScript() {
     "    /usr/bin/open -a \"$__MCP_UPD_APP\"",
     "  fi",
     "fi",
+    "for v in /Volumes/本地智控* /Volumes/LocalMCP*; do",
+    "  if [ -d \"$v\" ]; then",
+    "    case \"$__MCP_UPD_APP\" in",
+    "      \"$v\"/*) continue ;;",
+    "    esac",
+    "    /usr/bin/hdiutil detach \"$v\" -quiet 2>/dev/null || true",
+    "  fi",
+    "done",
     "rm -f \"$0\"",
   ].join("\n");
 }
@@ -779,6 +912,11 @@ module.exports = {
   tryBootHotOverride,
   isLegacyProgramFilesInstall,
   resolveMacAppBundlePath,
+  isRunningFromMacDmgVolume,
+  resolveMacDmgVolumePath,
+  ejectMountedLocalMcpDmgs,
+  buildMacMoveFromDmgScript,
+  launchMacDmgMoveToApplications,
   writeReconnectMarker,
   consumeReconnectMarker,
   buildWindowsSilentUpdateScript,
