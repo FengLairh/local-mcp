@@ -1,31 +1,35 @@
 {
-  "version": "0.1.12",
+  "version": "0.1.13",
   "releasedAt": "2026-12-08",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "修复检测新版本更新时的界面崩溃：补全桌面端 App.jsx 缺失的 cn 样式工具导入，解决设置页渲染热更/全量更新徽章时触发 ReferenceError: cn is not defined 并跳转恢复引导页的问题",
-    "修复英文与日文界面弹窗按钮裁切：放宽手机扫码遥控弹窗与社群二维码弹窗宽度至 560px 并支持按钮行自动折行，同时优化 Connect 卡片标题栏长通道名截断，避免多语言长文案溢出"
+    "Windows 安装包全面升级：新增 Endfield 品牌视觉与极简两步向导，自动静默关闭运行中的旧版本彻底消除 FilesInUse 弹窗，切换增量覆盖调度提速升级，并在单个 .msi 内嵌入中/英/日三语变换表按系统语言自动切换",
+    "桌面端动效、字体与日志精修：采用 60fps 硬件加速 Canvas 实现任意分辨率满屏水面涟漪与欠阻尼弹簧圆盘回弹；接入 4 色实时 MCP 调用信号脉冲（只读/写入/智能体/报错）与三语动作名映射；调用日志升级为 6 列等宽网格对齐，补齐左下角三态主题切换、维护按钮等宽与「重启 UI」入口、离线 OFL Chakra Petch 切角字体，并修复 Windows 关闭按钮右侧 4px 白缝",
+    "OAuth 2.1 授权页交互升级：精简为清爽两步暖金指引，密钥框升级为内置小眼睛图标与独立等高「粘贴」按钮，支持一键读取剪贴板并在已授权时自动静默提取填入"
   ],
   "notesI18n": {
     "zh": [
-      "修复检测新版本更新时的界面崩溃：补全桌面端 App.jsx 缺失的 cn 样式工具导入，解决设置页渲染热更/全量更新徽章时触发 ReferenceError: cn is not defined 并跳转恢复引导页的问题",
-      "修复英文与日文界面弹窗按钮裁切：放宽手机扫码遥控弹窗与社群二维码弹窗宽度至 560px 并支持按钮行自动折行，同时优化 Connect 卡片标题栏长通道名截断，避免多语言长文案溢出"
+      "Windows 安装包全面升级：新增 Endfield 品牌视觉与极简两步向导，自动静默关闭运行中的旧版本彻底消除 FilesInUse 弹窗，切换增量覆盖调度提速升级，并在单个 .msi 内嵌入中/英/日三语变换表按系统语言自动切换",
+      "桌面端动效、字体与日志精修：采用 60fps 硬件加速 Canvas 实现任意分辨率满屏水面涟漪与欠阻尼弹簧圆盘回弹；接入 4 色实时 MCP 调用信号脉冲（只读/写入/智能体/报错）与三语动作名映射；调用日志升级为 6 列等宽网格对齐，补齐左下角三态主题切换、维护按钮等宽与「重启 UI」入口、离线 OFL Chakra Petch 切角字体，并修复 Windows 关闭按钮右侧 4px 白缝",
+      "OAuth 2.1 授权页交互升级：精简为清爽两步暖金指引，密钥框升级为内置小眼睛图标与独立等高「粘贴」按钮，支持一键读取剪贴板并在已授权时自动静默提取填入"
     ],
     "en": [
-      "Fixed UI crash when a new update is detected: added the missing cn utility import in desktop App.jsx so rendering the hot/full update badge in Settings no longer throws ReferenceError: cn is not defined",
-      "Fixed modal button clipping in English and Japanese UI: widened the Mobile QR and Community QR modals to 560px with wrapping button rows, and enabled ellipsis truncation for long provider badges in the Connect panel header"
+      "Upgraded Windows MSI installer: added Endfield branding and a streamlined 2-step wizard, automatic silent closure of running instances before InstallValidate (eliminating the FilesInUse prompt), faster afterInstallExecute upgrades, and embedded trilingual transforms (en-US/zh-CN/ja-JP) in a single .msi",
+      "Desktop motion, typography & audit log polish: added 60fps hardware-accelerated Canvas full-screen water ripples synced with underdamped spring core rebound, 4-hue live MCP tool-call signal pulses with trilingual tool names, 6-column aligned audit logs, 3-way sidebar theme toggle, unified maintenance buttons with 'Reload UI', offline OFL Chakra Petch font, and a flush Windows close button",
+      "OAuth 2.1 authorization page UX polish: streamlined into a clean 2-step guide with an eye-toggle key input, a standalone Paste button for 1-click clipboard extraction, and silent auto-fill when clipboard permission is granted"
     ],
     "ja": [
-      "新バージョン検出時の画面クラッシュを修正：デスクトップ版 App.jsx で不足していた cn ユーティリティのインポートを追加し、設定画面で更新バッジ描画時に ReferenceError: cn is not defined が発生する不具合を解消",
-      "英語・日本語UIでのモーダルボタン見切れを修正：スマホ操作QR・コミュニティQRモーダルを 560px に拡張してボタン折り返しに対応し、接続パネル見出しの長いチャネル名にも省略表示を適用"
+      "Windows MSI インストーラーを刷新：Endfield ビジュアルと 2 ステップの簡潔なウィザードを導入し、更新前の自動終了により FilesInUse ダイアログを解消。afterInstallExecute による高速上書きと単一 .msi への日・英・中 3 言語自動切替を実装",
+      "デスクトップ UI・モーション・ログ改善：任意の解像度に自動追従する 60fps Canvas フルスクリーン波紋とスプリング連動コア反発、4 色のリアルタイム MCP 呼び出しシグナル波＆三言語ツール名表示、6 列整列ログ、3 段階テーマ切替、「UI を再起動」とボタン幅統一、オフライン OFL Chakra Petch フォント、Windows 閉じるボタンの隙間修正を実施",
+      "OAuth 2.1 認可画面の操作性向上：簡潔な 2 ステップ案内に刷新し、目アイコン切替付きキー入力欄と独立「貼付」ボタン（クリップボード自動抽出対応）を追加"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/patch-LocalMCP-0.1.12-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.13/patch-LocalMCP-0.1.13-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.13/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.13/LocalMCP-0.1.13-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.13/LocalMCP-0.1.13-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.13/LocalMCP-0.1.13-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.13/LocalMCP-0.1.13-mac-arm64.dmg"
   }
 }
