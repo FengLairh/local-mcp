@@ -62,7 +62,7 @@ test("npm tarball allowlist and manifest", t => {
   const [pack] = JSON.parse(execFileSync(process.execPath, [npm, "pack", "--dry-run", "--json"], { cwd: dir, encoding: "utf8" }));
   const paths = pack.files.map(file => file.path);
   assert.deepEqual([...new Set(paths.map(file => file.split("/")[0]))].sort(),
-    ["LICENSE", "README.md", "bin", "package.json", "src"]);
+    ["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]);
   const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
   const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
   assert.deepEqual(pkg.dependencies, root.dependencies);

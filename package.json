@@ -2,7 +2,7 @@
   "name": "local-mcp",
   "version": "0.1.7",
   "private": false,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Tong Li (https://www.quietphoenix.top)",
   "type": "module",
   "main": "desktop/main.cjs",

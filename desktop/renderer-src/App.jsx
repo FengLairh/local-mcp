@@ -2874,7 +2874,7 @@ export default function App() {
                           {dCopy.settings.secAbout}
                         </span>
                         <span className="font-mono text-[13px] text-muted-foreground">
-                          Tong Li (QuietPhoenix) · MIT
+                          Tong Li (QuietPhoenix) · Apache-2.0
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5">

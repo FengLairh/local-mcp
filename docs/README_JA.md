@@ -11,7 +11,7 @@
   <img src="badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="../LICENSE"><img src="badges/license.svg" alt="MIT License" /></a>
+  <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
 </p>
 
 <p>
@@ -79,8 +79,10 @@ OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優
 
 <br>
 
-## ライセンス
+## ライセンスと連絡先
 
 `secret-key` を含む接続 URL は端末の操作権限に直結するため、ご自身の信頼できるクライアントのみで使用してください。
 
-[MIT License](../LICENSE)（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。同梱バイナリおよび依存ライブラリのライセンス表記は [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) を参照してください。
+本プロジェクトは [Apache License 2.0](../LICENSE) の下で公開されています（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。ライセンス第 4(d) 項に従い、再配布および派生物には [NOTICE](../NOTICE) 帰属ファイルを保持してください。同梱バイナリおよび依存ライブラリの表記は [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) を参照してください。
+
+**Tong Li（QuietPhoenix）** による個人設計・メンテナンスです。**AI / Agent エンジニアリング関連の採用・チーム参画**や技術相談は、`tongfeng5861#foxmail.com`（`#` を `@` に置換）または [www.quietphoenix.top](https://www.quietphoenix.top) までお気軽にご連絡ください。

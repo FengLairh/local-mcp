@@ -11,7 +11,7 @@
   <img src="badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="../LICENSE"><img src="badges/license.svg" alt="MIT License" /></a>
+  <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
 </p>
 
 <p>
@@ -79,8 +79,10 @@ On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the
 
 <br>
 
-## License
+## License & Author
 
 Keep URLs containing `secret-key` strictly private to your own trusted clients.
 
-Released under the [MIT License](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)). Third-party component attributions are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+Released under the [Apache License 2.0](../LICENSE) (Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)). Per Section 4(d) of the license, redistributions and derivative works must retain the [NOTICE](../NOTICE) attribution file. Third-party component notices are listed in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+
+Designed and maintained by **Tong Li (QuietPhoenix)**. Open to **AI / Agent engineering roles**, enterprise adoption, and technical collaboration — reach out at `tongfeng5861#foxmail.com` (replace `#` with `@`) or [www.quietphoenix.top](https://www.quietphoenix.top).
