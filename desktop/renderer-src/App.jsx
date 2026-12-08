@@ -28,6 +28,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import { getUiCopy, pickLocalizedNotes, resolveUiLocale } from "../../src/ui/copy.js";
 import { renderQrSvg } from "../../src/ui/qr.js";
@@ -1667,13 +1668,13 @@ export default function App() {
                   >
                     <span className="hg-panel-sheen" aria-hidden="true" />
                     <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
-                      <div className="flex items-baseline gap-2 whitespace-nowrap">
+                      <div className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
                         <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
                         <span className="text-[14px] font-semibold text-foreground">
                           {state.phase === "connected" ? dCopy.connect.panelReady : dCopy.connect.panelMethod}
                         </span>
                       </div>
-                      <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                      <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-muted-foreground">
                         [
                         {state.phase === "connected" && resolvedProviderMeta
                           ? curProvider === "auto"
@@ -3566,7 +3567,7 @@ export default function App() {
               role="dialog"
               aria-modal="true"
               aria-label={UI_COPY.remoteModal.title}
-              className="w-full max-w-[496px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.72)]"
+              className="w-full max-w-[560px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.72)]"
               initial={{ opacity: 0, scale: 0.96, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -3574,19 +3575,19 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
-              <div className="hg-hatch flex items-center justify-between border-b border-border px-5 py-3">
-                <div className="flex items-baseline gap-2.5">
-                  <span className="font-mono text-[13px] text-muted-foreground">
+              <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+                <div className="flex min-w-0 items-baseline gap-2.5">
+                  <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
                     [ {UI_COPY.remoteModal.tag} ]
                   </span>
-                  <span className="text-[16px] font-semibold text-foreground">
+                  <span className="truncate text-[16px] font-semibold text-foreground">
                     {UI_COPY.remoteModal.title}
                   </span>
                 </div>
                 <button
                   type="button"
                   aria-label={UI_COPY.remoteModal.close}
-                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   onClick={() => setRemoteQrOpen(false)}
                 >
                   <X size={15} strokeWidth={1.9} />
@@ -3612,7 +3613,7 @@ export default function App() {
                   <div className="rounded-[3px] border border-border bg-muted/45 px-3 py-2 font-mono text-[13px] break-all text-foreground select-text">
                     {state.webUiUrlMasked || state.webUiUrl}
                   </div>
-                  <div className="flex items-center gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <Button
                       type="button"
                       size="sm"
@@ -3667,7 +3668,7 @@ export default function App() {
               role="dialog"
               aria-modal="true"
               aria-label={dCopy.community.ariaLabel}
-              className="w-full max-w-[512px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
+              className="w-full max-w-[560px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
               initial={{ opacity: 0, scale: 0.96, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -3675,12 +3676,12 @@ export default function App() {
               onClick={(e) => e.stopPropagation()}
             >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
-              <div className="hg-hatch flex items-center justify-between border-b border-border px-5 py-3">
-                <div className="flex items-baseline gap-2.5">
-                  <span className="font-mono text-[13px] text-muted-foreground">
+              <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+                <div className="flex min-w-0 items-baseline gap-2.5">
+                  <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
                     [ COMMUNITY ]
                   </span>
-                  <span className="text-[15px] font-semibold text-foreground">
+                  <span className="truncate text-[15px] font-semibold text-foreground">
                     {dCopy.community.title}
                   </span>
                 </div>
@@ -3688,7 +3689,7 @@ export default function App() {
                   type="button"
                   aria-label={dCopy.community.close}
                   title={manualCommunityOpen ? dCopy.community.close : dCopy.community.snoozeTitle}
-                  className="inline-flex size-7 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   onClick={async () => {
                     if (manualCommunityOpen) {
                       setManualCommunityOpen(false);
@@ -3783,8 +3784,8 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-border bg-muted/25 px-5 py-3">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border bg-muted/25 px-5 py-3">
+                <div className="flex flex-wrap items-center gap-2">
                   <Button
                     type="button"
                     size="sm"
@@ -3825,7 +3826,7 @@ export default function App() {
                 {manualCommunityOpen ? (
                   <button
                     type="button"
-                    className="cursor-pointer text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
+                    className="cursor-pointer whitespace-nowrap text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
                     onClick={() => setManualCommunityOpen(false)}
                   >
                     {dCopy.community.close}
@@ -3833,7 +3834,7 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    className="cursor-pointer text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
+                    className="cursor-pointer whitespace-nowrap text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
                     onClick={async () => {
                       const next = await api.invoke("respondCommunityPrompt", {
                         action: "dismiss",

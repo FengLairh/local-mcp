@@ -1,35 +1,31 @@
 {
-  "version": "0.1.11",
+  "version": "0.1.12",
   "releasedAt": "2026-12-08",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "macOS DMG 体验与 Cloudflare 授权续接优化：DMG 内置免拦截全语言离线「安装助手.html」（一键复制终端指令秒装、自动解除“已损坏”提示并推出磁盘），正常启动与更新后自动推出残留 DMG，防 /Volumes 内误双击运行；Cloudflare 首次登录落到首页后屏幕右下角自动悬浮「已登录 → 继续选域名」一键续接窗",
-    "OAuth 2.1 授权页重做与长效免重输：对齐客户端 Endfield 浅/深色视觉风格与中/英/日三语引导，支持直接粘贴整条带 secret-key 的连接链接自动提取密钥；升级为 30 天无状态 HMAC 签名令牌与 90 天自动续期令牌，重启或热更新不再重复弹窗",
-    "新增维护、一键重置与双端分级干净卸载：设置页新增「清理技能注入与缓存」「恢复初始设置（一键重置）」及 Windows/macOS 双端分级卸载（标准保留配置 / 彻底抹除零残留），并为 Windows .msi 接入非升级真卸载自动清理钩子"
+    "修复检测新版本更新时的界面崩溃：补全桌面端 App.jsx 缺失的 cn 样式工具导入，解决设置页渲染热更/全量更新徽章时触发 ReferenceError: cn is not defined 并跳转恢复引导页的问题",
+    "修复英文与日文界面弹窗按钮裁切：放宽手机扫码遥控弹窗与社群二维码弹窗宽度至 560px 并支持按钮行自动折行，同时优化 Connect 卡片标题栏长通道名截断，避免多语言长文案溢出"
   ],
   "notesI18n": {
     "zh": [
-      "macOS DMG 体验与 Cloudflare 授权续接优化：DMG 内置免拦截全语言离线「安装助手.html」（一键复制终端指令秒装、自动解除“已损坏”提示并推出磁盘），正常启动与更新后自动推出残留 DMG，防 /Volumes 内误双击运行；Cloudflare 首次登录落到首页后屏幕右下角自动悬浮「已登录 → 继续选域名」一键续接窗",
-      "OAuth 2.1 授权页重做与长效免重输：对齐客户端 Endfield 浅/深色视觉风格与中/英/日三语引导，支持直接粘贴整条带 secret-key 的连接链接自动提取密钥；升级为 30 天无状态 HMAC 签名令牌与 90 天自动续期令牌，重启或热更新不再重复弹窗",
-      "新增维护、一键重置与双端分级干净卸载：设置页新增「清理技能注入与缓存」「恢复初始设置（一键重置）」及 Windows/macOS 双端分级卸载（标准保留配置 / 彻底抹除零残留），并为 Windows .msi 接入非升级真卸载自动清理钩子"
+      "修复检测新版本更新时的界面崩溃：补全桌面端 App.jsx 缺失的 cn 样式工具导入，解决设置页渲染热更/全量更新徽章时触发 ReferenceError: cn is not defined 并跳转恢复引导页的问题",
+      "修复英文与日文界面弹窗按钮裁切：放宽手机扫码遥控弹窗与社群二维码弹窗宽度至 560px 并支持按钮行自动折行，同时优化 Connect 卡片标题栏长通道名截断，避免多语言长文案溢出"
     ],
     "en": [
-      "macOS DMG & Cloudflare auth continuation upgrades: bundled offline trilingual 'Install Helper.html' inside DMG (1-click terminal command to install, clear Gatekeeper 'damaged' quarantine, and eject disk), automatic stale DMG ejection on startup/update, /Volumes launch guard, plus a floating bottom-right 'Logged in -> Pick Domain' continuation HUD for first-time Cloudflare logins",
-      "Redesigned Endfield OAuth 2.1 authorization page & persistent tokens: unified light/dark Endfield styling with zh/en/ja localization, smart key extraction when pasting a full MCP URL, and restart-proof 30-day stateless HMAC access tokens + 90-day refresh tokens",
-      "Maintenance, 1-click Factory Reset & clean uninstall on Windows/macOS: added 'Clean Skill Injections & Cache', 'Factory Reset', and two-tier in-app Uninstall (Standard keep config vs. Complete zero-trace purge), plus a Windows .msi real-uninstall cleanup hook that skips upgrades"
+      "Fixed UI crash when a new update is detected: added the missing cn utility import in desktop App.jsx so rendering the hot/full update badge in Settings no longer throws ReferenceError: cn is not defined",
+      "Fixed modal button clipping in English and Japanese UI: widened the Mobile QR and Community QR modals to 560px with wrapping button rows, and enabled ellipsis truncation for long provider badges in the Connect panel header"
     ],
     "ja": [
-      "macOS DMG 体験＆Cloudflare 認証継続の強化：DMG 内にオフライン三言語「Install Helper.html」（ワンクリックで導入・「破損」警告解除・ディスク自動取り出し）を同梱し、起動時の残留 DMG 自動イジェクトと /Volumes 直起動保護を追加。Cloudflare 初回ログイン後に画面右下へ「ログイン済 → ドメイン選択」ミニ HUD を表示",
-      "Endfield デザイン統一の OAuth 2.1 認可画面＆長期トークン：ライト／ダーク対応の三言語 UI へ刷新し、MCP URL 全体の貼り付けからのキー自動抽出に対応。再起動やホット更新でも再入力不要な 30 日間ステートレス HMAC トークン＋90 日リフレッシュトークンを導入",
-      "メンテナンス・ワンクリック初期化・クリーンアンインストール：設定画面に「スキル連携＆キャッシュ整理」「初期設定にリセット」および Windows / macOS 対応の 2 段階アンインストール（設定保持／完全消去）を追加し、Windows .msi アンインストール時の自動クリーンアップフックを実装"
+      "新バージョン検出時の画面クラッシュを修正：デスクトップ版 App.jsx で不足していた cn ユーティリティのインポートを追加し、設定画面で更新バッジ描画時に ReferenceError: cn is not defined が発生する不具合を解消",
+      "英語・日本語UIでのモーダルボタン見切れを修正：スマホ操作QR・コミュニティQRモーダルを 560px に拡張してボタン折り返しに対応し、接続パネル見出しの長いチャネル名にも省略表示を適用"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/patch-LocalMCP-0.1.11-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/patch-LocalMCP-0.1.12-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.12/LocalMCP-0.1.12-mac-arm64.dmg"
   }
 }
