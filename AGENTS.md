@@ -62,7 +62,7 @@
 ## 6. 打包不变量、CI 与自动发版流程
 
 - **依赖与体积**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`），第三方组件声明统一维护于 `THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`。
-- **版本号、多语种更新说明与下载直链自动同步**：修改 `package.json` 版本号与 `version.json` 的 `notesI18n`（`zh`、`en`、`ja`）后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步 `version.json` 顶层兼容 `notes`、`docs/badges/version.svg` 以及 `README.md`、`docs/README_EN.md`、`docs/README_JA.md` 中的桌面安装包版本直链；`npm run check` 会强制校验三语文档直链与 `notesI18n` 完整性。
+- **版本号、多语种更新说明与下载直链自动同步**：修改 `package.json` 版本号与 `version.json` 的 `notesI18n`（`zh`、`en`、`ja`）后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步 `version.json` 顶层兼容 `notes`、`docs/badges/version.svg` 以及 `README.md`、`docs/README_ZH.md`、`docs/README_JA.md` 中的桌面安装包版本直链；`npm run check` 会强制校验三语文档直链与 `notesI18n` 完整性。
 - **修改验证步骤**：
   1. 修改桌面端前端源码后执行 `npm run desktop:ui` 生成最新静态产物。
   2. 执行 `npm run check` 完成全仓语法与文档版本直链一致性检查。

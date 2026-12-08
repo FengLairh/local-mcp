@@ -18,7 +18,7 @@ for (const file of files) {
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const ver = String(pkg.version || "").trim();
-for (const doc of ["README.md", "docs/README_EN.md", "docs/README_JA.md"]) {
+for (const doc of ["README.md", "docs/README_ZH.md", "docs/README_JA.md"]) {
   if (!existsSync(doc)) continue;
   const text = readFileSync(doc, "utf8");
   for (const suffix of ["win-x64.msi", "win-x64-portable.zip", "mac-arm64.dmg"]) {
