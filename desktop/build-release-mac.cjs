@@ -19,6 +19,38 @@ function copyFileChecked(src, dest) {
   fs.copyFileSync(src, dest);
 }
 
+function pruneNodeModules(modulesDir) {
+  if (!fs.existsSync(modulesDir)) return { removedFiles: 0, removedDirs: 0 };
+  const dropDirNames = new Set(["test", "tests", "__tests__", "docs", ".github", "example", "examples"]);
+  const keepLegalRe = /^(?:license|notice)(?:[.\-_].*)?$/i;
+  const dropFileRe = /(?:\.d\.[cm]?ts|\.map)$/i;
+  const dropDocFileRe = /^(?:readme|changelog|history)(?:[.\-_].*)?$/i;
+  let removedFiles = 0;
+  let removedDirs = 0;
+
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (dropDirNames.has(entry.name.toLowerCase())) {
+          fs.rmSync(full, { recursive: true, force: true });
+          removedDirs += 1;
+        } else {
+          walk(full);
+        }
+      } else if (entry.isFile()) {
+        if (keepLegalRe.test(entry.name)) continue;
+        if (dropFileRe.test(entry.name) || dropDocFileRe.test(entry.name)) {
+          fs.rmSync(full, { force: true });
+          removedFiles += 1;
+        }
+      }
+    }
+  };
+  walk(modulesDir);
+  return { removedFiles, removedDirs };
+}
+
 async function main() {
   if (process.platform !== "darwin") {
     throw new Error("macOS release build must run on macOS.");
@@ -86,6 +118,8 @@ async function main() {
       cwd: stageDir,
       stdio: "inherit",
     });
+    const pruned = pruneNodeModules(path.join(stageDir, "node_modules"));
+    console.log(`[mac-release] Pruned ${pruned.removedFiles} non-runtime files and ${pruned.removedDirs} dirs from node_modules.`);
 
     const cfSrc = await ensureCloudflaredBinary({ rootDir: ROOT_DIR, platform: "darwin", arch: "arm64" });
     copyFileChecked(cfSrc, path.join(binDir, "cloudflared"));

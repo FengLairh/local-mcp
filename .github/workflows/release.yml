@@ -275,7 +275,8 @@ jobs:
           mkdir -p release-out
           cp "$DMG_PATH" "$ZIP_PATH" release-out/
           cp "$DMG_PATH" "release-out/LocalMCP-mac-arm64.dmg"
-          shasum -a 256 release-out/*
+          (cd release-out && shasum -a 256 LocalMCP-* > SHA256SUMS-mac.txt)
+          cat release-out/SHA256SUMS-mac.txt
 
       - name: Upload macOS release artifact
         uses: actions/upload-artifact@v4
@@ -304,11 +305,29 @@ jobs:
 
           for i in $(seq 1 36); do
             if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+              if gh release download "$TAG_NAME" -p "SHA256SUMS.txt" -D release-out --clobber >/dev/null 2>&1; then
+                awk '
+                  FNR == NR {
+                    if (NF >= 2) mac[$2] = $0
+                    next
+                  }
+                  {
+                    if (NF >= 2 && !($2 in mac)) print $0
+                  }
+                  END {
+                    for (k in mac) print mac[k]
+                  }
+                ' release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt | sort -k2 > release-out/SHA256SUMS.merged.txt
+                mv release-out/SHA256SUMS.merged.txt release-out/SHA256SUMS.txt
+              else
+                cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
+              fi
               gh release upload "$TAG_NAME" release-out/* --clobber
               exit 0
             fi
             sleep 10
           done
+          cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
           gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
 
   sync-latest-aliases:

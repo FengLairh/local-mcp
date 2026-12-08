@@ -1,35 +1,35 @@
 {
-  "version": "0.1.9",
+  "version": "0.1.10",
   "releasedAt": "2026-12-08",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "全新重构「智能体」与「技能」双页面：左侧导航拆分独立技能页，支持逐智能体独立会话接入开关、专属技能联动筛选、已发现技能目录一键下拉锁定，以及程序/目录/操作列严格垂直对齐",
-    "新增临时端口预览与云端沙箱反向穿透（expose_port）：免 SSH 复用现有安全隧道透出本地服务或通过反向中继实时预览云端沙箱，配齐配置原子写自愈（.bak）与白屏异常一键复制诊断日志恢复引导",
-    "跨平台热更新稳定性、性能与安装包升级：加固无损热切换子进程生命周期回收并补齐 macOS arm64 / Windows x64 全套双端安装包；Windows 优先走原生 IPC 复用本机 Everything 大幅降低常驻内存，默认切换标准 MSI 安装包并移除内置 frpc，默认密钥升级为 36 位长 UUID，协议切换为 Apache-2.0（含 NOTICE）"
+    "热更新 / 全量更新透明标识与实时 MB 进度：设置页更新区直接标明当前走「热更新（免重启不断连）」或「全量更新（自动覆盖重连）」及预计包体积，下载按钮实时显示已下载 / 总 MB 与重连续传状态",
+    "下载断线自动重连与 HTTP Range 断点续传：取消固定 180 秒总超时，改为 25 秒空闲流式看门狗与最多 5 次自动退避重连，支持跨重启续传、完成校验复用，以及启动时自动清理低版本/超时安装包与旧版 NSIS 残留",
+    "安装流程提速与官方一行命令极速安装：修复 Windows .msi 全量包静默升级漏判并瘦身依赖散碎文件以加速安装；新增 Windows PowerShell 与 macOS 一行命令极速安装脚本（自动断点续传、SHA-256 校验与清除 macOS 隔离属性）"
   ],
   "notesI18n": {
     "zh": [
-      "全新重构「智能体」与「技能」双页面：左侧导航拆分独立技能页，支持逐智能体独立会话接入开关、专属技能联动筛选、已发现技能目录一键下拉锁定，以及程序/目录/操作列严格垂直对齐",
-      "新增临时端口预览与云端沙箱反向穿透（expose_port）：免 SSH 复用现有安全隧道透出本地服务或通过反向中继实时预览云端沙箱，配齐配置原子写自愈（.bak）与白屏异常一键复制诊断日志恢复引导",
-      "跨平台热更新稳定性、性能与安装包升级：加固无损热切换子进程生命周期回收并补齐 macOS arm64 / Windows x64 全套双端安装包；Windows 优先走原生 IPC 复用本机 Everything 大幅降低常驻内存，默认切换标准 MSI 安装包并移除内置 frpc，默认密钥升级为 36 位长 UUID，协议切换为 Apache-2.0（含 NOTICE）"
+      "热更新 / 全量更新透明标识与实时 MB 进度：设置页更新区直接标明当前走「热更新（免重启不断连）」或「全量更新（自动覆盖重连）」及预计包体积，下载按钮实时显示已下载 / 总 MB 与重连续传状态",
+      "下载断线自动重连与 HTTP Range 断点续传：取消固定 180 秒总超时，改为 25 秒空闲流式看门狗与最多 5 次自动退避重连，支持跨重启续传、完成校验复用，以及启动时自动清理低版本/超时安装包与旧版 NSIS 残留",
+      "安装流程提速与官方一行命令极速安装：修复 Windows .msi 全量包静默升级漏判并瘦身依赖散碎文件以加速安装；新增 Windows PowerShell 与 macOS 一行命令极速安装脚本（自动断点续传、SHA-256 校验与清除 macOS 隔离属性）"
     ],
     "en": [
-      "Redesigned dedicated Agents & Skills pages: split Skills into its own sidebar tab with per-agent session toggles, scoped skill filtering, 1-click discovered folder dropdown lock, and strictly aligned table columns",
-      "Added temporary port preview & reverse sandbox relay (expose_port) over the active tunnel without SSH, plus atomic settings self-healing (.bak) and a crash recovery guide with 1-click diagnostic log copy",
-      "Cross-platform hot-swap reliability, performance & packaging upgrades: hardened zero-drop hot-swap process lifecycle cleanup across macOS arm64 & Windows x64, native Windows Everything IPC reuse (~210 MB RAM saved), standard single-user MSI installer without bundled frpc, 36-char UUID default secrets, and Apache-2.0 license with NOTICE"
+      "Transparent Hot Patch vs Full Update badges & live MB progress: clearly indicates Hot Patch (zero-drop) or Full Update (auto-install & reconnect) with expected size, plus real-time downloaded/total MB and resuming status",
+      "Auto-reconnecting resumable downloads & automatic cleanup: replaced fixed 180s timeout with a 25s idle stall watchdog, up to 5 HTTP Range (206) resume retries across restarts, verified package reuse, and startup pruning of outdated/expired downloads & legacy NSIS leftovers",
+      "Faster installer & official one-line install scripts: fixed Windows .msi silent upgrade detection and pruned non-runtime node_modules clutter; added official Windows PowerShell and macOS one-line install scripts with resumable download, SHA-256 verification, and automatic macOS quarantine clearing"
     ],
     "ja": [
-      "「エージェント」と「スキル」画面を独立分割・刷新：エージェント別のセッション連携スイッチ、固有スキル絞り込み、検出済みスキルフォルダのワンクリック固定、および列の厳密な縦揃えに対応",
-      "SSH 不要の一時ポートプレビュー＆クラウドサンドボックス逆中継（expose_port）を追加し、設定ファイルのアトミック保存・自動自己修復（.bak）と診断ログコピー付きリカバリー画面を実装",
-      "クロスプラットフォーム無瞬断更新・性能・インストーラーを強化：ホットスワップ時の子プロセスライフサイクル保護と macOS arm64 / Windows x64 両対応パッケージを整備、Windows ネイティブ IPC による既存 Everything 再利用、frpc 非同梱の標準 MSI インストーラー、36 文字 UUID 既定キーおよび Apache-2.0（NOTICE 付）を採用"
+      "ホット更新 / フル更新の明示表示とリアルタイム MB 進捗：設定画面の更新欄に「ホット更新（無瞬断・再起動不要）」または「フル更新（自動上書き再接続）」と予想サイズを表示し、ダウンロード中・再接続中の MB 進捗をリアルタイム更新",
+      "切断時の自動再接続・HTTP Range レジュームと履歴自動整理：固定 180 秒タイムアウトを 25 秒アイドル監視＋最大 5 回の自動レジューム再試行へ刷新し、起動時の旧バージョン／期限切れパッケージおよび旧 NSIS 残骸の自動削除を追加",
+      "インストール高速化と公式ワンライン導入スクリプト：Windows .msi サイレント更新の判定漏れ修正と依存ファイルのスリム化を実施し、レジューム・SHA-256 検証・macOS 隔離属性解除に対応した Windows / macOS 向け一行インストールスクリプトを追加"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/patch-LocalMCP-0.1.9-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/patch-LocalMCP-0.1.10-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-mac-arm64.dmg"
   }
 }

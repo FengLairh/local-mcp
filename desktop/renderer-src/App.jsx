@@ -68,6 +68,20 @@ function formatShortTime(iso) {
   return d.toTimeString().slice(0, 8);
 }
 
+function formatUpdateMbValue(bytes) {
+  const mb = Math.max(0, Number(bytes) || 0) / (1024 * 1024);
+  return mb < 1 ? mb.toFixed(2) : mb.toFixed(1);
+}
+
+function formatUpdateBadgeMb(bytes) {
+  const num = Number(bytes) || 0;
+  if (num <= 0) return "";
+  const mb = num / (1024 * 1024);
+  if (mb < 1) return `${mb.toFixed(2)} MB`;
+  if (mb >= 10) return `${Math.round(mb)} MB`;
+  return `${mb.toFixed(1)} MB`;
+}
+
 function formatAuditEntry(rec, idx = 0, logsCopy) {
   if (!rec || typeof rec !== "object") return rec;
   if (rec.raw && String(rec.raw).trim().startsWith("{")) {
@@ -2513,6 +2527,30 @@ export default function App() {
                                 {dCopy.settings.newVersionPrefix}{state.updateInfo.latestVersion}
                               </span>
                             )}
+                            {state.updateInfo?.hasUpdate &&
+                              (state.updateInfo.updateMode === "hot" ||
+                                state.updateInfo.updateMode === "full") && (
+                                <span
+                                  className={cn(
+                                    "rounded-[2px] border px-2 py-0.5 text-[13px]",
+                                    state.updateInfo.updateMode === "hot"
+                                      ? "border-[#dfb053]/50 bg-[#dfb053]/10 text-foreground"
+                                      : "border-border bg-muted/50 text-muted-foreground"
+                                  )}
+                                >
+                                  {(() => {
+                                    const sizeText = formatUpdateBadgeMb(state.updateInfo.expectedBytes);
+                                    if (state.updateInfo.updateMode === "hot") {
+                                      return sizeText
+                                        ? dCopy.settings.updateModeHotWithSize.replace("{size}", sizeText)
+                                        : dCopy.settings.updateModeHot;
+                                    }
+                                    return sizeText
+                                      ? dCopy.settings.updateModeFullWithSize.replace("{size}", sizeText)
+                                      : dCopy.settings.updateModeFull;
+                                  })()}
+                                </span>
+                              )}
                           </div>
                           <div className="flex shrink-0 items-center gap-1.5">
                             <Button
@@ -2563,7 +2601,15 @@ export default function App() {
                                 }}
                               >
                                 {state.updateInfo?.downloading
-                                  ? `${dCopy.settings.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
+                                  ? state.updateInfo.retrying
+                                    ? `${dCopy.settings.retryingPrefix}${state.updateInfo.downloadProgress || 0}%...`
+                                    : Number(state.updateInfo.totalBytes) > 0
+                                    ? `${dCopy.settings.downloadingPrefix}${
+                                        state.updateInfo.downloadProgress || 0
+                                      }% (${formatUpdateMbValue(
+                                        state.updateInfo.downloadedBytes
+                                      )} / ${formatUpdateMbValue(state.updateInfo.totalBytes)} MB)`
+                                    : `${dCopy.settings.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
                                   : state.updateInfo?.hasUpdate
                                   ? state.updateInfo?.readyToApply
                                     ? dCopy.settings.applyReadyBtn

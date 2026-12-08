@@ -92,6 +92,21 @@ export function buildReleaseNotesMarkdown({
   }
   lines.push("");
   lines.push("</details>");
+  lines.push("");
+  lines.push("<details>");
+  lines.push("<summary><b>一行命令极速安装 / One-Line Quick Install / ワンライン高速インストール</b></summary>");
+  lines.push("");
+  lines.push("Windows (PowerShell):");
+  lines.push("```powershell");
+  lines.push("irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex");
+  lines.push("```");
+  lines.push("");
+  lines.push("macOS (Apple Silicon):");
+  lines.push("```bash");
+  lines.push("curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash");
+  lines.push("```");
+  lines.push("");
+  lines.push("</details>");
 
   const cleanSums = (Array.isArray(checksumLines) ? checksumLines : [])
     .map((l) => String(l || "").trim())

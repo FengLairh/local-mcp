@@ -64,11 +64,17 @@ function parseReleaseMarkdownNotes(rawBody) {
   const lines = clean.split(/\r?\n/);
   const notesI18n = {};
   let currentLang = "";
+  let inFence = false;
   const flat = [];
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || line.startsWith("```") || line.startsWith("|")) continue;
+    if (!line) continue;
+    if (line.startsWith("```")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || line.startsWith("|")) continue;
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
       notesI18n.zh = notesI18n.zh || [];
@@ -112,12 +118,22 @@ class RuntimeManager extends EventEmitter {
     this.mode = options.mode || "dev";
     this.updateSources = Array.isArray(options.updateSources) && options.updateSources.length > 0 ? options.updateSources : UPDATE_SOURCES;
     this.allowLoopbackPatchForTests = Boolean(options.allowLoopbackPatchForTests);
+    this.downloadRetryDelaysMs = Array.isArray(options.downloadRetryDelaysMs)
+      ? options.downloadRetryDelaysMs
+      : [1000, 2000, 4000, 6000, 8000];
+    this.downloadStallTimeoutMs =
+      Number(options.downloadStallTimeoutMs) > 0 ? Number(options.downloadStallTimeoutMs) : 25000;
+    this.hotRetryDelaysMs = Array.isArray(options.hotRetryDelaysMs)
+      ? options.hotRetryDelaysMs
+      : [600, 1200, 2000];
     this.appVersion = this.readCurrentVersion();
     this.updateInfo = {
       currentVersion: this.appVersion,
       latestVersion: this.appVersion,
       hasUpdate: false,
       readyToApply: false,
+      updateMode: "",
+      expectedBytes: 0,
       notes: [],
       notesI18n: {},
       releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
@@ -126,7 +142,10 @@ class RuntimeManager extends EventEmitter {
       patchManifestUrl: "",
       checking: false,
       downloading: false,
+      retrying: false,
       downloadProgress: 0,
+      downloadedBytes: 0,
+      totalBytes: 0,
       checkedAt: "",
       error: "",
     };
@@ -136,6 +155,7 @@ class RuntimeManager extends EventEmitter {
     this.logDir = path.join(this.dataDir, ".mcp-logs");
     this.auditDir = path.join(this.dataDir, ".mcp-audit");
     this.artifactDir = path.join(this.dataDir, ".mcp-artifacts");
+    this.downloadsDir = path.join(this.artifactDir, "downloads");
     this.sessionEnvPath = path.join(this.artifactDir, "quick-session.env");
     this.settingsPath = path.join(this.artifactDir, "desktop-settings.json");
     this.mainLogPath = path.join(this.logDir, "desktop-main.log");
@@ -146,6 +166,12 @@ class RuntimeManager extends EventEmitter {
     fs.mkdirSync(this.logDir, { recursive: true });
     fs.mkdirSync(this.auditDir, { recursive: true });
     fs.mkdirSync(this.artifactDir, { recursive: true });
+    fs.mkdirSync(this.downloadsDir, { recursive: true });
+    try {
+      this.pruneDownloadedUpdates();
+    } catch {
+      // ignore startup download cleanup errors
+    }
 
     this.disposed = false;
     this.nodeBinary = this.resolveNodeBinary();
@@ -410,12 +436,21 @@ class RuntimeManager extends EventEmitter {
     if (best) {
       const hasUpdate = compareSemver(best.latestVersion, this.appVersion) > 0;
       const readyToApply = hasUpdate && this.hasStagedHotVersion(best.latestVersion);
+      let updateMode = "";
+      let expectedBytes = 0;
+      if (hasUpdate) {
+        const probe = await this.probeUpdateModeAndSize(best);
+        updateMode = probe.updateMode;
+        expectedBytes = probe.expectedBytes;
+      }
       this.updateInfo = {
         ...this.updateInfo,
         currentVersion: this.appVersion,
         latestVersion: best.latestVersion,
         hasUpdate,
         readyToApply,
+        updateMode,
+        expectedBytes,
         notes: best.notes || [],
         notesI18n: best.notesI18n || {},
         releasePage: best.releasePage,
@@ -424,6 +459,7 @@ class RuntimeManager extends EventEmitter {
         patchManifestUrl: best.patchManifestUrl,
         checking: false,
         downloading: false,
+        retrying: false,
         checkedAt: new Date().toISOString(),
         error: "",
       };
@@ -441,6 +477,135 @@ class RuntimeManager extends EventEmitter {
     return this.updateInfo;
   }
 
+  getTrustedReleaseHostRegex() {
+    return this.allowLoopbackPatchForTests
+      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
+      : /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+  }
+
+  async fetchContentLengthHead(url, timeoutMs = 3500) {
+    if (!url || !/^https?:\/\//i.test(url)) return 0;
+    try {
+      const res = await fetch(url, {
+        method: "HEAD",
+        redirect: "follow",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+      });
+      if (!res.ok) return 0;
+      const len = Number(res.headers.get("content-length") || 0);
+      return Number.isFinite(len) && len > 0 ? len : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  async probeUpdateModeAndSize(cand) {
+    const trustedHostRe = this.getTrustedReleaseHostRegex();
+    const hotPreconditionsOk = Boolean(
+      this.isBundled &&
+        this.mode !== "dev" &&
+        (this.allowLoopbackPatchForTests || this.hasBundledCuaDriver()) &&
+        (this.allowLoopbackPatchForTests || !(this.mode === "installed" && isLegacyProgramFilesInstall()))
+    );
+    const manifestUrl = String(cand?.patchManifestUrl || "").trim();
+    const patchUrl = String(cand?.patchUrl || "").trim();
+
+    if (hotPreconditionsOk && trustedHostRe.test(manifestUrl) && trustedHostRe.test(patchUrl)) {
+      try {
+        const res = await fetch(manifestUrl, {
+          redirect: "follow",
+          signal: AbortSignal.timeout(3500),
+          headers: { Accept: "application/json", "User-Agent": `LocalMCP/${this.appVersion}` },
+        });
+        if (res.ok) {
+          const manifest = await res.json();
+          if (manifest && manifest.runtimeAbi === this.getRuntimeAbi()) {
+            const patchSize = Number(manifest.patchSize || 0);
+            return {
+              updateMode: "hot",
+              expectedBytes: Number.isFinite(patchSize) && patchSize > 0 ? patchSize : 0,
+            };
+          }
+        }
+      } catch {
+        // Fall through to full update mode probe
+      }
+    }
+
+    const dlUrl = String(cand?.downloadUrl || "").trim();
+    const expectedBytes =
+      dlUrl && dlUrl !== cand?.releasePage ? await this.fetchContentLengthHead(dlUrl, 3500) : 0;
+    return {
+      updateMode: "full",
+      expectedBytes,
+    };
+  }
+
+  pruneDownloadedUpdates({ nowMs = Date.now(), maxAgeMs = 48 * 60 * 60 * 1000, scanDirs } = {}) {
+    const dirs = Array.isArray(scanDirs)
+      ? Array.from(new Set(scanDirs.filter(Boolean)))
+      : Array.from(new Set([this.downloadsDir, os.tmpdir()].filter(Boolean)));
+    const installerRe = /^LocalMCP-.*(?:\.msi|\.exe|\.dmg|-portable\.zip|-mac-arm64\.zip)$/i;
+    const versionRe = /^LocalMCP-v?(\d+\.\d+\.\d+)(?:-|\.)/i;
+    const removed = [];
+    const kept = [];
+
+    for (const dir of dirs) {
+      if (!fs.existsSync(dir)) continue;
+      let entries = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      const entryNames = new Set(entries.map((e) => e.name));
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const name = entry.name;
+        let isPart = false;
+        let isMeta = false;
+        let baseName = name;
+        if (name.endsWith(".part.meta.json")) {
+          isMeta = true;
+          baseName = name.slice(0, -".part.meta.json".length);
+        } else if (name.endsWith(".part")) {
+          isPart = true;
+          baseName = name.slice(0, -".part".length);
+        }
+        if (!installerRe.test(baseName)) continue;
+
+        const fullPath = path.join(dir, name);
+        let stat;
+        try {
+          stat = fs.statSync(fullPath);
+        } catch {
+          continue;
+        }
+        const ageMs = nowMs - stat.mtimeMs;
+        const vm = baseName.match(versionRe);
+        const fileVer = vm ? vm[1] : "";
+        const isOutdatedVersion = Boolean(fileVer && compareSemver(fileVer, this.appVersion) <= 0);
+        const isExpired = ageMs > maxAgeMs;
+        const isOrphanMeta = isMeta && !entryNames.has(`${baseName}.part`);
+        const isFinishedUnversionedOrNonPart =
+          !isPart && !isMeta && (!fileVer || path.resolve(dir) !== path.resolve(this.downloadsDir));
+
+        if (isOutdatedVersion || isExpired || isOrphanMeta || isFinishedUnversionedOrNonPart) {
+          try {
+            fs.rmSync(fullPath, { force: true });
+            removed.push(fullPath);
+          } catch {
+            // ignore locked file cleanup error
+          }
+        } else {
+          kept.push(fullPath);
+        }
+      }
+    }
+    return { removed, kept };
+  }
+
   hasBundledCuaDriver() {
     if (!this.binDir) return false;
     const exe = process.platform === "win32" ? "cua-driver.exe" : "cua-driver";
@@ -454,6 +619,43 @@ class RuntimeManager extends EventEmitter {
     } catch {
       return "";
     }
+  }
+
+  async fetchBufferWithRetry(url, { accept = "*/*", timeoutMs = 15000, onRetry } = {}) {
+    const delays = Array.isArray(this.hotRetryDelaysMs) ? this.hotRetryDelaysMs : [600, 1200, 2000];
+    let lastErr = null;
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(new Error("Request timeout")), timeoutMs);
+      try {
+        const res = await fetch(url, {
+          redirect: "follow",
+          signal: ctrl.signal,
+          headers: { Accept: accept, "User-Agent": `LocalMCP/${this.appVersion}` },
+        });
+        if (res.status === 404) {
+          return { ok: false, status: 404, buffer: null };
+        }
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          return { ok: true, status: res.status, buffer: buf };
+        }
+        const err = new Error(`HTTP ${res.status}`);
+        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+          return { ok: false, status: res.status, buffer: null, error: err };
+        }
+        lastErr = err;
+      } catch (err) {
+        lastErr = err;
+      } finally {
+        clearTimeout(timer);
+      }
+      if (attempt < delays.length) {
+        if (typeof onRetry === "function") onRetry(attempt + 1, lastErr);
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+      }
+    }
+    throw lastErr || new Error("Network error");
   }
 
   async stageHotUpdateIfCompatible({ silent = false } = {}) {
@@ -478,54 +680,61 @@ class RuntimeManager extends EventEmitter {
       return { mode: "hot", alreadyStaged: true };
     }
 
-    const trustedHostRe = this.allowLoopbackPatchForTests
-      ? /^https?:\/\/(127\.0\.0\.1:\d+\/|github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i
-      : /^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i;
+    const trustedHostRe = this.getTrustedReleaseHostRegex();
     const manifestUrl = String(this.updateInfo.patchManifestUrl || "").trim();
     const patchUrl = String(this.updateInfo.patchUrl || "").trim();
     if (!trustedHostRe.test(manifestUrl) || !trustedHostRe.test(patchUrl)) {
       return { mode: "full", reason: "untrusted_or_missing_patch_url" };
     }
 
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 30000);
     try {
-      const mRes = await fetch(manifestUrl, {
-        redirect: "follow",
-        signal: ctrl.signal,
-        headers: { Accept: "application/json", "User-Agent": `LocalMCP/${this.appVersion}` },
+      const mFetched = await this.fetchBufferWithRetry(manifestUrl, {
+        accept: "application/json",
+        timeoutMs: 12000,
       });
-      if (!mRes.ok) {
-        if (mRes.status === 404) {
+      if (!mFetched.ok) {
+        if (mFetched.status === 404) {
           return { mode: "full", reason: "manifest_http_404" };
         }
-        return { mode: "error", reason: `manifest_http_${mRes.status}` };
+        return { mode: "error", reason: `manifest_http_${mFetched.status}` };
       }
-      const manifest = await mRes.json();
+      const manifest = JSON.parse(mFetched.buffer.toString("utf8"));
       const currentAbi = this.getRuntimeAbi();
       if (!manifest || manifest.runtimeAbi !== currentAbi) {
         return { mode: "full", reason: "runtime_abi_changed" };
       }
 
+      const expectedPatchBytes = Number(manifest.patchSize || 0) || 0;
       if (!silent) {
-        this.updateInfo = { ...this.updateInfo, downloading: true, downloadProgress: 10, error: "" };
+        this.updateInfo = {
+          ...this.updateInfo,
+          downloading: true,
+          retrying: false,
+          downloadProgress: 10,
+          downloadedBytes: 0,
+          totalBytes: expectedPatchBytes,
+          error: "",
+        };
         this.emitState();
       }
 
-      const pRes = await fetch(patchUrl, {
-        redirect: "follow",
-        signal: ctrl.signal,
-        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
+      const pFetched = await this.fetchBufferWithRetry(patchUrl, {
+        timeoutMs: 25000,
+        onRetry: () => {
+          if (!silent) {
+            this.updateInfo = { ...this.updateInfo, downloading: true, retrying: true };
+            this.emitState();
+          }
+        },
       });
-      if (!pRes.ok) {
+      if (!pFetched.ok || !pFetched.buffer) {
         if (!silent) {
-          this.updateInfo = { ...this.updateInfo, downloading: false };
+          this.updateInfo = { ...this.updateInfo, downloading: false, retrying: false };
           this.emitState();
         }
-        return { mode: "error", reason: `patch_http_${pRes.status}` };
+        return { mode: "error", reason: `patch_http_${pFetched.status}` };
       }
-      const arrayBuf = await pRes.arrayBuffer();
-      const zipBuffer = Buffer.from(arrayBuf);
+      const zipBuffer = pFetched.buffer;
 
       const staged = stageHotPatch({
         zipBuffer,
@@ -541,7 +750,10 @@ class RuntimeManager extends EventEmitter {
       this.updateInfo = {
         ...this.updateInfo,
         downloading: false,
+        retrying: false,
         downloadProgress: 100,
+        downloadedBytes: zipBuffer.length,
+        totalBytes: zipBuffer.length,
         readyToApply: true,
         error: "",
       };
@@ -550,13 +762,11 @@ class RuntimeManager extends EventEmitter {
       return { mode: "hot", staged };
     } catch (err) {
       if (!silent) {
-        this.updateInfo = { ...this.updateInfo, downloading: false };
+        this.updateInfo = { ...this.updateInfo, downloading: false, retrying: false };
         this.emitState();
       }
       this.writeAppLog("warn", `Hot-update stage failed: ${err?.message || err}`);
       return { mode: "error", reason: err?.message || String(err) };
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -568,10 +778,8 @@ class RuntimeManager extends EventEmitter {
       await this.checkForUpdates({ silent: false });
     }
     const rawUrl = String(this.updateInfo.downloadUrl || "").trim();
-    if (
-      !rawUrl ||
-      !/^https:\/\/(github\.com\/ssesweb\/local-mcp\/|objects\.githubusercontent\.com\/|release-assets\.githubusercontent\.com\/)/i.test(rawUrl)
-    ) {
+    const trustedHostRe = this.getTrustedReleaseHostRegex();
+    if (!rawUrl || !trustedHostRe.test(rawUrl)) {
       throw new Error("未获取到直连安装包地址，请在浏览器打开下载页");
     }
     const parsed = new URL(rawUrl);
@@ -581,52 +789,339 @@ class RuntimeManager extends EventEmitter {
     if (![".exe", ".dmg", ".zip", ".msi"].includes(ext)) {
       throw new Error("当前更新链接为网页地址，请在浏览器打开下载");
     }
-    const destPath = path.join(os.tmpdir(), baseName);
 
-    this.updateInfo = { ...this.updateInfo, downloading: true, downloadProgress: 0, error: "" };
-    this.emitState();
+    fs.mkdirSync(this.downloadsDir, { recursive: true });
+    const destPath = path.join(this.downloadsDir, baseName);
+    const partPath = `${destPath}.part`;
+    const metaPath = `${destPath}.part.meta.json`;
 
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 180000);
-    try {
-      const res = await fetch(rawUrl, {
-        redirect: "follow",
-        signal: ctrl.signal,
-        headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
-      });
-      if (!res.ok || !res.body) {
-        throw new Error(`下载失败 (HTTP ${res.status})`);
+    const readPartMeta = () => {
+      try {
+        if (!fs.existsSync(metaPath)) return null;
+        return JSON.parse(fs.readFileSync(metaPath, "utf8"));
+      } catch {
+        return null;
       }
-      const total = Number(res.headers.get("content-length") || 0);
-      let received = 0;
-      let lastPct = -1;
-      const ws = fs.createWriteStream(destPath);
-      for await (const chunk of res.body) {
-        ws.write(chunk);
-        received += chunk.length;
-        if (total > 0) {
-          const pct = Math.min(99, Math.floor((received / total) * 100));
-          if (pct !== lastPct && (pct - lastPct >= 3 || pct === 99)) {
-            lastPct = pct;
-            this.updateInfo = { ...this.updateInfo, downloadProgress: pct };
-            this.emitState();
-          }
+    };
+    const writePartMeta = (meta) => {
+      try {
+        fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+      } catch {
+        // ignore metadata write errors
+      }
+    };
+    const parseContentRangeTotal = (headerVal) => {
+      const m = String(headerVal || "").match(/\/(\d+)\s*$/);
+      if (!m) return 0;
+      const n = Number(m[1]);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+
+    if (fs.existsSync(destPath)) {
+      let destSize = 0;
+      try {
+        destSize = fs.statSync(destPath).size;
+      } catch {
+        destSize = 0;
+      }
+      let knownTotal =
+        this.updateInfo.updateMode === "full" && Number(this.updateInfo.expectedBytes) > 0
+          ? Number(this.updateInfo.expectedBytes)
+          : 0;
+      if (!knownTotal) {
+        const meta = readPartMeta();
+        if (meta && meta.url === rawUrl && Number(meta.totalBytes) > 0) {
+          knownTotal = Number(meta.totalBytes);
         }
       }
-      await new Promise((resolve, reject) => {
-        ws.end(() => resolve());
-        ws.on("error", reject);
-      });
-      this.updateInfo = { ...this.updateInfo, downloading: false, downloadProgress: 100 };
+      if (!knownTotal && destSize > 0) {
+        knownTotal = await this.fetchContentLengthHead(rawUrl, 3500);
+      }
+      if (destSize > 0 && knownTotal > 0 && destSize === knownTotal) {
+        fs.rmSync(partPath, { force: true });
+        fs.rmSync(metaPath, { force: true });
+        this.updateInfo = {
+          ...this.updateInfo,
+          downloading: false,
+          retrying: false,
+          downloadProgress: 100,
+          downloadedBytes: destSize,
+          totalBytes: knownTotal,
+          error: "",
+        };
+        this.emitState();
+        return { ok: true, installerPath: destPath, ext, reused: true, bytes: destSize };
+      }
+    }
+
+    const initialMeta = readPartMeta();
+    const initialPartSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+    const initialTotal =
+      Number(initialMeta?.totalBytes) ||
+      (this.updateInfo.updateMode === "full" ? Number(this.updateInfo.expectedBytes) || 0 : 0);
+    const initialPct =
+      initialTotal > 0 && initialPartSize > 0
+        ? Math.min(99, Math.floor((initialPartSize / initialTotal) * 100))
+        : 0;
+
+    this.updateInfo = {
+      ...this.updateInfo,
+      downloading: true,
+      retrying: false,
+      downloadProgress: initialPct,
+      downloadedBytes: initialPartSize,
+      totalBytes: initialTotal,
+      error: "",
+    };
+    this.emitState();
+
+    const retryDelays = Array.isArray(this.downloadRetryDelaysMs)
+      ? this.downloadRetryDelaysMs
+      : [1000, 2000, 4000, 6000, 8000];
+    const stallTimeoutMs = this.downloadStallTimeoutMs || 25000;
+
+    let knownTotal = initialTotal;
+    let lastError = null;
+    let completed = false;
+    let attemptsUsed = 0;
+
+    try {
+      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        attemptsUsed = attempt + 1;
+        let meta = readPartMeta();
+        if (meta && meta.url && meta.url !== rawUrl) {
+          fs.rmSync(partPath, { force: true });
+          fs.rmSync(metaPath, { force: true });
+          meta = null;
+        }
+        let offset = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+        const headers = { "User-Agent": `LocalMCP/${this.appVersion}` };
+        if (offset > 0) {
+          headers.Range = `bytes=${offset}-`;
+          if (meta?.etag) {
+            headers["If-Range"] = meta.etag;
+          } else if (meta?.lastModified) {
+            headers["If-Range"] = meta.lastModified;
+          }
+        }
+
+        const ctrl = new AbortController();
+        let stallTimer = null;
+        const resetStallTimer = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            ctrl.abort(new Error(`下载超时（${Math.round(stallTimeoutMs / 1000)}s 无响应）`));
+          }, stallTimeoutMs);
+        };
+
+        try {
+          resetStallTimer();
+          const res = await fetch(rawUrl, {
+            redirect: "follow",
+            signal: ctrl.signal,
+            headers,
+          });
+          resetStallTimer();
+
+          if (res.status === 416) {
+            const remoteTotal = parseContentRangeTotal(res.headers.get("content-range")) || Number(meta?.totalBytes) || 0;
+            if (offset > 0 && remoteTotal > 0 && offset === remoteTotal) {
+              knownTotal = remoteTotal;
+              completed = true;
+              break;
+            }
+            fs.rmSync(partPath, { force: true });
+            fs.rmSync(metaPath, { force: true });
+            throw new Error("HTTP 416 range mismatch");
+          }
+
+          if (res.status !== 200 && res.status !== 206) {
+            const err = new Error(`下载失败 (HTTP ${res.status})`);
+            if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+              err.nonRetryable = true;
+            }
+            throw err;
+          }
+          if (!res.body) {
+            throw new Error("下载失败: 空响应体");
+          }
+
+          let writeFlags = "w";
+          let received = 0;
+          let totalBytes = 0;
+          if (res.status === 206 && offset > 0) {
+            writeFlags = "a";
+            received = offset;
+            const crTotal = parseContentRangeTotal(res.headers.get("content-range"));
+            const cl = Number(res.headers.get("content-length") || 0);
+            totalBytes = crTotal || (cl > 0 ? offset + cl : Number(meta?.totalBytes) || knownTotal || 0);
+          } else {
+            writeFlags = "w";
+            offset = 0;
+            received = 0;
+            totalBytes = Number(res.headers.get("content-length") || 0);
+          }
+          if (totalBytes > 0) {
+            knownTotal = totalBytes;
+          }
+
+          writePartMeta({
+            url: rawUrl,
+            etag: res.headers.get("etag") || meta?.etag || "",
+            lastModified: res.headers.get("last-modified") || meta?.lastModified || "",
+            totalBytes: knownTotal,
+            updatedAt: new Date().toISOString(),
+          });
+
+          const startPct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
+          this.updateInfo = {
+            ...this.updateInfo,
+            downloading: true,
+            retrying: false,
+            downloadProgress: startPct,
+            downloadedBytes: received,
+            totalBytes: knownTotal,
+            error: "",
+          };
+          this.emitState();
+
+          const ws = fs.createWriteStream(partPath, { flags: writeFlags });
+          let lastEmitAt = Date.now();
+          let lastPct = startPct;
+
+          const closeStreamSafe = () =>
+            new Promise((resolve) => {
+              if (ws.closed || ws.destroyed) {
+                resolve();
+                return;
+              }
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                resolve();
+              };
+              ws.once("finish", finish);
+              ws.once("close", finish);
+              ws.once("error", finish);
+              try {
+                ws.end();
+              } catch {
+                finish();
+              }
+            });
+
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            const finish = (err) => {
+              if (settled) return;
+              settled = true;
+              if (err) reject(err);
+              else resolve();
+            };
+            ws.on("error", finish);
+
+            (async () => {
+              try {
+                for await (const chunk of res.body) {
+                  resetStallTimer();
+                  const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                  if (!ws.write(buf)) {
+                    await new Promise((r) => ws.once("drain", r));
+                  }
+                  received += buf.length;
+                  const now = Date.now();
+                  const pct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
+                  if (pct !== lastPct || now - lastEmitAt >= 250) {
+                    lastPct = pct;
+                    lastEmitAt = now;
+                    this.updateInfo = {
+                      ...this.updateInfo,
+                      downloading: true,
+                      retrying: false,
+                      downloadProgress: pct,
+                      downloadedBytes: received,
+                      totalBytes: knownTotal,
+                    };
+                    this.emitState();
+                  }
+                }
+                await closeStreamSafe();
+                finish();
+              } catch (streamErr) {
+                await closeStreamSafe();
+                finish(streamErr);
+              }
+            })();
+          });
+
+          if (knownTotal > 0 && received < knownTotal) {
+            throw new Error(`连接提前断开 (${received}/${knownTotal} bytes)`);
+          }
+          completed = true;
+          break;
+        } catch (err) {
+          lastError = err;
+          if (err?.nonRetryable || attempt >= retryDelays.length) {
+            throw err;
+          }
+          const curBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+          const retryPct = knownTotal > 0 ? Math.min(99, Math.floor((curBytes / knownTotal) * 100)) : 0;
+          this.updateInfo = {
+            ...this.updateInfo,
+            downloading: true,
+            retrying: true,
+            downloadProgress: retryPct,
+            downloadedBytes: curBytes,
+            totalBytes: knownTotal,
+            error: "",
+          };
+          this.emitState();
+          this.writeAppLog(
+            "warn",
+            `Update download interrupted (attempt ${attempt + 1}/${retryDelays.length + 1}, ${curBytes}/${knownTotal || "?"} bytes): ${err?.message || err}`
+          );
+          await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        } finally {
+          if (stallTimer) clearTimeout(stallTimer);
+        }
+      }
+
+      if (!completed) {
+        throw lastError || new Error("下载未完成");
+      }
+
+      const finalSize = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+      if (knownTotal > 0 && finalSize !== knownTotal) {
+        throw new Error(`文件体积校验不匹配 (${finalSize}/${knownTotal} bytes)`);
+      }
+      if (fs.existsSync(destPath)) {
+        fs.rmSync(destPath, { force: true });
+      }
+      fs.renameSync(partPath, destPath);
+      fs.rmSync(metaPath, { force: true });
+
+      this.updateInfo = {
+        ...this.updateInfo,
+        downloading: false,
+        retrying: false,
+        downloadProgress: 100,
+        downloadedBytes: finalSize,
+        totalBytes: finalSize,
+        error: "",
+      };
       this.emitState();
-      return { ok: true, installerPath: destPath, ext };
+      return { ok: true, installerPath: destPath, ext, bytes: finalSize, attempts: attemptsUsed };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      this.updateInfo = { ...this.updateInfo, downloading: false, error: `下载失败: ${msg}` };
+      this.updateInfo = {
+        ...this.updateInfo,
+        downloading: false,
+        retrying: false,
+        error: `下载失败: ${msg}`,
+      };
       this.emitState();
       throw err;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

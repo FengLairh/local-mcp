@@ -50,9 +50,21 @@
 | Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**.
+> On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**, or use the one-line installer below (automatically clears quarantine attributes).
 >
 > Checksums (`SHA256SUMS.txt`) and all assets are available on [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest).
+
+#### One-Line Quick Install (Resumable Download + SHA-256 Verification + Silent Install)
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex
+```
+
+```bash
+# macOS (Apple Silicon)
+curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
+```
 
 ### CLI
 

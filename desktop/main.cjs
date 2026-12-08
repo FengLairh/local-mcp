@@ -874,7 +874,11 @@ async function doOpenDir(){
             writeReconnectMarker(this.runtimePaths.dataDir);
           }
 
-          if (process.platform === "win32" && prep.ext === ".exe" && this.runtimePaths.mode === "installed") {
+          if (
+            process.platform === "win32" &&
+            (prep.ext === ".exe" || prep.ext === ".msi") &&
+            this.runtimePaths.mode === "installed"
+          ) {
             launchWindowsSilentInstaller({
               installerPath: prep.installerPath,
               currentPid: process.pid,

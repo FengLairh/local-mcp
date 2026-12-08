@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
@@ -2086,4 +2086,237 @@ test("desktop settings atomic backup self-heals corrupted JSON and per-agent ses
   } finally {
     await manager.dispose();
   }
+});
+
+test("update downloader resumes via HTTP Range 206 after disconnects, prunes stale packages, and probes hot vs full mode", async t => {
+  const dir = await temporary(t);
+  const legacyDir = await temporary(t);
+  const payload = Buffer.alloc(128 * 1024);
+  for (let i = 0; i < payload.length; i += 1) {
+    payload[i] = (i * 31 + 17) & 0xff;
+  }
+
+  let getCount = 0;
+  const observedRanges = [];
+  const observedIfRanges = [];
+  let srvOrigin = "";
+
+  const probeManager = new RuntimeManager(root, {
+    dataDir: dir,
+    isBundled: true,
+    mode: "installed",
+    allowLoopbackPatchForTests: true,
+    downloadRetryDelaysMs: [15, 15, 15, 15, 15],
+    downloadStallTimeoutMs: 5000,
+  });
+  t.after(() => probeManager.dispose());
+  const currentAbi = probeManager.getRuntimeAbi();
+
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/LocalMCP-99.2.0-win-x64.msi") {
+      if (req.method === "HEAD") {
+        res.writeHead(200, {
+          "content-length": String(payload.length),
+          etag: '"msi-etag-v1"',
+        });
+        res.end();
+        return;
+      }
+      getCount += 1;
+      const rangeHeader = String(req.headers.range || "");
+      observedRanges.push(rangeHeader);
+      observedIfRanges.push(String(req.headers["if-range"] || ""));
+
+      if (getCount === 1) {
+        res.writeHead(200, {
+          "content-length": String(payload.length),
+          "accept-ranges": "bytes",
+          etag: '"msi-etag-v1"',
+        });
+        res.write(payload.subarray(0, 40960), () => {
+          setTimeout(() => req.socket.destroy(), 10);
+        });
+        return;
+      }
+
+      const m = rangeHeader.match(/^bytes=(\d+)-$/);
+      const start = m ? Number(m[1]) : 0;
+      if (getCount === 2) {
+        const endChunk = Math.min(payload.length, start + 40960);
+        res.writeHead(206, {
+          "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+          "content-length": String(payload.length - start),
+          etag: '"msi-etag-v1"',
+        });
+        res.write(payload.subarray(start, endChunk), () => {
+          setTimeout(() => req.socket.destroy(), 10);
+        });
+        return;
+      }
+
+      res.writeHead(206, {
+        "content-range": `bytes ${start}-${payload.length - 1}/${payload.length}`,
+        "content-length": String(payload.length - start),
+        etag: '"msi-etag-v1"',
+      });
+      res.end(payload.subarray(start));
+      return;
+    }
+
+    if (req.url === "/hot-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "99.2.0",
+          notes: ["热更新测试"],
+          notesI18n: { zh: ["热更新测试"], en: ["Hot update test"], ja: ["ホット更新テスト"] },
+          releasePage: srvOrigin + "/releases",
+          downloads: {
+            patchManifest: srvOrigin + "/hot-manifest.json",
+            patch: srvOrigin + "/patch-LocalMCP-99.2.0-app-patch.zip",
+            winSetup: srvOrigin + "/LocalMCP-99.2.0-win-x64.msi",
+            macZip: srvOrigin + "/LocalMCP-99.2.0-mac-arm64.zip",
+          },
+        })
+      );
+      return;
+    }
+
+    if (req.url === "/hot-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: "99.2.0", runtimeAbi: currentAbi, patchSize: 471859 }));
+      return;
+    }
+
+    if (req.url === "/full-version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "99.3.0",
+          notes: ["全量更新测试"],
+          notesI18n: { zh: ["全量更新测试"], en: ["Full update test"], ja: ["フル更新テスト"] },
+          releasePage: srvOrigin + "/releases",
+          downloads: {
+            patchManifest: srvOrigin + "/mismatch-manifest.json",
+            patch: srvOrigin + "/patch-LocalMCP-99.3.0-app-patch.zip",
+            winSetup: srvOrigin + "/LocalMCP-99.3.0-win-x64.msi",
+            macZip: srvOrigin + "/LocalMCP-99.3.0-mac-arm64.zip",
+          },
+        })
+      );
+      return;
+    }
+
+    if (req.url === "/mismatch-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ version: "99.3.0", runtimeAbi: "abi-e99-b9-mismatch", patchSize: 471859 }));
+      return;
+    }
+
+    if (req.url === "/LocalMCP-99.3.0-win-x64.msi" || req.url === "/LocalMCP-99.3.0-mac-arm64.zip") {
+      res.writeHead(200, { "content-length": "155189248" });
+      res.end();
+      return;
+    }
+
+    res.writeHead(404).end();
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    srv.close();
+  });
+  srvOrigin = ["http", "://127.0.0.1:", String(srv.address().port)].join("");
+
+  // 1. checkForUpdates identifies hot update mode + expectedBytes
+  probeManager.updateSources = [srvOrigin + "/hot-version.json"];
+  const hotUpd = await probeManager.checkForUpdates({ silent: false });
+  assert.equal(hotUpd.hasUpdate, true);
+  assert.equal(hotUpd.updateMode, "hot");
+  assert.equal(hotUpd.expectedBytes, 471859);
+
+  // 2. checkForUpdates identifies full update mode + expectedBytes from HEAD
+  probeManager.updateSources = [srvOrigin + "/full-version.json"];
+  const fullUpd = await probeManager.checkForUpdates({ silent: false });
+  assert.equal(fullUpd.hasUpdate, true);
+  assert.equal(fullUpd.updateMode, "full");
+  assert.equal(fullUpd.expectedBytes, 155189248);
+
+  // 3. downloadAndPrepareUpdate resumes across two disconnects via HTTP Range 206
+  const sawRetrying = [];
+  probeManager.on("state", (snap) => {
+    if (snap?.updateInfo?.retrying) sawRetrying.push(snap.updateInfo.downloadedBytes);
+  });
+  probeManager.updateInfo.downloadUrl = srvOrigin + "/LocalMCP-99.2.0-win-x64.msi";
+  probeManager.updateInfo.updateMode = "full";
+  probeManager.updateInfo.expectedBytes = payload.length;
+
+  const dlRes = await probeManager.downloadAndPrepareUpdate();
+  assert.equal(dlRes.ok, true);
+  assert.equal(dlRes.ext, ".msi");
+  assert.equal(path.dirname(dlRes.installerPath), probeManager.downloadsDir);
+  assert.equal(getCount, 3);
+  assert.equal(observedRanges[0], "");
+  assert.equal(observedRanges[1], "bytes=40960-");
+  assert.equal(observedIfRanges[1], '"msi-etag-v1"');
+  assert.equal(observedRanges[2], "bytes=81920-");
+  assert.ok(sawRetrying.length >= 2);
+
+  const downloadedBuf = await readFile(dlRes.installerPath);
+  assert.ok(downloadedBuf.equals(payload));
+  await assert.rejects(() => stat(`${dlRes.installerPath}.part`));
+  await assert.rejects(() => stat(`${dlRes.installerPath}.part.meta.json`));
+  assert.equal(probeManager.updateInfo.downloading, false);
+  assert.equal(probeManager.updateInfo.retrying, false);
+  assert.equal(probeManager.updateInfo.downloadProgress, 100);
+  assert.equal(probeManager.updateInfo.downloadedBytes, payload.length);
+  assert.equal(probeManager.updateInfo.totalBytes, payload.length);
+
+  // Second call reuses existing verified installer without issuing another GET
+  const reuseRes = await probeManager.downloadAndPrepareUpdate();
+  assert.equal(reuseRes.reused, true);
+  assert.equal(getCount, 3);
+
+  // 4. pruneDownloadedUpdates removes outdated/expired packages and preserves newer .part + meta
+  const outdatedMsi = path.join(probeManager.downloadsDir, "LocalMCP-0.0.1-win-x64.msi");
+  const currentPart = path.join(probeManager.downloadsDir, `LocalMCP-${probeManager.appVersion}-win-x64.msi.part`);
+  const expiredPart = path.join(probeManager.downloadsDir, "LocalMCP-99.9.9-win-x64.msi.part");
+  const keepPart = path.join(probeManager.downloadsDir, "LocalMCP-99.8.8-win-x64.msi.part");
+  const keepMeta = `${keepPart}.meta.json`;
+  const legacyOldExe = path.join(legacyDir, "LocalMCP-0.0.2-win-x64-setup.exe");
+  const unrelatedFile = path.join(probeManager.downloadsDir, "unrelated-notes.txt");
+
+  await writeFile(outdatedMsi, "old");
+  await writeFile(currentPart, "cur");
+  await writeFile(expiredPart, "expired");
+  await writeFile(keepPart, "partial-new");
+  await writeFile(keepMeta, JSON.stringify({ url: "https://example.invalid/a.msi", totalBytes: 999 }));
+  await writeFile(legacyOldExe, "legacy");
+  await writeFile(unrelatedFile, "keep-me");
+
+  const oldDate = new Date(Date.now() - 50 * 60 * 60 * 1000);
+  await utimes(expiredPart, oldDate, oldDate);
+
+  const pruneRes = probeManager.pruneDownloadedUpdates({
+    scanDirs: [probeManager.downloadsDir, legacyDir],
+  });
+  assert.ok(pruneRes.removed.includes(outdatedMsi));
+  assert.ok(pruneRes.removed.includes(currentPart));
+  assert.ok(pruneRes.removed.includes(expiredPart));
+  assert.ok(pruneRes.removed.includes(legacyOldExe));
+  await assert.rejects(() => stat(outdatedMsi));
+  await assert.rejects(() => stat(currentPart));
+  await assert.rejects(() => stat(expiredPart));
+  await assert.rejects(() => stat(legacyOldExe));
+  assert.ok((await stat(keepPart)).isFile());
+  assert.ok((await stat(keepMeta)).isFile());
+  assert.ok((await stat(unrelatedFile)).isFile());
+
+  // 5. MSI silent update script removes leftover NSIS Uninstall *.exe & HKCU entries without executing uninstaller
+  const winSilentScript = hotUpdater.buildWindowsSilentUpdateScript();
+  assert.ok(winSilentScript.includes("msiexec.exe") && winSilentScript.includes("'/qn'"));
+  assert.ok(winSilentScript.includes("Uninstall *.exe"));
+  assert.ok(winSilentScript.includes("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"));
+  assert.ok(winSilentScript.includes("WindowsInstaller -ne 1"));
 });

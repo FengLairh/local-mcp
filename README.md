@@ -50,9 +50,21 @@
 | Windows x64 | 绿色便携版（解压即用） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可。
+> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可，或直接使用下方一行命令安装（自动清除隔离属性）。
 >
 > 历史版本与校验文件 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
+
+#### 一行命令极速安装（自动断点续传下载 + SHA-256 校验 + 静默安装启动）
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex
+```
+
+```bash
+# macOS (Apple Silicon)
+curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
+```
 
 ### 命令行（CLI）
 
