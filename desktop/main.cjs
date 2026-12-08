@@ -351,7 +351,7 @@ class McpDesktopApplication {
       launchMacDmgMoveToApplications({
         currentAppPath,
         volumePath,
-        targetAppPath: "/Applications/本地智控.app",
+        targetAppPath: "/Applications/LocalMCP.app",
         currentPid: process.pid,
       });
       setTimeout(() => {
@@ -1318,9 +1318,6 @@ async function doOpenDir(){
         case "installUpdate": {
           if (!payload?.forceFull) {
             const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
-            if (hotRes?.mode === "error") {
-              throw new Error(`增量更新包下载失败 (${hotRes.reason || "network_error"})，请稍后重试`);
-            }
             if (hotRes?.mode === "hot") {
               if (this.runtime.phase === "connected") {
                 const swapRes = await this.applyOrRelaunchHotUpdate({ forceSilent: false });
@@ -1330,6 +1327,22 @@ async function doOpenDir(){
                 void this.applyOrRelaunchHotUpdate({ forceSilent: false });
               }, 250);
               return { ok: true, hotApplied: true, inPlace: false };
+            }
+            if (hotRes?.mode === "error") {
+              const dlUrl = String(this.runtime.updateInfo?.downloadUrl || "").trim();
+              const trustedHostRe = this.runtime.getTrustedReleaseHostRegex();
+              const hasDirectInstaller = Boolean(
+                dlUrl &&
+                  trustedHostRe.test(dlUrl) &&
+                  [".exe", ".dmg", ".zip", ".msi"].includes(path.extname(new URL(dlUrl).pathname).toLowerCase())
+              );
+              if (!hasDirectInstaller) {
+                throw new Error(`增量更新包下载失败 (${hotRes.reason || "network_error"})，请稍后重试`);
+              }
+              this.runtime.writeAppLog(
+                "warn",
+                `Hot-update stage failed (${hotRes.reason || "error"}), falling back to full installer: ${dlUrl}`
+              );
             }
           }
           const prep = await this.runtime.downloadAndPrepareUpdate();
