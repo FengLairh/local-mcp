@@ -21,6 +21,60 @@ function resolveElectronVersion(rootPkg) {
   return String(rootPkg?.devDependencies?.electron || "45.0.0").replace(/^[^\d]*/, "");
 }
 
+export function createZipFromDirectory(srcDir, zipPath) {
+  fs.rmSync(zipPath, { force: true });
+  const realSrcDir = fs.realpathSync.native ? fs.realpathSync.native(srcDir) : fs.realpathSync(srcDir);
+  if (process.platform === "win32") {
+    const psScript = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.IO.Compression",
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+      "$src = (Get-Item -LiteralPath $env:PATCH_SRC).FullName.TrimEnd('\\', '/')",
+      "$prefix = $src + '\\'",
+      "$dst = $env:PATCH_DST",
+      "if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Force }",
+      "$zip = [System.IO.Compression.ZipFile]::Open($dst, [System.IO.Compression.ZipArchiveMode]::Create)",
+      "try {",
+      "  Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {",
+      "    if (-not $_.FullName.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { throw \"Unexpected path prefix: $($_.FullName)\" }",
+      "    $rel = $_.FullName.Substring($prefix.Length).Replace('\\', '/')",
+      "    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null",
+      "  }",
+      "} finally {",
+      "  $zip.Dispose()",
+      "}",
+    ].join("\n");
+    execFileSync(
+      "powershell.exe",
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psScript],
+      {
+        stdio: "inherit",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          PATCH_SRC: realSrcDir,
+          PATCH_DST: zipPath,
+        },
+      }
+    );
+    return;
+  }
+  try {
+    execFileSync("zip", ["-qr", zipPath, "."], { cwd: srcDir, stdio: "inherit" });
+  } catch {
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        "import os,sys,zipfile; src,dst=sys.argv[1],sys.argv[2];\nwith zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as z:\n  for r,_,fs in os.walk(src):\n    for f in fs:\n      fp=os.path.join(r,f); z.write(fp, os.path.relpath(fp,src).replace('\\\\','/'))",
+        srcDir,
+        zipPath,
+      ],
+      { stdio: "inherit" }
+    );
+  }
+}
+
 export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
   const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
   const version = String(rootPkg.version || "0.0.7").trim();
@@ -79,44 +133,7 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
   fs.rmSync(patchPath, { force: true });
 
   try {
-    if (process.platform === "win32") {
-      execFileSync(
-        "powershell.exe",
-        [
-          "-NoLogo",
-          "-NoProfile",
-          "-NonInteractive",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-Command",
-          "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:PATCH_SRC, $env:PATCH_DST, [System.IO.Compression.CompressionLevel]::Optimal, $false, [System.Text.Encoding]::UTF8)",
-        ],
-        {
-          stdio: "inherit",
-          windowsHide: true,
-          env: {
-            ...process.env,
-            PATCH_SRC: stageDir,
-            PATCH_DST: patchPath,
-          },
-        }
-      );
-    } else {
-      try {
-        execFileSync("zip", ["-qr", patchPath, "."], { cwd: stageDir, stdio: "inherit" });
-      } catch {
-        execFileSync(
-          "python3",
-          [
-            "-c",
-            "import os,sys,zipfile; src,dst=sys.argv[1],sys.argv[2];\nwith zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as z:\n  for r,_,fs in os.walk(src):\n    for f in fs:\n      fp=os.path.join(r,f); z.write(fp, os.path.relpath(fp,src).replace('\\\\','/'))",
-            stageDir,
-            patchPath,
-          ],
-          { stdio: "inherit" }
-        );
-      }
-    }
+    createZipFromDirectory(stageDir, patchPath);
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }

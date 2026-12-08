@@ -96,6 +96,42 @@ function ensureNodeModulesLink(targetAppDir, bundledAppDir) {
   fs.symlinkSync(srcModules, dstModules, process.platform === "win32" ? "junction" : "dir");
 }
 
+function normalizeExtractedBackslashEntries(destDir) {
+  const rootResolved = path.resolve(destDir);
+  const walk = (dir) => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.name.includes("\\")) {
+        const parts = entry.name.split(/\\+/).filter(Boolean);
+        if (parts.length > 0 && !parts.some((p) => p === "." || p === "..")) {
+          const targetPath = path.resolve(dir, ...parts);
+          if (targetPath.startsWith(rootResolved + path.sep)) {
+            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+            if (entry.isDirectory()) {
+              fs.cpSync(fullPath, targetPath, { recursive: true, force: true });
+              fs.rmSync(fullPath, { recursive: true, force: true });
+              walk(targetPath);
+              continue;
+            }
+            fs.renameSync(fullPath, targetPath);
+            continue;
+          }
+        }
+      }
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      }
+    }
+  };
+  walk(rootResolved);
+}
+
 function extractZipArchive(zipPath, destDir) {
   fs.rmSync(destDir, { recursive: true, force: true });
   fs.mkdirSync(destDir, { recursive: true });
@@ -127,10 +163,12 @@ function extractZipArchive(zipPath, destDir) {
 
   if (process.platform === "darwin" && fs.existsSync("/usr/bin/ditto")) {
     execFileSync("/usr/bin/ditto", ["-x", "-k", zipPath, destDir], { timeout: 30000 });
+    normalizeExtractedBackslashEntries(destDir);
     return;
   }
 
   execFileSync("unzip", ["-oq", zipPath, "-d", destDir], { timeout: 30000 });
+  normalizeExtractedBackslashEntries(destDir);
 }
 
 function validateExtractedAppDir(appDir) {
@@ -454,8 +492,12 @@ function buildMacMoveFromDmgScript() {
     "done",
     "if [ -n \"$__MCP_DMG_SRC_APP\" ] && [ -d \"$__MCP_DMG_SRC_APP\" ]; then",
     "  rm -rf \"$__MCP_DMG_TARGET_APP\"",
-    "  /usr/bin/ditto \"$__MCP_DMG_SRC_APP\" \"$__MCP_DMG_TARGET_APP\"",
-    "  /usr/bin/xattr -cr \"$__MCP_DMG_TARGET_APP\" 2>/dev/null || true",
+    "  if /usr/bin/ditto \"$__MCP_DMG_SRC_APP\" \"$__MCP_DMG_TARGET_APP\"; then",
+    "    /usr/bin/xattr -cr \"$__MCP_DMG_TARGET_APP\" 2>/dev/null || true",
+    "    if [ \"$__MCP_DMG_TARGET_APP\" = \"/Applications/LocalMCP.app\" ] && [ -d \"/Applications/本地智控.app\" ]; then",
+    "      rm -rf \"/Applications/本地智控.app\"",
+    "    fi",
+    "  fi",
     "fi",
     "if [ -n \"$__MCP_DMG_VOL\" ] && [ -d \"$__MCP_DMG_VOL\" ]; then",
     "  /usr/bin/hdiutil detach \"$__MCP_DMG_VOL\" -quiet 2>/dev/null || true",
@@ -470,7 +512,7 @@ function buildMacMoveFromDmgScript() {
 function launchMacDmgMoveToApplications({
   currentAppPath,
   volumePath,
-  targetAppPath = "/Applications/本地智控.app",
+  targetAppPath = "/Applications/LocalMCP.app",
   currentPid = process.pid,
   env = process.env,
   spawnFn = spawn,
@@ -825,37 +867,65 @@ function buildMacSilentUpdateScript() {
     "done",
     "rm -rf \"$__MCP_UPD_STAGE\"",
     "mkdir -p \"$__MCP_UPD_STAGE\"",
+    "LAUNCH_APP=\"$__MCP_UPD_APP\"",
     "if /usr/bin/ditto -x -k \"$__MCP_UPD_ZIP\" \"$__MCP_UPD_STAGE\"; then",
     "  NEW_APP=$(find \"$__MCP_UPD_STAGE\" -maxdepth 2 -name '*.app' -type d | head -n 1)",
     "  if [ -n \"$NEW_APP\" ] && [ -d \"$NEW_APP/Contents/MacOS\" ]; then",
     "    /usr/bin/xattr -cr \"$NEW_APP\" 2>/dev/null || true",
-    "    BACKUP_APP=\"${__MCP_UPD_APP}.bak.$$\"",
-    "    rm -rf \"$BACKUP_APP\"",
-    "    if [ ! -e \"$__MCP_UPD_APP\" ] || mv \"$__MCP_UPD_APP\" \"$BACKUP_APP\"; then",
-    "      if mv \"$NEW_APP\" \"$__MCP_UPD_APP\" 2>/dev/null || /usr/bin/ditto \"$NEW_APP\" \"$__MCP_UPD_APP\"; then",
-    "        rm -rf \"$BACKUP_APP\"",
-    "      elif [ -d \"$BACKUP_APP\" ]; then",
-    "        rm -rf \"$__MCP_UPD_APP\"",
-    "        mv \"$BACKUP_APP\" \"$__MCP_UPD_APP\"",
+    "    TARGET_APP=\"$__MCP_UPD_APP\"",
+    "    NEW_BASE=$(basename \"$NEW_APP\")",
+    "    OLD_BASE=$(basename \"$__MCP_UPD_APP\")",
+    "    APP_PARENT=$(dirname \"$__MCP_UPD_APP\")",
+    "    if [ \"$OLD_BASE\" = \"本地智控.app\" ] && [ \"$NEW_BASE\" = \"LocalMCP.app\" ]; then",
+    "      TARGET_APP=\"${APP_PARENT}/LocalMCP.app\"",
+    "    fi",
+    "    BACKUP_OLD=\"${__MCP_UPD_APP}.bak.$$\"",
+    "    BACKUP_TGT=\"\"",
+    "    OLD_MOVED=0",
+    "    TGT_MOVED=0",
+    "    rm -rf \"$BACKUP_OLD\"",
+    "    if [ ! -e \"$__MCP_UPD_APP\" ] || mv \"$__MCP_UPD_APP\" \"$BACKUP_OLD\"; then",
+    "      [ -d \"$BACKUP_OLD\" ] && OLD_MOVED=1",
+    "      if [ \"$TARGET_APP\" != \"$__MCP_UPD_APP\" ] && [ -e \"$TARGET_APP\" ]; then",
+    "        BACKUP_TGT=\"${TARGET_APP}.bak.$$\"",
+    "        rm -rf \"$BACKUP_TGT\"",
+    "        if mv \"$TARGET_APP\" \"$BACKUP_TGT\"; then",
+    "          TGT_MOVED=1",
+    "        fi",
+    "      fi",
+    "      if mv \"$NEW_APP\" \"$TARGET_APP\" 2>/dev/null || /usr/bin/ditto \"$NEW_APP\" \"$TARGET_APP\"; then",
+    "        /usr/bin/xattr -cr \"$TARGET_APP\" 2>/dev/null || true",
+    "        rm -rf \"$BACKUP_OLD\"",
+    "        [ -n \"$BACKUP_TGT\" ] && rm -rf \"$BACKUP_TGT\"",
+    "        LAUNCH_APP=\"$TARGET_APP\"",
+    "      else",
+    "        rm -rf \"$TARGET_APP\"",
+    "        if [ \"$TGT_MOVED\" = \"1\" ] && [ -d \"$BACKUP_TGT\" ]; then",
+    "          mv \"$BACKUP_TGT\" \"$TARGET_APP\"",
+    "        fi",
+    "        if [ \"$OLD_MOVED\" = \"1\" ] && [ -d \"$BACKUP_OLD\" ]; then",
+    "          mv \"$BACKUP_OLD\" \"$__MCP_UPD_APP\"",
+    "        fi",
+    "        LAUNCH_APP=\"$__MCP_UPD_APP\"",
     "      fi",
     "    fi",
     "  fi",
     "fi",
     "rm -rf \"$__MCP_UPD_STAGE\" \"$__MCP_UPD_ZIP\"",
-    "if [ -d \"$__MCP_UPD_APP\" ]; then",
+    "if [ -d \"$LAUNCH_APP\" ]; then",
     "  if [ \"$__MCP_UPD_SILENT\" = \"1\" ] && [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
-    "    /usr/bin/open -g -j -a \"$__MCP_UPD_APP\" --args --silent --reconnect-once",
+    "    /usr/bin/open -g -j -a \"$LAUNCH_APP\" --args --silent --reconnect-once",
     "  elif [ \"$__MCP_UPD_SILENT\" = \"1\" ]; then",
-    "    /usr/bin/open -g -j -a \"$__MCP_UPD_APP\" --args --silent",
+    "    /usr/bin/open -g -j -a \"$LAUNCH_APP\" --args --silent",
     "  elif [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
-    "    /usr/bin/open -a \"$__MCP_UPD_APP\" --args --reconnect-once",
+    "    /usr/bin/open -a \"$LAUNCH_APP\" --args --reconnect-once",
     "  else",
-    "    /usr/bin/open -a \"$__MCP_UPD_APP\"",
+    "    /usr/bin/open -a \"$LAUNCH_APP\"",
     "  fi",
     "fi",
     "for v in /Volumes/本地智控* /Volumes/LocalMCP*; do",
     "  if [ -d \"$v\" ]; then",
-    "    case \"$__MCP_UPD_APP\" in",
+    "    case \"$LAUNCH_APP\" in",
     "      \"$v\"/*) continue ;;",
     "    esac",
     "    /usr/bin/hdiutil detach \"$v\" -quiet 2>/dev/null || true",
@@ -1068,6 +1138,7 @@ module.exports = {
   computeRuntimeAbi,
   getHotUpdatePaths,
   ensureNodeModulesLink,
+  normalizeExtractedBackslashEntries,
   extractZipArchive,
   validateExtractedAppDir,
   stageHotPatch,

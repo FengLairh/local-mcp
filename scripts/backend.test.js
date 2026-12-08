@@ -16,7 +16,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import frp from "../desktop/frp-helper.cjs";
 import { migrateLegacyUserData } from "../desktop/migration.cjs";
 import hotUpdater from "../desktop/hot-updater.cjs";
-import { buildHotPatchBundle } from "./build-hot-patch.mjs";
+import { buildHotPatchBundle, createZipFromDirectory } from "./build-hot-patch.mjs";
 import { createAgentHub } from "../src/agents/hub.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
@@ -746,32 +746,10 @@ test("MCP self_update tool checks remote version and performs lossless post-resp
   // Re-zip 9.9.9 appDir or serve original verified zip + update package.json via buildHotPatchBundle trick:
   // Even better: serve original verified zip as 9.9.9 (stageHotPatch sets staged.version = manifest.version = "9.9.9",
   // and let's also build zip with package.json 9.9.9 so server.js readPackageVersion() returns "9.9.9"!)
-  const { execFileSync } = await import("node:child_process");
   const patch999Zip = path.join(outDir, "LocalMCP-9.9.9-app-patch.zip");
   // Remove linked node_modules junction/symlink before re-packing lightweight patch zip
   await rm(path.join(act999.appDir, "node_modules"), { recursive: true, force: true });
-  if (process.platform === "win32") {
-    execFileSync(
-      "powershell.exe",
-      [
-        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-        "-Command",
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:SRC999, $env:DST999)",
-      ],
-      { env: { ...process.env, SRC999: act999.appDir, DST999: patch999Zip }, windowsHide: true }
-    );
-  } else {
-    try {
-      execFileSync("zip", ["-qr", patch999Zip, "."], { cwd: act999.appDir });
-    } catch {
-      execFileSync("python3", [
-        "-c",
-        "import os,sys,zipfile; src,dst=sys.argv[1],sys.argv[2];\nwith zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED) as z:\n  for r,_,fs in os.walk(src):\n    for f in fs:\n      fp=os.path.join(r,f); z.write(fp, os.path.relpath(fp,src).replace('\\\\','/'))",
-        act999.appDir,
-        patch999Zip,
-      ]);
-    }
-  }
+  createZipFromDirectory(act999.appDir, patch999Zip);
   const zip999Bytes = await readFile(patch999Zip);
   const sha999 = createHash("sha256").update(zip999Bytes).digest("hex");
 
@@ -2753,4 +2731,72 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
     await writeFile(tmpUninst, "\uFEFF" + hotUpdater.buildWindowsUninstallScript() + "\r\n", "utf8");
     astCheck(tmpUninst);
   }
+});
+
+function listZipEntryNames(zipBuf) {
+  const names = [];
+  for (let i = 0; i <= zipBuf.length - 46; i += 1) {
+    if (zipBuf.readUInt32LE(i) !== 0x02014b50) continue;
+    const nameLen = zipBuf.readUInt16LE(i + 28);
+    const extraLen = zipBuf.readUInt16LE(i + 30);
+    const commentLen = zipBuf.readUInt16LE(i + 32);
+    if (i + 46 + nameLen > zipBuf.length) continue;
+    names.push(zipBuf.subarray(i + 46, i + 46 + nameLen).toString("utf8"));
+    i += 46 + nameLen + extraLen + commentLen - 1;
+  }
+  return names;
+}
+
+test("hot-patch ZIP uses forward slashes, extractor normalizes backslash entries, and macOS updater migrates legacy bundle name", async t => {
+  const outDir = await temporary(t);
+  const { patchPath } = buildHotPatchBundle({ outDir });
+  const zipBuf = await readFile(patchPath);
+  const entryNames = listZipEntryNames(zipBuf);
+
+  assert.ok(entryNames.length > 10);
+  assert.equal(entryNames.some((n) => n.includes("\\")), false, "Hot-patch ZIP entries must use forward slashes");
+  for (const required of [
+    "package.json",
+    "desktop/main.cjs",
+    "desktop/hot-updater.cjs",
+    "desktop/runtime-manager.cjs",
+    "desktop/renderer-dist/index.html",
+    "src/server.js",
+  ]) {
+    assert.ok(entryNames.includes(required), `Hot-patch ZIP missing entry: ${required}`);
+  }
+
+  // Simulate POSIX extraction of a legacy Windows-backslash zip and verify normalization + traversal guard
+  if (process.platform !== "win32") {
+    const extractDir = await temporary(t);
+    await writeFile(path.join(extractDir, "package.json"), "{}");
+    await writeFile(path.join(extractDir, "desktop\\main.cjs"), "main");
+    await writeFile(path.join(extractDir, "desktop\\runtime-manager.cjs"), "rm");
+    await writeFile(path.join(extractDir, "desktop\\preload.cjs"), "pre");
+    await writeFile(path.join(extractDir, "desktop\\renderer-dist\\index.html"), "html");
+    await writeFile(path.join(extractDir, "src\\server.js"), "srv");
+    await writeFile(path.join(extractDir, "..\\outside-escape.txt"), "nope");
+    hotUpdater.normalizeExtractedBackslashEntries(extractDir);
+    hotUpdater.validateExtractedAppDir(extractDir);
+    assert.equal(await readFile(path.join(extractDir, "desktop", "main.cjs"), "utf8"), "main");
+    await assert.rejects(() => stat(path.join(path.dirname(extractDir), "outside-escape.txt")));
+  }
+
+  // macOS DMG move defaults to /Applications/LocalMCP.app and silent updater migrates 本地智控.app -> LocalMCP.app
+  const dmgMoveRes = hotUpdater.launchMacDmgMoveToApplications({
+    currentAppPath: "/Volumes/LocalMCP v0.1.15/LocalMCP.app",
+    volumePath: "/Volumes/LocalMCP v0.1.15",
+    currentPid: 99999,
+    spawnFn: () => ({ unref() {} }),
+    tmpDir: outDir,
+  });
+  assert.equal(dmgMoveRes.targetAppPath, "/Applications/LocalMCP.app");
+  const dmgScript = await readFile(dmgMoveRes.scriptPath, "utf8");
+  assert.ok(dmgScript.includes('"/Applications/本地智控.app"'));
+
+  const macUpdScript = hotUpdater.buildMacSilentUpdateScript();
+  assert.ok(macUpdScript.includes('OLD_BASE" = "本地智控.app"'));
+  assert.ok(macUpdScript.includes('TARGET_APP="${APP_PARENT}/LocalMCP.app"'));
+  assert.ok(macUpdScript.includes('/usr/bin/xattr -cr "$TARGET_APP"'));
+  assert.ok(macUpdScript.includes('"$LAUNCH_APP"'));
 });
