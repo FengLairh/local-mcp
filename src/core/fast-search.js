@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isPathInside } from "./config.js";
+import { probeSystemEverythingIpc, querySystemEverythingIpc } from "./everything-ipc.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -507,6 +508,14 @@ async function searchViaEverything({
   }
 
   if (!useLocalHttp) {
+    const ipcQuery = buildEverythingSearchQuery(rootDir, pattern);
+    const ipcResult = await querySystemEverythingIpc({
+      query: ipcQuery,
+      maxResults: fetchLimit,
+      baseDir: resolvePersistentEverythingDir(artifactDir),
+    });
+    if (ipcResult) return ipcResult;
+
     const embedded = await ensureEmbeddedEverythingServer({ artifactDir, allowedRoots });
     if (!embedded) return null;
     if (!isRootCoveredByEmbedded(rootDir, embedded.meta)) {
@@ -715,9 +724,10 @@ export function warmFastSearchIndex({ artifactDir = "", allowedRoots = [] } = {}
   if (process.platform !== "win32" || !artifactDir) return;
   if (process.env.LOCAL_MCP_DISABLE_FAST_SEARCH === "1") return;
   if (process.env.NODE_TEST_CONTEXT || process.env.CI || isTempPath(artifactDir)) return;
-  setTimeout(() => {
+  setTimeout(async () => {
     const localHttp = discoverLocalEverythingHttpUrl();
     if (localHttp) return;
+    if (await probeSystemEverythingIpc(resolvePersistentEverythingDir(artifactDir))) return;
     void ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }).catch(() => {});
   }, 800).unref?.();
 }
