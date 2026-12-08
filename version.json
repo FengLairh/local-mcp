@@ -5,26 +5,22 @@
   "notes": [
     "macOS 包名规范为 /Applications/LocalMCP.app 并注入多语言 InfoPlist.strings（中文系统显示「本地智控」，英日系统显示「LocalMCP」），安装与卸载自动兼容清理历史中文路径",
     "重绘 macOS Retina DMG 窗口（540×462）：下方直接展示中/英/日三语「已损坏」提示、截图发给 Codex / Claude / Antigravity 解锁引导与 xattr 命令，右侧保留极简离线安装助手",
-    "升级应用图标为曜黑暖金核心圆盘与双节点轨道环机能标志，彻底区分于 macOS 默认终端图标",
     "精简 GitHub Release 页面：移除重复下载表与冗余项，将 3 个安装包直链与 macOS / Windows 一行安装命令直接置顶展示"
   ],
   "notesI18n": {
     "zh": [
       "macOS 包名规范为 /Applications/LocalMCP.app 并注入多语言 InfoPlist.strings（中文系统显示「本地智控」，英日系统显示「LocalMCP」），安装与卸载自动兼容清理历史中文路径",
       "重绘 macOS Retina DMG 窗口（540×462）：下方直接展示中/英/日三语「已损坏」提示、截图发给 Codex / Claude / Antigravity 解锁引导与 xattr 命令，右侧保留极简离线安装助手",
-      "升级应用图标为曜黑暖金核心圆盘与双节点轨道环机能标志，彻底区分于 macOS 默认终端图标",
       "精简 GitHub Release 页面：移除重复下载表与冗余项，将 3 个安装包直链与 macOS / Windows 一行安装命令直接置顶展示"
     ],
     "en": [
       "Standardized macOS app bundle to /Applications/LocalMCP.app with localized InfoPlist.strings (displays localized name in Finder while keeping an ASCII disk path)",
       "Redesigned macOS Retina DMG window (540x462) with trilingual Gatekeeper unlock guidance, AI assistant screenshot prompt, inline xattr command, and a minimal AI-first Install Helper",
-      "Redesigned app icon with an obsidian-and-gold core disc & dual-node orbital hub emblem to distinguish clearly from macOS Terminal",
       "Streamlined GitHub Release notes by removing duplicate tables and surfacing direct downloads alongside macOS / Windows one-line install commands at the top"
     ],
     "ja": [
       "macOS アプリ実体を /Applications/LocalMCP.app に統一し、多言語 InfoPlist.strings で Finder 表示名を自動切替",
       "macOS Retina DMG ウィンドウ（540×462）を刷新：下部に中英日 3 言語の「開けない」案内、AI 助手スクショ解除ガイドと xattr コマンドを配置し、右側にミニマル導入助手ページを統合",
-      "アプリアイコンを曜黒＋暖金のコアディスク＆軌道リング意匠へ刷新し、macOS 標準ターミナルとの誤認を解消",
       "GitHub リリースページを簡素化：重複テーブルを削除し、直リンク表と macOS / Windows ワンライン導入コマンドを上部へ常時表示"
     ]
   },
