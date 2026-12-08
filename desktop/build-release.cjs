@@ -119,7 +119,7 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
   fs.cpSync(path.join(ROOT_DIR, "src"), path.join(appResDir, "src"), { recursive: true });
 
   console.log(`[release] Installing minimal production dependencies into ${appResDir}...`);
-  execSync("npm install --omit=dev --ignore-scripts --no-audit --no-fund", {
+  execSync("npm install --omit=dev --prefer-offline --ignore-scripts --no-audit --no-fund", {
     cwd: appResDir,
     stdio: "inherit",
   });
@@ -190,30 +190,41 @@ async function main() {
     fs.rmSync(portableZip, { force: true });
   }
   console.log(`[release] Creating UTF-8 portable zip: ${portableZip}`);
-  execFileSync(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:ZIP_SRC, $env:ZIP_DEST, [System.IO.Compression.CompressionLevel]::Optimal, $true, [System.Text.Encoding]::UTF8)",
-    ],
-    {
-      stdio: "inherit",
-      env: {
-        ...process.env,
-        ZIP_SRC: portableDir,
-        ZIP_DEST: portableZip,
-      },
-    }
-  );
+  let zippedWith7z = false;
+  try {
+    execFileSync(
+      "7z",
+      ["a", "-tzip", "-mmt=on", "-mx=5", "-mcu=on", portableZip, path.basename(portableDir)],
+      { cwd: RELEASE_DIR, stdio: "inherit" }
+    );
+    zippedWith7z = true;
+  } catch {
+    zippedWith7z = false;
+  }
+  if (!zippedWith7z) {
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory($env:ZIP_SRC, $env:ZIP_DEST, [System.IO.Compression.CompressionLevel]::Optimal, $true, [System.Text.Encoding]::UTF8)",
+      ],
+      {
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          ZIP_SRC: portableDir,
+          ZIP_DEST: portableZip,
+        },
+      }
+    );
+  }
 
   if (!skipSetup) {
-    const setupStageDir = path.join(RELEASE_DIR, "_nsis-unpacked");
-    fs.rmSync(setupStageDir, { recursive: true, force: true });
-    fs.cpSync(portableDir, setupStageDir, { recursive: true });
-    fs.rmSync(path.join(setupStageDir, "portable.flag"), { force: true });
-    fs.rmSync(path.join(setupStageDir, "data"), { recursive: true, force: true });
+    // Reuse portableDir in place (avoids copying ~435 MB twice) by removing portable markers before NSIS packaging.
+    fs.rmSync(path.join(portableDir, "portable.flag"), { force: true });
+    fs.rmSync(path.join(portableDir, "data"), { recursive: true, force: true });
 
     const setupExeName = `${ASCII_NAME}-${PKG_VERSION}-win-x64-setup.exe`;
     const ebConfigPath = path.join(RELEASE_DIR, "_eb-nsis.json");
@@ -256,12 +267,14 @@ async function main() {
 
     console.log("[release] Building bilingual Windows NSIS installer via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder.cmd");
-    execSync(`"${ebBin}" --win nsis --x64 --publish never --prepackaged "${setupStageDir}" --config "${ebConfigPath}"`, {
+    execSync(`"${ebBin}" --win nsis --x64 --publish never --prepackaged "${portableDir}" --config "${ebConfigPath}"`, {
       cwd: ROOT_DIR,
       stdio: "inherit",
     });
 
-    fs.rmSync(setupStageDir, { recursive: true, force: true });
+    // Restore portable markers in portableDir so the unpacked portable folder remains ready to run.
+    fs.writeFileSync(path.join(portableDir, "portable.flag"), "portable=1\n", "utf8");
+    fs.mkdirSync(path.join(portableDir, "data"), { recursive: true });
     fs.rmSync(ebConfigPath, { force: true });
   }
 

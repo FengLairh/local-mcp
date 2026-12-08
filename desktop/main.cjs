@@ -48,6 +48,7 @@ const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
 const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
 
 // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
+app.disableHardwareAcceleration();
 app.setName(APP_DISPLAY_NAME);
 const FIXED_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
 app.setPath("userData", FIXED_USER_DATA_DIR);
