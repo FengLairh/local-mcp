@@ -214,9 +214,10 @@ function createMacDmgBackgroundPng({ width = 540, height = 380 } = {}) {
 }
 
 const INSTALL_CMD =
-  'APP=$(ls -td /Volumes/*/本地智控.app 2>/dev/null | head -n 1); if [ -n "$APP" ]; then VOL="$(dirname "$APP")"; rm -rf "/Applications/本地智控.app" && ditto "$APP" "/Applications/本地智控.app" && xattr -cr "/Applications/本地智控.app" && hdiutil detach "$VOL" -quiet; else curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash; fi; open "/Applications/本地智控.app"';
+  'APP=$(ls -td /Volumes/*/LocalMCP.app /Volumes/*/本地智控.app 2>/dev/null | head -n 1); if [ -n "$APP" ]; then VOL="$(dirname "$APP")"; rm -rf "/Applications/LocalMCP.app" "/Applications/本地智控.app" && ditto "$APP" "/Applications/LocalMCP.app" && xattr -cr "/Applications/LocalMCP.app" && hdiutil detach "$VOL" -quiet; else curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash; fi; open "/Applications/LocalMCP.app"';
 
-const REPAIR_CMD = 'xattr -cr "/Applications/本地智控.app" && open "/Applications/本地智控.app"';
+const REPAIR_CMD =
+  'if [ -d "/Applications/本地智控.app" ] && [ ! -d "/Applications/LocalMCP.app" ]; then mv "/Applications/本地智控.app" "/Applications/LocalMCP.app"; fi; xattr -cr "/Applications/LocalMCP.app" && open "/Applications/LocalMCP.app"';
 
 function escapeHtml(str) {
   return String(str || "")
@@ -234,52 +235,70 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
       docTitle: "本地智控 · macOS 安装助手",
       brandSub: "macOS 离线安装助手",
       subtitle: "免重下 1 秒安装、自动解除 macOS“已损坏”拦截并自动推出 DMG 磁盘。",
-      card1Tag: "推荐 · 1 秒完成",
-      card1Title: "一键安装到应用程序 + 自动修“已损坏” + 自动推出磁盘",
-      card1Desc: "优先直接拷贝当前已打开 DMG 内的应用，自动执行 xattr -cr 解除隔离并推出磁盘；若 DMG 已关闭则自动回退在线安装。",
-      card2Tag: "已有应用修复",
-      card2Title: "已拖入 Applications 提示“已损坏，无法打开”？一键修复",
-      card2Desc: "未公证开源应用在 macOS 首次打开可能触发 Gatekeeper 隔离提示，执行下方命令清除扩展属性后立即启动。",
-      copyBtn: "一键复制命令",
+      card1Tag: "推荐 · 交给 AI 助手或终端",
+      card1Title: "一键安装到应用程序 + 解锁“已损坏” + 自动推出磁盘",
+      card1Desc: "不会敲命令也没关系：点击下方按钮复制指令，直接发给 Codex / Claude / Antigravity 助手即可自动完成安装与解锁。",
+      card2Tag: "已有应用解锁",
+      card2Title: "已拖入 Applications 提示“已损坏，无法打开”？一键解锁",
+      card2Desc: "未公证开源应用在 macOS 首次打开可能触发 Gatekeeper 拦截，复制给 AI 助手或终端执行即可解除隔离并启动。",
+      aiInstallBtn: "复制给 AI 助手（解锁并安装）",
+      aiRepairBtn: "复制给 AI 助手（解锁应用）",
+      aiCopiedBtn: "已复制！直接发给 Codex / Claude 助手即可",
+      copyBtn: "复制终端命令",
       copiedBtn: "已复制！请打开终端 Command+V 回车",
-      stepsTitle: "2 步完成执行",
-      step1: "按 ⌘ + 空格 搜索「终端」(Terminal) 并按回车打开",
-      step2: "按 ⌘ + V 粘贴刚刚复制的命令，按回车运行即可自动启动应用",
+      showCmdLabel: "查看终端命令（极客可手动粘贴）",
+      stepsTitle: "2 步完成",
+      step1: "方式 A（最省事）：点击金色按钮，直接发给你的 AI 助手（Codex / Claude / Antigravity）让它自动执行",
+      step2: "方式 B（手动终端）：按 ⌘ + 空格 搜索「终端」，粘贴命令回车即可自动启动",
       releasesLabel: "GitHub Releases 发布页",
+      aiInstallPrompt: `请帮我在 macOS 上安装并解锁 LocalMCP（本地智控 ${verBadge}）：执行以下命令将已挂载 DMG 里的应用安装到 /Applications/LocalMCP.app、清除 Gatekeeper 隔离属性、推出 DMG 并启动应用（保留原有配置）：\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `请帮我解锁 macOS 上的 LocalMCP（本地智控 ${verBadge}，解决“已损坏无法打开”提示）：执行以下命令清除 Gatekeeper 隔离属性并启动应用：\n\n${REPAIR_CMD}`,
     },
     en: {
       docTitle: "LocalMCP · macOS Install Helper",
       brandSub: "macOS Offline Install Helper",
       subtitle: "1-second offline install, auto-clear macOS \"damaged\" warning, and auto-eject DMG volume.",
-      card1Tag: "RECOMMENDED · 1 SEC",
-      card1Title: "Install to Applications + Fix \"Damaged\" Warning + Eject DMG",
-      card1Desc: "Copies directly from the mounted DMG, clears quarantine via xattr -cr, ejects the disk image, and launches LocalMCP. Falls back to online install if DMG is closed.",
-      card2Tag: "QUICK FIX",
-      card2Title: "Already dragged to Applications and seeing \"is damaged\"? Fix in 1 click",
-      card2Desc: "Unsigned open-source apps may trigger macOS Gatekeeper quarantine. Clear extended attributes and launch immediately:",
-      copyBtn: "Copy Command",
+      card1Tag: "RECOMMENDED · AI OR TERMINAL",
+      card1Title: "Install to Applications + Unlock \"Damaged\" Warning + Eject DMG",
+      card1Desc: "Skip manual shell commands: click below and paste into Codex / Claude / Antigravity to install and unlock automatically.",
+      card2Tag: "QUICK UNLOCK",
+      card2Title: "Already dragged to Applications and seeing \"is damaged\"? Unlock in 1 click",
+      card2Desc: "Unsigned open-source apps may trigger macOS Gatekeeper quarantine. Send to your AI assistant or run in Terminal to unlock and launch.",
+      aiInstallBtn: "Copy for AI Assistant (Install & Unlock)",
+      aiRepairBtn: "Copy for AI Assistant (Unlock App)",
+      aiCopiedBtn: "Copied! Send directly to Codex / Claude",
+      copyBtn: "Copy Terminal Command",
       copiedBtn: "Copied! Open Terminal, press Command+V & Enter",
-      stepsTitle: "2 Quick Steps",
-      step1: "Press ⌘ + Space, type \"Terminal\" and press Enter",
-      step2: "Press ⌘ + V to paste the command and press Enter to run",
+      showCmdLabel: "Show raw terminal command",
+      stepsTitle: "2 Quick Ways",
+      step1: "Option A (Easiest): Click the gold button and paste directly into Codex / Claude / Antigravity",
+      step2: "Option B (Terminal): Press ⌘ + Space, open \"Terminal\", paste the command and press Enter",
       releasesLabel: "GitHub Releases",
+      aiInstallPrompt: `Please install and unlock LocalMCP (${verBadge}) on my Mac by running the command below (installs to /Applications/LocalMCP.app, clears Gatekeeper quarantine, ejects the DMG, and launches the app):\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `Please unlock LocalMCP (${verBadge}) on my Mac to fix the macOS Gatekeeper "is damaged" prompt by running:\n\n${REPAIR_CMD}`,
     },
     ja: {
       docTitle: "LocalMCP · macOS インストール支援",
       brandSub: "macOS オフライン導入ガイド",
       subtitle: "再ダウンロード不要で 1 秒導入、「壊れているため開けません」を自動解除し DMG を取り出します。",
-      card1Tag: "推奨 · 1 秒導入",
-      card1Title: "アプリケーションへ導入 + 「壊れている」自動修復 + DMG 自動取り出し",
-      card1Desc: "マウント済みの DMG から直接コピーし、xattr -cr で隔離属性を解除してディスクを取り出します。DMG が閉じている場合はオンライン導入へ自動切替します。",
-      card2Tag: "導入済み修復",
-      card2Title: "Applications に移動後「壊れているため開けません」と出る場合の修復",
-      card2Desc: "未公証のオープンソースアプリで Gatekeeper が反応した場合、拡張属性を解除してすぐ起動します：",
-      copyBtn: "コマンドをコピー",
+      card1Tag: "推奨 · AI 助手または端末",
+      card1Title: "Applications へ導入 + 「壊れている」解除 + DMG 自動取り出し",
+      card1Desc: "コマンド操作不要：下のボタンを押して Codex / Claude / Antigravity に送るだけで自動導入・解除できます。",
+      card2Tag: "導入済みアプリの解除",
+      card2Title: "Applications に移動後「壊れているため開けません」と出る場合",
+      card2Desc: "未公証のオープンソースアプリで Gatekeeper が反応した場合、AI 助手へ送るか端末で実行して即座に起動できます。",
+      aiInstallBtn: "AI 助手へコピー（自動導入・解除）",
+      aiRepairBtn: "AI 助手へコピー（隔離解除）",
+      aiCopiedBtn: "コピー完了！Codex / Claude にそのまま送信",
+      copyBtn: "端末コマンドをコピー",
       copiedBtn: "コピー完了！ターミナルで Command+V → Enter",
-      stepsTitle: "実行手順（2 ステップ）",
-      step1: "⌘ + Space で「ターミナル」(Terminal) を検索して Enter で開く",
-      step2: "⌘ + V でコマンドを貼り付け、Enter を押すと自動で起動します",
+      showCmdLabel: "端末コマンドを表示",
+      stepsTitle: "2 つの実行方法",
+      step1: "方法 A（おすすめ）：金色ボタンでコピーして Codex / Claude / Antigravity にそのまま送信",
+      step2: "方法 B（手動）：⌘ + Space で「ターミナル」を開き、コマンドを貼り付けて Enter",
       releasesLabel: "GitHub Releases ページ",
+      aiInstallPrompt: `macOS で LocalMCP（${verBadge}）を導入して Gatekeeper の警告を解除してください（/Applications/LocalMCP.app へ配置し、DMG を取り出して起動）：\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `macOS で LocalMCP（${verBadge}）の Gatekeeper 隔離を解除して起動してください：\n\n${REPAIR_CMD}`,
     },
   };
 
@@ -528,8 +547,14 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
       </div>
       <h2 data-i18n="card1Title">${escapeHtml(i18n.zh.card1Title)}</h2>
       <p data-i18n="card1Desc">${escapeHtml(i18n.zh.card1Desc)}</p>
-      <pre class="cmd-box" id="cmd-install">${escapeHtml(INSTALL_CMD)}</pre>
-      <button type="button" class="copy-btn" data-copy="install" data-i18n="copyBtn">${escapeHtml(i18n.zh.copyBtn)}</button>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button type="button" class="copy-btn" data-ai="install" data-i18n="aiInstallBtn">${escapeHtml(i18n.zh.aiInstallBtn)}</button>
+        <button type="button" class="copy-btn" style="background:transparent;color:var(--fg);border:1px solid var(--border);" data-copy="install" data-i18n="copyBtn">${escapeHtml(i18n.zh.copyBtn)}</button>
+      </div>
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;font-size:12.5px;color:var(--muted);" data-i18n="showCmdLabel">${escapeHtml(i18n.zh.showCmdLabel)}</summary>
+        <pre class="cmd-box" id="cmd-install" style="margin-top:8px;">${escapeHtml(INSTALL_CMD)}</pre>
+      </details>
     </section>
 
     <section class="card secondary">
@@ -538,8 +563,14 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
       </div>
       <h2 data-i18n="card2Title">${escapeHtml(i18n.zh.card2Title)}</h2>
       <p data-i18n="card2Desc">${escapeHtml(i18n.zh.card2Desc)}</p>
-      <pre class="cmd-box" id="cmd-repair">${escapeHtml(REPAIR_CMD)}</pre>
-      <button type="button" class="copy-btn" data-copy="repair" data-i18n="copyBtn">${escapeHtml(i18n.zh.copyBtn)}</button>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <button type="button" class="copy-btn" data-ai="repair" data-i18n="aiRepairBtn">${escapeHtml(i18n.zh.aiRepairBtn)}</button>
+        <button type="button" class="copy-btn" style="background:transparent;color:var(--fg);border:1px solid var(--border);" data-copy="repair" data-i18n="copyBtn">${escapeHtml(i18n.zh.copyBtn)}</button>
+      </div>
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer;font-size:12.5px;color:var(--muted);" data-i18n="showCmdLabel">${escapeHtml(i18n.zh.showCmdLabel)}</summary>
+        <pre class="cmd-box" id="cmd-repair" style="margin-top:8px;">${escapeHtml(REPAIR_CMD)}</pre>
+      </details>
     </section>
 
     <section class="steps">
@@ -605,16 +636,17 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
         return ok;
       }
 
-      function copyText(text, btn) {
+      function copyText(text, btn, isAi) {
+        var origKey = btn.getAttribute("data-i18n") || "copyBtn";
         var finish = function () {
           var dict = I18N[currentLang] || I18N.zh;
           btn.classList.add("copied");
-          btn.textContent = dict.copiedBtn;
+          btn.textContent = isAi ? dict.aiCopiedBtn : dict.copiedBtn;
           clearTimeout(btn._resetTimer);
           btn._resetTimer = setTimeout(function () {
             btn.classList.remove("copied");
             var latest = I18N[currentLang] || I18N.zh;
-            btn.textContent = latest.copyBtn;
+            btn.textContent = latest[origKey] || latest.copyBtn;
           }, 3200);
         };
         if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
@@ -636,8 +668,15 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
       var copyButtons = document.querySelectorAll(".copy-btn");
       for (var k = 0; k < copyButtons.length; k += 1) {
         copyButtons[k].addEventListener("click", function () {
+          var aiKey = this.getAttribute("data-ai");
+          if (aiKey) {
+            var dict = I18N[currentLang] || I18N.zh;
+            var prompt = aiKey === "repair" ? dict.aiRepairPrompt : dict.aiInstallPrompt;
+            if (prompt) copyText(prompt, this, true);
+            return;
+          }
           var key = this.getAttribute("data-copy");
-          if (CMDS[key]) copyText(CMDS[key], this);
+          if (CMDS[key]) copyText(CMDS[key], this, false);
         });
       }
 

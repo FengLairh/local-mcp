@@ -2430,8 +2430,9 @@ test("macOS DMG guide generator, auto-eject, DMG run detection, and Downloads ce
   assert.ok(helperHtml.includes("已复制！请打开终端 Command+V 回车"));
   assert.ok(helperHtml.includes("Copied! Open Terminal"));
   assert.ok(helperHtml.includes("コピー完了！ターミナルで"));
-  assert.ok(helperHtml.includes('xattr -cr "/Applications/本地智控.app"'));
+  assert.ok(helperHtml.includes('xattr -cr "/Applications/LocalMCP.app"'));
   assert.ok(helperHtml.includes('hdiutil detach "$VOL" -quiet'));
+  assert.ok(helperHtml.includes("复制给 AI 助手"));
   assert.ok(helperHtml.includes("https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh"));
 
   // 3. isRunningFromMacDmgVolume & ejectMountedLocalMcpDmgs

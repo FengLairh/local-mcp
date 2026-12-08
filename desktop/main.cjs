@@ -704,7 +704,7 @@ class McpDesktopApplication {
 
   buildCliRepairCommand() {
     if (process.platform === "darwin") {
-      return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app && mv /tmp/LocalMCP-fix/LocalMCP.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+      return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
     }
     if (process.platform === "win32") {
       return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
@@ -777,16 +777,16 @@ class McpDesktopApplication {
 <p>若因版本代码异常导致白屏，优先点击「一键拉取最新修复版」在线更新；也可打开下载页、复制终端单行修复命令或发给 AI 助手自动处理。</p>
 <div class="btns">
   <button class="primary" onclick="doRepairUpdate()">一键拉取最新修复版</button>
+  <button onclick="doCopyAgent()">复制给 AI 助手（解锁/自动修复）</button>
   <button onclick="doOpenRelease()">打开最新下载页</button>
   <button onclick="doReload()">重新加载界面</button>
-  <button onclick="doReset()">重置默认配置并重启</button>
 </div>
 <div class="btns">
-  <button onclick="doCopyCli()">复制终端一键重装命令</button>
-  <button onclick="doCopyAgent()">复制给 AI 排查修复</button>
+  <button onclick="doCopyCli()">复制终端命令</button>
+  <button onclick="doReset()">重置默认配置</button>
   <button onclick="doOpenDir()">打开配置目录</button>
 </div>
-<div class="cli" title="终端单行覆盖安装最新修复版">${escapedCli}</div>
+<details style="margin:10px 0;"><summary style="cursor:pointer;font-size:12.5px;color:#a8a498;">查看终端一键重装命令</summary><div class="cli" title="终端单行覆盖安装最新修复版">${escapedCli}</div></details>
 <textarea id="log" readonly>${escapedReport}</textarea>
 <div id="msg"></div>
 <script>

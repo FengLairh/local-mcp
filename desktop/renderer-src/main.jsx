@@ -16,7 +16,7 @@ function detectIsMac() {
 
 function defaultCliRepairCmd(isMac) {
   if (isMac) {
-    return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app && mv /tmp/LocalMCP-fix/LocalMCP.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+    return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
   }
   return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
 }
@@ -187,6 +187,18 @@ class DesktopErrorBoundary extends React.Component {
               <button
                 type="button"
                 className="cursor-pointer rounded-[2px] border border-border bg-muted/40 px-3.5 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-muted/70"
+                onClick={() =>
+                  this.copyTextWithTip(
+                    agentText,
+                    "已复制！直接发给 Codex / Claude / Antigravity 助手即可自动解锁修复"
+                  )
+                }
+              >
+                复制给 AI 助手（解锁/自动修复）
+              </button>
+              <button
+                type="button"
+                className="cursor-pointer rounded-[2px] border border-border bg-muted/40 px-3.5 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-muted/70"
                 onClick={() => this.handleOpenRelease()}
               >
                 打开最新下载页
@@ -194,18 +206,10 @@ class DesktopErrorBoundary extends React.Component {
               <button
                 type="button"
                 disabled={this.state.busy}
-                className="cursor-pointer rounded-[2px] border border-border bg-muted/40 px-3.5 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-muted/70"
+                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:text-foreground"
                 onClick={() => window.location.reload()}
               >
                 重新加载界面
-              </button>
-              <button
-                type="button"
-                disabled={this.state.busy}
-                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:text-foreground"
-                onClick={() => this.handleResetDefaults()}
-              >
-                重置默认配置
               </button>
             </div>
 
@@ -216,23 +220,19 @@ class DesktopErrorBoundary extends React.Component {
                 onClick={() =>
                   this.copyTextWithTip(
                     this.state.cliRepairCmd,
-                    "已复制终端一键重装命令，粘贴到终端回车即可覆盖升级（保留原有配置）"
+                    "已复制终端命令，粘贴到终端回车即可覆盖升级（保留原有配置）"
                   )
                 }
               >
-                复制终端一键重装命令
+                复制终端命令
               </button>
               <button
                 type="button"
-                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3 py-1 text-[13px] font-medium text-foreground/90 hover:bg-muted/50"
-                onClick={() =>
-                  this.copyTextWithTip(
-                    agentText,
-                    "已复制 AI 诊断修复包，直接发给 Codex / Claude / Antigravity 即可排查或自愈"
-                  )
-                }
+                disabled={this.state.busy}
+                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3 py-1 text-[13px] font-medium text-muted-foreground hover:text-foreground"
+                onClick={() => this.handleResetDefaults()}
               >
-                复制给 AI 排查修复
+                重置默认配置
               </button>
               {desktopApi?.invoke && (
                 <button
@@ -251,9 +251,14 @@ class DesktopErrorBoundary extends React.Component {
               </div>
             )}
 
-            <div className="mt-3 rounded-[2px] border border-border bg-background px-2.5 py-2 font-mono text-[12px] break-all text-muted-foreground select-all">
-              {this.state.cliRepairCmd}
-            </div>
+            <details className="mt-3">
+              <summary className="cursor-pointer text-[13px] text-muted-foreground select-none hover:text-foreground">
+                查看终端一键重装命令
+              </summary>
+              <div className="mt-2 rounded-[2px] border border-border bg-background px-2.5 py-2 font-mono text-[12px] break-all text-muted-foreground select-all">
+                {this.state.cliRepairCmd}
+              </div>
+            </details>
 
             <textarea
               readOnly

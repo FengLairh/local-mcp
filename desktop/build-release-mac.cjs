@@ -66,7 +66,7 @@ async function main() {
   const iconPng = path.join(RELEASE_DIR, "_mac-icon-512.png");
   const dmgBgPng = path.join(RELEASE_DIR, "_mac-dmg-bg.png");
   const helperHtmlPath = path.join(RELEASE_DIR, "_mac-install-helper.html");
-  const ebConfigPath = path.join(RELEASE_DIR, "_eb-mac.json");
+  const ebConfigPath = path.join(RELEASE_DIR, "_eb-mac.cjs");
 
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.rmSync(binDir, { recursive: true, force: true });
@@ -77,7 +77,7 @@ async function main() {
     const rootPkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8"));
     const prodPkg = {
       name: "local-mcp",
-      productName: DISPLAY_NAME,
+      productName: ASCII_NAME,
       version: PKG_VERSION,
       license: rootPkg.license || "Apache-2.0",
       type: "module",
@@ -136,40 +136,70 @@ async function main() {
 
     const { createAppIconPng } = require("./icon-gen.cjs");
     fs.writeFileSync(iconPng, createAppIconPng(512, null));
-    fs.writeFileSync(dmgBgPng, createMacDmgBackgroundPng({ width: 540, height: 380 }));
+    fs.writeFileSync(dmgBgPng, createMacDmgBackgroundPng({ width: 540, height: 420 }));
     fs.writeFileSync(helperHtmlPath, createMacDmgInstallHelperHtml({ version: PKG_VERSION }), "utf8");
 
     const ebConfig = {
       appId: "dev.localmcp.desktop",
-      productName: DISPLAY_NAME,
+      productName: ASCII_NAME,
       publish: null,
       asar: false,
       directories: {
         app: stageDir,
         output: RELEASE_DIR,
       },
-      electronLanguages: ["en", "zh_CN", "zh_TW"],
+      electronLanguages: ["en", "zh_CN", "zh_TW", "ja"],
       extraResources: [{ from: binDir, to: "bin", filter: ["cloudflared", "cua-driver"] }],
       dmg: {
-        title: `${DISPLAY_NAME} v${PKG_VERSION}`,
+        title: `${ASCII_NAME} v${PKG_VERSION}`,
         background: dmgBgPng,
-        window: { width: 540, height: 408 },
-        iconSize: 84,
+        window: { width: 540, height: 462 },
+        iconSize: 80,
         contents: [
-          { x: 145, y: 128, type: "file" },
-          { x: 395, y: 128, type: "link", path: "/Applications" },
-          { x: 270, y: 292, type: "file", path: helperHtmlPath, name: "Install Helper · 安装助手.html" },
+          { x: 145, y: 124, type: "file" },
+          { x: 395, y: 124, type: "link", path: "/Applications" },
+          { x: 270, y: 274, type: "file", path: helperHtmlPath, name: "Install Helper · 安装助手.html" },
         ],
       },
       mac: {
         category: "public.app-category.developer-tools",
         icon: iconPng,
         identity: null,
+        extendInfo: {
+          LSHasLocalizedDisplayName: true,
+        },
         target: [{ target: "dmg", arch: ["arm64"] }],
         artifactName: `${ASCII_NAME}-${PKG_VERSION}-mac-\${arch}.\${ext}`,
       },
     };
-    fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2), "utf8");
+    const ebConfigSource = [
+      '"use strict";',
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      `const baseConfig = ${JSON.stringify(ebConfig, null, 2)};`,
+      "module.exports = {",
+      "  ...baseConfig,",
+      "  afterPack: async (context) => {",
+      '    const appName = `${context.packager.appInfo.productFilename}.app`;',
+      '    const resDir = path.join(context.appOutDir, appName, "Contents", "Resources");',
+      "    if (!fs.existsSync(resDir)) return;",
+      "    const lprojMap = {",
+      `      zh_CN: ${JSON.stringify(DISPLAY_NAME)},`,
+      `      zh_TW: ${JSON.stringify(DISPLAY_NAME)},`,
+      `      en: ${JSON.stringify(ASCII_NAME)},`,
+      `      ja: ${JSON.stringify(ASCII_NAME)},`,
+      "    };",
+      "    for (const [locale, label] of Object.entries(lprojMap)) {",
+      '      const dir = path.join(resDir, `${locale}.lproj`);',
+      "      fs.mkdirSync(dir, { recursive: true });",
+      '      const body = `CFBundleDisplayName = "${label}";\\nCFBundleName = "${label}";\\n`;',
+      '      fs.writeFileSync(path.join(dir, "InfoPlist.strings"), body, "utf8");',
+      "    }",
+      "  },",
+      "};",
+      "",
+    ].join("\n");
+    fs.writeFileSync(ebConfigPath, ebConfigSource, "utf8");
 
     console.log("[mac-release] Packaging arm64 DMG via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder");
