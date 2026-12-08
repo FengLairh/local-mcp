@@ -899,6 +899,170 @@ function launchMacSilentInstaller({
   return { scriptPath, stageDir, appBundlePath };
 }
 
+function buildWindowsUninstallScript() {
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$targetPid = [int]$env:__MCP_UNINST_PID",
+    "$installDir = ([string]$env:__MCP_UNINST_INSTALL_DIR).Trim().TrimEnd('\\')",
+    "$dataDir = ([string]$env:__MCP_UNINST_DATA_DIR).Trim().TrimEnd('\\')",
+    "$purgeAll = $env:__MCP_UNINST_PURGE -eq '1'",
+    "for ($i = 0; $i -lt 120; $i++) {",
+    "  if ($targetPid -le 0 -or -not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 250",
+    "}",
+    "if ($installDir) {",
+    "  $normPrefix = $installDir.ToLowerInvariant() + '\\'",
+    "  foreach ($procName in @('LocalMCP', 'cloudflared', 'Everything', 'cua-driver')) {",
+    "    Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {",
+    "      $procPath = ''",
+    "      try { $procPath = [string]$_.Path } catch {}",
+    "      if ($procPath -and $procPath.ToLowerInvariant().StartsWith($normPrefix)) {",
+    "        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue",
+    "      }",
+    "    }",
+    "  }",
+    "}",
+    "Start-Sleep -Milliseconds 300",
+    "if ($purgeAll -and $dataDir -and (Test-Path -LiteralPath $dataDir)) {",
+    "  Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue",
+    "}",
+    "$msiCode = ''",
+    "$regRoots = @(",
+    "  'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',",
+    "  'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',",
+    "  'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'",
+    ")",
+    "$normInstall = $installDir.ToLowerInvariant()",
+    "foreach ($root in $regRoots) {",
+    "  if ($msiCode) { break }",
+    "  Get-ChildItem -Path $root -ErrorAction SilentlyContinue | ForEach-Object {",
+    "    if ($msiCode) { return }",
+    "    $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue",
+    "    if (-not $props) { return }",
+    "    $loc = ([string]$props.InstallLocation).Trim().Trim('\"').TrimEnd('\\').ToLowerInvariant()",
+    "    $disp = ([string]$props.DisplayName).Trim()",
+    "    $uninst = ([string]$props.UninstallString).Trim()",
+    "    $matched = ($normInstall -and $loc -eq $normInstall) -or ($disp -eq '本地智控') -or ($disp -eq 'LocalMCP')",
+    "    if (-not $matched) { return }",
+    "    $isMsi = ($props.WindowsInstaller -eq 1) -or ($uninst -match '(?i)msiexec')",
+    "    if (-not $isMsi) { return }",
+    "    if ($_.PSChildName -match '^\\{[0-9A-Fa-f-]+\\}$') {",
+    "      $msiCode = $_.PSChildName",
+    "    } elseif ($uninst -match '(\\{[0-9A-Fa-f-]+\\})') {",
+    "      $msiCode = $Matches[1]",
+    "    }",
+    "  }",
+    "}",
+    "if ($msiCode) {",
+    "  Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $msiCode, '/qb-', '/norestart') -Wait",
+    "} elseif ($installDir -and (Test-Path -LiteralPath $installDir)) {",
+    "  $nsisUninst = Get-ChildItem -LiteralPath $installDir -Filter 'Uninstall *.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1",
+    "  if ($nsisUninst) {",
+    "    Start-Process -FilePath $nsisUninst.FullName -ArgumentList @('/S') -Wait -WindowStyle Hidden",
+    "  }",
+    "}",
+    "if ($purgeAll -and $dataDir -and (Test-Path -LiteralPath $dataDir)) {",
+    "  Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue",
+    "}",
+    "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+  ].join("\r\n");
+}
+
+function launchWindowsUninstallScript({
+  currentPid = process.pid,
+  installDir = "",
+  dataDir = "",
+  purgeAllData = false,
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  const scriptPath = path.join(tmpDir, `localmcp-win-uninstall-${Date.now()}.ps1`);
+  fs.writeFileSync(scriptPath, "\uFEFF" + buildWindowsUninstallScript() + "\r\n", "utf8");
+  const child = spawnFn(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: {
+        ...env,
+        __MCP_UNINST_PID: String(currentPid),
+        __MCP_UNINST_INSTALL_DIR: String(installDir || ""),
+        __MCP_UNINST_DATA_DIR: String(dataDir || ""),
+        __MCP_UNINST_PURGE: purgeAllData ? "1" : "0",
+      },
+    }
+  );
+  child?.unref?.();
+  return { scriptPath, installDir, dataDir, purgeAllData: Boolean(purgeAllData) };
+}
+
+function buildMacUninstallScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 120 ]; do",
+    "  if [ -z \"$__MCP_UNINST_PID\" ] || ! kill -0 \"$__MCP_UNINST_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.25",
+    "  i=$((i + 1))",
+    "done",
+    "if [ \"$__MCP_UNINST_PURGE\" = \"1\" ] && [ -n \"$__MCP_UNINST_DATA_DIR\" ] && [ -e \"$__MCP_UNINST_DATA_DIR\" ]; then",
+    "  rm -rf \"$__MCP_UNINST_DATA_DIR\"",
+    "fi",
+    "if [ -n \"$__MCP_UNINST_APP\" ] && [ -d \"$__MCP_UNINST_APP\" ]; then",
+    "  mkdir -p \"$HOME/.Trash\"",
+    "  APP_BASE=$(basename \"$__MCP_UNINST_APP\")",
+    "  TRASH_DEST=\"$HOME/.Trash/$APP_BASE\"",
+    "  if [ -e \"$TRASH_DEST\" ]; then",
+    "    STAMP=$(date +%Y%m%d%H%M%S)",
+    "    STEM=${APP_BASE%.app}",
+    "    TRASH_DEST=\"$HOME/.Trash/${STEM}-${STAMP}.app\"",
+    "  fi",
+    "  mv \"$__MCP_UNINST_APP\" \"$TRASH_DEST\" 2>/dev/null || true",
+    "fi",
+    "for v in /Volumes/本地智控* /Volumes/LocalMCP*; do",
+    "  if [ -d \"$v\" ]; then",
+    "    /usr/bin/hdiutil detach \"$v\" -quiet 2>/dev/null || true",
+    "  fi",
+    "done",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function launchMacUninstallScript({
+  currentPid = process.pid,
+  appBundlePath,
+  dataDir = "",
+  purgeAllData = false,
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  if (!appBundlePath) {
+    throw new Error("Unable to resolve current macOS .app bundle path.");
+  }
+  const scriptPath = path.join(tmpDir, `localmcp-mac-uninstall-${Date.now()}.sh`);
+  fs.writeFileSync(scriptPath, buildMacUninstallScript() + "\n", { encoding: "utf8", mode: 0o700 });
+  fs.chmodSync(scriptPath, 0o700);
+  const child = spawnFn("/bin/sh", [scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    env: {
+      ...env,
+      __MCP_UNINST_PID: String(currentPid),
+      __MCP_UNINST_APP: String(appBundlePath),
+      __MCP_UNINST_DATA_DIR: String(dataDir || ""),
+      __MCP_UNINST_PURGE: purgeAllData ? "1" : "0",
+    },
+  });
+  child?.unref?.();
+  return { scriptPath, appBundlePath, dataDir, purgeAllData: Boolean(purgeAllData) };
+}
+
 module.exports = {
   compareSemver,
   computeRuntimeAbi,
@@ -925,4 +1089,8 @@ module.exports = {
   cleanupLegacyNsisUserInstall,
   buildMacSilentUpdateScript,
   launchMacSilentInstaller,
+  buildWindowsUninstallScript,
+  launchWindowsUninstallScript,
+  buildMacUninstallScript,
+  launchMacUninstallScript,
 };

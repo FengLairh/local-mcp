@@ -442,3 +442,150 @@ export function cleanupOwnedMeshEverywhere(dir = "", home = os.homedir()) {
 
   return { removed };
 }
+
+const COMMON_SKILL_REL_DIRS = [
+  [".agents", "skills"],
+  [".codex", "skills"],
+  [".claude", "skills"],
+  [".cursor", "skills"],
+  [".dsh", "skills"],
+  [".gemini", "skills"],
+  [".gemini", "config", "skills"],
+  [".gemini", "antigravity", "skills"],
+  [".windsurf", "skills"],
+  [".codeium", "windsurf", "skills"],
+  [".zcode", "skills"],
+  [".workbuddy", "skills"],
+  [".config", "opencode", "skills"],
+];
+
+const MANAGED_MARKER_PREFIX = "<!-- localmcp-managed:";
+const KNOWN_MANAGED_SKILL_NAMES = new Set(["localmcp-mesh", "localmcp-calendar"]);
+const LOCALMCP_TARGET_RE = /(?:^|[\\/])(?:localmcp-[^\\/]+|local-mcp|localmcp)(?:[\\/]|$)/i;
+
+function normalizeDedupKey(filePath) {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isManagedSkillDir(dirPath) {
+  const st = stat(dirPath);
+  if (!st?.isDirectory() || st.isSymbolicLink()) return false;
+  if (owned(dirPath)) return true;
+  const skillFile = path.join(dirPath, "SKILL.md");
+  if (!stat(skillFile)?.isFile()) return false;
+  try {
+    const md = fs.readFileSync(skillFile, "utf8");
+    return md.includes(MANAGED_MARKER_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
+function isManagedSkillLink(linkPath, entryName) {
+  const st = stat(linkPath);
+  if (!st?.isSymbolicLink()) return false;
+  let rawTarget = "";
+  try {
+    rawTarget = fs.readlinkSync(linkPath);
+  } catch {}
+  if (fs.existsSync(linkPath)) {
+    try {
+      const realTarget = fs.realpathSync(linkPath);
+      if (isManagedSkillDir(realTarget)) return true;
+      if (LOCALMCP_TARGET_RE.test(realTarget)) {
+        const targetMd = path.join(realTarget, "SKILL.md");
+        if (!stat(targetMd)?.isFile()) return KNOWN_MANAGED_SKILL_NAMES.has(entryName);
+        const md = fs.readFileSync(targetMd, "utf8");
+        return md.includes(MANAGED_MARKER_PREFIX) || md.includes(LEGACY_EN_HEADER);
+      }
+    } catch {}
+    return false;
+  }
+  if (KNOWN_MANAGED_SKILL_NAMES.has(entryName)) return true;
+  return Boolean(rawTarget && LOCALMCP_TARGET_RE.test(rawTarget));
+}
+
+function removeSymlinkOrJunction(targetPath) {
+  try {
+    fs.unlinkSync(targetPath);
+  } catch {
+    fs.rmdirSync(targetPath);
+  }
+}
+
+export function cleanupAllManagedSkillsEverywhere(primarySkillDir = "", homedir = os.homedir()) {
+  const candidateMap = new Map();
+  const addDir = (dirPath) => {
+    if (!dirPath) return;
+    const resolved = path.resolve(dirPath);
+    const key = normalizeDedupKey(resolved);
+    if (!candidateMap.has(key)) {
+      candidateMap.set(key, resolved);
+    }
+  };
+
+  if (primarySkillDir) {
+    addDir(primarySkillDir);
+  }
+  for (const entry of TOOL_CATALOG) {
+    addDir(resolveCatalogSkillDir(entry, homedir));
+  }
+  for (const rel of COMMON_SKILL_REL_DIRS) {
+    addDir(path.join(homedir, ...rel));
+  }
+
+  const candidateSkillDirs = Array.from(candidateMap.values());
+  const removedPaths = [];
+  const removedKeys = new Set();
+  const recordRemoved = (targetPath) => {
+    const key = normalizeDedupKey(targetPath);
+    if (!removedKeys.has(key)) {
+      removedKeys.add(key);
+      removedPaths.push(targetPath);
+    }
+  };
+
+  for (const skillDir of candidateSkillDirs) {
+    let entries = [];
+    try {
+      if (!fs.existsSync(skillDir)) continue;
+      entries = fs.readdirSync(skillDir);
+    } catch {
+      continue;
+    }
+    for (const entryName of entries) {
+      const target = path.join(skillDir, entryName);
+      try {
+        if (isManagedSkillLink(target, entryName)) {
+          removeSymlinkOrJunction(target);
+          recordRemoved(target);
+        }
+      } catch {}
+    }
+  }
+
+  for (const skillDir of candidateSkillDirs) {
+    let entries = [];
+    try {
+      if (!fs.existsSync(skillDir)) continue;
+      entries = fs.readdirSync(skillDir);
+    } catch {
+      continue;
+    }
+    for (const entryName of entries) {
+      const target = path.join(skillDir, entryName);
+      try {
+        if (isManagedSkillDir(target)) {
+          fs.rmSync(target, { recursive: true, force: true });
+          recordRemoved(target);
+        }
+      } catch {}
+    }
+  }
+
+  return {
+    removedCount: removedPaths.length,
+    removedPaths,
+  };
+}

@@ -29,6 +29,49 @@ function copyFileChecked(src, dest) {
   fs.copyFileSync(src, dest);
 }
 
+const WIX_UNINSTALL_CUSTOM_ACTION =
+  '<CustomAction Id="cleanupOnUninstall" Directory="APPLICATIONFOLDER" ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File &quot;[APPLICATIONFOLDER]resources\\app\\desktop\\win-uninstall-cleanup.ps1&quot;" Execute="immediate" Impersonate="yes" Return="ignore"/>';
+
+const WIX_UNINSTALL_SEQUENCE_ITEM =
+  '<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>';
+
+function injectWixUninstallCleanup(wxsXml) {
+  const xml = String(wxsXml || "");
+  if (!xml) {
+    throw new Error("Empty WiX project XML.");
+  }
+  if (xml.includes('Id="cleanupOnUninstall"') && xml.includes('Action="cleanupOnUninstall"')) {
+    return xml;
+  }
+  if (/<InstallExecuteSequence\b[^>]*>/.test(xml) && xml.includes("</InstallExecuteSequence>")) {
+    let next = xml;
+    if (!next.includes('Id="cleanupOnUninstall"')) {
+      next = next.replace(
+        /(<InstallExecuteSequence\b[^>]*>)/,
+        `${WIX_UNINSTALL_CUSTOM_ACTION}\n      $1`
+      );
+    }
+    if (!next.includes('Action="cleanupOnUninstall"')) {
+      next = next.replace(
+        "</InstallExecuteSequence>",
+        `  ${WIX_UNINSTALL_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
+      );
+    }
+    return next;
+  }
+  if (xml.includes("</Product>")) {
+    const snippet = [
+      `    ${WIX_UNINSTALL_CUSTOM_ACTION}`,
+      "    <InstallExecuteSequence>",
+      `      ${WIX_UNINSTALL_SEQUENCE_ITEM}`,
+      "    </InstallExecuteSequence>",
+      "  </Product>",
+    ].join("\n");
+    return xml.replace("</Product>", snippet);
+  }
+  throw new Error("Unable to locate <InstallExecuteSequence> or </Product> in WiX XML.");
+}
+
 function pruneNodeModules(modulesDir) {
   if (!fs.existsSync(modulesDir)) return { removedFiles: 0, removedDirs: 0 };
   const dropDirNames = new Set(["test", "tests", "__tests__", "docs", ".github", "example", "examples"]);
@@ -147,6 +190,7 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
     "desktop/runtime-manager.cjs",
     "desktop/frp-helper.cjs",
     "desktop/icon-gen.cjs",
+    "desktop/win-uninstall-cleanup.ps1",
   ]) {
     copyFileChecked(path.join(ROOT_DIR, rel), path.join(appResDir, rel));
   }
@@ -264,7 +308,7 @@ async function main() {
     fs.rmSync(path.join(portableDir, "data"), { recursive: true, force: true });
 
     const msiName = `${ASCII_NAME}-${PKG_VERSION}-win-x64.msi`;
-    const ebConfigPath = path.join(RELEASE_DIR, "_eb-msi.json");
+    const ebConfigPath = path.join(RELEASE_DIR, "_eb-msi.cjs");
     const ebConfig = {
       appId: "dev.localmcp.desktop",
       productName: DISPLAY_NAME,
@@ -288,7 +332,23 @@ async function main() {
         artifactName: msiName,
       },
     };
-    fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2), "utf8");
+    const buildReleaseModulePath = path.join(ROOT_DIR, "desktop", "build-release.cjs");
+    const ebConfigSource = [
+      '"use strict";',
+      'const fs = require("node:fs");',
+      `const { injectWixUninstallCleanup } = require(${JSON.stringify(buildReleaseModulePath)});`,
+      `const baseConfig = ${JSON.stringify(ebConfig, null, 2)};`,
+      "module.exports = {",
+      "  ...baseConfig,",
+      "  msiProjectCreated: async (wxsPath) => {",
+      '    const raw = fs.readFileSync(wxsPath, "utf8");',
+      "    const patched = injectWixUninstallCleanup(raw);",
+      '    fs.writeFileSync(wxsPath, patched, "utf8");',
+      "  },",
+      "};",
+      "",
+    ].join("\n");
+    fs.writeFileSync(ebConfigPath, ebConfigSource, "utf8");
 
     console.log("[release] Building single-user Windows MSI installer via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder.cmd");
@@ -312,7 +372,14 @@ async function main() {
   console.log("[release] Done! Output directory:", RELEASE_DIR);
 }
 
-main().catch((err) => {
-  console.error("[release] Failed:", err);
-  process.exit(1);
-});
+module.exports = {
+  injectWixUninstallCleanup,
+  pruneNodeModules,
+};
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error("[release] Failed:", err);
+    process.exit(1);
+  });
+}

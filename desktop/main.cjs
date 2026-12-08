@@ -27,7 +27,9 @@ const {
   isSafeIdleWindow,
   launchMacDmgMoveToApplications,
   launchMacSilentInstaller,
+  launchMacUninstallScript,
   launchWindowsSilentInstaller,
+  launchWindowsUninstallScript,
   resolveMacAppBundlePath,
   resolveMacDmgVolumePath,
   tryBootHotOverride,
@@ -1087,6 +1089,52 @@ async function doOpenDir(){
             void this.win.loadFile(this.resolveRendererIndex());
           }
           return snap;
+        }
+        case "cleanCachesAndInjections":
+          return await this.runtime.cleanCachesAndInjections();
+        case "factoryReset": {
+          this.closeCfAuthOverlay();
+          this.applyAutoLaunchSetting(false, false);
+          const snap = await this.runtime.factoryReset({
+            clearGuide: Boolean(payload?.clearGuide),
+          });
+          this.syncWindowOverlayTheme();
+          return snap;
+        }
+        case "uninstallApp": {
+          const purgeAllData = Boolean(payload?.purgeAllData);
+          if (this.runtimePaths.mode === "dev") {
+            throw new Error("当前运行在源码开发目录，不支持应用内卸载，请手动清理开发目录。");
+          }
+          this.closeCfAuthOverlay();
+          this.applyAutoLaunchSetting(false, false);
+          const prep = await this.runtime.prepareUninstall({ purgeAllData });
+          if (process.platform === "win32") {
+            launchWindowsUninstallScript({
+              currentPid: process.pid,
+              installDir: EXE_DIR,
+              dataDir: this.runtimePaths.dataDir,
+              purgeAllData,
+            });
+          } else if (process.platform === "darwin") {
+            const appBundlePath = resolveMacAppBundlePath(process.execPath);
+            if (!appBundlePath) {
+              throw new Error("未能定位当前 macOS 应用包路径，请手动将应用移入废纸篓。");
+            }
+            launchMacUninstallScript({
+              currentPid: process.pid,
+              appBundlePath,
+              dataDir: this.runtimePaths.dataDir,
+              purgeAllData,
+            });
+          } else {
+            throw new Error("当前平台暂不支持应用内自动卸载，请手动移除程序目录。");
+          }
+          setTimeout(() => {
+            this.quitting = true;
+            app.quit();
+          }, 300);
+          return { ok: true, launched: true, ...prep };
         }
         case "setPrimarySkillDir": {
           const { cleanupOwnedMeshEverywhere, meshInstalled } = await this.runtime.importAppModule("src", "core", "mesh.js");

@@ -82,6 +82,14 @@ function formatUpdateBadgeMb(bytes) {
   return `${mb.toFixed(1)} MB`;
 }
 
+function formatFreedBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function formatAuditEntry(rec, idx = 0, logsCopy) {
   if (!rec || typeof rec !== "object") return rec;
   if (rec.raw && String(rec.raw).trim().startsWith("{")) {
@@ -753,6 +761,14 @@ export default function App() {
   const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
   const [remoteQrOpen, setRemoteQrOpen] = useState(false);
   const [agentsOnly, setAgentsOnly] = useState(false);
+
+  const [cleaningCache, setCleaningCache] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetClearGuide, setResetClearGuide] = useState(false);
+  const [resettingFactory, setResettingFactory] = useState(false);
+  const [uninstallConfirmOpen, setUninstallConfirmOpen] = useState(false);
+  const [uninstallPurgeAll, setUninstallPurgeAll] = useState(false);
+  const [uninstallingApp, setUninstallingApp] = useState(false);
 
   const [logSource, setLogSource] = useState("audit");
   const [logRecords, setLogRecords] = useState([]);
@@ -3272,6 +3288,251 @@ export default function App() {
                             {dCopy.settings.copyBtn}
                           </Button>
                         </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Block 08: Maintenance, Reset & Uninstall */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
+                      <div className="flex items-baseline gap-2.5">
+                        <span className="font-mono text-[13px] text-muted-foreground">[ 08 // MAINTENANCE ]</span>
+                        <span className="text-[14px] font-semibold text-foreground">
+                          {dCopy.settings.secMaintenance}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      <div className="flex items-center justify-between gap-4 py-3">
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.cleanCacheLabel}</span>
+                          <span className="text-[13px] text-muted-foreground">{dCopy.settings.cleanCacheDesc}</span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          disabled={cleaningCache || resettingFactory || uninstallingApp}
+                          onClick={async () => {
+                            setCleaningCache(true);
+                            try {
+                              const res = await api.invoke("cleanCachesAndInjections");
+                              pushToast(
+                                dCopy.settings.cleanCacheDoneToast
+                                  .replace("{skills}", String(res?.removedSkills ?? 0))
+                                  .replace("{size}", formatFreedBytes(res?.freedBytes ?? 0))
+                              );
+                            } catch (err) {
+                              pushToast(err?.message || String(err), true);
+                            } finally {
+                              setCleaningCache(false);
+                            }
+                          }}
+                        >
+                          {cleaningCache ? dCopy.settings.cleanCacheBusyBtn : dCopy.settings.cleanCacheBtn}
+                        </Button>
+                      </div>
+
+                      <div className="flex flex-col gap-2.5 py-3">
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.factoryResetLabel}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={resettingFactory || uninstallingApp}
+                            onClick={() => {
+                              setUninstallConfirmOpen(false);
+                              setResetConfirmOpen((prev) => !prev);
+                            }}
+                          >
+                            {dCopy.settings.factoryResetBtn}
+                          </Button>
+                        </div>
+                        {resetConfirmOpen && (
+                          <div className="flex flex-col gap-2.5 rounded-[2px] border border-border bg-secondary/40 p-3">
+                            <p className="text-[13px] leading-relaxed text-muted-foreground">
+                              {dCopy.settings.factoryResetScope}
+                            </p>
+                            <label className="flex cursor-pointer items-center gap-2 text-[13.5px] text-foreground select-none">
+                              <input
+                                type="checkbox"
+                                className="size-3.5 accent-primary"
+                                checked={resetClearGuide}
+                                disabled={resettingFactory}
+                                onChange={(e) => setResetClearGuide(e.target.checked)}
+                              />
+                              <span>{dCopy.settings.factoryResetClearGuide}</span>
+                            </label>
+                            <div className="flex items-center justify-end gap-2 pt-0.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={resettingFactory}
+                                onClick={() => {
+                                  setResetConfirmOpen(false);
+                                  setResetClearGuide(false);
+                                }}
+                              >
+                                {dCopy.settings.cancelBtn}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                size="xs"
+                                disabled={resettingFactory}
+                                onClick={async () => {
+                                  setResettingFactory(true);
+                                  try {
+                                    const next = await api.invoke("factoryReset", {
+                                      clearGuide: resetClearGuide,
+                                    });
+                                    if (next) {
+                                      setState(next);
+                                      setDeviceNameDraft(next.settings?.deviceName || "");
+                                      setCfHostDraft(next.settings?.cfAuthHostname || "");
+                                      setCfPrefixDraft(deriveCfPrefix(next.settings));
+                                      setSecretDraft(next.settings?.customSecretKey || "");
+                                      setFrpDraft({
+                                        frpServerAddr: next.settings?.frpServerAddr || "",
+                                        frpServerPort: String(next.settings?.frpServerPort || 7000),
+                                        frpAuthToken: next.settings?.frpAuthToken || "",
+                                        frpProxyType: next.settings?.frpProxyType || "http",
+                                        frpRemotePort: next.settings?.frpRemotePort || "",
+                                        frpCustomDomain: next.settings?.frpCustomDomain || "",
+                                        frpSubdomain: next.settings?.frpSubdomain || "",
+                                        frpPublicUrl: next.settings?.frpPublicUrl || "",
+                                      });
+                                    }
+                                    if (resetClearGuide) {
+                                      setGuideText("");
+                                      api
+                                        .invoke("getGuide")
+                                        .then((g) => {
+                                          if (g) {
+                                            setGuideText(g.content || "");
+                                            if (g.preview) setGuidePreview(g.preview);
+                                          }
+                                        })
+                                        .catch(() => {});
+                                    }
+                                    setResetConfirmOpen(false);
+                                    setResetClearGuide(false);
+                                    pushToast(dCopy.settings.factoryResetDoneToast);
+                                  } catch (err) {
+                                    pushToast(err?.message || String(err), true);
+                                  } finally {
+                                    setResettingFactory(false);
+                                  }
+                                }}
+                              >
+                                {resettingFactory
+                                  ? dCopy.settings.factoryResetBusyBtn
+                                  : dCopy.settings.factoryResetConfirmBtn}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col gap-2.5 py-3">
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.uninstallLabel}</span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="border-destructive/45 text-destructive hover:border-destructive/75 hover:bg-destructive/10 hover:text-destructive"
+                            disabled={resettingFactory || uninstallingApp}
+                            onClick={() => {
+                              if (state.mode === "dev") {
+                                pushToast(dCopy.settings.uninstallDevBlockedToast, true);
+                                return;
+                              }
+                              setResetConfirmOpen(false);
+                              setUninstallConfirmOpen((prev) => !prev);
+                            }}
+                          >
+                            {dCopy.settings.uninstallBtn}
+                          </Button>
+                        </div>
+                        {uninstallConfirmOpen && (
+                          <div className="flex flex-col gap-2.5 rounded-[2px] border border-destructive/35 bg-destructive/5 p-3">
+                            <div className="flex flex-col gap-2">
+                              <label
+                                className={`flex cursor-pointer items-start gap-2.5 rounded-[2px] border px-2.5 py-2 text-[13.5px] transition-colors select-none ${
+                                  !uninstallPurgeAll
+                                    ? "border-primary bg-primary/10 text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                <input
+                                  type="radio"
+                                  name="localmcp-uninstall-tier"
+                                  className="mt-0.5 size-3.5 accent-primary"
+                                  checked={!uninstallPurgeAll}
+                                  disabled={uninstallingApp}
+                                  onChange={() => setUninstallPurgeAll(false)}
+                                />
+                                <span>{dCopy.settings.uninstallStandardTitle}</span>
+                              </label>
+                              <label
+                                className={`flex cursor-pointer items-start gap-2.5 rounded-[2px] border px-2.5 py-2 text-[13.5px] transition-colors select-none ${
+                                  uninstallPurgeAll
+                                    ? "border-destructive bg-destructive/10 text-foreground"
+                                    : "border-border bg-card text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                <input
+                                  type="radio"
+                                  name="localmcp-uninstall-tier"
+                                  className="mt-0.5 size-3.5 accent-destructive"
+                                  checked={uninstallPurgeAll}
+                                  disabled={uninstallingApp}
+                                  onChange={() => setUninstallPurgeAll(true)}
+                                />
+                                <span>{dCopy.settings.uninstallPurgeTitle}</span>
+                              </label>
+                            </div>
+                            <div className="flex items-center justify-end gap-2 pt-0.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                disabled={uninstallingApp}
+                                onClick={() => {
+                                  setUninstallConfirmOpen(false);
+                                  setUninstallPurgeAll(false);
+                                }}
+                              >
+                                {dCopy.settings.cancelBtn}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="destructive"
+                                size="xs"
+                                disabled={uninstallingApp}
+                                onClick={async () => {
+                                  setUninstallingApp(true);
+                                  try {
+                                    await api.invoke("uninstallApp", {
+                                      purgeAllData: uninstallPurgeAll,
+                                    });
+                                    pushToast(dCopy.settings.uninstallStartedToast);
+                                  } catch (err) {
+                                    setUninstallingApp(false);
+                                    pushToast(err?.message || String(err), true);
+                                  }
+                                }}
+                              >
+                                {uninstallingApp
+                                  ? dCopy.settings.uninstallBusyBtn
+                                  : dCopy.settings.uninstallConfirmBtn}
+                              </Button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

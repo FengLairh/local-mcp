@@ -1744,13 +1744,13 @@ test("multi-hop hot-update flattens node_modules junctions across pruning and de
     await manager.dispose();
   }
 
-  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 7 settings blocks carry shrink-0
+  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 8 settings blocks carry shrink-0
   const appJsx = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
   assert.equal(appJsx.includes("uiLocale={uiLocale}"), false);
   assert.equal(appJsx.includes("uiLocale={resolvedLang}"), true);
   const settingsSlice = appJsx.slice(appJsx.indexOf("[ SYS // CONFIG ]"));
   const settingsPanels = settingsSlice.match(/className="hg-panel[^"]*"/g) || [];
-  assert.equal(settingsPanels.length, 7);
+  assert.equal(settingsPanels.length, 8);
   for (const panel of settingsPanels) {
     assert.ok(panel.includes("shrink-0"), `Settings panel missing shrink-0: ${panel}`);
   }
@@ -2528,4 +2528,228 @@ test("macOS DMG guide generator, auto-eject, DMG run detection, and Downloads ce
   assert.equal(okRes.adopted, true);
   assert.equal(await readFile(targetCert, "utf8"), validCert);
   await assert.rejects(() => stat(dlCert));
+});
+
+test("cleanupAllManagedSkillsEverywhere and cleanCachesAndInjections remove managed skills and caches while preserving user skills and config", async t => {
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const dataDir = path.join(dir, "data");
+  await mkdir(home, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  const { autoSyncMesh, cleanupAllManagedSkillsEverywhere } = await import("../src/core/mesh.js");
+  const { installSkillPack } = await import("../src/core/skill-packs.js");
+
+  await mkdir(path.join(home, ".codex", "skills"), { recursive: true });
+  await mkdir(path.join(home, ".claude", "skills"), { recursive: true });
+  await mkdir(path.join(home, ".cursor", "skills"), { recursive: true });
+  await mkdir(path.join(home, ".gemini", "skills"), { recursive: true });
+
+  autoSyncMesh("", home, new Set(["codex", "claude"]), "zh");
+  installSkillPack("localmcp-calendar", {
+    primarySkillDir: "",
+    homedir: home,
+    locale: "zh",
+    detectedEngines: new Set(["codex", "claude"]),
+  });
+
+  // Extra managed skill directory outside mesh/calendar names
+  const extraManaged = path.join(home, ".gemini", "skills", "localmcp-extra");
+  await mkdir(extraManaged, { recursive: true });
+  await writeFile(path.join(extraManaged, "SKILL.md"), "---\nname: localmcp-extra\n---\n<!-- localmcp-managed: extra -->\n");
+
+  // User-created unmanaged skills and user symlink must be preserved
+  const userPrimarySkill = path.join(home, ".agents", "skills", "my-custom-skill");
+  await mkdir(userPrimarySkill, { recursive: true });
+  await writeFile(path.join(userPrimarySkill, "SKILL.md"), "---\nname: my-custom-skill\n---\n# User Skill\n");
+  const userLinkedSkill = path.join(home, ".claude", "skills", "my-custom-skill");
+  await symlink(userPrimarySkill, userLinkedSkill, process.platform === "win32" ? "junction" : "dir");
+  const userCodexSkill = path.join(home, ".codex", "skills", "user-only");
+  await mkdir(userCodexSkill, { recursive: true });
+  await writeFile(path.join(userCodexSkill, "SKILL.md"), "# User Only\n");
+
+  const rmgr = new RuntimeManager(root, { dataDir, mode: "installed" });
+  t.after(() => rmgr.dispose());
+  rmgr.saveSettings({
+    deviceName: "KeepMyName",
+    autoInjectMesh: true,
+    enabledSkillPacks: ["localmcp-calendar"],
+  });
+  await writeFile(rmgr.guidePath, "# My Personal Guide\n");
+  await writeFile(rmgr.baseEnvPath, "MCP_SERVER_NAME=KeepEnv\n");
+  await writeFile(path.join(rmgr.downloadsDir, "old-installer.msi"), "x".repeat(4096));
+  await writeFile(path.join(rmgr.artifactDir, "oauth-clients.json"), JSON.stringify({ clients: ["c1"] }));
+  await writeFile(rmgr.mainLogPath, "log line 1\n".repeat(40));
+  await writeFile(path.join(rmgr.logDir, "desktop-main.log.1"), "rotated log\n");
+  await writeFile(path.join(rmgr.auditDir, "actions.jsonl"), '{"tool":"read_file"}\n');
+
+  const hotRoot = path.join(rmgr.artifactDir, "hot-update");
+  const activeVerDir = path.join(hotRoot, "versions", "v0.1.10");
+  const oldVerDir = path.join(hotRoot, "versions", "v0.1.9");
+  await mkdir(activeVerDir, { recursive: true });
+  await mkdir(oldVerDir, { recursive: true });
+  await writeFile(path.join(activeVerDir, "marker.txt"), "active");
+  await writeFile(path.join(oldVerDir, "stale.bin"), "y".repeat(2048));
+  await writeFile(path.join(hotRoot, "active.json"), JSON.stringify({ version: "0.1.10", dir: activeVerDir }));
+  await writeFile(path.join(hotRoot, "staged.json"), JSON.stringify({ version: "0.1.11", dir: oldVerDir }));
+
+  const res = await rmgr.cleanCachesAndInjections({ homedir: home });
+  assert.equal(res.ok, true);
+  assert.ok(res.removedSkills >= 4, `expected >= 4 removed skills, got ${res.removedSkills}`);
+  assert.ok(res.freedBytes >= 6144, `expected >= 6144 freed bytes, got ${res.freedBytes}`);
+  assert.equal(rmgr.settings.autoInjectMesh, false);
+  assert.equal(rmgr.settings.deviceName, "KeepMyName");
+
+  // Managed skills are gone
+  await assert.rejects(() => stat(path.join(home, ".agents", "skills", "localmcp-mesh")));
+  await assert.rejects(() => stat(path.join(home, ".agents", "skills", "localmcp-calendar")));
+  await assert.rejects(() => stat(path.join(home, ".codex", "skills", "localmcp-mesh")));
+  await assert.rejects(() => stat(path.join(home, ".claude", "skills", "localmcp-calendar")));
+  await assert.rejects(() => stat(extraManaged));
+
+  // User skills remain intact
+  assert.equal(await readFile(path.join(userPrimarySkill, "SKILL.md"), "utf8"), "---\nname: my-custom-skill\n---\n# User Skill\n");
+  assert.ok((await stat(userLinkedSkill)).isDirectory());
+  assert.equal(await readFile(path.join(userCodexSkill, "SKILL.md"), "utf8"), "# User Only\n");
+
+  // Caches cleared, active hot-update and user config preserved
+  await assert.rejects(() => stat(path.join(rmgr.downloadsDir, "old-installer.msi")));
+  await assert.rejects(() => stat(path.join(rmgr.artifactDir, "oauth-clients.json")));
+  await assert.rejects(() => stat(path.join(rmgr.logDir, "desktop-main.log.1")));
+  await assert.rejects(() => stat(oldVerDir));
+  await assert.rejects(() => stat(path.join(hotRoot, "staged.json")));
+  assert.equal(await readFile(rmgr.mainLogPath, "utf8"), "");
+  assert.equal(await readFile(path.join(rmgr.auditDir, "actions.jsonl"), "utf8"), "");
+  assert.equal(await readFile(path.join(activeVerDir, "marker.txt"), "utf8"), "active");
+  assert.ok((await stat(path.join(hotRoot, "active.json"))).isFile());
+  assert.equal(await readFile(rmgr.guidePath, "utf8"), "# My Personal Guide\n");
+  assert.equal(await readFile(rmgr.baseEnvPath, "utf8"), "MCP_SERVER_NAME=KeepEnv\n");
+  const persisted = JSON.parse(await readFile(rmgr.settingsPath, "utf8"));
+  assert.equal(persisted.deviceName, "KeepMyName");
+  assert.equal(persisted.autoInjectMesh, false);
+
+  // Calling cleanupAllManagedSkillsEverywhere again is a clean no-op
+  const second = cleanupAllManagedSkillsEverywhere("", home);
+  assert.equal(second.removedCount, 0);
+  assert.deepEqual(second.removedPaths, []);
+});
+
+test("factoryReset rotates 36-char UUID key and respects clearGuide flag, and prepareUninstall enforces mode guard", async t => {
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const dataDir = path.join(dir, "data");
+  await mkdir(home, { recursive: true });
+  await mkdir(dataDir, { recursive: true });
+
+  const rmgr = new RuntimeManager(root, { dataDir, mode: "installed" });
+  t.after(() => rmgr.dispose());
+  const oldKey = "custom-old-secret-123456";
+  rmgr.saveSettings({
+    deviceName: "OldDevice",
+    theme: "dark",
+    customSecretKey: oldKey,
+    frpServerAddr: "frp.example.com",
+  });
+  await writeFile(rmgr.guidePath, "# Keep Me First\n");
+  await writeFile(rmgr.baseEnvPath, "SECRET_KEY=from-dotenv\n");
+  await writeFile(path.join(rmgr.artifactDir, "oauth-clients.json"), "{}");
+
+  const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  const snapKeepGuide = await rmgr.factoryReset({ clearGuide: false, homedir: home });
+  assert.equal(snapKeepGuide.settings.deviceName, "");
+  assert.equal(snapKeepGuide.settings.theme, "auto");
+  assert.equal(snapKeepGuide.settings.frpServerAddr, "");
+  assert.equal(snapKeepGuide.settings.customSecretKey.length, 36);
+  assert.match(snapKeepGuide.settings.customSecretKey, uuidRe);
+  assert.notEqual(snapKeepGuide.settings.customSecretKey, oldKey);
+  assert.equal(await readFile(rmgr.guidePath, "utf8"), "# Keep Me First\n");
+  await assert.rejects(() => stat(rmgr.baseEnvPath));
+  await assert.rejects(() => stat(path.join(rmgr.artifactDir, "oauth-clients.json")));
+
+  const keyAfterFirstReset = snapKeepGuide.settings.customSecretKey;
+  const snapClearGuide = await rmgr.factoryReset({ clearGuide: true, homedir: home });
+  assert.equal(snapClearGuide.settings.customSecretKey.length, 36);
+  assert.match(snapClearGuide.settings.customSecretKey, uuidRe);
+  assert.notEqual(snapClearGuide.settings.customSecretKey, keyAfterFirstReset);
+  await assert.rejects(() => stat(rmgr.guidePath));
+  assert.equal(rmgr.readGuideContent(), "");
+
+  // Dev mode must refuse self-uninstall
+  const devMgr = new RuntimeManager(root, { dataDir: path.join(dir, "dev-data"), mode: "dev" });
+  t.after(() => devMgr.dispose());
+  await assert.rejects(() => devMgr.prepareUninstall({ purgeAllData: false, homedir: home }), /源码开发目录/);
+
+  // Installed mode prepareUninstall succeeds and clears hot-update cache
+  const hotDir = path.join(rmgr.artifactDir, "hot-update", "versions", "v0.1.10");
+  await mkdir(hotDir, { recursive: true });
+  await writeFile(path.join(hotDir, "a.js"), "console.log(1);");
+  const uninstPrep = await rmgr.prepareUninstall({ purgeAllData: false, homedir: home });
+  assert.equal(uninstPrep.ok, true);
+  assert.equal(uninstPrep.purgeAllData, false);
+  await assert.rejects(() => stat(path.join(rmgr.artifactDir, "hot-update")));
+
+  const winUninstPs1 = hotUpdater.buildWindowsUninstallScript();
+  assert.ok(winUninstPs1.includes("msiexec.exe"));
+  assert.ok(winUninstPs1.includes("Uninstall *.exe"));
+  const macUninstSh = hotUpdater.buildMacUninstallScript();
+  assert.ok(macUninstSh.includes("$HOME/.Trash"));
+  assert.ok(macUninstSh.includes("/usr/bin/hdiutil detach"));
+});
+
+test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uninstall-cleanup.ps1 passes PowerShell AST check", async t => {
+  const { injectWixUninstallCleanup } = await import("../desktop/build-release.cjs");
+
+  const sampleWithSeq = `<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Product Id="*" Name="本地智控" UpgradeCode="00000000-0000-0000-0000-000000000000" Version="0.1.10" Manufacturer="Test">
+    <CustomAction Id="runAfterFinish" FileKey="mainExecutable" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait"/>
+    <InstallExecuteSequence>
+      <Custom Action="runAfterFinish" After="InstallFinalize">NOT Installed AND UILevel >= 4</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>`;
+
+  const patched = injectWixUninstallCleanup(sampleWithSeq);
+  assert.ok(patched.includes('Id="cleanupOnUninstall"'));
+  assert.ok(patched.includes("win-uninstall-cleanup.ps1"));
+  assert.ok(patched.includes('<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>'));
+  assert.equal(injectWixUninstallCleanup(patched), patched, "injection must be idempotent");
+
+  const sampleNoSeq = `<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Product Id="*" Name="本地智控" UpgradeCode="00000000-0000-0000-0000-000000000000" Version="0.1.10" Manufacturer="Test">
+  </Product>
+</Wix>`;
+  const patchedNoSeq = injectWixUninstallCleanup(sampleNoSeq);
+  assert.ok(patchedNoSeq.includes("<InstallExecuteSequence>"));
+  assert.ok(patchedNoSeq.includes('Id="cleanupOnUninstall"'));
+  assert.ok(patchedNoSeq.includes('REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE'));
+
+  if (process.platform === "win32") {
+    const ps1Path = path.join(root, "desktop", "win-uninstall-cleanup.ps1");
+    const astCheck = (filePath) => {
+      const out = execFileSync(
+        "powershell.exe",
+        [
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:PS1_PATH, [ref]$null, [ref]$errors); if ($errors -and $errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 } else { Write-Output 'AST_OK' }`,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, PS1_PATH: filePath },
+        }
+      );
+      assert.ok(out.includes("AST_OK"));
+    };
+    astCheck(ps1Path);
+
+    const dir = await temporary(t);
+    const tmpUninst = path.join(dir, "win-uninst-check.ps1");
+    await writeFile(tmpUninst, "\uFEFF" + hotUpdater.buildWindowsUninstallScript() + "\r\n", "utf8");
+    astCheck(tmpUninst);
+  }
 });

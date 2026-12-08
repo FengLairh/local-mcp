@@ -199,6 +199,7 @@ class RuntimeManager extends EventEmitter {
     this.downloadsDir = path.join(this.artifactDir, "downloads");
     this.sessionEnvPath = path.join(this.artifactDir, "quick-session.env");
     this.settingsPath = path.join(this.artifactDir, "desktop-settings.json");
+    this.settingsBackupPath = `${this.settingsPath}.bak`;
     this.mainLogPath = path.join(this.logDir, "desktop-main.log");
     this.serverLogPath = path.join(this.logDir, "quick-server.log");
     this.tunnelLogPath = path.join(this.logDir, "quick-tunnel.log");
@@ -1569,7 +1570,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   resetSettingsToDefaults() {
-    const bakPath = `${this.settingsPath}.bak`;
+    const bakPath = this.settingsBackupPath || `${this.settingsPath}.bak`;
     try {
       if (fs.existsSync(this.settingsPath)) {
         fs.copyFileSync(this.settingsPath, bakPath);
@@ -1582,6 +1583,270 @@ class RuntimeManager extends EventEmitter {
     this.writeSettingsAtomic(this.settings);
     this.emitState();
     return this.getSnapshot();
+  }
+
+  _measurePathBytes(targetPath) {
+    try {
+      const st = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+      if (!st) return 0;
+      if (st.isSymbolicLink()) return 0;
+      if (st.isFile()) return st.size || 0;
+      if (st.isDirectory()) {
+        let total = 0;
+        for (const entry of fs.readdirSync(targetPath)) {
+          total += this._measurePathBytes(path.join(targetPath, entry));
+        }
+        return total;
+      }
+    } catch {}
+    return 0;
+  }
+
+  _cleanupRuntimeArtifacts({ preserveActiveHotDir = true } = {}) {
+    let freedBytes = 0;
+    const normKey = (p) => {
+      const resolved = path.resolve(p);
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    };
+
+    const downloadsDir = path.join(this.artifactDir, "downloads");
+    if (fs.existsSync(downloadsDir)) {
+      for (const entry of fs.readdirSync(downloadsDir)) {
+        const full = path.join(downloadsDir, entry);
+        const bytes = this._measurePathBytes(full);
+        try {
+          fs.rmSync(full, { recursive: true, force: true });
+          freedBytes += bytes;
+        } catch {}
+      }
+    }
+
+    const oauthClientsPath = path.join(this.artifactDir, "oauth-clients.json");
+    if (fs.existsSync(oauthClientsPath)) {
+      const bytes = this._measurePathBytes(oauthClientsPath);
+      try {
+        fs.rmSync(oauthClientsPath, { force: true });
+        freedBytes += bytes;
+      } catch {}
+    }
+
+    const activeLogFiles = new Set(
+      [this.mainLogPath, this.serverLogPath, this.tunnelLogPath].map((p) => normKey(p))
+    );
+    if (fs.existsSync(this.logDir)) {
+      for (const entry of fs.readdirSync(this.logDir)) {
+        const full = path.join(this.logDir, entry);
+        const bytes = this._measurePathBytes(full);
+        try {
+          if (activeLogFiles.has(normKey(full))) {
+            fs.writeFileSync(full, "", "utf8");
+          } else {
+            fs.rmSync(full, { recursive: true, force: true });
+          }
+          freedBytes += bytes;
+        } catch {
+          try {
+            fs.writeFileSync(full, "", "utf8");
+            freedBytes += bytes;
+          } catch {}
+        }
+      }
+    }
+
+    this._cachedAuditCalls = 0;
+    const auditActionsPath = path.join(this.auditDir, "actions.jsonl");
+    if (fs.existsSync(this.auditDir)) {
+      for (const entry of fs.readdirSync(this.auditDir)) {
+        const full = path.join(this.auditDir, entry);
+        const bytes = this._measurePathBytes(full);
+        try {
+          if (normKey(full) === normKey(auditActionsPath)) {
+            fs.writeFileSync(full, "", "utf8");
+          } else {
+            fs.rmSync(full, { recursive: true, force: true });
+          }
+          freedBytes += bytes;
+        } catch {
+          try {
+            fs.writeFileSync(full, "", "utf8");
+            freedBytes += bytes;
+          } catch {}
+        }
+      }
+    }
+
+    const hotPaths = getHotUpdatePaths(this.dataDir);
+    const hotBaseDir = hotPaths.baseDir;
+    if (hotBaseDir && fs.existsSync(hotBaseDir)) {
+      if (!preserveActiveHotDir) {
+        const bytes = this._measurePathBytes(hotBaseDir);
+        try {
+          fs.rmSync(hotBaseDir, { recursive: true, force: true });
+          freedBytes += bytes;
+        } catch {
+          for (const entry of fs.readdirSync(hotBaseDir)) {
+            const full = path.join(hotBaseDir, entry);
+            const entryBytes = this._measurePathBytes(full);
+            try {
+              fs.rmSync(full, { recursive: true, force: true });
+              freedBytes += entryBytes;
+            } catch {}
+          }
+        }
+      } else {
+        const protectedDirs = new Set();
+        const activeEnvDir = String(process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE || "").trim();
+        if (activeEnvDir) {
+          protectedDirs.add(normKey(activeEnvDir));
+        }
+        try {
+          if (fs.existsSync(hotPaths.activeFile)) {
+            const activeMeta = JSON.parse(fs.readFileSync(hotPaths.activeFile, "utf8"));
+            if (activeMeta?.dir) {
+              protectedDirs.add(normKey(activeMeta.dir));
+            }
+          }
+        } catch {}
+
+        if (fs.existsSync(hotPaths.stagedFile)) {
+          const bytes = this._measurePathBytes(hotPaths.stagedFile);
+          try {
+            fs.rmSync(hotPaths.stagedFile, { force: true });
+            freedBytes += bytes;
+          } catch {}
+        }
+
+        if (fs.existsSync(hotPaths.versionsDir)) {
+          for (const entry of fs.readdirSync(hotPaths.versionsDir)) {
+            const full = path.join(hotPaths.versionsDir, entry);
+            if (protectedDirs.has(normKey(full))) continue;
+            const bytes = this._measurePathBytes(full);
+            try {
+              fs.rmSync(full, { recursive: true, force: true });
+              freedBytes += bytes;
+            } catch {}
+          }
+        }
+
+        for (const entry of fs.readdirSync(hotBaseDir)) {
+          if (entry === "versions" || entry === "active.json") continue;
+          const full = path.join(hotBaseDir, entry);
+          const bytes = this._measurePathBytes(full);
+          try {
+            fs.rmSync(full, { recursive: true, force: true });
+            freedBytes += bytes;
+          } catch {}
+        }
+      }
+    }
+
+    return { freedBytes };
+  }
+
+  async cleanCachesAndInjections({ disableAutoInject = true, homedir = os.homedir(), preserveActiveHotDir = true } = {}) {
+    const { cleanupAllManagedSkillsEverywhere } = await this.importAppModule("src", "core", "mesh.js");
+    const skillCleanup = cleanupAllManagedSkillsEverywhere(
+      this.settings.primarySkillDir || this.settings.meshDir,
+      homedir
+    );
+    if (disableAutoInject) {
+      this.saveSettings({
+        autoInjectMesh: false,
+        enabledSkillPacks: [],
+        meshDir: "",
+      });
+    }
+    const { freedBytes } = this._cleanupRuntimeArtifacts({ preserveActiveHotDir });
+    if (disableAutoInject) {
+      await this.discoverLocalTools({ autoSync: false, homedir }).catch(() => {});
+      await this.notifyActiveBackendReload().catch(() => {});
+      this.emitState();
+    }
+    return {
+      ok: true,
+      removedSkills: skillCleanup.removedCount,
+      removedPaths: skillCleanup.removedPaths,
+      freedBytes,
+    };
+  }
+
+  async factoryReset({ clearGuide = false, homedir = os.homedir() } = {}) {
+    this.cancelCloudflareAuth();
+    if (this.phase !== "idle" || this.backendChild || this.tunnelChild) {
+      await this.stopSession();
+    }
+    const { cleanupAllManagedSkillsEverywhere } = await this.importAppModule("src", "core", "mesh.js");
+    cleanupAllManagedSkillsEverywhere(this.settings.primarySkillDir || this.settings.meshDir, homedir);
+    this._cleanupRuntimeArtifacts({ preserveActiveHotDir: true });
+
+    for (const filePath of [
+      this.sessionEnvPath,
+      this.settingsPath,
+      this.settingsBackupPath,
+      `${this.settingsPath}.tmp`,
+      this.baseEnvPath,
+    ]) {
+      try {
+        if (filePath && fs.existsSync(filePath)) {
+          fs.rmSync(filePath, { force: true });
+        }
+      } catch {}
+    }
+
+    try {
+      if (fs.existsSync(this.artifactDir)) {
+        for (const entry of fs.readdirSync(this.artifactDir)) {
+          if (entry.startsWith("desktop-settings.json.corrupt-")) {
+            fs.rmSync(path.join(this.artifactDir, entry), { force: true });
+          }
+        }
+      }
+    } catch {}
+
+    if (clearGuide) {
+      try {
+        if (fs.existsSync(this.guidePath)) {
+          fs.rmSync(this.guidePath, { force: true });
+        }
+      } catch {}
+    }
+
+    this.settings = this.loadSettings();
+    this.settings.persistedSecretKey = this.generateShortSecret();
+    this.writeSettingsAtomic(this.settings);
+    await this.notifyActiveBackendReload().catch(() => {});
+    await this.discoverLocalTools({ autoSync: false, homedir }).catch(() => {});
+    this.emitState();
+    return this.getSnapshot();
+  }
+
+  async prepareUninstall({ purgeAllData = false, homedir = os.homedir() } = {}) {
+    if (this.mode === "dev") {
+      throw new Error("当前运行在源码开发目录，不支持应用内卸载，请手动清理开发目录。");
+    }
+    this.cancelCloudflareAuth();
+    if (this.phase !== "idle" || this.backendChild || this.tunnelChild) {
+      await this.stopSession();
+    }
+    const { cleanupAllManagedSkillsEverywhere } = await this.importAppModule("src", "core", "mesh.js");
+    const skillCleanup = cleanupAllManagedSkillsEverywhere(
+      this.settings.primarySkillDir || this.settings.meshDir,
+      homedir
+    );
+    try {
+      if (fs.existsSync(this.sessionEnvPath)) {
+        fs.rmSync(this.sessionEnvPath, { force: true });
+      }
+    } catch {}
+    const { freedBytes } = this._cleanupRuntimeArtifacts({ preserveActiveHotDir: false });
+    return {
+      ok: true,
+      mode: this.mode,
+      dataDir: this.dataDir,
+      purgeAllData: Boolean(purgeAllData),
+      removedSkills: skillCleanup.removedCount,
+      freedBytes,
+    };
   }
 
   getConnectorUrl({ masked = false } = {}) {
@@ -1677,6 +1942,7 @@ class RuntimeManager extends EventEmitter {
   getSnapshot() {
     return {
       platform: process.platform,
+      mode: this.mode,
       phase: this.phase,
       phaseDetail: this.phaseDetail,
       errorMessage: this.errorMessage,

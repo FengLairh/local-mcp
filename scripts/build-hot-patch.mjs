@@ -53,6 +53,7 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
     "desktop/runtime-manager.cjs",
     "desktop/frp-helper.cjs",
     "desktop/icon-gen.cjs",
+    "desktop/win-uninstall-cleanup.ps1",
   ];
   for (const rel of desktopFiles) {
     const src = path.join(ROOT_DIR, rel);
