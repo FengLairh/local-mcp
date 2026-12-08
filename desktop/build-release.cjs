@@ -9,7 +9,6 @@ const {
   ensureCloudflaredBinary,
   ensureCuaDriverBinaries,
   ensureEverythingBinary,
-  ensureReleaseFrpcBinary,
   resolveWindowsOpenSsh,
 } = require("./release-bins.cjs");
 
@@ -143,9 +142,6 @@ async function buildBaseUnpacked(targetDir, { portable, icoPath }) {
     console.warn("[release] Warning: Windows System32 OpenSSH ssh.exe not found; runtime will fall back to PATH.");
   }
 
-  const frpcSrc = await ensureReleaseFrpcBinary({ rootDir: ROOT_DIR, platform: "win32", arch: "x64" });
-  copyFileChecked(frpcSrc, path.join(binDir, "frpc.exe"));
-
   const cuaBins = await ensureCuaDriverBinaries({ rootDir: ROOT_DIR, platform: "win32", arch: "x64" });
   for (const item of cuaBins) {
     copyFileChecked(item.full, path.join(binDir, item.name));
@@ -226,8 +222,8 @@ async function main() {
     fs.rmSync(path.join(portableDir, "portable.flag"), { force: true });
     fs.rmSync(path.join(portableDir, "data"), { recursive: true, force: true });
 
-    const setupExeName = `${ASCII_NAME}-${PKG_VERSION}-win-x64-setup.exe`;
-    const ebConfigPath = path.join(RELEASE_DIR, "_eb-nsis.json");
+    const msiName = `${ASCII_NAME}-${PKG_VERSION}-win-x64.msi`;
+    const ebConfigPath = path.join(RELEASE_DIR, "_eb-msi.json");
     const ebConfig = {
       appId: "dev.localmcp.desktop",
       productName: DISPLAY_NAME,
@@ -237,37 +233,25 @@ async function main() {
         output: RELEASE_DIR,
       },
       win: {
-        target: [{ target: "nsis", arch: ["x64"] }],
+        target: [{ target: "msi", arch: ["x64"] }],
         icon: icoPath,
         executableName: ASCII_NAME,
       },
-      nsis: {
+      msi: {
         oneClick: true,
         perMachine: false,
-        packElevateHelper: false,
-        include: "desktop/nsis-installer.nsh",
-        unicode: true,
-        multiLanguageInstaller: true,
-        installerLanguages: ["zh_CN", "en_US"],
-        language: "2052",
-        displayLanguageSelector: false,
-        installerIcon: icoPath,
-        uninstallerIcon: icoPath,
         createDesktopShortcut: true,
         createStartMenuShortcut: true,
         shortcutName: DISPLAY_NAME,
-        uninstallDisplayName: `${DISPLAY_NAME} (${ASCII_NAME})`,
         runAfterFinish: true,
-        deleteAppDataOnUninstall: false,
-        differentialPackage: false,
-        artifactName: setupExeName,
+        artifactName: msiName,
       },
     };
     fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2), "utf8");
 
-    console.log("[release] Building bilingual Windows NSIS installer via electron-builder...");
+    console.log("[release] Building single-user Windows MSI installer via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder.cmd");
-    execSync(`"${ebBin}" --win nsis --x64 --publish never --prepackaged "${portableDir}" --config "${ebConfigPath}"`, {
+    execSync(`"${ebBin}" --win msi --x64 --publish never --prepackaged "${portableDir}" --config "${ebConfigPath}"`, {
       cwd: ROOT_DIR,
       stdio: "inherit",
     });

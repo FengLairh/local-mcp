@@ -25,7 +25,7 @@ if (existsSync(versionJsonPath)) {
   vj.downloads = {
     patch: `${dlBase}/LocalMCP-${ver}-app-patch.zip`,
     patchManifest: `${dlBase}/patch-manifest.json`,
-    winSetup: `${dlBase}/LocalMCP-${ver}-win-x64-setup.exe`,
+    winSetup: `${dlBase}/LocalMCP-${ver}-win-x64.msi`,
     winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
     macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
     macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,
@@ -50,7 +50,7 @@ for (const rel of ["README.md", "docs/README_EN.md", "docs/README_JA.md"]) {
   const prev = readFileSync(full, "utf8");
   const next = prev
     .replace(/\/releases\/download\/v[\d.]+\/LocalMCP-[\d.]+-/g, `/releases/download/v${ver}/LocalMCP-${ver}-`)
-    .replace(/LocalMCP-[\d.]+-(win-x64-setup\.exe|win-x64-portable\.zip|mac-arm64\.dmg)/g, `LocalMCP-${ver}-$1`);
+    .replace(/LocalMCP-[\d.]+-(win-x64\.msi|win-x64-setup\.exe|win-x64-portable\.zip|mac-arm64\.dmg)/g, `LocalMCP-${ver}-$1`);
   writeFileSync(full, next, "utf8");
 }
 

@@ -46,7 +46,7 @@
 
 | OS | 種類 | 直接ダウンロード（常に最新版） |
 | :--- | :--- | :--- |
-| Windows x64 | インストーラー版（サイレント更新対応） | [LocalMCP-win-x64-setup.exe](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-setup.exe) |
+| Windows x64 | インストーラー版（MSI サイレント更新対応） | [LocalMCP-win-x64.msi](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi) |
 | Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 

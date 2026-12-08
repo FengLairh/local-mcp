@@ -887,54 +887,58 @@ test("mesh links are selective and collisions preserve unrelated skills", async 
   assert.equal(await readFile(path.join(conflict, "SKILL.md"), "utf8"), "user skill");
 });
 
-test("community prompt triggers on 5 calls or 2nd launch, snoozes 3 days, fires immediately at 50+ calls & every relaunch until dismissed", async t => {
+test("community prompt ignores 1st/2nd launch with 0-4 calls, triggers strictly at 5/50/200/1000 call milestones, snoozes 3 days, and generates 36-char UUID secrets", async t => {
   const dir = await temporary(t);
   const manager = new RuntimeManager(root, { dataDir: dir });
   try {
+    // Default random secret is now a standard 36-char UUID
+    assert.match(manager.settings.persistedSecretKey, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
     await manager.initialize();
     assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
 
-    manager.saveSettings({ everConnected: true });
+    // Connecting and relaunching with < 5 calls must NOT show prompt
+    manager.saveSettings({ everConnected: true, totalToolCalls: 4 });
+    assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
+    await manager.initialize();
     assert.equal(manager.getCommunityPromptState(1000).shouldShow, false);
 
-    await manager.initialize();
-    const afterSecondLaunch = manager.getCommunityPromptState(1000);
-    assert.equal(afterSecondLaunch.shouldShow, true);
-    assert.equal(afterSecondLaunch.qqGroup, "801123215");
+    // 1st milestone: 5 calls
+    manager.saveSettings({ totalToolCalls: 5 });
+    const at5 = manager.getCommunityPromptState(1000);
+    assert.equal(at5.shouldShow, true);
+    assert.equal(at5.milestone, 5);
+    assert.equal(at5.qqGroup, "801123215");
 
     manager.respondCommunityPrompt("snooze", 1000);
     const threeDays = 3 * 24 * 60 * 60 * 1000;
     assert.equal(manager.getCommunityPromptState(1000 + threeDays - 1).shouldShow, false);
     assert.equal(manager.getCommunityPromptState(1000 + threeDays).shouldShow, true);
+    manager.respondCommunityPrompt("snooze", 1000 + threeDays);
 
-    // Reaching 50 calls breaks through 3-day snooze immediately
+    // 2nd milestone: 50 calls breaks through active snooze immediately
     manager.saveSettings({ totalToolCalls: 50 });
-    assert.equal(manager.getCommunityPromptState(1000 + 60_000).shouldShow, true);
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 1000).shouldShow, true);
+    manager.respondCommunityPrompt("snooze", 1000 + threeDays + 1000);
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 2000).shouldShow, false);
 
-    // Snoozing in current launch hides it for this session, but next launch shows again immediately
-    manager.respondCommunityPrompt("snooze", 1000 + 60_000);
-    assert.equal(manager.getCommunityPromptState(1000 + 60_001).shouldShow, false);
-    await manager.initialize();
-    assert.equal(manager.getCommunityPromptState(1000 + 60_002).shouldShow, true);
+    // 3rd milestone: 200 calls breaks through active snooze immediately
+    manager.saveSettings({ totalToolCalls: 200 });
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 3000).shouldShow, true);
+    manager.respondCommunityPrompt("snooze", 1000 + threeDays + 3000);
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 4000).shouldShow, false);
 
-    // Dismissing hides permanently even across relaunches
-    manager.respondCommunityPrompt("dismiss", 1000 + 60_002);
+    // 4th milestone: 1000 calls breaks through active snooze immediately
+    manager.saveSettings({ totalToolCalls: 1000 });
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays + 5000).shouldShow, true);
+
+    // Dismissing hides permanently even across higher call counts & relaunches
+    manager.respondCommunityPrompt("dismiss", 1000 + threeDays + 5000);
+    manager.saveSettings({ totalToolCalls: 5000 });
     await manager.initialize();
-    assert.equal(manager.getCommunityPromptState(1000 + threeDays * 10).shouldShow, false);
+    assert.equal(manager.getCommunityPromptState(1000 + threeDays * 20).shouldShow, false);
   } finally {
     await manager.dispose();
-  }
-
-  const dir2 = await temporary(t);
-  const manager2 = new RuntimeManager(root, { dataDir: dir2 });
-  try {
-    await manager2.initialize();
-    manager2.saveSettings({ totalToolCalls: 4 });
-    assert.equal(manager2.getCommunityPromptState(2000).shouldShow, false);
-    manager2.saveSettings({ totalToolCalls: 5 });
-    assert.equal(manager2.getCommunityPromptState(2000).shouldShow, true);
-  } finally {
-    await manager2.dispose();
   }
 });
 

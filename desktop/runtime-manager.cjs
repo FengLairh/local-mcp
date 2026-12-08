@@ -39,8 +39,7 @@ const UPDATE_SOURCES = [
 ];
 
 const COMMUNITY_QQ_GROUP = "801123215";
-const COMMUNITY_PROMPT_CALL_THRESHOLD = 5;
-const COMMUNITY_PROMPT_HEAVY_THRESHOLD = 50;
+const COMMUNITY_PROMPT_MILESTONES = [5, 50, 200, 1000];
 const COMMUNITY_PROMPT_SNOOZE_MS = 3 * 24 * 60 * 60 * 1000;
 
 function compareSemver(a, b) {
@@ -291,7 +290,7 @@ class RuntimeManager extends EventEmitter {
             const name = String(a?.name || "");
             const dl = String(a?.browser_download_url || "");
             if (!name || !dl) continue;
-            if (name.includes("-win-x64-setup.")) assetDownloads.winSetup = dl;
+            if (name.endsWith("-win-x64.msi") || name.includes("-win-x64-setup.")) assetDownloads.winSetup = dl;
             else if (name.endsWith("-win-x64-portable.zip")) assetDownloads.winPortable = dl;
             else if (name.endsWith("-mac-arm64.zip")) assetDownloads.macZip = dl;
             else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
@@ -900,7 +899,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   generateShortSecret() {
-    return crypto.randomBytes(9).toString("base64url");
+    return crypto.randomUUID();
   }
 
   getDefaultDeviceName() {
@@ -1096,21 +1095,17 @@ class RuntimeManager extends EventEmitter {
     const everConnected = Boolean(this.settings.everConnected);
     const dismissed = Boolean(this.settings.communityPromptDismissed);
     const snoozeUntil = Number(this.settings.communityPromptSnoozeUntil) || 0;
-    const snoozedLaunch = Number(this.settings.communityPromptSnoozedLaunch) || 0;
     const snoozedCalls = Number(this.settings.communityPromptSnoozedCalls) || 0;
 
+    let highestMilestone = 0;
+    for (const m of COMMUNITY_PROMPT_MILESTONES) {
+      if (totalToolCalls >= m) highestMilestone = m;
+    }
+
     let shouldShow = false;
-    if (!dismissed) {
-      if (totalToolCalls >= COMMUNITY_PROMPT_HEAVY_THRESHOLD) {
-        const crossedHeavyNow = snoozedCalls < COMMUNITY_PROMPT_HEAVY_THRESHOLD;
-        const reopenedAfterSnooze = launchCount > snoozedLaunch;
-        shouldShow = crossedHeavyNow || reopenedAfterSnooze;
-      } else {
-        const eligible =
-          totalToolCalls >= COMMUNITY_PROMPT_CALL_THRESHOLD ||
-          (launchCount >= 2 && everConnected);
-        shouldShow = eligible && now >= snoozeUntil;
-      }
+    if (!dismissed && highestMilestone > 0) {
+      const crossedNewMilestone = snoozedCalls < highestMilestone;
+      shouldShow = crossedNewMilestone || now >= snoozeUntil;
     }
     return {
       shouldShow,
@@ -1119,6 +1114,7 @@ class RuntimeManager extends EventEmitter {
       everConnected,
       dismissed,
       snoozeUntil,
+      milestone: highestMilestone,
       qqGroup: COMMUNITY_QQ_GROUP,
     };
   }

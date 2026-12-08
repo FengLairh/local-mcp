@@ -269,12 +269,22 @@ function createAntigravityAdapter() {
     if (!trimmed) return;
     try {
       const obj = JSON.parse(trimmed);
-      const sid = obj.conversation_id || obj.conversationId || obj.session_id || obj.sessionId;
+      const sid =
+        obj.conversation_id ||
+        obj.conversationId ||
+        obj.session_id ||
+        obj.sessionId ||
+        obj.result?.conversation_id ||
+        obj.step_update?.conversation_id;
       if (typeof sid === "string" && sid.trim()) {
         state.sessionId = sid.trim();
       }
       if (typeof obj.result === "string" && obj.result.trim()) {
         state.finalMessage = obj.result;
+      } else if (typeof obj.result?.response === "string" && obj.result.response.trim()) {
+        state.finalMessage = obj.result.response;
+      } else if (typeof obj.step_update?.text_delta === "string" && obj.step_update.text_delta) {
+        state.finalMessage = `${state.finalMessage || ""}${obj.step_update.text_delta}`;
       } else if (typeof obj.text === "string" && obj.text) {
         state.finalMessage = obj.type === "delta" ? `${state.finalMessage}${obj.text}` : obj.text;
       } else if (typeof obj.delta === "string" && obj.delta) {
@@ -296,12 +306,15 @@ function createAntigravityAdapter() {
   };
 
   const buildAgyArgs = ({ prompt, model = "", profile = "", mode = "", conversationId = "" }) => {
-    const resolvedMode = ["accept-edits", "auto", "plan"].includes(mode)
+    const resolvedMode = ["accept-edits", "plan"].includes(mode)
       ? mode
-      : ["accept-edits", "auto", "plan"].includes(profile)
+      : ["accept-edits", "plan"].includes(profile)
       ? profile
-      : "auto";
+      : "accept-edits";
     const args = ["--output-format", "stream-json", "--mode", resolvedMode];
+    if (resolvedMode !== "plan") {
+      args.push("--dangerously-skip-permissions");
+    }
     if (model) args.push("--model", model);
     if (conversationId) args.push("--conversation", conversationId);
     args.push("-p", prompt);

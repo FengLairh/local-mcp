@@ -90,7 +90,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-setup.exe"
+          $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
           $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
           $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
           $patchZip = Join-Path "dist-release" "LocalMCP-$ver-app-patch.zip"
@@ -107,12 +107,9 @@ jobs:
           }
 
           $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
-          $frpcBin = Join-Path $unpackedDir "resources\bin\frpc.exe"
           $everythingBin = Join-Path $unpackedDir "resources\bin\Everything.exe"
           & $cfBin --version
           if ($LASTEXITCODE -ne 0) { throw "Bundled cloudflared.exe failed to run" }
-          & $frpcBin --version
-          if ($LASTEXITCODE -ne 0) { throw "Bundled frpc.exe failed to run" }
           if (-not (Test-Path $everythingBin) -or ((Get-Item $everythingBin).Length -lt 1MB)) {
             throw "Bundled Everything.exe missing or invalid"
           }
@@ -125,7 +122,6 @@ jobs:
               "LocalMCP.exe",
               "portable.flag",
               "resources/bin/cloudflared.exe",
-              "resources/bin/frpc.exe",
               "resources/bin/Everything.exe",
               "resources/bin/everything-LICENSE.txt",
               "resources/app/desktop/migration.cjs",
@@ -149,7 +145,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item $setupPath -Destination "release-out/"
           Copy-Item $zipPath -Destination "release-out/"
-          Copy-Item $setupPath -Destination "release-out/LocalMCP-win-x64-setup.exe"
+          Copy-Item $setupPath -Destination "release-out/LocalMCP-win-x64.msi"
           Copy-Item $zipPath -Destination "release-out/LocalMCP-win-x64-portable.zip"
           Copy-Item $patchZip -Destination "release-out/"
           Copy-Item $patchManifest -Destination "release-out/"
@@ -275,7 +271,7 @@ jobs:
           test -f "$APP_DIR/Contents/Resources/app/desktop/migration.cjs"
           test -f "$APP_DIR/Contents/Resources/app/desktop/hot-updater.cjs"
           BIN_DIR="$APP_DIR/Contents/Resources/bin"
-          for bin in cloudflared frpc; do
+          for bin in cloudflared; do
             test -x "$BIN_DIR/$bin"
             INFO="$(file "$BIN_DIR/$bin")"
             echo "$INFO"
@@ -352,14 +348,14 @@ jobs:
           VER="${TAG_NAME#v}"
           mkdir -p alias-tmp
           gh release download "$TAG_NAME" -D alias-tmp \
-            -p "LocalMCP-${VER}-win-x64-setup.exe" \
+            -p "LocalMCP-${VER}-win-x64.msi" \
             -p "LocalMCP-${VER}-win-x64-portable.zip" \
             -p "LocalMCP-${VER}-mac-arm64.dmg"
-          mv "alias-tmp/LocalMCP-${VER}-win-x64-setup.exe" "alias-tmp/LocalMCP-win-x64-setup.exe"
+          mv "alias-tmp/LocalMCP-${VER}-win-x64.msi" "alias-tmp/LocalMCP-win-x64.msi"
           mv "alias-tmp/LocalMCP-${VER}-win-x64-portable.zip" "alias-tmp/LocalMCP-win-x64-portable.zip"
           mv "alias-tmp/LocalMCP-${VER}-mac-arm64.dmg" "alias-tmp/LocalMCP-mac-arm64.dmg"
           gh release upload "$TAG_NAME" \
-            "alias-tmp/LocalMCP-win-x64-setup.exe" \
+            "alias-tmp/LocalMCP-win-x64.msi" \
             "alias-tmp/LocalMCP-win-x64-portable.zip" \
             "alias-tmp/LocalMCP-mac-arm64.dmg" \
             --clobber
