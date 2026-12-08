@@ -614,13 +614,14 @@ function cleanupLegacyNsisUserInstall({
 }) {
   if (platform !== "win32" || !dataDir || !execPath) return { triggered: false, reason: "non_win32" };
   const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  const msiDir = path.win32.normalize(path.join(localAppData, "Programs", "local-mcp"));
-  const legacyDir = path.win32.normalize(path.join(localAppData, "Programs", "LocalMCP"));
+  const msiDirWin = path.win32.normalize(path.join(localAppData, "Programs", "local-mcp"));
+  const legacyDirHost = path.join(localAppData, "Programs", "LocalMCP");
+  const legacyDir = path.win32.normalize(legacyDirHost);
   const normExec = path.win32.normalize(String(execPath)).toLowerCase();
-  if (!normExec.startsWith(`${msiDir.toLowerCase()}\\`)) {
+  if (!normExec.startsWith(`${msiDirWin.toLowerCase()}\\`)) {
     return { triggered: false, reason: "not_running_in_msi_dir" };
   }
-  if (!fs.existsSync(legacyDir)) {
+  if (!fs.existsSync(legacyDirHost) && !fs.existsSync(legacyDir)) {
     return { triggered: false, reason: "no_legacy_nsis_user_dir" };
   }
 
