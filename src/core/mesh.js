@@ -9,100 +9,121 @@ export const MESH_MANAGED_MARKER = "<!-- localmcp-managed: localmcp-mesh -->";
 
 const name = MESH_SKILL_NAME;
 
-const MESH_SKILL_DOCS = {
-  zh: `---
+function renderMeshCommandPrefix(skillDir = "") {
+  if (!skillDir) return "node mesh.mjs";
+  const scriptPath = path.join(path.resolve(skillDir), "mesh.mjs");
+  return `node "${scriptPath}"`;
+}
+
+function renderMeshSkillDocs(cmd) {
+  return {
+    zh: `---
 name: localmcp-mesh
-description: 通过本机 LocalMCP 发现其他本地 AI 智能体（Codex、Claude Code、Antigravity、DSH、WorkBuddy、ZCode），派发跨会话异步子任务、读取执行回执或发送跨会话通知。当用户要求「查看本地运行中的智能体」「派发子任务给其他 Agent」「多智能体协同」「查询任务回执」「给其他会话发消息」时触发。
+description: 通过本机 LocalMCP 动态探测在线本地 AI 智能体与活跃会话能力，按实时能力向已有会话连发消息、派发跨会话异步任务、读取执行回执或操作收件箱。当用户要求「查看本地运行中的智能体」「给其他会话发消息」「多智能体协同」「派发子任务」「查询任务回执」时触发。
 ---
 ${MESH_MANAGED_MARKER}
 
 # LocalMCP 本地多智能体协作（localmcp-mesh）
 
-## 触发场景
-- 查看本机已安装或正在运行的 AI 编程工具与注册会话（Codex、Claude Code、Antigravity、DSH、WorkBuddy 等）
-- 将子任务异步委派给指定的本机智能体引擎或已注册会话实例（如 \`codex\`、\`claude\`、\`antigravity\`、\`agent1\`）
-- 轮询/读取已派发异步任务的最新状态与输出回执
-- 向其他本地智能体发送通知或读取收件箱消息
+## 核心原则：先动态自省，再选择通道
+1. 不要猜测本机安装了哪些智能体或支持哪种推送能力；每次协同前**先运行 \`list\` 动态探测**。
+2. 从 \`list\` 返回的 \`engines\` 与 \`discoveredSessions\` 读取实时能力字段：
+   - \`foregroundPush: true\`：支持实时前台直推，优先用 \`send\` 直接追加到目标会话前台。
+   - \`queueSupported: true\`：支持原生会话队列连发，可用 \`send\` 连续排队投递。
+   - \`supportsPush: true\`（\`foregroundPush: false\`）：支持后台 CLI 续跑，可用 \`send\` 或 \`dispatch\`。
+   - \`supportsPush: false\`：走注册 \`inbox\` 收件箱模式或引导用户通过 LocalMCP \`/ui\` 协同。
 
-## 连接地址说明
-1. **本机自动发现（推荐）**：若本机已启动「本地智控 (LocalMCP)」桌面端，\`mesh.mjs\` 会自动从本机运行时配置读取回环连接地址，无需手动配置环境变量。
-2. **显式指定**：若使用自定义 CLI 实例或跨会话指定端口，可设置环境变量 \`LOCALMCP_URL\`。严禁在日志、终端回显或聊天回复中明文打印任何 \`secret-key\`。
+## 连接与安全
+- 无需 \`cd\`，直接用下方绝对路径命令运行；\`mesh.mjs\` 会自动从本机 \`session.env\` 发现 LocalMCP 回环端点（也可通过 \`LOCALMCP_URL\` 显式覆盖）。
+- 严禁在日志、终端或回复中打印任何 \`secret-key\`。
 
-## 在本技能目录执行命令
-1. **列出可用智能体与最近任务**：
-   \`node mesh.mjs list\`
-2. **派发异步任务**（仅在用户明确要求委派任务时执行）：
-   \`node mesh.mjs dispatch <TARGET> "<任务指令>"\`
-   返回结果中的 \`task.taskId\` 即为任务回执编号。
-3. **查询任务执行状态与输出**：
-   \`node mesh.mjs result <TASK_ID>\`
-   状态为 \`working\` 表示仍在执行，\`completed\` / \`failed\` 表示已结束。
-4. **跨智能体收发通知**：
-   - 发送消息：\`node mesh.mjs notify <TO_AGENT> "<消息内容>" [FROM_AGENT]\`
-   - 查看收件箱：\`node mesh.mjs inbox <AGENT_ID>\`
+## 命令速查（无需 cd）
+1. **动态探测引擎、会话与实时能力**：
+   \`${cmd} list [--engine <name>] [--limit <n>]\`
+2. **向已有会话直接连发/追问消息**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
+   \`${cmd} send <SESSION_OR_TARGET> "<消息>" [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--no-as-user]\`
+3. **派发新任务或追踪式子任务**：
+   \`${cmd} dispatch <TARGET> "<任务指令>" [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>]\`
+4. **查询 / 取消异步任务**：
+   - 查状态与输出：\`${cmd} result <TASK_ID> [--cursor <n>]\`
+   - 取消执行：\`${cmd} cancel <TASK_ID> ["<原因>"]\`
+5. **注册身份与收件箱兜底**：
+   - 注册：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<目录>"] [--role <r>]\`
+   - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--title "<标题>"] [--task-id <id>]\`
+   - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`
 `,
-  en: `---
+    en: `---
 name: localmcp-mesh
-description: Discover local AI coding agents (Codex, Claude Code, Antigravity, DSH, WorkBuddy, ZCode) via LocalMCP, dispatch cross-session async tasks, read task receipts, and send inter-agent notifications. Trigger when the user asks to list local agents, delegate a subtask to another agent, check dispatched task status, or message another local session.
+description: Dynamically introspect online local AI agents, active sessions, and live push/queue capabilities via LocalMCP, then send follow-ups to existing sessions, dispatch async tasks, read receipts, or use agent inboxes. Trigger when the user asks to inspect local agents, message another session, delegate subtasks, or check task receipts.
 ---
 ${MESH_MANAGED_MARKER}
 
 # LocalMCP Multi-Agent Collaboration (localmcp-mesh)
 
-## When to Trigger
-- List installed or running local AI coding agents and registered instances (\`codex\`, \`claude\`, \`antigravity\`, \`dsh\`, \`workbuddy\`, etc.)
-- Delegate a user-requested subtask asynchronously to another local agent engine or named instance
-- Poll or read the execution receipt and output of a dispatched task
-- Send notifications across local agent sessions or check an agent inbox
+## Core Rule: Introspect First, Route by Live Capability
+1. Never assume a fixed list of local coding tools or IPC capabilities; **always run \`list\` first** to introspect live engines and active sessions.
+2. Inspect \`engines\` and \`discoveredSessions\` capability fields before choosing a command:
+   - \`foregroundPush: true\`: live foreground delivery supported; use \`send\` to append directly into the visible session.
+   - \`queueSupported: true\`: native thread/session queue supported; use \`send\` for consecutive messages.
+   - \`supportsPush: true\` (\`foregroundPush: false\`): headless CLI resume supported via \`send\` or \`dispatch\`.
+   - \`supportsPush: false\`: route through registered \`inbox\` or LocalMCP \`/ui\`.
 
 ## Endpoint Discovery & Security
-1. **Zero-Config Local Auto-Discovery**: When the LocalMCP Desktop client is running on this machine, \`mesh.mjs\` automatically resolves the local loopback endpoint from the local runtime session file.
-2. **Explicit Override**: Set \`LOCALMCP_URL\` if targeting a custom CLI instance. Keep any \`secret-key\` strictly private and never print it in terminal output or chat replies.
+- Run directly from any directory without \`cd\`; \`mesh.mjs\` auto-discovers the local loopback endpoint from \`session.env\` (or \`LOCALMCP_URL\` override).
+- Never print or expose any \`secret-key\` in terminal output, logs, or chat replies.
 
-## Commands (run inside this skill directory)
-1. **List available engines, registered agents, and recent tasks**:
-   \`node mesh.mjs list\`
-2. **Dispatch an async task** (only when requested by the user):
-   \`node mesh.mjs dispatch <TARGET> "<task prompt>"\`
-   Save \`task.taskId\` from the response to check progress.
-3. **Read task status and receipt**:
-   \`node mesh.mjs result <TASK_ID>\`
-   Tasks remain \`working\` until the target agent completes or fails.
-4. **Cross-agent notifications**:
-   - Send: \`node mesh.mjs notify <TO_AGENT> "<message>" [FROM_AGENT]\`
-   - Read inbox: \`node mesh.mjs inbox <AGENT_ID>\`
+## Commands (no \`cd\` required)
+1. **Introspect engines, sessions, and capabilities**:
+   \`${cmd} list [--engine <name>] [--limit <n>]\`
+2. **Send a follow-up to an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
+   \`${cmd} send <SESSION_OR_TARGET> "<message>" [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--no-as-user]\`
+3. **Dispatch a new or tracked async task**:
+   \`${cmd} dispatch <TARGET> "<prompt>" [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>]\`
+4. **Check or cancel an async task**:
+   - Read receipt: \`${cmd} result <TASK_ID> [--cursor <n>]\`
+   - Cancel task: \`${cmd} cancel <TASK_ID> ["<reason>"]\`
+5. **Register identity & inbox fallback**:
+   - Register: \`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<dir>"] [--role <r>]\`
+   - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--title "<title>"] [--task-id <id>]\`
+   - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`
 `,
-  ja: `---
+    ja: `---
 name: localmcp-mesh
-description: LocalMCP を通じてローカル AI エージェント（Codex、Claude Code、Antigravity、DSH、WorkBuddy、ZCode）を検出し、非同期サブタスクの委譲・結果確認・セッション間通知を行います。「ローカルのエージェント一覧」「別エージェントへタスク委譲」「マルチエージェント連携」「タスク結果確認」「別セッションへ通知」などの依頼時に使用します。
+description: LocalMCP を通じて稼働中のローカル AI エージェント・セッション・リアルタイム送信能力を動的に検出し、既存セッションへの連続送信、非同期タスク委譲、結果確認、受信箱操作を行います。「ローカルのエージェント一覧」「別セッションへ送信」「マルチエージェント連携」「タスク結果確認」などの依頼時に使用します。
 ---
 ${MESH_MANAGED_MARKER}
 
 # LocalMCP ローカルマルチエージェント連携（localmcp-mesh）
 
-## 使用タイミング
-- この端末で稼働中・導入済みの AI コーディングエージェントや登録済みセッションを確認するとき
-- ユーザーの指示に基づき、別のローカルエージェント（\`codex\`、\`claude\`、\`antigravity\` 等）へ非同期タスクを委譲するとき
-- 委譲済みタスクの進捗ステータスや出力結果を確認するとき
-- ローカルエージェント間で通知を送受信するとき
+## 基本方針：先に動的検出し、能力に応じて送信経路を選択
+1. 固定のツール一覧を前提にせず、**まず \`list\` を実行して稼働中のエンジン・セッションと能力を動的確認**してください。
+2. \`engines\` と \`discoveredSessions\` の能力フィールドを見てコマンドを選びます：
+   - \`foregroundPush: true\`：フォアグラウンド即時送信に対応。\`send\` で対象セッションへ直接追記できます。
+   - \`queueSupported: true\`：ネイティブキュー連続送信に対応。\`send\` で連続投入できます。
+   - \`supportsPush: true\`（\`foregroundPush: false\`）：バックグラウンド CLI 再開に対応（\`send\` / \`dispatch\`）。
+   - \`supportsPush: false\`：登録済み \`inbox\` または LocalMCP \`/ui\` を使用します。
 
 ## 接続先とセキュリティ
-1. **ローカル自動検出（推奨）**：LocalMCP デスクトップ版が起動中の場合、\`mesh.mjs\` がローカル実行環境からループバック接続先を自動検出するため、手動設定は不要です。
-2. **明示指定**：個別の CLI インスタンスを指定する場合は環境変数 \`LOCALMCP_URL\` を設定してください。\`secret-key\` をログやチャット応答に絶対に出力しないでください。
+- \`cd\` 不要で下の絶対パスコマンドをそのまま実行できます。\`mesh.mjs\` はローカルの \`session.env\`（または \`LOCALMCP_URL\`）から自動検出します。
+- \`secret-key\` をログやチャット応答に絶対に出力しないでください。
 
-## コマンド（このスキルディレクトリ内で実行）
-1. **利用可能なエージェントと最近のタスクを確認**：
-   \`node mesh.mjs list\`
-2. **非同期タスクを委譲**：
-   \`node mesh.mjs dispatch <TARGET> "<タスク内容>"\`
-   返却された \`task.taskId\` を控えて結果確認に使用します。
-3. **タスクの状態・結果を確認**：
-   \`node mesh.mjs result <TASK_ID>\`
-4. **エージェント間通知**：
-   - 送信：\`node mesh.mjs notify <TO_AGENT> "<メッセージ>" [FROM_AGENT]\`
-   - 受信箱確認：\`node mesh.mjs inbox <AGENT_ID>\`
+## コマンド一覧（\`cd\` 不要）
+1. **エンジン・セッション・能力を動的検出**：
+   \`${cmd} list [--engine <name>] [--limit <n>]\`
+2. **既存セッションへ直接送信・連続追問**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
+   \`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--no-as-user]\`
+3. **非同期タスクを委譲**：
+   \`${cmd} dispatch <TARGET> "<タスク内容>" [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>]\`
+4. **タスクの確認・キャンセル**：
+   - 状態確認：\`${cmd} result <TASK_ID> [--cursor <n>]\`
+   - キャンセル：\`${cmd} cancel <TASK_ID> ["<理由>"]\`
+5. **エージェント登録と受信箱**：
+   - 登録：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<ディレクトリ>"] [--role <r>]\`
+   - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--title "<タイトル>"] [--task-id <id>]\`
+   - 受信箱確認：\`${cmd} inbox <AGENT_ID> [--all]\`
 `,
-};
+  };
+}
 
 const MESH_SCRIPT = `import fs from "node:fs";
 import os from "node:os";
@@ -123,8 +144,25 @@ function parseEnvMap(filePath) {
   return map;
 }
 
-function discoverLocalMcpUrl() {
-  if (process.env.LOCALMCP_URL) return process.env.LOCALMCP_URL.trim();
+function redactSecrets(text, secretKey = "") {
+  let out = String(text ?? "");
+  if (secretKey) {
+    out = out.split(secretKey).join("[REDACTED]");
+    out = out.split(encodeURIComponent(secretKey)).join("[REDACTED]");
+  }
+  out = out.replace(/([?&]secret-key=)[^&\\s"']+/gi, "$1[REDACTED]");
+  out = out.replace(/(x-secret-key\\s*[:=]\\s*)\\S+/gi, "$1[REDACTED]");
+  return out;
+}
+
+function discoverLocalMcpTarget() {
+  if (process.env.LOCALMCP_URL) {
+    const raw = process.env.LOCALMCP_URL.trim();
+    const parsed = new URL(raw);
+    const key = parsed.searchParams.get("secret-key") || process.env.LOCALMCP_SECRET_KEY || "";
+    parsed.searchParams.delete("secret-key");
+    return { url: parsed.toString(), secretKey: key };
+  }
   const home = os.homedir();
   const candidates = [];
   if (process.platform === "win32") {
@@ -143,74 +181,193 @@ function discoverLocalMcpUrl() {
     if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     const mcpPath = envMap.get("MCP_PATH") || "/mcp";
     const mode = (envMap.get("CONNECTION_MODE") || "tunnel").toLowerCase();
-    const key = envMap.get("SECRET_KEY") || "";
+    const key = mode === "local" ? "" : envMap.get("SECRET_KEY") || "";
     const base = \`http://127.0.0.1:\${port}\${mcpPath.startsWith("/") ? mcpPath : "/" + mcpPath}\`;
-    return mode === "local" || !key ? base : \`\${base}?secret-key=\${encodeURIComponent(key)}\`;
+    return { url: base, secretKey: key };
   }
   throw new Error("LOCALMCP_URL is not set and no active local-mcp session.env was found.");
 }
 
-const [action, arg1, arg2, arg3] = process.argv.slice(2);
-const operations = {
-  list: () => ["agent_list", {}],
-  dispatch: () => {
-    if (!arg1 || !arg2) throw new Error("Usage: node mesh.mjs dispatch <TARGET> <PROMPT>");
-    return ["agent_dispatch", { target: arg1, prompt: arg2 }];
-  },
-  result: () => {
-    if (!arg1) throw new Error("Usage: node mesh.mjs result <TASK_ID>");
-    return ["agent_result", { task_id: arg1 }];
-  },
-  notify: () => {
-    if (!arg1 || !arg2) throw new Error("Usage: node mesh.mjs notify <TO_AGENT> <MESSAGE> [FROM_AGENT]");
-    return ["agent_notify", { action: "send", to_agent: arg1, message: arg2, ...(arg3 ? { from_agent: arg3 } : {}) }];
-  },
-  inbox: () => {
-    if (!arg1) throw new Error("Usage: node mesh.mjs inbox <AGENT_ID>");
-    return ["agent_notify", { action: "inbox", from_agent: arg1 }];
-  },
-};
-
-if (!Object.hasOwn(operations, action)) {
-  throw new Error("Use: list | dispatch <TARGET> <PROMPT> | result <TASK_ID> | notify <TO> <MSG> | inbox <AGENT_ID>");
+function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  const boolFlags = new Set(["no-as-user", "headless", "all", "no-mark-read"]);
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (token.startsWith("--")) {
+      const eq = token.indexOf("=");
+      if (eq > 2) {
+        const k = token.slice(2, eq);
+        flags[k] = token.slice(eq + 1);
+      } else {
+        const k = token.slice(2);
+        if (boolFlags.has(k)) {
+          flags[k] = true;
+        } else if (i + 1 < argv.length) {
+          flags[k] = argv[++i];
+        } else {
+          flags[k] = true;
+        }
+      }
+    } else {
+      positionals.push(token);
+    }
+  }
+  return { positionals, flags };
 }
 
-const [toolName, toolArgs] = operations[action]();
-const endpoint = discoverLocalMcpUrl();
-const version = "2026-07-28";
-const response = await fetch(endpoint, {
-  method: "POST",
-  redirect: "error",
-  headers: {
+function parseIntOpt(value, name) {
+  if (value === undefined) return undefined;
+  const n = Number(value);
+  if (!Number.isInteger(n)) throw new Error(\`Invalid integer for --\${name}: \${value}\`);
+  return n;
+}
+
+function buildToolRequest(argv) {
+  const action = argv[0];
+  const { positionals, flags } = parseArgs(argv.slice(1));
+  const [p1, p2, p3] = positionals;
+
+  switch (action) {
+    case "list": {
+      const args = { include_sessions: true };
+      if (flags.engine) args.engine = String(flags.engine);
+      if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
+      if (flags.from) args.from_agent = String(flags.from);
+      return ["agent_list", args];
+    }
+    case "send": {
+      if (!p1 || !p2) {
+        throw new Error("Usage: node mesh.mjs send <SESSION_OR_TARGET> <MSG> [--title <t>] [--cwd <dir>] [--from <agent>] [--no-as-user] [--engine <e>]");
+      }
+      const args = {
+        action: "send",
+        to_agent: p1,
+        message: p2,
+        as_user: !flags["no-as-user"],
+      };
+      if (flags.title) args.title = String(flags.title);
+      if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags.from) args.from_agent = String(flags.from);
+      if (flags.engine) args.engine = String(flags.engine);
+      return ["agent_notify", args];
+    }
+    case "dispatch": {
+      if (!p1 || !p2) {
+        throw new Error("Usage: node mesh.mjs dispatch <TARGET> <PROMPT> [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>]");
+      }
+      const args = { target: p1, prompt: p2 };
+      if (flags.engine) args.engine = String(flags.engine);
+      if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags.title) args.title = String(flags.title);
+      if (flags.wait !== undefined) args.wait_seconds = parseIntOpt(flags.wait, "wait");
+      if (flags.from) args.from_agent = String(flags.from);
+      if (flags["no-as-user"]) args.as_user = false;
+      if (flags.headless) args.headless = true;
+      return ["agent_dispatch", args];
+    }
+    case "result": {
+      if (!p1) throw new Error("Usage: node mesh.mjs result <TASK_ID> [--cursor <n>]");
+      const args = { task_id: p1, action: "get" };
+      if (flags.cursor !== undefined) args.output_cursor = parseIntOpt(flags.cursor, "cursor");
+      if (flags["max-chars"] !== undefined) args.max_chars = parseIntOpt(flags["max-chars"], "max-chars");
+      if (flags.from) args.from_agent = String(flags.from);
+      return ["agent_result", args];
+    }
+    case "cancel": {
+      if (!p1) throw new Error("Usage: node mesh.mjs cancel <TASK_ID> [REASON]");
+      const args = { task_id: p1, action: "cancel" };
+      if (p2) args.message = p2;
+      if (flags.from) args.from_agent = String(flags.from);
+      return ["agent_result", args];
+    }
+    case "register": {
+      if (!p1) {
+        throw new Error("Usage: node mesh.mjs register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace <dir>] [--role <r>]");
+      }
+      const args = { agent_id: p1 };
+      if (flags.engine) args.engine = String(flags.engine);
+      if (flags["target-id"]) args.target_id = String(flags["target-id"]);
+      if (flags.mode) args.delivery_mode = String(flags.mode);
+      if (flags.workspace) args.workspace = String(flags.workspace);
+      if (flags.role) args.role = String(flags.role);
+      if (flags.from) args.from_agent = String(flags.from);
+      return ["agent_register", args];
+    }
+    case "notify": {
+      if (!p1 || !p2) {
+        throw new Error("Usage: node mesh.mjs notify <TO_AGENT> <MSG> [--from <agent>] [--title <t>] [--task-id <id>]");
+      }
+      const args = { action: "send", to_agent: p1, message: p2 };
+      const fromAgent = flags.from || p3;
+      if (fromAgent) args.from_agent = String(fromAgent);
+      if (flags.title) args.title = String(flags.title);
+      if (flags["task-id"]) args.task_id = String(flags["task-id"]);
+      if (flags.engine) args.engine = String(flags.engine);
+      if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags["no-as-user"]) args.as_user = false;
+      return ["agent_notify", args];
+    }
+    case "inbox": {
+      if (!p1) throw new Error("Usage: node mesh.mjs inbox <AGENT_ID> [--all]");
+      const args = { action: "inbox", from_agent: p1 };
+      if (flags.all) args.include_read = true;
+      if (flags["no-mark-read"]) args.mark_read = false;
+      if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
+      return ["agent_notify", args];
+    }
+    default:
+      throw new Error("Use: list | send | dispatch | result | cancel | register | notify | inbox");
+  }
+}
+
+let activeSecret = "";
+try {
+  const [toolName, toolArgs] = buildToolRequest(process.argv.slice(2));
+  const target = discoverLocalMcpTarget();
+  activeSecret = target.secretKey;
+  const headers = {
     "content-type": "application/json",
-    "mcp-name": toolName,
-    "mcp-method": "tools/call",
-    "mcp-protocol-version": version,
-  },
-  body: JSON.stringify({
-    id: 1,
-    jsonrpc: "2.0",
-    method: "tools/call",
-    params: {
-      name: toolName,
-      arguments: toolArgs,
-      _meta: {
-        "io.modelcontextprotocol/protocolVersion": version,
-        "io.modelcontextprotocol/clientCapabilities": {},
+    accept: "application/json",
+  };
+  if (target.secretKey) {
+    headers["x-secret-key"] = target.secretKey;
+  }
+  const response = await fetch(target.url, {
+    method: "POST",
+    redirect: "error",
+    headers,
+    body: JSON.stringify({
+      id: 1,
+      jsonrpc: "2.0",
+      method: "tools/call",
+      params: {
+        name: toolName,
+        arguments: toolArgs,
       },
-    },
-  }),
-});
-if (!response.ok) throw new Error("LocalMCP HTTP " + response.status);
-const data = await response.json();
-if (data.error || data.result?.isError) process.exitCode = 1;
-console.log(JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2));
+    }),
+  });
+  if (!response.ok) throw new Error("LocalMCP HTTP " + response.status);
+  const data = await response.json();
+  if (data.error || data.result?.isError) process.exitCode = 1;
+  const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
+  console.log(redactSecrets(output, activeSecret));
+} catch (err) {
+  const msg = err instanceof Error ? err.message : String(err);
+  console.error(redactSecrets(msg, activeSecret));
+  process.exitCode = 1;
+}
 `;
 
-export function buildMeshSkillFiles(localePref = "auto") {
+export function buildMeshSkillFiles(localePref = "auto", { skillDir = "" } = {}) {
   const code = resolveRuntimeLocale(localePref);
+  const docs = renderMeshSkillDocs(renderMeshCommandPrefix(skillDir));
   return {
-    "SKILL.md": MESH_SKILL_DOCS[code] || MESH_SKILL_DOCS.zh,
+    "SKILL.md": docs[code] || docs.zh,
     "mesh.mjs": MESH_SCRIPT,
   };
 }
@@ -263,13 +420,14 @@ export function installMesh(dir, selection = [], home = os.homedir(), locale = "
   const dest = primary(dir, home);
   const targetMap = getMeshTargetMap(home);
   if (selection.some((id) => !targetMap.has(id))) throw Error("Unknown mesh target");
-  const renderedFiles = buildMeshSkillFiles(locale);
   const created = [];
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (!stat(dest)) {
       fs.mkdirSync(dest);
       created.push([dest, true]);
+      const realCreated = fs.realpathSync(dest);
+      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realCreated });
       for (const [key, value] of Object.entries(renderedFiles)) {
         const file = path.join(dest, key);
         fs.writeFileSync(file, value, { flag: "wx" });
@@ -279,6 +437,7 @@ export function installMesh(dir, selection = [], home = os.homedir(), locale = "
       throw Error("目录中已有同名技能: " + dest);
     } else {
       const realExisting = fs.realpathSync(dest);
+      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting });
       for (const [key, value] of Object.entries(renderedFiles)) {
         fs.writeFileSync(path.join(realExisting, key), value, "utf8");
       }
@@ -323,7 +482,6 @@ export function uninstallMesh(dir, home = os.homedir()) {
 
 export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = new Set(), locale = "auto") {
   const dest = primary(dir, home);
-  const renderedFiles = buildMeshSkillFiles(locale);
   const linkedIds = [];
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -331,12 +489,15 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
       const st = stat(dest);
       if (st?.isSymbolicLink()) fs.unlinkSync(dest);
       fs.mkdirSync(dest, { recursive: true });
+      const realCreated = fs.realpathSync(dest);
+      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realCreated });
       for (const [key, value] of Object.entries(renderedFiles)) {
         fs.writeFileSync(path.join(dest, key), value, "utf8");
       }
     } else {
       const realExisting = fs.realpathSync(dest);
       if (owned(realExisting)) {
+        const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting });
         for (const [key, value] of Object.entries(renderedFiles)) {
           const fp = path.join(realExisting, key);
           if (!fs.existsSync(fp) || fs.readFileSync(fp, "utf8") !== value) {

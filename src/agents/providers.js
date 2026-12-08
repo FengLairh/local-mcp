@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -549,23 +549,32 @@ export function createAntigravityAdapter({
       const agyCli = findAgyCli();
       const hub = lsExe ? findActiveHub() : null;
       const agentApiReady = Boolean(lsExe && hub);
-      const available = Boolean(agyCli || agentApiReady);
+      const available = Boolean(agentApiReady || agyCli);
       return {
         engine: "antigravity",
         available,
-        installed: Boolean(agyCli || lsExe),
+        installed: Boolean(lsExe || agyCli),
         running: Boolean(hub),
         supportsPush: available,
+        foregroundPush: agentApiReady,
+        queueSupported: agentApiReady,
         hasAgyCli: Boolean(agyCli),
-        executable: agyCli || lsExe || "",
+        executable: agentApiReady ? lsExe : agyCli || lsExe || "",
         dataDir: resolveAntigravityDaemonDir(),
-        transport: agyCli ? "agy_cli" : agentApiReady ? "agentapi" : "none",
-        detail: agyCli && agentApiReady
-          ? "Antigravity desktop agentapi & agy CLI ready"
+        transport: agentApiReady ? "agentapi" : agyCli ? "agy_cli" : "none",
+        foregroundHint: agentApiReady
+          ? "Live foreground push via Antigravity desktop agentapi"
           : agyCli
-          ? "Antigravity agy CLI ready"
+          ? "Background headless execution via agy CLI (desktop daemon not running)"
+          : lsExe
+          ? "Antigravity installed; start desktop app to enable foreground push"
+          : "Antigravity not installed",
+        detail: agentApiReady && agyCli
+          ? "Antigravity desktop agentapi (foreground) & agy CLI ready"
           : agentApiReady
-          ? "Active Antigravity daemon ready (agentapi)"
+          ? "Active Antigravity desktop daemon ready (agentapi)"
+          : agyCli
+          ? "Antigravity agy CLI ready (headless fallback)"
           : lsExe
           ? "Antigravity installed but daemon not running"
           : "Antigravity not installed",
@@ -575,7 +584,9 @@ export function createAntigravityAdapter({
     listSessions({ limit = 10 } = {}) {
       const brainDir = resolveBrainDir();
       if (!existsSync(brainDir)) return [];
-      const pushReady = Boolean(findAgyCli() || (findLsExe() && findActiveHub()));
+      const agentApiReady = Boolean(findLsExe() && findActiveHub());
+      const agyCli = findAgyCli();
+      const pushReady = Boolean(agentApiReady || agyCli);
       let dirs = [];
       try {
         dirs = readdirSync(brainDir)
@@ -598,40 +609,74 @@ export function createAntigravityAdapter({
         const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs, nowMs);
         const busyState = inferred.status === "working" ? "busy" : inferred.status === "input_required" ? "waiting" : "idle";
         return {
+          id: `antigravity:${d.id}`,
           agentId: `ag:${d.id.slice(0, 8)}`,
           sessionId: d.id,
           engine: "antigravity",
           status: busyState,
           supportsPush: pushReady,
+          foregroundPush: agentApiReady,
+          queueSupported: agentApiReady,
+          transport: agentApiReady ? "agentapi" : agyCli ? "agy_cli" : "none",
           updatedAt: new Date(mtimeMs || d.mtimeMs).toISOString(),
           preview: inferred.summary.slice(0, 140),
         };
       });
     },
 
-    async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", profile = "", mode = "", taskId, store }) {
+    async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", profile = "", mode = "", headless = false, taskId, store }) {
+      const agentApiReady = Boolean(findLsExe() && findActiveHub());
       const agyCli = findAgyCli();
-      if (agyCli && taskId && store) {
+
+      if (!headless && agentApiReady) {
         try {
-          const args = buildAgyArgs({ prompt, model, profile, mode });
-          const child = runSpawnCli({
-            bin: agyCli,
-            args,
-            cwd: cwd || process.cwd(),
-            taskId,
-            store,
-            parseLine: parseAgyStreamLine,
-          });
+          const args = ["new-conversation", `--title=${title || "MCP Agent Task"}`];
+          if (model) args.push(`--model=${model}`);
+          if (profile) args.push(`--profile=${profile}`);
+          args.push(prompt);
+          const { stdout, stderr } = await runAgentApi(args, 25_000);
+          const combined = `${stdout}\n${stderr}`.trim();
+          const match = combined.match(UUID_FIND_RE);
+          const sessionId = match ? match[0] : "";
+          if (!sessionId) {
+            throw new Error(`Antigravity new-conversation did not return a conversation ID: ${combined.slice(0, 240)}`);
+          }
           return {
-            pid: child.pid || null,
+            sessionId,
             status: "working",
-            statusMessage: "Antigravity agy CLI task started",
-            remoteStopSupported: true,
+            statusMessage: `Antigravity foreground conversation started (${sessionId.slice(0, 8)})`,
+            remoteStopSupported: false,
+            transport: "agentapi",
+            foregroundVisible: true,
+            initialOutput: combined,
           };
         } catch (err) {
-          const agentApiReady = Boolean(findLsExe() && findActiveHub());
-          if (!agentApiReady) throw err;
+          if (!agyCli) throw err;
         }
+      }
+
+      if (agyCli && taskId && store) {
+        const args = buildAgyArgs({ prompt, model, profile, mode });
+        const child = runSpawnCli({
+          bin: agyCli,
+          args,
+          cwd: cwd || process.cwd(),
+          taskId,
+          store,
+          parseLine: parseAgyStreamLine,
+        });
+        return {
+          pid: child.pid || null,
+          status: "working",
+          statusMessage: "Antigravity agy CLI task started",
+          remoteStopSupported: true,
+          transport: "agy_cli",
+          foregroundVisible: false,
+        };
+      }
+
+      if (!agentApiReady) {
+        throw new Error("Antigravity desktop daemon is not running and agy CLI is unavailable.");
       }
 
       const args = ["new-conversation", `--title=${title || "MCP Agent Task"}`];
@@ -648,8 +693,10 @@ export function createAntigravityAdapter({
       return {
         sessionId,
         status: "working",
-        statusMessage: `Antigravity conversation started (${sessionId.slice(0, 8)})`,
+        statusMessage: `Antigravity foreground conversation started (${sessionId.slice(0, 8)})`,
         remoteStopSupported: false,
+        transport: "agentapi",
+        foregroundVisible: true,
         initialOutput: combined,
       };
     },
@@ -711,23 +758,59 @@ export function createAntigravityAdapter({
       };
     },
 
-    async pushMessage({ targetId, title = "External Notification", message, cwd = "", model = "", taskId = null, store = null }) {
+    async pushMessage({
+      targetId,
+      title = "External Notification",
+      message,
+      cwd = "",
+      model = "",
+      asUser = true,
+      headless = false,
+      taskId = null,
+      store = null,
+    }) {
       const baseline = captureTranscriptBaseline(targetId, resolveBrainDir(), getNow());
       const agentApiReady = Boolean(findLsExe() && findActiveHub());
       const agyCli = findAgyCli();
 
-      if (targetId && agentApiReady) {
+      const sendViaAgentApi = async () => {
+        const cleanTitle = title || "External Notification";
+        const wantAsUser = asUser !== false;
+        if (wantAsUser) {
+          const asUserArgs = ["send-message", `--title=${cleanTitle}`, "--as-user"];
+          if (model) asUserArgs.push(`--model=${model}`);
+          asUserArgs.push(targetId, message);
+          try {
+            const { stdout, stderr } = await runAgentApi(asUserArgs, 20_000);
+            return {
+              delivered: true,
+              transport: "agentapi",
+              foregroundVisible: true,
+              asUser: true,
+              output: `${stdout}\n${stderr}`.trim().slice(0, 400),
+              baseline,
+            };
+          } catch {
+            // Older language_server or non-sidecar context may reject --as-user; retry without it.
+          }
+        }
+        const { stdout, stderr } = await runAgentApi(
+          ["send-message", `--title=${cleanTitle}`, targetId, message],
+          20_000
+        );
+        return {
+          delivered: true,
+          transport: "agentapi",
+          foregroundVisible: true,
+          asUser: false,
+          output: `${stdout}\n${stderr}`.trim().slice(0, 400),
+          baseline,
+        };
+      };
+
+      if (!headless && targetId && agentApiReady) {
         try {
-          const { stdout, stderr } = await runAgentApi(
-            ["send-message", `--title=${title || "External Notification"}`, targetId, message],
-            20_000
-          );
-          return {
-            delivered: true,
-            transport: "agentapi",
-            output: `${stdout}\n${stderr}`.trim().slice(0, 400),
-            baseline,
-          };
+          return await sendViaAgentApi();
         } catch (err) {
           if (!agyCli) throw err;
         }
@@ -748,6 +831,7 @@ export function createAntigravityAdapter({
           return {
             delivered: true,
             transport: "agy_cli",
+            foregroundVisible: false,
             pid: child.pid,
             output: `Dispatched follow-up via agy CLI (pid=${child.pid})`,
             baseline,
@@ -756,16 +840,7 @@ export function createAntigravityAdapter({
         throw new Error("Antigravity agy CLI failed to spawn.");
       }
 
-      const { stdout, stderr } = await runAgentApi(
-        ["send-message", `--title=${title || "External Notification"}`, targetId, message],
-        20_000
-      );
-      return {
-        delivered: true,
-        transport: "agentapi",
-        output: `${stdout}\n${stderr}`.trim().slice(0, 400),
-        baseline,
-      };
+      return sendViaAgentApi();
     },
 
     async cancel(task, reason = "") {
@@ -787,24 +862,86 @@ export function createAntigravityAdapter({
   };
 }
 
-function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument = false, onDone }) {
+function resolveCliInvocation(bin, args, baseEnv = childEnvironment()) {
+  const env = { ...baseEnv, FORCE_COLOR: "0" };
   if (PLATFORM === "win32" && /\.(cmd|bat)$/i.test(bin)) {
     const name = path.basename(bin, path.extname(bin)).toLowerCase();
-    const packages = { codex: "@openai/codex", gemini: "@google/gemini-cli", claude: "@anthropic-ai/claude-code" };
-    const dir = path.join(path.dirname(bin), "node_modules", packages[name]);
-    const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-    const entry = path.resolve(dir, typeof pkg.bin === "string" ? pkg.bin : pkg.bin[name]);
-    if (!/\.(?:mjs|cjs|js)$/i.test(entry)) throw new Error("Expected an installed CLI JavaScript entry point.");
-    args = [entry, ...args];
-    bin = process.execPath;
+    const packages = {
+      codex: "@openai/codex",
+      gemini: "@google/gemini-cli",
+      claude: "@anthropic-ai/claude-code",
+      codebuddy: "@tencent-ai/codebuddy-code",
+      cbc: "@tencent-ai/codebuddy-code",
+      opencode: "opencode-ai",
+    };
+    if (packages[name]) {
+      const dir = path.join(path.dirname(bin), "node_modules", packages[name]);
+      const pkgPath = path.join(dir, "package.json");
+      if (existsSync(pkgPath)) {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
+        const rel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.[name] || Object.values(pkg.bin || {})[0];
+        if (rel) {
+          const entry = path.resolve(dir, rel);
+          if (/\.(?:mjs|cjs|js)$/i.test(entry) && existsSync(entry)) {
+            return { bin: process.execPath, args: [entry, ...args], env };
+          }
+        }
+      }
+    }
+    if (name === "dsh") {
+      const binDir = path.dirname(bin);
+      const hostExe = path.resolve(binDir, "..", "..", "..", "..", "DeepSeek Harness.exe");
+      const cliEntry = path.resolve(
+        binDir,
+        "..",
+        "..",
+        "..",
+        "app.asar",
+        "dsh",
+        "node_modules",
+        "@deepseek-ai",
+        "dsh-desktop-host",
+        "lib",
+        "cli.js"
+      );
+      if (existsSync(hostExe)) {
+        return {
+          bin: hostExe,
+          args: ["--expose-internals", cliEntry, ...args],
+          env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
+        };
+      }
+    }
+    const comSpec = process.env.ComSpec || "cmd.exe";
+    return { bin: comSpec, args: ["/d", "/c", bin, ...args], env };
   }
-  const child = spawn(bin, args, {
-    cwd,
+  return { bin, args, env };
+}
+
+async function execCliCommand(bin, args, { cwd, timeoutMs = 20_000 } = {}) {
+  const resolved = resolveCliInvocation(bin, args);
+  const { stdout, stderr } = await execFileAsync(resolved.bin, resolved.args, {
+    cwd: cwd || process.cwd(),
+    env: resolved.env,
+    timeout: timeoutMs,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return {
+    stdout: sanitizeSensitiveText(String(stdout || "")),
+    stderr: sanitizeSensitiveText(String(stderr || "")),
+  };
+}
+
+function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument = false, onDone }) {
+  const resolved = resolveCliInvocation(bin, args);
+  const child = spawn(resolved.bin, resolved.args, {
+    cwd: cwd || process.cwd(),
     shell: false,
     detached: PLATFORM !== "win32",
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
-    env: { ...childEnvironment(), FORCE_COLOR: "0" },
+    env: resolved.env,
   });
 
   if (!taskId) {
@@ -886,8 +1023,41 @@ function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument
   return child;
 }
 
-function createCodexAdapter() {
-  const findBin = () => findExecutable(["codex"]);
+export function createCodexAdapter({
+  findBin: findBinOverride,
+  execCli: execCliOverride,
+  spawnCli: spawnCliOverride,
+  probeQueue: probeQueueOverride,
+} = {}) {
+  const findBin = () => (typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["codex"]));
+  const runExecCli = typeof execCliOverride === "function" ? execCliOverride : execCliCommand;
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+
+  let cachedQueueBin = "";
+  let cachedQueueSupport = false;
+  const detectQueueSupport = (bin) => {
+    if (!bin) return false;
+    if (typeof probeQueueOverride === "function") return Boolean(probeQueueOverride(bin));
+    if (cachedQueueBin === bin) return cachedQueueSupport;
+    let supported = false;
+    try {
+      const resolved = resolveCliInvocation(bin, ["queue", "--help"]);
+      const out = execFileSync(resolved.bin, resolved.args, {
+        encoding: "utf8",
+        timeout: 2500,
+        windowsHide: true,
+        env: resolved.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      supported = /--thread/i.test(String(out || "")) && /--message/i.test(String(out || ""));
+    } catch {
+      supported = false;
+    }
+    cachedQueueBin = bin;
+    cachedQueueSupport = supported;
+    return supported;
+  };
+
   const parseCodexLine = (line, state) => {
     try {
       const obj = JSON.parse(line);
@@ -908,38 +1078,84 @@ function createCodexAdapter() {
     probe() {
       const bin = findBin();
       const dataDir = path.join(os.homedir(), ".codex");
+      const queueReady = detectQueueSupport(bin);
       return {
         engine: "codex",
         available: Boolean(bin),
         installed: Boolean(bin),
         running: false,
         supportsPush: Boolean(bin),
+        foregroundPush: Boolean(bin && queueReady),
+        queueSupported: Boolean(bin && queueReady),
+        transport: bin ? (queueReady ? "codex_queue" : "codex_exec_resume") : "none",
+        foregroundHint: bin
+          ? queueReady
+            ? "Native thread queue via codex queue --resume (falls back to codex exec resume)"
+            : "Background resume via codex exec resume"
+          : "Codex CLI not installed",
         executable: bin || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
-        detail: bin ? `Codex CLI detected (${path.basename(bin)})` : "Codex CLI not installed",
+        detail: bin
+          ? queueReady
+            ? `Codex CLI detected with native queue (${path.basename(bin)})`
+            : `Codex CLI detected (${path.basename(bin)})`
+          : "Codex CLI not installed",
       };
     },
     async dispatch({ prompt, cwd, model, taskId, store }) {
       const bin = findBin();
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
-      const args = ["exec", "--json"];
+      const args = ["exec", "--json", "--skip-git-repo-check"];
       if (model) args.push("-m", model);
       if (cwd) args.push("-C", cwd);
       args.push(prompt);
-      const child = spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine: parseCodexLine });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodexLine });
       return {
         pid: child.pid || null,
         status: "working",
         statusMessage: "Codex CLI task started",
         remoteStopSupported: true,
+        transport: "codex_exec",
+        foregroundVisible: false,
       };
     },
     async pushMessage({ targetId, message, cwd, taskId, store }) {
       const bin = findBin();
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
-      const args = ["exec", "resume", targetId, "--json", message];
-      const child = spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine: parseCodexLine });
-      return { delivered: true, pid: child.pid || null };
+
+      if (detectQueueSupport(bin)) {
+        const queueArgs = ["queue", "--thread", targetId, "--message", message, "--resume"];
+        if (cwd) queueArgs.push("-C", cwd);
+        try {
+          const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd, timeoutMs: 15_000 });
+          const output = `${stdout}\n${stderr}`.trim().slice(0, 400);
+          if (taskId && store) {
+            store.updateTask(taskId, {
+              status: "working",
+              statusMessage: "Queued message to Codex thread",
+              remoteStopSupported: false,
+            });
+          }
+          return {
+            delivered: true,
+            transport: "codex_queue",
+            foregroundVisible: true,
+            queued: true,
+            output: output || `Queued message for Codex thread ${targetId}`,
+          };
+        } catch {
+          // Gracefully degrade to codex exec resume if queue fails or is unsupported.
+        }
+      }
+
+      const args = ["exec", "resume", "--skip-git-repo-check", targetId, "--json", message];
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodexLine });
+      return {
+        delivered: true,
+        transport: "codex_exec_resume",
+        foregroundVisible: false,
+        pid: child.pid || null,
+      };
     },
     async inspect(task) {
       if (task.status === "working" && task.pid && !isPidAlive(task.pid)) {
@@ -953,13 +1169,14 @@ function createCodexAdapter() {
     },
     async cancel(task) {
       const killed = task.pid ? await killProcessTree(task.pid) : false;
-      return { processKilled: killed, remoteStopSupported: true };
+      return { processKilled: killed, remoteStopSupported: Boolean(task.pid) };
     },
   };
 }
 
-function createClaudeAdapter() {
-  const findBin = () => findExecutable(["claude"]);
+export function createClaudeAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride } = {}) {
+  const findBin = () => (typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["claude"]));
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
   const parseClaudeLine = (line, state) => {
     try {
       const obj = JSON.parse(line);
@@ -984,6 +1201,12 @@ function createClaudeAdapter() {
         installed: Boolean(bin),
         running: false,
         supportsPush: Boolean(bin),
+        foregroundPush: false,
+        queueSupported: false,
+        transport: bin ? "claude_cli" : "none",
+        foregroundHint: bin
+          ? "Background resume via claude --resume"
+          : "Claude Code CLI not installed",
         executable: bin || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail: bin ? `Claude Code CLI detected (${path.basename(bin)})` : "Claude Code CLI not installed",
@@ -994,20 +1217,27 @@ function createClaudeAdapter() {
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
       if (model) args.push("--model", model);
-      const child = spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine });
       return {
         pid: child.pid || null,
         status: "working",
         statusMessage: "Claude Code CLI task started",
         remoteStopSupported: true,
+        transport: "claude_cli",
+        foregroundVisible: false,
       };
     },
     async pushMessage({ targetId, message, cwd, taskId, store }) {
       const bin = findBin();
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
       const args = ["-p", message, "--resume", targetId, "--output-format", "stream-json", "--verbose"];
-      const child = spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine });
-      return { delivered: true, pid: child.pid || null };
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine });
+      return {
+        delivered: true,
+        transport: "claude_cli",
+        foregroundVisible: false,
+        pid: child.pid || null,
+      };
     },
     async inspect(task) {
       if (task.status === "working" && task.pid && !isPidAlive(task.pid)) {
@@ -1026,8 +1256,9 @@ function createClaudeAdapter() {
   };
 }
 
-function createGeminiCliAdapter() {
-  const findBin = () => findExecutable(["gemini"]);
+export function createGeminiCliAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride } = {}) {
+  const findBin = () => (typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["gemini"]));
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
   const parseGeminiLine = (line, state) => {
     try {
       const obj = JSON.parse(line);
@@ -1040,7 +1271,7 @@ function createGeminiCliAdapter() {
 
   return {
     name: "gemini",
-    supportsPush: false,
+    supportsPush: true,
     probe() {
       const bin = findBin();
       const dataDir = path.join(os.homedir(), ".gemini");
@@ -1049,7 +1280,13 @@ function createGeminiCliAdapter() {
         available: Boolean(bin),
         installed: Boolean(bin),
         running: false,
-        supportsPush: false,
+        supportsPush: Boolean(bin),
+        foregroundPush: false,
+        queueSupported: false,
+        transport: bin ? "gemini_cli" : "none",
+        foregroundHint: bin
+          ? "Background resume via gemini --resume"
+          : "Gemini CLI not installed",
         executable: bin || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail: bin ? `Gemini CLI detected (${path.basename(bin)})` : "Gemini CLI not installed",
@@ -1060,12 +1297,27 @@ function createGeminiCliAdapter() {
       if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
       const args = ["-p", prompt, "--output-format", "json"];
       if (model) args.push("-m", model);
-      const child = spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
       return {
         pid: child.pid || null,
         status: "working",
         statusMessage: "Gemini CLI task started",
         remoteStopSupported: true,
+        transport: "gemini_cli",
+        foregroundVisible: false,
+      };
+    },
+    async pushMessage({ targetId, message, cwd, model, taskId, store }) {
+      const bin = findBin();
+      if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
+      const args = ["--resume", targetId, "-p", message, "--output-format", "json"];
+      if (model) args.push("-m", model);
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
+      return {
+        delivered: true,
+        transport: "gemini_cli",
+        foregroundVisible: false,
+        pid: child.pid || null,
       };
     },
     async inspect(task) {
@@ -1085,25 +1337,453 @@ function createGeminiCliAdapter() {
   };
 }
 
-function discoveryProvider(name, dataDir, candidates = []) {
+export function createOpenCodeAdapter({
+  findBin: findBinOverride,
+  fetchImpl: fetchOverride,
+  spawnCli: spawnCliOverride,
+  serverUrls: serverUrlsOverride,
+  probeServer: probeServerOverride,
+} = {}) {
+  const findBin = () => (typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["opencode"]));
+  const runFetch = typeof fetchOverride === "function" ? fetchOverride : fetch;
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+
+  const candidateUrls = () => {
+    if (Array.isArray(serverUrlsOverride)) return serverUrlsOverride.filter(Boolean);
+    const envUrl = String(process.env.OPENCODE_SERVER_URL || process.env.OPENCODE_URL || "").trim();
+    const list = [];
+    if (envUrl) list.push(envUrl.replace(/\/+$/, ""));
+    list.push("http://127.0.0.1:4096", "http://127.0.0.1:4097");
+    return Array.from(new Set(list));
+  };
+
+  let cachedServerUrl = "";
+  let cachedServerAt = 0;
+
+  const probeServerUrl = async ({ force = false } = {}) => {
+    if (typeof probeServerOverride === "function") {
+      const url = await probeServerOverride();
+      cachedServerUrl = url ? String(url).replace(/\/+$/, "") : "";
+      cachedServerAt = Date.now();
+      return cachedServerUrl;
+    }
+    const now = Date.now();
+    if (!force && now - cachedServerAt < 5000) return cachedServerUrl;
+    for (const base of candidateUrls()) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 700);
+      try {
+        const res = await runFetch(`${base}/session`, {
+          method: "GET",
+          signal: controller.signal,
+          headers: { accept: "application/json" },
+        });
+        if (res.ok) {
+          cachedServerUrl = base;
+          cachedServerAt = Date.now();
+          return cachedServerUrl;
+        }
+      } catch {
+        // Not listening or unreachable.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    cachedServerUrl = "";
+    cachedServerAt = Date.now();
+    return "";
+  };
+
+  const parseOpenCodeLine = (line, state) => {
+    try {
+      const obj = JSON.parse(line);
+      const sid = obj.sessionID || obj.sessionId || obj.session_id || obj.id;
+      if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+      if (typeof obj.text === "string" && obj.text) {
+        state.finalMessage = obj.text;
+      } else if (typeof obj.part?.text === "string" && obj.part.text) {
+        state.finalMessage = `${state.finalMessage || ""}${obj.part.text}`;
+      } else if (typeof obj.result === "string" && obj.result) {
+        state.finalMessage = obj.result;
+      }
+    } catch {
+      // Non-JSON line.
+    }
+  };
+
+  return {
+    name: "opencode",
+    supportsPush: true,
+    async refreshProbe() {
+      await probeServerUrl({ force: true });
+    },
+    probe() {
+      const bin = findBin();
+      const dataDir = path.join(os.homedir(), ".local", "share", "opencode");
+      const envUrl = String(process.env.OPENCODE_SERVER_URL || process.env.OPENCODE_URL || "").trim().replace(/\/+$/, "");
+      const activeUrl = cachedServerUrl || (cachedServerAt === 0 ? envUrl : "");
+      const available = Boolean(activeUrl || bin);
+      return {
+        engine: "opencode",
+        available,
+        installed: Boolean(bin || activeUrl || existsSync(dataDir)),
+        running: Boolean(activeUrl),
+        supportsPush: available,
+        foregroundPush: Boolean(activeUrl),
+        queueSupported: Boolean(activeUrl),
+        transport: activeUrl ? "opencode_http" : bin ? "opencode_cli" : "none",
+        foregroundHint: activeUrl
+          ? `Live foreground push via OpenCode HTTP server (${activeUrl})`
+          : bin
+          ? "Background execution via opencode run (start opencode serve/web for live foreground push)"
+          : "OpenCode not installed",
+        executable: bin || activeUrl || "",
+        dataDir: existsSync(dataDir) ? dataDir : "",
+        detail: activeUrl
+          ? `OpenCode server active at ${activeUrl}`
+          : bin
+          ? `OpenCode CLI detected (${path.basename(bin)})`
+          : "OpenCode not installed",
+      };
+    },
+    async dispatch({ prompt, cwd, title = "", taskId, store }) {
+      const activeUrl = await probeServerUrl();
+      if (activeUrl) {
+        try {
+          const createRes = await runFetch(`${activeUrl}/session`, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify(title ? { title } : {}),
+          });
+          if (createRes.ok) {
+            const created = await createRes.json().catch(() => ({}));
+            const sessionId = String(created?.id || created?.sessionID || "").trim();
+            if (sessionId) {
+              const msgRes = await runFetch(`${activeUrl}/session/${encodeURIComponent(sessionId)}/message`, {
+                method: "POST",
+                headers: { "content-type": "application/json", accept: "application/json" },
+                body: JSON.stringify({ parts: [{ type: "text", text: prompt }] }),
+              });
+              if (msgRes.ok) {
+                return {
+                  sessionId,
+                  status: "working",
+                  statusMessage: `OpenCode foreground session started (${sessionId.slice(0, 8)})`,
+                  remoteStopSupported: false,
+                  transport: "opencode_http",
+                  foregroundVisible: true,
+                };
+              }
+            }
+          }
+        } catch {
+          // Fall back to opencode run CLI.
+        }
+      }
+
+      const bin = findBin();
+      if (!bin) throw new Error("OpenCode server is offline and opencode CLI is not installed.");
+      const args = ["run", "--format", "json", prompt];
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseOpenCodeLine });
+      return {
+        pid: child.pid || null,
+        status: "working",
+        statusMessage: "OpenCode CLI task started",
+        remoteStopSupported: true,
+        transport: "opencode_cli",
+        foregroundVisible: false,
+      };
+    },
+    async pushMessage({ targetId, message, cwd, taskId, store }) {
+      const activeUrl = await probeServerUrl();
+      if (activeUrl && targetId) {
+        try {
+          const res = await runFetch(`${activeUrl}/session/${encodeURIComponent(targetId)}/message`, {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json" },
+            body: JSON.stringify({ parts: [{ type: "text", text: message }] }),
+          });
+          if (res.ok) {
+            const text = sanitizeSensitiveText(await res.text().catch(() => "")).slice(0, 400);
+            if (taskId && store) {
+              store.updateTask(taskId, {
+                status: "working",
+                statusMessage: "Delivered to active OpenCode server session",
+                remoteStopSupported: false,
+              });
+            }
+            return {
+              delivered: true,
+              transport: "opencode_http",
+              foregroundVisible: true,
+              output: text || `Delivered to OpenCode session ${targetId}`,
+            };
+          }
+        } catch {
+          // Fall back to opencode run --session CLI.
+        }
+      }
+
+      const bin = findBin();
+      if (!bin) throw new Error("OpenCode server is offline and opencode CLI is not installed.");
+      const args = ["run", "--session", targetId, "--format", "json", message];
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseOpenCodeLine });
+      return {
+        delivered: true,
+        transport: "opencode_cli",
+        foregroundVisible: false,
+        pid: child.pid || null,
+      };
+    },
+    async inspect(task) {
+      if (task.status === "working" && task.pid && !isPidAlive(task.pid)) {
+        return {
+          status: "failed",
+          statusMessage: "OpenCode process exited unexpectedly",
+          error: { code: -32000, message: "OpenCode process is no longer running." },
+        };
+      }
+      return null;
+    },
+    async cancel(task) {
+      const killed = task.pid ? await killProcessTree(task.pid) : false;
+      return { processKilled: killed, remoteStopSupported: Boolean(task.pid) };
+    },
+  };
+}
+
+export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride } = {}) {
+  const findBin = () => {
+    if (typeof findBinOverride === "function") return findBinOverride();
+    const extras =
+      PLATFORM === "win32"
+        ? [
+            process.env.LOCALAPPDATA
+              ? path.join(process.env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd")
+              : "",
+          ]
+        : ["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"];
+    return findExecutable(["dsh"], extras);
+  };
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+
+  const parseDshLine = (line, state) => {
+    try {
+      const obj = JSON.parse(line);
+      const sid = obj.session_id || obj.sessionId || obj.id;
+      if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+      if (typeof obj.result === "string" && obj.result) {
+        state.finalMessage = obj.result;
+      } else if (typeof obj.content === "string" && obj.content) {
+        state.finalMessage = obj.content;
+      } else if (typeof obj.text === "string" && obj.text) {
+        state.finalMessage = obj.text;
+      } else if (typeof obj.message === "string" && obj.message) {
+        state.finalMessage = obj.message;
+      }
+    } catch {
+      // Non-JSON line.
+    }
+  };
+
+  return {
+    name: "dsh",
+    supportsPush: true,
+    probe() {
+      const bin = findBin();
+      const dataDir = path.join(os.homedir(), ".dsh", "sessions");
+      return {
+        engine: "dsh",
+        available: Boolean(bin),
+        installed: Boolean(bin || existsSync(dataDir)),
+        running: false,
+        supportsPush: Boolean(bin),
+        foregroundPush: false,
+        queueSupported: false,
+        transport: bin ? "dsh_cli" : "none",
+        foregroundHint: bin
+          ? "Headless CLI resume via dsh --profile headless --session-id"
+          : "DSH CLI not installed",
+        executable: bin || "",
+        dataDir: existsSync(dataDir) ? dataDir : "",
+        detail: bin ? `DSH CLI detected (${path.basename(bin)})` : "DSH CLI not installed",
+      };
+    },
+    async dispatch({ prompt, cwd, taskId, store }) {
+      const bin = findBin();
+      if (!bin) throw new Error("DSH CLI is not installed on this machine.");
+      const args = ["--profile", "headless", "--json", prompt];
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
+      return {
+        pid: child.pid || null,
+        status: "working",
+        statusMessage: "DSH headless task started",
+        remoteStopSupported: true,
+        transport: "dsh_cli",
+        foregroundVisible: false,
+      };
+    },
+    async pushMessage({ targetId, message, cwd, taskId, store }) {
+      const bin = findBin();
+      if (!bin) throw new Error("DSH CLI is not installed on this machine.");
+      const args = ["--profile", "headless", "--session-id", targetId, "--json", message];
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
+      return {
+        delivered: true,
+        transport: "dsh_cli",
+        foregroundVisible: false,
+        pid: child.pid || null,
+      };
+    },
+    async inspect(task) {
+      if (task.status === "working" && task.pid && !isPidAlive(task.pid)) {
+        return {
+          status: "failed",
+          statusMessage: "DSH process exited unexpectedly",
+          error: { code: -32000, message: "DSH process is no longer running." },
+        };
+      }
+      return null;
+    },
+    async cancel(task) {
+      const killed = task.pid ? await killProcessTree(task.pid) : false;
+      return { processKilled: killed, remoteStopSupported: true };
+    },
+  };
+}
+
+export function createWorkBuddyAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride } = {}) {
+  const findBin = () =>
+    typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["codebuddy", "cbc"]);
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+
+  const parseCodeBuddyLine = (line, state) => {
+    try {
+      const obj = JSON.parse(line);
+      const sid = obj.session_id || obj.sessionId;
+      if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
+      if (obj.type === "result" && typeof obj.result === "string") {
+        state.finalMessage = obj.result;
+      } else if (typeof obj.result === "string" && obj.result) {
+        state.finalMessage = obj.result;
+      } else if (typeof obj.message?.content === "string" && obj.message.content) {
+        state.finalMessage = obj.message.content;
+      } else if (typeof obj.text === "string" && obj.text) {
+        state.finalMessage = obj.text;
+      }
+    } catch {
+      // Non-JSON line.
+    }
+  };
+
+  return {
+    name: "workbuddy",
+    supportsPush: true,
+    probe() {
+      const bin = findBin();
+      const dataDir = path.join(os.homedir(), ".workbuddy");
+      return {
+        engine: "workbuddy",
+        available: Boolean(bin),
+        installed: Boolean(bin || existsSync(dataDir)),
+        running: false,
+        supportsPush: Boolean(bin),
+        foregroundPush: false,
+        queueSupported: false,
+        transport: bin ? "codebuddy_cli" : "none",
+        foregroundHint: bin
+          ? "Background resume via codebuddy -p --resume"
+          : "CodeBuddy CLI not installed",
+        executable: bin || "",
+        dataDir: existsSync(dataDir) ? dataDir : "",
+        detail: bin ? `CodeBuddy CLI detected (${path.basename(bin)})` : "WorkBuddy / CodeBuddy CLI not installed",
+      };
+    },
+    async dispatch({ prompt, cwd, model, taskId, store }) {
+      const bin = findBin();
+      if (!bin) throw new Error("CodeBuddy CLI is not installed on this machine.");
+      const args = ["-p", "--output-format", "stream-json"];
+      if (model) args.push("--model", model);
+      args.push(prompt);
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodeBuddyLine });
+      return {
+        pid: child.pid || null,
+        status: "working",
+        statusMessage: "CodeBuddy CLI task started",
+        remoteStopSupported: true,
+        transport: "codebuddy_cli",
+        foregroundVisible: false,
+      };
+    },
+    async pushMessage({ targetId, message, cwd, model, taskId, store }) {
+      const bin = findBin();
+      if (!bin) throw new Error("CodeBuddy CLI is not installed on this machine.");
+      const args = ["-p", "--resume", targetId, "--output-format", "stream-json"];
+      if (model) args.push("--model", model);
+      args.push(message);
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodeBuddyLine });
+      return {
+        delivered: true,
+        transport: "codebuddy_cli",
+        foregroundVisible: false,
+        pid: child.pid || null,
+      };
+    },
+    async inspect(task) {
+      if (task.status === "working" && task.pid && !isPidAlive(task.pid)) {
+        return {
+          status: "failed",
+          statusMessage: "CodeBuddy process exited unexpectedly",
+          error: { code: -32000, message: "CodeBuddy process is no longer running." },
+        };
+      }
+      return null;
+    },
+    async cancel(task) {
+      const killed = task.pid ? await killProcessTree(task.pid) : false;
+      return { processKilled: killed, remoteStopSupported: true };
+    },
+  };
+}
+
+export function discoveryProvider(name, dataDir, candidates = []) {
   return {
     name,
+    supportsPush: false,
     probe() {
       const executable = findExecutable([name], candidates);
-      return { engine: name, installed: Boolean(executable || existsSync(dataDir)), running: false,
-        available: false, supportsPush: false, detail: "Discovery only; use a registered inbox for dispatch", dataDir, executable };
+      const installed = Boolean(executable || existsSync(dataDir));
+      return {
+        engine: name,
+        installed,
+        running: false,
+        available: false,
+        supportsPush: false,
+        foregroundPush: false,
+        queueSupported: false,
+        transport: "inbox",
+        foregroundHint: "Closed IDE without official external push IPC; use registered inbox or LocalMCP /ui",
+        detail: "Discovery only; use registered inbox or LocalMCP /ui",
+        dataDir: existsSync(dataDir) ? dataDir : "",
+        executable,
+      };
     },
   };
 }
 
 export function createDefaultProviders() {
+  const home = os.homedir();
   const list = [
     createAntigravityAdapter(),
     createCodexAdapter(),
     createClaudeAdapter(),
     createGeminiCliAdapter(),
-    discoveryProvider("dsh", path.join(os.homedir(), ".dsh", "sessions"), process.env.LOCALAPPDATA ? [path.join(process.env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd")] : []),
-    discoveryProvider("workbuddy", path.join(os.homedir(), ".workbuddy")),
+    createOpenCodeAdapter(),
+    createDshAdapter(),
+    createWorkBuddyAdapter(),
+    discoveryProvider("cursor", path.join(home, ".cursor")),
+    discoveryProvider("windsurf", path.join(home, ".codeium", "windsurf")),
+    discoveryProvider("zcode", path.join(home, ".zcode")),
   ];
   return new Map(list.map((p) => [p.name, p]));
 }

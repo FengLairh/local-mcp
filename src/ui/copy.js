@@ -69,6 +69,10 @@ const ZH_COPY = Object.freeze({
     dsh: "DSH",
     opencode: "OpenCode",
     gemini: "Gemini CLI",
+    workbuddy: "WorkBuddy",
+    cursor: "Cursor",
+    windsurf: "Windsurf",
+    zcode: "ZCode",
   },
   status: {
     running: "运行中",
@@ -643,6 +647,10 @@ const EN_COPY = Object.freeze({
     dsh: "DSH",
     opencode: "OpenCode",
     gemini: "Gemini CLI",
+    workbuddy: "WorkBuddy",
+    cursor: "Cursor",
+    windsurf: "Windsurf",
+    zcode: "ZCode",
   },
   status: {
     running: "Running",
@@ -1217,6 +1225,10 @@ const JA_COPY = Object.freeze({
     dsh: "DSH",
     opencode: "OpenCode",
     gemini: "Gemini CLI",
+    workbuddy: "WorkBuddy",
+    cursor: "Cursor",
+    windsurf: "Windsurf",
+    zcode: "ZCode",
   },
   status: {
     running: "実行中",

@@ -1,4 +1,6 @@
-﻿import { execFileSync } from "node:child_process";
+﻿import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+const execFileAsync = promisify(execFile);
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import { once } from "node:events";
@@ -32,7 +34,17 @@ import { migrateLegacyUserData } from "../desktop/migration.cjs";
 import hotUpdater from "../desktop/hot-updater.cjs";
 import { buildHotPatchBundle, createZipFromDirectory } from "./build-hot-patch.mjs";
 import { createAgentHub } from "../src/agents/hub.js";
-import { buildAgentApiEnv, createAntigravityAdapter } from "../src/agents/providers.js";
+import {
+  buildAgentApiEnv,
+  createAntigravityAdapter,
+  createCodexAdapter,
+  createDefaultProviders,
+  createDshAdapter,
+  createGeminiCliAdapter,
+  createOpenCodeAdapter,
+  createWorkBuddyAdapter,
+} from "../src/agents/providers.js";
+import { createSessionController } from "../src/ui/sessions.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../src/core/mesh.js";
@@ -3642,14 +3654,17 @@ test("Antigravity existing-session push prefers agentapi, redacts CSRF, and fall
     title: "Cross-session check",
   });
   assert.equal(first.delivery, "push");
+  assert.equal(first.transport, "agentapi");
+  assert.equal(first.foregroundVisible, true);
   assert.equal(first.task.sessionId, sessionId);
   assert.equal(first.task.remoteStopSupported, false);
   assert.equal(agentApiCalls.length, 1);
   assert.equal(spawnCalls.length, 0);
-  assert.deepEqual(agentApiCalls[0].args.slice(0, 4), [
+  assert.deepEqual(agentApiCalls[0].args.slice(0, 5), [
     "agentapi",
     "send-message",
     "--title=Cross-session check",
+    "--as-user",
     sessionId,
   ]);
   assert.equal(agentApiCalls[0].env.ANTIGRAVITY_LS_ADDRESS, "127.0.0.1:54321");
@@ -3811,4 +3826,462 @@ test("Antigravity existing-session baseline prevents stale old-reply completion 
   poll3 = await hub.getOrUpdateResult({ task_id: job3.task.taskId });
   assert.equal(poll3.task.status, "completed");
   assert.equal(poll3.task.result.summary, "Deployed cleanly.");
+});
+
+test("Antigravity dispatch prefers foreground agentapi, supports --as-user downgrade and explicit headless agy CLI", async t => {
+  const dir = await temporary(t);
+  const newSessionId = randomUUID();
+  const existingSessionId = randomUUID();
+  const apiCalls = [];
+  const spawnCalls = [];
+  let rejectAsUser = false;
+
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => "language_server_mock",
+    findAgyCli: () => "agy_mock",
+    findActiveHub: () => ({ pid: process.pid, httpPort: 54329, csrfToken: "csrf-fg" }),
+    brainDir: path.join(dir, "brain"),
+    execAgentApi: async (_file, args) => {
+      apiCalls.push(args);
+      if (rejectAsUser && args.includes("--as-user")) {
+        throw new Error("unknown flag: --as-user");
+      }
+      if (args[1] === "new-conversation") {
+        return { stdout: `Created conversation ${newSessionId}`, stderr: "" };
+      }
+      return { stdout: "ok", stderr: "" };
+    },
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      return { pid: process.pid };
+    },
+  });
+
+  const probed = adapter.probe();
+  assert.equal(probed.transport, "agentapi");
+  assert.equal(probed.foregroundPush, true);
+  assert.equal(probed.queueSupported, true);
+  assert.ok(probed.foregroundHint.includes("agentapi"));
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["antigravity", adapter]]),
+  });
+
+  // 1. Default new dispatch uses foreground agentapi new-conversation instead of agy CLI.
+  const fgCreated = await hub.dispatchTask({
+    engine: "antigravity",
+    prompt: "build feature in foreground",
+    title: "Foreground Build",
+  });
+  assert.equal(fgCreated.transport, "agentapi");
+  assert.equal(fgCreated.foregroundVisible, true);
+  assert.equal(fgCreated.task.sessionId, newSessionId);
+  assert.equal(spawnCalls.length, 0);
+  assert.equal(apiCalls[0][1], "new-conversation");
+
+  // 2. Explicit headless: true routes to agy CLI with foregroundVisible: false.
+  const headlessCreated = await hub.dispatchTask({
+    engine: "antigravity",
+    prompt: "background batch check",
+    headless: true,
+  });
+  assert.equal(headlessCreated.transport, "agy_cli");
+  assert.equal(headlessCreated.foregroundVisible, false);
+  assert.equal(spawnCalls.length, 1);
+
+  // 3. Old language_server rejecting --as-user degrades gracefully to plain send-message.
+  rejectAsUser = true;
+  const downgraded = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: existingSessionId,
+    message: "follow-up with fallback",
+    title: "Follow-up",
+  });
+  assert.equal(downgraded.delivery, "push");
+  assert.equal(downgraded.transport, "agentapi");
+  assert.equal(downgraded.foregroundVisible, true);
+  const lastTwo = apiCalls.slice(-2);
+  assert.ok(lastTwo[0].includes("--as-user"));
+  assert.ok(!lastTwo[1].includes("--as-user"));
+
+  // 4. Explicit as_user: false skips --as-user immediately.
+  rejectAsUser = false;
+  const cardOnly = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: existingSessionId,
+    message: "plain notification card",
+    as_user: false,
+  });
+  assert.equal(cardOnly.delivery, "push");
+  assert.ok(!apiCalls[apiCalls.length - 1].includes("--as-user"));
+});
+
+test("Codex adapter prefers native codex queue --resume and degrades to codex exec resume with --skip-git-repo-check", async t => {
+  const dir = await temporary(t);
+  const execCalls = [];
+  const spawnCalls = [];
+  let failQueue = false;
+
+  const codex = createCodexAdapter({
+    findBin: () => "codex.exe",
+    probeQueue: () => true,
+    execCli: async (bin, args, opts) => {
+      execCalls.push({ bin, args, opts });
+      if (failQueue) throw new Error("queue daemon unavailable");
+      return { stdout: "queued ok", stderr: "" };
+    },
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      return { pid: process.pid };
+    },
+  });
+
+  const probe = codex.probe();
+  assert.equal(probe.available, true);
+  assert.equal(probe.foregroundPush, true);
+  assert.equal(probe.queueSupported, true);
+  assert.equal(probe.transport, "codex_queue");
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["codex", codex]]),
+  });
+
+  // 1. Dispatch includes --skip-git-repo-check for non-git Windows directories.
+  const created = await hub.dispatchTask({ engine: "codex", prompt: "inspect dir", cwd: dir });
+  assert.equal(created.transport, "codex_exec");
+  assert.equal(created.foregroundVisible, false);
+  assert.ok(spawnCalls[0].args.includes("--skip-git-repo-check"));
+
+  // 2. Follow-up push uses codex queue --thread <id> --message <msg> --resume first.
+  const queued = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: "codex:019c0000-1111-2222-3333-444455556666",
+    message: "continue step 2",
+  });
+  assert.equal(queued.delivery, "push");
+  assert.equal(queued.transport, "codex_queue");
+  assert.equal(queued.foregroundVisible, true);
+  assert.equal(execCalls.length, 1);
+  assert.deepEqual(execCalls[0].args.slice(0, 6), [
+    "queue",
+    "--thread",
+    "019c0000-1111-2222-3333-444455556666",
+    "--message",
+    "continue step 2",
+    "--resume",
+  ]);
+
+  // 3. When codex queue fails, gracefully degrade to codex exec resume --skip-git-repo-check.
+  failQueue = true;
+  const fallback = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: "codex:019c0000-1111-2222-3333-444455556666",
+    message: "fallback step 3",
+  });
+  assert.equal(fallback.delivery, "push");
+  assert.equal(fallback.transport, "codex_exec_resume");
+  assert.equal(fallback.foregroundVisible, false);
+  assert.equal(spawnCalls.length, 2);
+  assert.deepEqual(spawnCalls[1].args.slice(0, 5), [
+    "exec",
+    "resume",
+    "--skip-git-repo-check",
+    "019c0000-1111-2222-3333-444455556666",
+    "--json",
+  ]);
+});
+
+test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters report accurate capabilities and push commands", async t => {
+  const dir = await temporary(t);
+  const fetchCalls = [];
+  const spawnCalls = [];
+  let opencodeOnline = true;
+
+  const opencode = createOpenCodeAdapter({
+    findBin: () => "opencode",
+    probeServer: async () => (opencodeOnline ? "http://127.0.0.1:4096" : ""),
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
+      if (url.endsWith("/session") && init?.method === "POST") {
+        return { ok: true, json: async () => ({ id: "ses_live_01" }), text: async () => "" };
+      }
+      return { ok: true, json: async () => ({ ok: true }), text: async () => "{\"ok\":true}" };
+    },
+    spawnCli: (opts) => {
+      spawnCalls.push({ engine: "opencode", ...opts });
+      return { pid: process.pid };
+    },
+  });
+
+  await opencode.refreshProbe();
+  const ocOnlineProbe = opencode.probe();
+  assert.equal(ocOnlineProbe.foregroundPush, true);
+  assert.equal(ocOnlineProbe.queueSupported, true);
+  assert.equal(ocOnlineProbe.transport, "opencode_http");
+
+  const ocPushLive = await opencode.pushMessage({ targetId: "ses_live_01", message: "hello live opencode", cwd: dir });
+  assert.equal(ocPushLive.transport, "opencode_http");
+  assert.equal(ocPushLive.foregroundVisible, true);
+  assert.equal(fetchCalls[0].url, "http://127.0.0.1:4096/session/ses_live_01/message");
+
+  opencodeOnline = false;
+  await opencode.refreshProbe();
+  assert.equal(opencode.probe().foregroundPush, false);
+  assert.equal(opencode.probe().transport, "opencode_cli");
+  const ocPushCli = await opencode.pushMessage({ targetId: "ses_live_01", message: "fallback cli", cwd: dir });
+  assert.equal(ocPushCli.transport, "opencode_cli");
+  assert.equal(ocPushCli.foregroundVisible, false);
+  assert.deepEqual(spawnCalls[0].args, ["run", "--session", "ses_live_01", "--format", "json", "fallback cli"]);
+
+  const dsh = createDshAdapter({
+    findBin: () => "dsh.cmd",
+    spawnCli: (opts) => {
+      spawnCalls.push({ engine: "dsh", ...opts });
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(dsh.probe().supportsPush, true);
+  assert.equal(dsh.probe().foregroundPush, false);
+  const dshPush = await dsh.pushMessage({ targetId: "dsh-sess-1", message: "continue dsh", cwd: dir });
+  assert.equal(dshPush.transport, "dsh_cli");
+  assert.equal(dshPush.foregroundVisible, false);
+  assert.deepEqual(spawnCalls[1].args, ["--profile", "headless", "--session-id", "dsh-sess-1", "--json", "continue dsh"]);
+
+  const workbuddy = createWorkBuddyAdapter({
+    findBin: () => "codebuddy.exe",
+    spawnCli: (opts) => {
+      spawnCalls.push({ engine: "workbuddy", ...opts });
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(workbuddy.probe().supportsPush, true);
+  assert.equal(workbuddy.probe().foregroundPush, false);
+  const wbPush = await workbuddy.pushMessage({ targetId: "cb-sess-9", message: "resume buddy", cwd: dir });
+  assert.equal(wbPush.transport, "codebuddy_cli");
+  assert.equal(wbPush.foregroundVisible, false);
+  assert.deepEqual(spawnCalls[2].args, ["-p", "--resume", "cb-sess-9", "--output-format", "stream-json", "resume buddy"]);
+
+  const gemini = createGeminiCliAdapter({
+    findBin: () => "gemini",
+    spawnCli: (opts) => {
+      spawnCalls.push({ engine: "gemini", ...opts });
+      return { pid: process.pid };
+    },
+  });
+  assert.equal(gemini.supportsPush, true);
+  assert.equal(gemini.probe().supportsPush, true);
+  const gemPush = await gemini.pushMessage({ targetId: "gem-sess-7", message: "continue gemini", cwd: dir });
+  assert.equal(gemPush.transport, "gemini_cli");
+  assert.equal(gemPush.foregroundVisible, false);
+  assert.deepEqual(spawnCalls[3].args, ["--resume", "gem-sess-7", "-p", "continue gemini", "--output-format", "json"]);
+
+  const defaults = createDefaultProviders();
+  for (const closedIde of ["cursor", "windsurf", "zcode"]) {
+    const p = defaults.get(closedIde)?.probe();
+    assert.ok(p, `Expected ${closedIde} provider`);
+    assert.equal(p.foregroundPush, false);
+    assert.equal(p.supportsPush, false);
+    assert.equal(p.transport, "inbox");
+  }
+});
+
+test("AgentHub lists multi-engine sessions, routes <engine>:<sessionId> follow-ups, and emits live UI SSE change events", async t => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  const codexSessionId = "019c9999-aaaa-bbbb-cccc-ddddeeeeffff";
+  const codexFile = path.join(homeDir, ".codex", "sessions", "2026", "12", "09", `rollout-2026-12-09-${codexSessionId}.jsonl`);
+  await mkdir(path.dirname(codexFile), { recursive: true });
+  await writeFile(
+    codexFile,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: codexSessionId, cwd: dir } }),
+      JSON.stringify({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Check multi-engine session" }] } }),
+      JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Ready for follow-up" }] } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const pushed = [];
+  const codex = createCodexAdapter({
+    findBin: () => "codex.exe",
+    probeQueue: () => true,
+    execCli: async (_bin, args) => {
+      pushed.push(args);
+      return { stdout: "queued", stderr: "" };
+    },
+  });
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    homeDir,
+    providers: new Map([["codex", codex]]),
+  });
+
+  const config = createRuntimeConfig({
+    env: {
+      LOCAL_MCP_ARTIFACT_DIR: path.join(dir, "artifacts"),
+      ALLOWED_ROOTS: dir,
+      ALLOW_AGENTS: "true",
+    },
+  });
+  const sessionCtl = createSessionController({ config, agentHub: hub, homeDir });
+  t.after(() => sessionCtl.close());
+
+  const uiEvents = [];
+  sessionCtl.events.on("change", (ev) => uiEvents.push(ev));
+
+  const listed = await hub.listAgents({ include_sessions: true, limit: 10 });
+  assert.ok(listed.discoveredSessions.some((s) => s.engine === "codex" && s.sessionId === codexSessionId && s.foregroundPush === true));
+
+  const dispatched = await hub.dispatchTask({
+    target: `codex:${codexSessionId}`,
+    prompt: "next instruction via engine:sessionId",
+  });
+  assert.equal(dispatched.delivery, "push");
+  assert.equal(dispatched.transport, "codex_queue");
+  assert.equal(dispatched.foregroundVisible, true);
+  assert.equal(pushed.length, 1);
+
+  const notified = await hub.notifyOrInbox({
+    action: "send",
+    engine: "codex",
+    to_agent: codexSessionId,
+    message: "explicit engine + sessionId notify",
+  });
+  assert.equal(notified.delivery, "push");
+  assert.equal(notified.transport, "codex_queue");
+  assert.equal(pushed.length, 2);
+
+  assert.ok(uiEvents.some((ev) => ev.type === "session_dispatched" && ev.engine === "codex"));
+  assert.ok(uiEvents.some((ev) => ev.type === "session_notified" && ev.engine === "codex"));
+});
+
+test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute path, supports all 8 subcommands, and redacts secret-key", async t => {
+  const home = await temporary(t);
+  const { autoSyncMesh, buildMeshSkillFiles, MESH_MANAGED_MARKER } = await import("../src/core/mesh.js");
+
+  const syncRes = autoSyncMesh("", home, new Set(["codex"]), "zh");
+  assert.equal(syncRes.ok, true);
+  const skillDir = path.join(home, ".agents", "skills", "localmcp-mesh");
+  const skillMd = await readFile(path.join(skillDir, "SKILL.md"), "utf8");
+  const meshScriptPath = path.join(skillDir, "mesh.mjs");
+  const meshScript = await readFile(meshScriptPath, "utf8");
+
+  assert.ok(skillMd.includes(MESH_MANAGED_MARKER));
+  assert.ok(skillMd.includes("foregroundPush"));
+  assert.ok(skillMd.includes("queueSupported"));
+  assert.ok(skillMd.includes(path.join(syncRes.primarySkillPath, "mesh.mjs")));
+  assert.ok(!/Codex、Claude Code、Antigravity/.test(skillMd));
+  assert.ok(!meshScript.includes("2026-07-28"));
+
+  const enFiles = buildMeshSkillFiles("en", { skillDir: syncRes.primarySkillPath });
+  const jaFiles = buildMeshSkillFiles("ja", { skillDir: syncRes.primarySkillPath });
+  assert.ok(enFiles["SKILL.md"].includes("Introspect First"));
+  assert.ok(jaFiles["SKILL.md"].includes("動的検出"));
+
+  // Start a local mock MCP endpoint to verify all 8 mesh.mjs CLI subcommands and secret redaction.
+  const secretKey = "super-secret-mesh-token-999";
+  const recordedCalls = [];
+  const server = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const headerKey = req.headers["x-secret-key"] || "";
+      recordedCalls.push({
+        url: req.url,
+        headerKey,
+        method: body.method,
+        name: body.params?.name,
+        args: body.params?.arguments,
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              ok: true,
+              echoedTool: body.params?.name,
+              echoedArgs: body.params?.arguments,
+              leakedCandidate: `url=http://127.0.0.1/?secret-key=${secretKey}`,
+            },
+          },
+        })
+      );
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+
+  const runMesh = async (...cliArgs) => {
+    const { stdout } = await execFileAsync(process.execPath, [meshScriptPath, ...cliArgs], {
+      encoding: "utf8",
+      timeout: 10000,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        LOCALMCP_URL: `http://127.0.0.1:${port}/mcp?secret-key=${secretKey}`,
+      },
+    });
+    assert.ok(!stdout.includes(secretKey), "mesh.mjs stdout must never leak secret-key");
+    return JSON.parse(stdout);
+  };
+
+  await runMesh("list", "--engine", "codex", "--limit", "5");
+  await runMesh("send", "codex:sid-1", "hello", "--title", "Ping", "--cwd", home, "--from", "lead", "--no-as-user");
+  await runMesh("dispatch", "antigravity", "run task", "--engine", "antigravity", "--cwd", home, "--title", "Build", "--wait", "3", "--from", "lead");
+  await runMesh("result", "task-123", "--cursor", "40");
+  await runMesh("cancel", "task-123", "user cancelled");
+  await runMesh("register", "worker-1", "--engine", "codex", "--target-id", "sid-1", "--mode", "push", "--workspace", home, "--role", "dev");
+  await runMesh("notify", "worker-1", "sync now", "--from", "lead", "--title", "Sync", "--task-id", "task-123");
+  await runMesh("inbox", "worker-1", "--all");
+
+  assert.equal(recordedCalls.length, 8);
+  assert.ok(recordedCalls.every((c) => c.headerKey === secretKey && !c.url.includes("secret-key")));
+  assert.deepEqual(recordedCalls[0].args, { include_sessions: true, engine: "codex", limit: 5 });
+  assert.deepEqual(recordedCalls[1].args, {
+    action: "send",
+    to_agent: "codex:sid-1",
+    message: "hello",
+    as_user: false,
+    title: "Ping",
+    cwd: home,
+    from_agent: "lead",
+  });
+  assert.deepEqual(recordedCalls[2].args, {
+    target: "antigravity",
+    prompt: "run task",
+    engine: "antigravity",
+    cwd: home,
+    title: "Build",
+    wait_seconds: 3,
+    from_agent: "lead",
+  });
+  assert.deepEqual(recordedCalls[3].args, { task_id: "task-123", action: "get", output_cursor: 40 });
+  assert.deepEqual(recordedCalls[4].args, { task_id: "task-123", action: "cancel", message: "user cancelled" });
+  assert.deepEqual(recordedCalls[5].args, {
+    agent_id: "worker-1",
+    engine: "codex",
+    target_id: "sid-1",
+    delivery_mode: "push",
+    workspace: home,
+    role: "dev",
+  });
+  assert.deepEqual(recordedCalls[6].args, {
+    action: "send",
+    to_agent: "worker-1",
+    message: "sync now",
+    from_agent: "lead",
+    title: "Sync",
+    task_id: "task-123",
+  });
+  assert.deepEqual(recordedCalls[7].args, { action: "inbox", from_agent: "worker-1", include_read: true });
 });

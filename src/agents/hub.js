@@ -1,17 +1,65 @@
+import { EventEmitter } from "node:events";
+import os from "node:os";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
+import {
+  scanAntigravitySessions,
+  scanClaudeSessions,
+  scanCodexSessions,
+  scanDshSessions,
+  scanOpenCodeSessions,
+} from "../ui/sessions.js";
 
-const ENGINE_NAMES = new Set(["antigravity", "codex", "claude", "gemini", "dsh", "workbuddy"]);
+const ENGINE_ALIASES = new Map([
+  ["ag", "antigravity"],
+  ["antigravity", "antigravity"],
+  ["codex", "codex"],
+  ["claude", "claude"],
+  ["gemini", "gemini"],
+  ["opencode", "opencode"],
+  ["dsh", "dsh"],
+  ["workbuddy", "workbuddy"],
+  ["codebuddy", "workbuddy"],
+  ["cbc", "workbuddy"],
+  ["cursor", "cursor"],
+  ["windsurf", "windsurf"],
+  ["zcode", "zcode"],
+]);
+
+const ENGINE_NAMES = new Set(ENGINE_ALIASES.values());
+
+export function normalizeEngineName(raw) {
+  const key = String(raw || "").trim().toLowerCase();
+  return ENGINE_ALIASES.get(key) || key;
+}
+
+export function parseEngineSessionTarget(rawTarget) {
+  const text = String(rawTarget || "").trim();
+  const idx = text.indexOf(":");
+  if (idx <= 0) return null;
+  const prefix = text.slice(0, idx).trim().toLowerCase();
+  const sessionId = text.slice(idx + 1).trim();
+  const canonical = ENGINE_ALIASES.get(prefix);
+  if (!canonical || !sessionId) return null;
+  return { engine: canonical, sessionId };
+}
 
 export class AgentHub {
-  constructor({ baseDir, resolveAllowedCwd, defaultCwd, audit, providers } = {}) {
+  constructor({ baseDir, resolveAllowedCwd, defaultCwd, audit, providers, homeDir } = {}) {
     this.store = new AgentStore(baseDir);
     this.providers = providers || createDefaultProviders();
     this.resolveAllowedCwd = resolveAllowedCwd || (async (p) => p || defaultCwd || process.cwd());
     this.defaultCwd = defaultCwd || process.cwd();
+    this.homeDir = homeDir || os.homedir();
     this.audit = audit || (async () => {});
+    this.events = new EventEmitter();
+    this.events.setMaxListeners(50);
     this._probeCache = { at: 0, value: null };
     this.reconcileStaleTasks();
+  }
+
+  emitChange(payload = { type: "sessions_updated" }) {
+    this.events.emit("change", { ...payload, time: new Date().toISOString() });
   }
 
   reconcileStaleTasks() {
@@ -57,22 +105,106 @@ export class AgentHub {
   }
 
   async listAgents({ from_agent, engine, include_sessions = true, limit = 12 } = {}) {
-    const engines = this.probeEngines();
-    const registered = this.store.listRegistered({ engine });
-    let discoveredSessions = [];
-    if (include_sessions && (!engine || engine === "antigravity")) {
-      const ag = this.providers.get("antigravity");
-      if (ag?.listSessions) {
-        discoveredSessions = ag.listSessions({ limit });
+    const refreshJobs = [];
+    for (const provider of this.providers.values()) {
+      if (typeof provider.refreshProbe === "function") {
+        refreshJobs.push(provider.refreshProbe().catch(() => {}));
       }
     }
-    const recentTasks = this.store.listTasks({ limit: Math.min(limit, 20) }).map((t) => ({
+    if (refreshJobs.length > 0) {
+      await Promise.all(refreshJobs);
+    }
+
+    const engines = this.probeEngines({ force: refreshJobs.length > 0 });
+    const probeMap = new Map(engines.map((p) => [p.engine, p]));
+    const filterEngine = engine ? normalizeEngineName(engine) : "";
+    const registered = this.store.listRegistered({ engine: filterEngine || undefined });
+    const maxLimit = Math.max(1, Math.min(Number(limit) || 12, 50));
+
+    let discoveredSessions = [];
+    if (include_sessions) {
+      const wantEngine = (name) => !filterEngine || filterEngine === name;
+      const pushMetaFor = (eng) => {
+        const p = probeMap.get(eng);
+        return {
+          supportsPush: Boolean(p?.supportsPush && p?.available),
+          foregroundPush: Boolean(p?.foregroundPush),
+          queueSupported: Boolean(p?.queueSupported),
+          transport: p?.transport || "none",
+        };
+      };
+      const mapUiStatus = (st) => (st === "running" ? "busy" : st === "waiting" ? "waiting" : "idle");
+      const mapScannedSession = (s) => {
+        const meta = pushMetaFor(s.engine);
+        return {
+          id: s.id || `${s.engine}:${s.sessionId}`,
+          agentId: s.engine === "antigravity" ? `ag:${String(s.sessionId).slice(0, 8)}` : `${s.engine}:${String(s.sessionId).slice(0, 8)}`,
+          sessionId: s.sessionId,
+          engine: s.engine,
+          ...(s.title ? { title: s.title } : {}),
+          ...(s.cwd ? { cwd: s.cwd } : {}),
+          status: mapUiStatus(s.status),
+          ...meta,
+          updatedAt: s.updatedAt || new Date(s.mtimeMs || 0).toISOString(),
+          preview: String(s.preview || "").slice(0, 140),
+        };
+      };
+
+      const collected = [];
+      if (wantEngine("antigravity")) {
+        const ag = this.providers.get("antigravity");
+        if (ag?.listSessions) {
+          const agSessions = ag.listSessions({ limit: maxLimit });
+          const meta = pushMetaFor("antigravity");
+          for (const item of agSessions) {
+            collected.push({
+              id: item.id || `antigravity:${item.sessionId}`,
+              ...meta,
+              ...item,
+            });
+          }
+        } else {
+          collected.push(...scanAntigravitySessions(this.homeDir).map(mapScannedSession));
+        }
+      }
+
+      const scannerByEngine = [
+        ["codex", scanCodexSessions],
+        ["claude", scanClaudeSessions],
+        ["dsh", scanDshSessions],
+        ["opencode", scanOpenCodeSessions],
+      ];
+      for (const [engName, scanner] of scannerByEngine) {
+        if (!wantEngine(engName)) continue;
+        const provider = this.providers.get(engName);
+        if (typeof provider?.listSessions === "function") {
+          const customSessions = provider.listSessions({ limit: maxLimit }) || [];
+          const meta = pushMetaFor(engName);
+          for (const item of customSessions) {
+            collected.push({
+              id: item.id || `${engName}:${item.sessionId}`,
+              ...meta,
+              ...item,
+            });
+          }
+        } else if (provider) {
+          collected.push(...scanner(this.homeDir).map(mapScannedSession));
+        }
+      }
+
+      discoveredSessions = collected
+        .sort((a, b) => (Date.parse(b.updatedAt || 0) || 0) - (Date.parse(a.updatedAt || 0) || 0))
+        .slice(0, maxLimit);
+    }
+    const recentTasks = this.store.listTasks({ limit: Math.min(maxLimit, 20) }).map((t) => ({
       taskId: t.taskId,
       status: t.status,
       engine: t.engine,
       targetAgent: t.targetAgent || undefined,
       sessionId: t.sessionId || undefined,
       title: t.title || undefined,
+      transport: t.transport || undefined,
+      foregroundVisible: typeof t.foregroundVisible === "boolean" ? t.foregroundVisible : undefined,
       lastUpdatedAt: t.lastUpdatedAt,
     }));
 
@@ -104,14 +236,15 @@ export class AgentHub {
     if (workspace) {
       resolvedWorkspace = await this.resolveAllowedCwd(workspace);
     }
+    const normalizedEngine = engine ? normalizeEngineName(engine) : "";
     const inferredDelivery =
       delivery_mode ||
-      (engine === "antigravity" || (target_id && isUuid(target_id)) ? "push" : "inbox");
+      (normalizedEngine === "antigravity" || (target_id && isUuid(target_id)) ? "push" : "inbox");
 
     const record = this.store.registerAgent({
       agentId: agent_id,
       aliases,
-      engine: engine || (inferredDelivery === "push" && isUuid(target_id) ? "antigravity" : "custom"),
+      engine: normalizedEngine || (inferredDelivery === "push" && isUuid(target_id) ? "antigravity" : "custom"),
       role,
       workspace: resolvedWorkspace,
       deliveryMode: inferredDelivery,
@@ -162,6 +295,12 @@ export class AgentHub {
           patch.pid = pushRes.pid;
           patch.remoteStopSupported = true;
         }
+        if (pushRes?.transport) {
+          patch.transport = pushRes.transport;
+        }
+        if (typeof pushRes?.foregroundVisible === "boolean") {
+          patch.foregroundVisible = pushRes.foregroundVisible;
+        }
         if (Object.keys(patch).length > 0) {
           this.store.updateTask(task.taskId, patch);
         }
@@ -181,6 +320,8 @@ export class AgentHub {
     title = "",
     model = "",
     profile = "",
+    as_user = true,
+    headless = false,
     wait_seconds = 0,
     from_agent = "",
     ttl_seconds,
@@ -195,26 +336,35 @@ export class AgentHub {
     const resolvedCwd = await this.resolveAllowedCwd(cwd);
     const ttlMs = ttl_seconds ? Math.max(60, Number(ttl_seconds)) * 1000 : DEFAULT_TASK_TTL_MS;
     const cleanTarget = String(target || "").trim();
-    const cleanEngine = String(engine || "").trim().toLowerCase();
+    const cleanEngine = engine ? normalizeEngineName(engine) : "";
+    const normalizedTargetEngine = cleanTarget ? normalizeEngineName(cleanTarget) : "";
 
     const registeredTarget = cleanTarget ? this.store.resolveAgent(cleanTarget) : null;
     if (registeredTarget?.workspace) await this.resolveAllowedCwd(registeredTarget.workspace);
-    const targetIsEngine = ENGINE_NAMES.has(cleanTarget.toLowerCase()) || cleanTarget.toLowerCase() === "auto";
-    const targetIsRawUuid = !registeredTarget && isUuid(cleanTarget);
+    const targetIsEngine = ENGINE_NAMES.has(normalizedTargetEngine) || cleanTarget.toLowerCase() === "auto";
+    const parsedSessionTarget = !registeredTarget && !targetIsEngine ? parseEngineSessionTarget(cleanTarget) : null;
+    const explicitSessionTarget =
+      !registeredTarget && !targetIsEngine && !parsedSessionTarget && cleanEngine && cleanTarget && cleanEngine !== "auto"
+        ? { engine: cleanEngine, sessionId: cleanTarget }
+        : null;
+    const targetIsRawUuid = !registeredTarget && !parsedSessionTarget && !explicitSessionTarget && isUuid(cleanTarget);
 
     let chosenEngine = "";
     let task = null;
     let delivery = "direct";
+    let transport = "";
+    let foregroundVisible;
 
     if (registeredTarget) {
+      const regEngine = normalizeEngineName(registeredTarget.engine);
       const canPushProvider =
         registeredTarget.deliveryMode === "push" &&
-        this.providers.has(registeredTarget.engine) &&
-        this.providers.get(registeredTarget.engine).probe().available;
+        this.providers.has(regEngine) &&
+        this.providers.get(regEngine).probe().available;
 
       if (canPushProvider && registeredTarget.targetId) {
-        const provider = this.providers.get(registeredTarget.engine);
-        chosenEngine = registeredTarget.engine;
+        const provider = this.providers.get(regEngine);
+        chosenEngine = regEngine;
         task = this.store.createTask({
           engine: chosenEngine,
           targetAgent: registeredTarget.agentId,
@@ -226,22 +376,26 @@ export class AgentHub {
           ttlMs,
           remoteStopSupported: chosenEngine !== "antigravity",
         });
-        await this.pushTask(provider, task, {
+        const pushRes = await this.pushTask(provider, task, {
           targetId: registeredTarget.targetId,
           title: title || `Task ${task.taskId}`,
           message: `[Task ${task.taskId}${from_agent ? ` from ${from_agent}` : ""}]\n${prompt}`,
           cwd: registeredTarget.workspace || resolvedCwd,
           model,
+          asUser: as_user !== false,
+          headless: Boolean(headless),
           taskId: task.taskId,
           store: this.store,
         });
+        transport = pushRes?.transport || "";
+        foregroundVisible = pushRes?.foregroundVisible;
         task = this.store.getTask(task.taskId) || task;
         this.store.setAgentStatus(registeredTarget.agentId, "busy");
         delivery = "push";
       } else if (canPushProvider && !registeredTarget.targetId) {
-        chosenEngine = registeredTarget.engine;
+        chosenEngine = regEngine;
       } else {
-        chosenEngine = registeredTarget.engine || "custom";
+        chosenEngine = regEngine || "custom";
         task = this.store.createTask({
           engine: chosenEngine,
           targetAgent: registeredTarget.agentId,
@@ -265,32 +419,44 @@ export class AgentHub {
         this.store.setAgentStatus(registeredTarget.agentId, "busy");
         delivery = "inbox";
       }
-    } else if (targetIsRawUuid) {
-      const ag = this.providers.get("antigravity");
-      if (!ag?.probe().available) {
-        throw new Error("Antigravity daemon is not running; cannot dispatch to conversation UUID.");
+    } else if (parsedSessionTarget || explicitSessionTarget || targetIsRawUuid) {
+      const sessionSpec = parsedSessionTarget || explicitSessionTarget || { engine: "antigravity", sessionId: cleanTarget };
+      const provider = this.providers.get(sessionSpec.engine);
+      if (typeof provider?.refreshProbe === "function") {
+        await provider.refreshProbe().catch(() => {});
       }
-      chosenEngine = "antigravity";
+      if (!provider || !provider.probe().available || typeof provider.pushMessage !== "function") {
+        throw new Error(`Engine '${sessionSpec.engine}' is unavailable for session push (${sessionSpec.sessionId}).`);
+      }
+      chosenEngine = sessionSpec.engine;
+      const shortAgent =
+        chosenEngine === "antigravity"
+          ? `ag:${sessionSpec.sessionId.slice(0, 8)}`
+          : `${chosenEngine}:${sessionSpec.sessionId.slice(0, 8)}`;
       task = this.store.createTask({
-        engine: "antigravity",
-        targetAgent: `ag:${cleanTarget.slice(0, 8)}`,
+        engine: chosenEngine,
+        targetAgent: shortAgent,
         fromAgent: from_agent,
-        sessionId: cleanTarget,
+        sessionId: sessionSpec.sessionId,
         title: title || "Follow-up task",
         prompt,
         cwd: resolvedCwd,
         ttlMs,
-        remoteStopSupported: false,
+        remoteStopSupported: chosenEngine !== "antigravity",
       });
-      await this.pushTask(ag, task, {
-        targetId: cleanTarget,
+      const pushRes = await this.pushTask(provider, task, {
+        targetId: sessionSpec.sessionId,
         title: title || `Task ${task.taskId}`,
         message: `[Task ${task.taskId}${from_agent ? ` from ${from_agent}` : ""}]\n${prompt}`,
         cwd: resolvedCwd,
         model,
+        asUser: as_user !== false,
+        headless: Boolean(headless),
         taskId: task.taskId,
         store: this.store,
       });
+      transport = pushRes?.transport || "";
+      foregroundVisible = pushRes?.foregroundVisible;
       task = this.store.getTask(task.taskId) || task;
       delivery = "push";
     } else if (cleanTarget && !targetIsEngine && !cleanEngine) {
@@ -326,7 +492,7 @@ export class AgentHub {
 
     if (!task) {
       const requestedEngine =
-        cleanEngine || (targetIsEngine ? cleanTarget.toLowerCase() : "") || chosenEngine || "auto";
+        cleanEngine || (targetIsEngine ? (cleanTarget.toLowerCase() === "auto" ? "auto" : normalizedTargetEngine) : "") || chosenEngine || "auto";
       const resolvedEngine = requestedEngine === "auto" ? this.pickAutoEngine() : requestedEngine;
       if (!resolvedEngine || !this.providers.has(resolvedEngine)) {
         const available = this.probeEngines()
@@ -339,6 +505,9 @@ export class AgentHub {
         );
       }
       const provider = this.providers.get(resolvedEngine);
+      if (typeof provider.refreshProbe === "function") {
+        await provider.refreshProbe().catch(() => {});
+      }
       if (!provider.probe().available) {
         throw new Error(`Engine '${resolvedEngine}' is not available: ${provider.probe().detail}`);
       }
@@ -361,9 +530,12 @@ export class AgentHub {
           title: task.title,
           model,
           profile,
+          headless: Boolean(headless),
           taskId: task.taskId,
           store: this.store,
         });
+        transport = launched.transport || "";
+        foregroundVisible = launched.foregroundVisible;
         if (launched.initialOutput) {
           this.store.appendTaskOutput(task.taskId, `${launched.initialOutput}\n`);
         }
@@ -372,6 +544,8 @@ export class AgentHub {
           pid: launched.pid ?? task.pid,
           status: launched.status || "working",
           statusMessage: launched.statusMessage || task.statusMessage,
+          ...(transport ? { transport } : {}),
+          ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
           remoteStopSupported:
             launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
         });
@@ -413,13 +587,31 @@ export class AgentHub {
       engine: task.engine,
       targetAgent: task.targetAgent,
       delivery,
+      transport: transport || task.transport || undefined,
+      foregroundVisible: typeof foregroundVisible === "boolean" ? foregroundVisible : task.foregroundVisible,
       status: task.status,
+    });
+
+    this.emitChange({
+      type: "session_dispatched",
+      engine: task.engine,
+      sessionId: task.sessionId ? `${task.engine}:${task.sessionId}` : `task:${task.taskId}`,
+      taskId: task.taskId,
+      delivery,
+      ...(transport || task.transport ? { transport: transport || task.transport } : {}),
+      ...(typeof (foregroundVisible ?? task.foregroundVisible) === "boolean"
+        ? { foregroundVisible: foregroundVisible ?? task.foregroundVisible }
+        : {}),
     });
 
     return this._withPiggyback(
       {
         ok: true,
         delivery,
+        ...(transport || task.transport ? { transport: transport || task.transport } : {}),
+        ...(typeof (foregroundVisible ?? task.foregroundVisible) === "boolean"
+          ? { foregroundVisible: foregroundVisible ?? task.foregroundVisible }
+          : {}),
         task: this._formatTaskView(task),
       },
       from_agent
@@ -458,6 +650,8 @@ export class AgentHub {
       sessionId: task.sessionId || undefined,
       fromAgent: task.fromAgent || undefined,
       title: task.title || undefined,
+      ...(task.transport ? { transport: task.transport } : {}),
+      ...(typeof task.foregroundVisible === "boolean" ? { foregroundVisible: task.foregroundVisible } : {}),
       remoteStopSupported: task.remoteStopSupported,
     };
     if (task.status === "completed" && task.result !== undefined) {
@@ -578,8 +772,11 @@ export class AgentHub {
   async notifyOrInbox({
     action,
     to_agent = "",
+    engine = "",
     message = "",
     title = "",
+    cwd = "",
+    as_user = true,
     task_id = "",
     from_agent = "",
     mark_read = true,
@@ -602,6 +799,7 @@ export class AgentHub {
     }
 
     const cleanTo = String(to_agent || "").trim();
+    const cleanEngine = engine ? normalizeEngineName(engine) : "";
     if (!cleanTo || !String(message || "").trim()) {
       throw new Error("to_agent and message are required when sending a notification.");
     }
@@ -609,14 +807,31 @@ export class AgentHub {
       this.store.touchAgent(from_agent);
     }
 
+    const resolvedCwd = cwd ? await this.resolveAllowedCwd(cwd) : "";
     const reg = this.store.resolveAgent(cleanTo);
-    const rawUuid = !reg && isUuid(cleanTo) ? cleanTo : "";
+    const parsedSession = !reg ? parseEngineSessionTarget(cleanTo) : null;
+    const rawUuid = !reg && !parsedSession && isUuid(cleanTo) ? cleanTo : "";
     let delivery = "inbox";
     let pushError = "";
     let pushOutput = "";
+    let transport = "";
+    let foregroundVisible;
 
-    const pushEngine = reg?.deliveryMode === "push" ? reg.engine : rawUuid ? "antigravity" : "";
-    const pushTargetId = reg?.targetId || rawUuid;
+    const pushEngine =
+      reg?.deliveryMode === "push"
+        ? normalizeEngineName(reg.engine)
+        : parsedSession
+        ? parsedSession.engine
+        : cleanEngine && ENGINE_NAMES.has(cleanEngine)
+        ? cleanEngine
+        : rawUuid
+        ? "antigravity"
+        : "";
+    const pushTargetId =
+      reg?.targetId ||
+      parsedSession?.sessionId ||
+      (cleanEngine && ENGINE_NAMES.has(cleanEngine) ? cleanTo : "") ||
+      rawUuid;
 
     const existingTaskBefore = task_id ? this.store.getTask(task_id) : null;
     const targetMatchesTask = Boolean(
@@ -632,6 +847,9 @@ export class AgentHub {
     let pushPid = null;
     if (pushEngine && pushTargetId && this.providers.has(pushEngine)) {
       const provider = this.providers.get(pushEngine);
+      if (typeof provider.refreshProbe === "function") {
+        await provider.refreshProbe().catch(() => {});
+      }
       if (provider.probe().available && provider.pushMessage) {
         const preBaseline =
           typeof provider.captureBaseline === "function" ? provider.captureBaseline(pushTargetId) : null;
@@ -640,13 +858,16 @@ export class AgentHub {
             targetId: pushTargetId,
             title: title || (from_agent ? `Message from ${from_agent}` : "Agent Notification"),
             message: from_agent ? `[From ${from_agent}] ${message}` : message,
-            cwd: reg?.workspace || this.defaultCwd,
+            cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
+            asUser: as_user !== false,
             taskId: shouldResumeTask ? task_id : undefined,
             store: shouldResumeTask ? this.store : undefined,
           });
           delivery = "push";
           pushOutput = pushRes?.output || "";
           pushPid = pushRes?.pid || null;
+          transport = pushRes?.transport || "";
+          foregroundVisible = pushRes?.foregroundVisible;
           pushBaseline =
             pushRes && typeof pushRes === "object" && pushRes.baseline && typeof pushRes.baseline === "object"
               ? pushRes.baseline
@@ -680,6 +901,8 @@ export class AgentHub {
         statusMessage: `Input supplied by ${from_agent || "caller"}`,
         ...(pushBaseline || {}),
         ...(pushPid ? { pid: pushPid, remoteStopSupported: true } : {}),
+        ...(transport ? { transport } : {}),
+        ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
       });
     }
 
@@ -689,7 +912,18 @@ export class AgentHub {
       toAgent: reg ? reg.agentId : cleanTo,
       fromAgent: from_agent || undefined,
       delivery,
+      transport: transport || undefined,
+      foregroundVisible: typeof foregroundVisible === "boolean" ? foregroundVisible : undefined,
       taskId: task_id || undefined,
+    });
+
+    this.emitChange({
+      type: "session_notified",
+      engine: pushEngine || reg?.engine || "custom",
+      sessionId: pushEngine && pushTargetId ? `${pushEngine}:${pushTargetId}` : reg ? reg.agentId : cleanTo,
+      delivery,
+      ...(transport ? { transport } : {}),
+      ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
     });
 
     return this._withPiggyback(
@@ -698,6 +932,8 @@ export class AgentHub {
         action: "send",
         toAgent: reg ? reg.agentId : cleanTo,
         delivery,
+        ...(transport ? { transport } : {}),
+        ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
         ...(pushOutput ? { pushOutput } : {}),
         ...(pushError ? { pushFallbackReason: pushError } : {}),
         ...(inboxEntry ? { messageId: inboxEntry.messageId } : {}),

@@ -654,7 +654,7 @@ function withSummaryCache(cacheKey, mtimeMs, needFull, compute) {
 }
 
 // 1. Antigravity scanner
-function scanAntigravitySessions(homeDir, detailTargetId = "") {
+export function scanAntigravitySessions(homeDir, detailTargetId = "") {
   const brainDir = path.join(homeDir, ".gemini", "antigravity", "brain");
   if (!existsSync(brainDir)) return [];
   let dirs = [];
@@ -835,7 +835,7 @@ function extractCodexHeadMeta(filePath, fileName) {
   return { sessionId, cwd };
 }
 
-function scanCodexSessions(homeDir, detailTargetId = "") {
+export function scanCodexSessions(homeDir, detailTargetId = "") {
   const codexRoot = path.join(homeDir, ".codex", "sessions");
   const files = listRecentCodexFiles(codexRoot, MAX_SESSIONS_PER_ENGINE);
   return files.map((f) => {
@@ -983,7 +983,7 @@ function scanCodexSessions(homeDir, detailTargetId = "") {
 }
 
 // 3. Claude Code scanner
-function scanClaudeSessions(homeDir, detailTargetId = "") {
+export function scanClaudeSessions(homeDir, detailTargetId = "") {
   const projectsRoot = path.join(homeDir, ".claude", "projects");
   if (!existsSync(projectsRoot)) return [];
   const candidates = [];
@@ -1158,7 +1158,7 @@ const DSH_IGNORED_USER_SOURCES = new Set([
   "user-approval",
 ]);
 
-function scanDshSessions(homeDir, detailTargetId = "") {
+export function scanDshSessions(homeDir, detailTargetId = "") {
   const sessRoot = path.join(homeDir, ".dsh", "sessions");
   if (!existsSync(sessRoot)) return [];
   const cacheRoot = path.join(homeDir, ".dsh", "storages", "session_projcache", "sessions");
@@ -1356,7 +1356,7 @@ function scanDshSessions(homeDir, detailTargetId = "") {
 }
 
 // 5. OpenCode scanner
-function scanOpenCodeSessions(homeDir, detailTargetId = "") {
+export function scanOpenCodeSessions(homeDir, detailTargetId = "") {
   const storageRoot = path.join(homeDir, ".local", "share", "opencode", "storage");
   const sessionRoot = path.join(storageRoot, "session");
   if (!existsSync(sessionRoot)) return [];
@@ -1470,6 +1470,11 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     events.emit("change", { ...payload, time: new Date().toISOString() });
   };
 
+  const onHubChange = (ev) => {
+    emitChange(ev || { type: "sessions_updated" });
+  };
+  agentHub?.events?.on?.("change", onHubChange);
+
   function mapTaskStatusToUi(task) {
     if (!task) return "ready";
     if (task.status === "working") {
@@ -1499,11 +1504,14 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, detailId)),
     ];
 
-    // Check if any DSH registered agent matches cwd/engine for inbox reply
+    // Attach reply capability from live provider probes or registered agents
     for (const item of rawList) {
       const p = probeMap.get(item.engine);
-      if (item.engine === "antigravity" || item.engine === "codex" || item.engine === "claude") {
-        item.canReply = Boolean(p?.available);
+      if (p?.available && p?.supportsPush) {
+        item.canReply = true;
+        item.foregroundPush = Boolean(p.foregroundPush);
+        item.queueSupported = Boolean(p.queueSupported);
+        item.transport = p.transport || "";
       } else if (item.engine === "dsh") {
         const reg = registered.find(
           (r) => r.engine === "dsh" && (!item.cwd || !r.workspace || path.resolve(r.workspace) === path.resolve(item.cwd))
@@ -1611,6 +1619,10 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         installed: Boolean(p.installed),
         available: Boolean(p.available),
         supportsPush: Boolean(p.supportsPush),
+        foregroundPush: Boolean(p.foregroundPush),
+        queueSupported: Boolean(p.queueSupported),
+        transport: p.transport || "none",
+        foregroundHint: p.foregroundHint || "",
       })),
     };
   }
@@ -1658,14 +1670,27 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       title: "远程工作台追问",
       message: cleanPrompt,
       cwd,
+      asUser: true,
       taskId: task.taskId,
       store: agentHub.store,
     });
     if (pushRes?.pid) {
       agentHub.store.updateTask(task.taskId, { pid: pushRes.pid, remoteStopSupported: true });
     }
-    emitChange({ type: "session_dispatched", sessionId: session.id, taskId: task.taskId });
-    return { ok: true, queued: false, taskId: task.taskId };
+    emitChange({
+      type: "session_dispatched",
+      sessionId: session.id,
+      taskId: task.taskId,
+      transport: pushRes?.transport,
+      foregroundVisible: pushRes?.foregroundVisible,
+    });
+    return {
+      ok: true,
+      queued: Boolean(pushRes?.queued),
+      taskId: task.taskId,
+      ...(pushRes?.transport ? { transport: pushRes.transport } : {}),
+      ...(typeof pushRes?.foregroundVisible === "boolean" ? { foregroundVisible: pushRes.foregroundVisible } : {}),
+    };
   }
 
   async function drainQueues() {
@@ -1730,12 +1755,16 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   async function sendToSession({ id, prompt, forceQueue = false }) {
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入内容");
-    const { sessions } = collectAll({ detailId: id });
+    const { sessions, engines } = collectAll({ detailId: id });
     const session = sessions.find((s) => s.id === id);
     if (!session) throw new Error("未找到对应会话");
+    const engineMeta = engines.find((e) => e.engine === session.engine);
+    const supportsLiveConcurrentPush = Boolean(
+      session.engine === "antigravity" || engineMeta?.foregroundPush || engineMeta?.queueSupported
+    );
 
     // Separate queue vs live push when a non-concurrent CLI session is currently running
-    if (forceQueue || (session.status === "running" && session.engine !== "antigravity")) {
+    if (forceQueue || (session.status === "running" && !supportsLiveConcurrentPush)) {
       const list = followUpQueues.get(id) || [];
       const entry = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1767,10 +1796,10 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     if (!session) throw new Error("未找到对应会话");
 
     if (session.activeTaskId) {
-      const res = await agentHub.getOrManageTask({
+      const res = await agentHub.getOrUpdateResult({
         task_id: session.activeTaskId,
         action: "cancel",
-        reason: "Stopped from Web UI",
+        message: "Stopped from Web UI",
       });
       emitChange({ type: "session_stopped", sessionId: id });
       return { ok: true, stopped: true, detail: res.task?.statusMessage || "" };
@@ -1788,6 +1817,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
   function close() {
     clearInterval(queueTimer);
+    agentHub?.events?.off?.("change", onHubChange);
   }
 
   return {

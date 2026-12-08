@@ -58,7 +58,7 @@ export function createAgentTools({ config, auth, agentHub }) {
     {
       name: "agent_dispatch",
       title: "Dispatch task to an agent",
-      description: "Asynchronously dispatch a task to a registered agent, session UUID, or local engine (antigravity/codex/claude/gemini/auto).",
+      description: "Dispatch a task to a registered agent, <engine>:<sessionId>, UUID, or local engine.",
       inputSchema: {
         type: "object",
         properties: {
@@ -69,6 +69,8 @@ export function createAgentTools({ config, auth, agentHub }) {
           title: { type: "string" },
           model: { type: "string" },
           profile: { type: "string" },
+          as_user: { type: "boolean" },
+          headless: { type: "boolean" },
           wait_seconds: { type: "integer", minimum: 0, maximum: 20 },
           ttl_seconds: { type: "integer", minimum: 60, maximum: 604800 },
           from_agent: { type: "string" },
@@ -121,8 +123,11 @@ export function createAgentTools({ config, auth, agentHub }) {
         properties: {
           action: { type: "string", enum: ["send", "inbox"] },
           to_agent: { type: "string" },
+          engine: { type: "string" },
           message: { type: "string" },
           title: { type: "string" },
+          cwd: { type: "string" },
+          as_user: { type: "boolean" },
           task_id: { type: "string" },
           from_agent: { type: "string" },
           mark_read: { type: "boolean" },
