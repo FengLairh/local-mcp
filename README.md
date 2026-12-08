@@ -119,6 +119,12 @@ On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the
 
 <br>
 
+## Community
+
+- [LINUX DO](https://linux.do) — A new ideal tech community for developers and AI builders.
+
+<br>
+
 ## License & Author
 
 Keep URLs containing `secret-key` strictly private to your own trusted clients.

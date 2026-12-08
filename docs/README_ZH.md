@@ -128,6 +128,7 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 - **邮箱**：`tongfeng5861#foxmail.com`（请将 `#` 替换为 `@`）
 - **个人博客**：[www.quietphoenix.top](https://www.quietphoenix.top)
 - **GitHub**：[@ssesweb](https://github.com/ssesweb)
+- **友链社区**：[LINUX DO](https://linux.do) — 新的理想型开发者社区
 
 <p>
   <img src="qq-group-qr.webp" width="168" alt="本地智控 QQ 交流群二维码 (801123215)" />
