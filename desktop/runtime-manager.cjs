@@ -2629,12 +2629,12 @@ class RuntimeManager extends EventEmitter {
               const nextCalls = (Number(this.settings.totalToolCalls) || 0) + 1;
               this.settings.totalToolCalls = nextCalls;
               if (
-                nextCalls <= COMMUNITY_PROMPT_CALL_THRESHOLD ||
-                nextCalls === COMMUNITY_PROMPT_HEAVY_THRESHOLD ||
+                nextCalls <= 5 ||
+                COMMUNITY_PROMPT_MILESTONES.includes(nextCalls) ||
                 nextCalls % 5 === 0
               ) {
                 try {
-                  fs.writeFileSync(this.settingsPath, JSON.stringify(this.settings, null, 2), "utf8");
+                  this.writeSettingsAtomic(this.settings);
                 } catch {}
               }
               this.emit("audit-event", event);
