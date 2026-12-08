@@ -1032,6 +1032,25 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
     tmpDir: dir,
   });
   assert.ok(winRes.targetExe.endsWith(path.join("Programs", "LocalMCP", "LocalMCP.exe")));
+  const winMsiRes = hu.launchWindowsSilentInstaller({
+    installerPath: path.join(dir, "LocalMCP-win-x64.msi"),
+    currentPid: 42425,
+    relaunchArgs: [],
+    env: { LOCALAPPDATA: path.join(dir, "LocalAppData") },
+    spawnFn: () => ({ unref() {} }),
+    tmpDir: dir,
+  });
+  assert.ok(winMsiRes.targetExe.endsWith(path.join("Programs", "local-mcp", "LocalMCP.exe")));
+  await mkdir(path.join(dir, "LocalAppData", "Programs", "LocalMCP"), { recursive: true });
+  const nsisClean = hu.cleanupLegacyNsisUserInstall({
+    execPath: winMsiRes.targetExe,
+    dataDir: dir,
+    platform: "win32",
+    env: { LOCALAPPDATA: path.join(dir, "LocalAppData") },
+    spawnFn: () => ({ unref() {} }),
+    tmpDir: dir,
+  });
+  assert.equal(nsisClean.triggered, true);
   const winScript = await readFile(winRes.scriptPath, "utf8");
   assert.ok(winScript.includes("'@('/S')'") === false && winScript.includes("@('/S')"));
   assert.equal(spawned[0].opts.env.__MCP_UPD_PID, "42424");

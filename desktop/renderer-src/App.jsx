@@ -2515,12 +2515,16 @@ export default function App() {
                         <div className="flex items-center justify-between gap-3">
                           <div className="flex flex-wrap items-baseline gap-2.5">
                             <span className="text-[14px] text-foreground">{dCopy.settings.appVersion}</span>
-                            <span className="font-mono text-[13.5px] text-muted-foreground">
+                            <span
+                              className="font-mono text-[13.5px] text-muted-foreground"
+                              title={
+                                state.updateInfo?.baseVersion &&
+                                state.updateInfo.baseVersion !== state.updateInfo.currentVersion
+                                  ? `v${state.updateInfo.currentVersion}${dCopy.settings.baseVersionPrefix}${state.updateInfo.baseVersion}`
+                                  : undefined
+                              }
+                            >
                               v{state.updateInfo?.currentVersion || "0.1.3"}
-                              {state.updateInfo?.baseVersion &&
-                              state.updateInfo.baseVersion !== state.updateInfo.currentVersion
-                                ? `${dCopy.settings.baseVersionPrefix}${state.updateInfo.baseVersion}`
-                                : ""}
                             </span>
                             {state.updateInfo?.hasUpdate && (
                               <span className="hg-accent-chip rounded-[2px] px-2 py-0.5 font-mono text-[13px] font-semibold">

@@ -18,6 +18,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const {
   activateStagedHotPatch,
+  cleanupLegacyNsisUserInstall,
   cleanupLegacyProgramFilesInstall,
   consumeReconnectMarker,
   isSafeIdleWindow,
@@ -213,6 +214,10 @@ class McpDesktopApplication {
         }
         try {
           cleanupLegacyProgramFilesInstall({
+            execPath: process.execPath,
+            dataDir: this.runtimePaths.dataDir,
+          });
+          cleanupLegacyNsisUserInstall({
             execPath: process.execPath,
             dataDir: this.runtimePaths.dataDir,
           });

@@ -414,20 +414,48 @@ function buildWindowsSilentUpdateScript() {
     "if ($installer -and (Test-Path -LiteralPath $installer)) {",
     "  if ($installer -match '\\.msi$') {",
     "    Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer, '/qn', '/norestart') -Wait -WindowStyle Hidden",
-    "    $installDir = if ($targetExe) { Split-Path -Parent $targetExe } else { Join-Path $env:LOCALAPPDATA 'Programs\\LocalMCP' }",
-    "    if ($installDir -and (Test-Path -LiteralPath $installDir)) {",
-    "      Get-ChildItem -LiteralPath $installDir -Filter 'Uninstall *.exe' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue",
-    "      $normDir = $installDir.TrimEnd('\\').ToLowerInvariant()",
-    "      Get-ChildItem -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object {",
-    "        $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue",
-    "        if ($props -and $props.WindowsInstaller -ne 1) {",
-    "          $loc = ([string]$props.InstallLocation).Trim().Trim('\"').TrimEnd('\\').ToLowerInvariant()",
-    "          $uninst = ([string]$props.UninstallString).Trim()",
-    "          $isMsi = $uninst -match '(?i)msiexec'",
-    "          if (-not $isMsi -and ($loc -eq $normDir -or ($uninst -and $uninst.ToLowerInvariant().Contains($normDir)))) {",
-    "            Remove-Item -LiteralPath $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue",
+    "    $msiDir = Join-Path $env:LOCALAPPDATA 'Programs\\local-mcp'",
+    "    $legacyNsisDir = Join-Path $env:LOCALAPPDATA 'Programs\\LocalMCP'",
+    "    if (Test-Path -LiteralPath (Join-Path $msiDir 'LocalMCP.exe')) {",
+    "      $targetExe = Join-Path $msiDir 'LocalMCP.exe'",
+    "    }",
+    "    $installDir = if ($targetExe) { Split-Path -Parent $targetExe } else { $msiDir }",
+    "    foreach ($candDir in @($installDir, $legacyNsisDir)) {",
+    "      if ($candDir -and (Test-Path -LiteralPath $candDir)) {",
+    "        Get-ChildItem -LiteralPath $candDir -Filter 'Uninstall *.exe' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue",
+    "        $normDir = $candDir.TrimEnd('\\').ToLowerInvariant()",
+    "        Get-ChildItem -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object {",
+    "          $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue",
+    "          if ($props -and $props.WindowsInstaller -ne 1) {",
+    "            $loc = ([string]$props.InstallLocation).Trim().Trim('\"').TrimEnd('\\').ToLowerInvariant()",
+    "            $uninst = ([string]$props.UninstallString).Trim()",
+    "            $isMsi = $uninst -match '(?i)msiexec'",
+    "            if (-not $isMsi -and ($loc -eq $normDir -or ($uninst -and $uninst.ToLowerInvariant().Contains($normDir)))) {",
+    "              Remove-Item -LiteralPath $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue",
+    "            }",
     "          }",
     "        }",
+    "      }",
+    "    }",
+    "    if ($installDir -eq $msiDir -and (Test-Path -LiteralPath $legacyNsisDir)) {",
+    "      try {",
+    "        $wsh = New-Object -ComObject WScript.Shell",
+    "        foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {",
+    "          if (Test-Path -LiteralPath $lnk) {",
+    "            $sc = $wsh.CreateShortcut($lnk)",
+    "            if ($sc.TargetPath -match 'Programs\\\\LocalMCP\\\\LocalMCP\\.exe$') {",
+    "              $sc.TargetPath = $targetExe",
+    "              $sc.WorkingDirectory = $msiDir",
+    "              $sc.Save()",
+    "            }",
+    "          }",
+    "        }",
+    "      } catch {}",
+    "      try {",
+    "        Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop",
+    "        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyNsisDir, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+    "      } catch {",
+    "        Remove-Item -LiteralPath $legacyNsisDir -Recurse -Force -ErrorAction SilentlyContinue",
     "      }",
     "    }",
     "  } else {",
@@ -461,7 +489,8 @@ function launchWindowsSilentInstaller({
   tmpDir = os.tmpdir(),
 }) {
   const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-  const targetExe = path.join(localAppData, "Programs", "LocalMCP", "LocalMCP.exe");
+  const isMsi = String(installerPath || "").toLowerCase().endsWith(".msi");
+  const targetExe = path.join(localAppData, "Programs", isMsi ? "local-mcp" : "LocalMCP", "LocalMCP.exe");
   const scriptPath = path.join(tmpDir, `localmcp-win-update-${Date.now()}.ps1`);
   fs.writeFileSync(scriptPath, "\uFEFF" + buildWindowsSilentUpdateScript() + "\r\n", "utf8");
   const child = spawnFn(
@@ -575,6 +604,88 @@ function cleanupLegacyProgramFilesInstall({
   return { triggered: true, scriptPath, legacyUninstaller };
 }
 
+function cleanupLegacyNsisUserInstall({
+  execPath = process.execPath,
+  dataDir,
+  platform = process.platform,
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  if (platform !== "win32" || !dataDir || !execPath) return { triggered: false, reason: "non_win32" };
+  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const msiDir = path.win32.normalize(path.join(localAppData, "Programs", "local-mcp"));
+  const legacyDir = path.win32.normalize(path.join(localAppData, "Programs", "LocalMCP"));
+  const normExec = path.win32.normalize(String(execPath)).toLowerCase();
+  if (!normExec.startsWith(`${msiDir.toLowerCase()}\\`)) {
+    return { triggered: false, reason: "not_running_in_msi_dir" };
+  }
+  if (!fs.existsSync(legacyDir)) {
+    return { triggered: false, reason: "no_legacy_nsis_user_dir" };
+  }
+
+  const psLines = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$legacyDir = $env:__MCP_LEGACY_NSIS_DIR",
+    "$currentExe = $env:__MCP_CURRENT_EXE",
+    "if ($legacyDir -and (Test-Path -LiteralPath $legacyDir)) {",
+    "  $normDir = $legacyDir.TrimEnd('\\').ToLowerInvariant()",
+    "  Get-ChildItem -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object {",
+    "    $props = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue",
+    "    if ($props -and $props.WindowsInstaller -ne 1) {",
+    "      $loc = ([string]$props.InstallLocation).Trim().Trim('\"').TrimEnd('\\').ToLowerInvariant()",
+    "      $uninst = ([string]$props.UninstallString).Trim()",
+    "      $isMsi = $uninst -match '(?i)msiexec'",
+    "      if (-not $isMsi -and ($loc -eq $normDir -or ($uninst -and $uninst.ToLowerInvariant().Contains($normDir)))) {",
+    "        Remove-Item -LiteralPath $_.PSPath -Recurse -Force -ErrorAction SilentlyContinue",
+    "      }",
+    "    }",
+    "  }",
+    "  if ($currentExe -and (Test-Path -LiteralPath $currentExe)) {",
+    "    try {",
+    "      $wsh = New-Object -ComObject WScript.Shell",
+    "      foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {",
+    "        if (Test-Path -LiteralPath $lnk) {",
+    "          $sc = $wsh.CreateShortcut($lnk)",
+    "          if ($sc.TargetPath -match 'Programs\\\\LocalMCP\\\\LocalMCP\\.exe$') {",
+    "            $sc.TargetPath = $currentExe",
+    "            $sc.WorkingDirectory = Split-Path -Parent $currentExe",
+    "            $sc.Save()",
+    "          }",
+    "        }",
+    "      }",
+    "    } catch {}",
+    "  }",
+    "  try {",
+    "    Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop",
+    "    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyDir, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+    "  } catch {",
+    "    Remove-Item -LiteralPath $legacyDir -Recurse -Force -ErrorAction SilentlyContinue",
+    "  }",
+    "}",
+    "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+  ].join("\r\n");
+
+  const scriptPath = path.join(tmpDir, `localmcp-legacy-nsis-cleanup-${Date.now()}.ps1`);
+  fs.writeFileSync(scriptPath, "\uFEFF" + psLines + "\r\n", "utf8");
+  const child = spawnFn(
+    "powershell.exe",
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+      env: {
+        ...env,
+        __MCP_LEGACY_NSIS_DIR: legacyDir,
+        __MCP_CURRENT_EXE: execPath,
+      },
+    }
+  );
+  child?.unref?.();
+  return { triggered: true, scriptPath, legacyDir };
+}
+
 function buildMacSilentUpdateScript() {
   return [
     "#!/bin/sh",
@@ -672,6 +783,7 @@ module.exports = {
   buildWindowsSilentUpdateScript,
   launchWindowsSilentInstaller,
   cleanupLegacyProgramFilesInstall,
+  cleanupLegacyNsisUserInstall,
   buildMacSilentUpdateScript,
   launchMacSilentInstaller,
 };
