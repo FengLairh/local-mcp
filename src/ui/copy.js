@@ -1,5 +1,5 @@
 // Shared UI localization dictionary for Web Cockpit (/ui) and Desktop client.
-// Unified Endfield (Light) / PRTS (Dark) industrial design language, Warm Gold dark highlight, >= 13px text.
+// Unified Zenith (Light) / Eclipse (Dark) industrial design language, Warm Gold dark highlight, >= 13px text.
 
 export const SUPPORTED_UI_LOCALES = Object.freeze(["zh", "en", "ja"]);
 
@@ -7,10 +7,10 @@ const ZH_COPY = Object.freeze({
   brand: {
     name: "本地智控",
     cockpitTitle: "远程工作台",
-    darkCode: "PRTS",
-    lightCode: "ENDFIELD",
-    themeLight: "终末地 · 浅",
-    themeDark: "罗德岛 · 暗",
+    darkCode: "ECLIPSE",
+    lightCode: "ZENITH",
+    themeLight: "极昼 · 浅",
+    themeDark: "曜黑 · 暗",
   },
   lang: {
     label: "界面语言",
@@ -21,8 +21,8 @@ const ZH_COPY = Object.freeze({
   },
   theme: {
     auto: "自动",
-    light: "终末地·浅",
-    dark: "罗德岛·暗",
+    light: "极昼·浅",
+    dark: "曜黑·暗",
   },
   connection: {
     connected: "LINK ACTIVE",
@@ -580,10 +580,10 @@ const EN_COPY = Object.freeze({
   brand: {
     name: "LocalMCP",
     cockpitTitle: "Remote Cockpit",
-    darkCode: "PRTS",
-    lightCode: "ENDFIELD",
-    themeLight: "Endfield · Light",
-    themeDark: "PRTS · Dark",
+    darkCode: "ECLIPSE",
+    lightCode: "ZENITH",
+    themeLight: "Zenith · Light",
+    themeDark: "Eclipse · Dark",
   },
   lang: {
     label: "Language",
@@ -594,8 +594,8 @@ const EN_COPY = Object.freeze({
   },
   theme: {
     auto: "Auto",
-    light: "Light",
-    dark: "Dark",
+    light: "Zenith",
+    dark: "Eclipse",
   },
   connection: {
     connected: "LINK ACTIVE",
@@ -1153,10 +1153,10 @@ const JA_COPY = Object.freeze({
   brand: {
     name: "LocalMCP",
     cockpitTitle: "リモートコンソール",
-    darkCode: "PRTS",
-    lightCode: "ENDFIELD",
-    themeLight: "Endfield · 明",
-    themeDark: "PRTS · 暗",
+    darkCode: "ECLIPSE",
+    lightCode: "ZENITH",
+    themeLight: "白昼 · 明",
+    themeDark: "曜黒 · 暗",
   },
   lang: {
     label: "表示言語",
@@ -1167,8 +1167,8 @@ const JA_COPY = Object.freeze({
   },
   theme: {
     auto: "自動",
-    light: "ライト",
-    dark: "ダーク",
+    light: "白昼·明",
+    dark: "曜黒·暗",
   },
   connection: {
     connected: "LINK ACTIVE",

@@ -66,7 +66,7 @@ function drawLogoMark(canvas, ox, oy, size) {
   const corner = Math.max(2, Math.round(size * 0.1));
 
   fillRect(canvas, ox, oy, size, size, gold, 1);
-  // Subtle corner notch (Endfield industrial chamfer)
+  // Subtle corner notch (precision industrial chamfer)
   fillRect(canvas, ox + size - corner, oy, corner, corner, dark, 0.35);
 
   const inner = size - pad * 2;

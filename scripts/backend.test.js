@@ -249,7 +249,7 @@ test("OAuth requires local approval and exchanges a bound S256 code once", async
   const verifier = randomUUID() + randomUUID();
   const challenge = createHash("sha256").update(verifier).digest("base64url");
 
-  // Localized Endfield GET /oauth/authorize page (zh / en / ja)
+  // Localized GET /oauth/authorize page (zh / en / ja)
   const getParams = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirect,

@@ -1383,7 +1383,7 @@ export default function App() {
               {UI_COPY.brand.name}
             </span>
             <span className="font-mono text-[13px] text-muted-foreground">
-              // LocalMCP · ENDFIELD
+              // LocalMCP · ZENITH
             </span>
           </div>
           {!isMacBoot && (
