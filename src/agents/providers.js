@@ -165,37 +165,100 @@ function findActiveAntigravityHub() {
   return null;
 }
 
-function readTranscriptTail(conversationId, maxLines = 12) {
-  const brainDir = resolveAntigravityBrainDir();
+const DEFAULT_STALE_REPLY_WAIT_WINDOW_MS = 120_000;
+
+export function buildAgentApiEnv(hub) {
+  const env = childEnvironment();
+  for (const key of Object.keys(env)) {
+    if (/^ANTIGRAVITY_/i.test(key)) {
+      delete env[key];
+    }
+  }
+  env.ANTIGRAVITY_LS_ADDRESS = `127.0.0.1:${hub.httpPort}`;
+  env.ANTIGRAVITY_CSRF_TOKEN = hub.csrfToken;
+  return env;
+}
+
+function fingerprintTranscriptEntry(entry) {
+  if (!entry || typeof entry !== "object") return "";
+  return JSON.stringify({
+    type: entry.type || "",
+    status: entry.status || "",
+    timestamp: entry.timestamp || entry.created_at || entry.time || "",
+    content: sanitizeSensitiveText(entry.content || ""),
+    toolCalls: Array.isArray(entry.tool_calls)
+      ? entry.tool_calls.map((tc) => ({ id: tc?.id || "", name: tc?.name || "" }))
+      : [],
+  });
+}
+
+function readTranscriptTail(conversationId, maxLines = 12, brainDir = resolveAntigravityBrainDir()) {
   const compactPath = path.join(brainDir, conversationId, ".system_generated", "logs", "transcript.jsonl");
   const fullPath = path.join(brainDir, conversationId, ".system_generated", "logs", "transcript_full.jsonl");
   const target = existsSync(compactPath) ? compactPath : existsSync(fullPath) ? fullPath : "";
-  if (!target) return { entries: [], mtimeMs: 0 };
+  if (!target) {
+    return {
+      entries: [],
+      mtimeMs: 0,
+      size: 0,
+      lineCount: 0,
+      tailFingerprint: "",
+      plannerLineIndex: -1,
+      plannerFingerprint: "",
+    };
+  }
 
   try {
     const st = statSync(target);
     const raw = readFileSync(target, "utf8");
-    const lines = raw.split(/\r?\n/).filter(Boolean).slice(-maxLines);
+    const allLines = raw.split(/\r?\n/).filter(Boolean);
+    const lineCount = allLines.length;
+    const startIdx = Math.max(0, lineCount - maxLines);
+    const lines = allLines.slice(startIdx);
     const entries = [];
-    for (const line of lines) {
+    let plannerLineIndex = -1;
+    let plannerEntry = null;
+    for (let i = 0; i < lines.length; i += 1) {
       try {
-        entries.push(JSON.parse(line));
+        const parsed = JSON.parse(lines[i]);
+        entries.push(parsed);
+        if (parsed?.type === "PLANNER_RESPONSE") {
+          plannerLineIndex = startIdx + i;
+          plannerEntry = parsed;
+        }
       } catch {
         continue;
       }
     }
-    return { entries, mtimeMs: st.mtimeMs };
+    const lastEntry = entries.length ? entries[entries.length - 1] : null;
+    return {
+      entries,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      lineCount,
+      tailFingerprint: fingerprintTranscriptEntry(lastEntry),
+      plannerLineIndex,
+      plannerFingerprint: fingerprintTranscriptEntry(plannerEntry),
+    };
   } catch {
-    return { entries: [], mtimeMs: 0 };
+    return {
+      entries: [],
+      mtimeMs: 0,
+      size: 0,
+      lineCount: 0,
+      tailFingerprint: "",
+      plannerLineIndex: -1,
+      plannerFingerprint: "",
+    };
   }
 }
 
-function inferAntigravityState(entries, mtimeMs) {
+function inferAntigravityState(entries, mtimeMs, nowMs = Date.now()) {
   if (!entries.length) {
     return { status: "working", summary: "", inputRequests: null };
   }
   const last = entries[entries.length - 1];
-  const ageMs = Date.now() - mtimeMs;
+  const ageMs = nowMs - mtimeMs;
   const lastPlanner = [...entries].reverse().find((e) => e.type === "PLANNER_RESPONSE");
   const contentPreview = sanitizeSensitiveText(lastPlanner?.content || last?.content || "").trim();
 
@@ -238,8 +301,136 @@ function inferAntigravityState(entries, mtimeMs) {
   };
 }
 
-function createAntigravityAdapter() {
+function captureTranscriptBaseline(conversationId, brainDir = resolveAntigravityBrainDir(), nowMs = Date.now()) {
+  if (!conversationId) {
+    return {
+      dispatchedAtMs: nowMs,
+      baselineMtimeMs: 0,
+      baselineSize: 0,
+      baselineLineCount: 0,
+      baselineSummary: "",
+      baselineTailFingerprint: "",
+      baselinePlannerLineIndex: -1,
+      baselinePlannerFingerprint: "",
+    };
+  }
+  const tail = readTranscriptTail(conversationId, 16, brainDir);
+  const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs);
+  return {
+    dispatchedAtMs: nowMs,
+    baselineMtimeMs: tail.mtimeMs,
+    baselineSize: tail.size,
+    baselineLineCount: tail.lineCount,
+    baselineSummary: inferred.summary || "",
+    baselineTailFingerprint: tail.tailFingerprint || "",
+    baselinePlannerLineIndex: tail.plannerLineIndex,
+    baselinePlannerFingerprint: tail.plannerFingerprint || "",
+  };
+}
+
+function hasDispatchBaseline(task) {
+  if (!task || typeof task !== "object") return false;
+  return (
+    Number.isFinite(task.dispatchedAtMs) ||
+    Number.isFinite(task.baselineMtimeMs) ||
+    Number.isFinite(task.baselineLineCount) ||
+    typeof task.baselineSummary === "string" ||
+    typeof task.baselineTailFingerprint === "string" ||
+    typeof task.baselinePlannerFingerprint === "string"
+  );
+}
+
+function isTranscriptStillAtBaseline(tail, inferred, task, nowMs, waitWindowMs = DEFAULT_STALE_REPLY_WAIT_WINDOW_MS) {
+  if (!hasDispatchBaseline(task)) return false;
+
+  const baselineMtimeMs = Number.isFinite(task.baselineMtimeMs) ? Number(task.baselineMtimeMs) : 0;
+  const baselineSize = Number.isFinite(task.baselineSize) ? Number(task.baselineSize) : 0;
+  const baselineLineCount = Number.isFinite(task.baselineLineCount) ? Number(task.baselineLineCount) : 0;
+  const baselineSummary = typeof task.baselineSummary === "string" ? task.baselineSummary : "";
+  const baselineTailFingerprint =
+    typeof task.baselineTailFingerprint === "string" ? task.baselineTailFingerprint : "";
+  const baselinePlannerFingerprint =
+    typeof task.baselinePlannerFingerprint === "string" ? task.baselinePlannerFingerprint : "";
+  const dispatchedAtMs = Number.isFinite(task.dispatchedAtMs)
+    ? Number(task.dispatchedAtMs)
+    : Date.parse(task.createdAt || "") || 0;
+
+  const hadExistingTranscript =
+    baselineMtimeMs > 0 ||
+    baselineLineCount > 0 ||
+    baselineSize > 0 ||
+    Boolean(baselineTailFingerprint) ||
+    Boolean(baselinePlannerFingerprint) ||
+    Boolean(baselineSummary);
+
+  if (!hadExistingTranscript) {
+    return tail.entries.length === 0;
+  }
+
+  if (tail.entries.length === 0) {
+    return true;
+  }
+
+  const hasNewPlannerLine = baselineLineCount > 0 && tail.plannerLineIndex >= baselineLineCount;
+  const tailChanged = Boolean(baselineTailFingerprint) && tail.tailFingerprint !== baselineTailFingerprint;
+  const plannerChanged =
+    Boolean(baselinePlannerFingerprint) && tail.plannerFingerprint !== baselinePlannerFingerprint;
+  const summaryChanged = Boolean(baselineSummary) && inferred.summary !== baselineSummary;
+
+  if (hasNewPlannerLine) {
+    return false;
+  }
+
+  if (baselineLineCount > 0 && tail.lineCount > baselineLineCount && !hasNewPlannerLine) {
+    return true;
+  }
+
+  const exactContentUnchanged =
+    baselineLineCount > 0 &&
+    tail.lineCount === baselineLineCount &&
+    (baselineSize <= 0 || tail.size === baselineSize) &&
+    (!baselineTailFingerprint || !tailChanged) &&
+    (!baselinePlannerFingerprint || !plannerChanged) &&
+    (!baselineSummary || !summaryChanged);
+
+  if (exactContentUnchanged) {
+    return true;
+  }
+
+  if (tail.mtimeMs <= baselineMtimeMs && !plannerChanged && !summaryChanged && !tailChanged) {
+    return true;
+  }
+
+  const elapsedMs = dispatchedAtMs > 0 ? Math.max(0, nowMs - dispatchedAtMs) : 0;
+  const replyUnchanged =
+    (!baselinePlannerFingerprint || !plannerChanged) &&
+    (!baselineTailFingerprint || !tailChanged) &&
+    (!baselineSummary || !summaryChanged);
+
+  if (replyUnchanged && elapsedMs < waitWindowMs) {
+    return true;
+  }
+
+  return false;
+}
+
+export function createAntigravityAdapter({
+  findLsExe: findLsExeOverride,
+  findAgyCli: findAgyCliOverride,
+  findActiveHub: findActiveHubOverride,
+  brainDir: brainDirOverride,
+  execAgentApi: execAgentApiOverride,
+  spawnCli: spawnCliOverride,
+  now: nowOverride,
+  staleReplyWaitWindowMs = DEFAULT_STALE_REPLY_WAIT_WINDOW_MS,
+} = {}) {
+  const getNow = typeof nowOverride === "function" ? nowOverride : () => Date.now();
+  const resolveBrainDir = () => brainDirOverride || resolveAntigravityBrainDir();
+  const findActiveHub = () =>
+    typeof findActiveHubOverride === "function" ? findActiveHubOverride() : findActiveAntigravityHub();
+  const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
   const findLsExe = () => {
+    if (typeof findLsExeOverride === "function") return findLsExeOverride();
     const home = os.homedir();
     const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
     const extras =
@@ -253,6 +444,7 @@ function createAntigravityAdapter() {
   };
 
   const findAgyCli = () => {
+    if (typeof findAgyCliOverride === "function") return findAgyCliOverride();
     const home = os.homedir();
     const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
     const extras = [
@@ -326,16 +518,13 @@ function createAntigravityAdapter() {
     if (!lsExe) {
       throw new Error("Antigravity language_server binary not found on this machine.");
     }
-    const hub = findActiveAntigravityHub();
+    const hub = findActiveHub();
     if (!hub) {
       throw new Error("Antigravity is not running (no active daemon hub found).");
     }
-    const env = {
-      ...childEnvironment(),
-      ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${hub.httpPort}`,
-      ANTIGRAVITY_CSRF_TOKEN: hub.csrfToken,
-    };
-    const { stdout, stderr } = await execFileAsync(lsExe, ["agentapi", ...args], {
+    const env = buildAgentApiEnv(hub);
+    const runner = execAgentApiOverride || ((file, execArgs, opts) => execFileAsync(file, execArgs, opts));
+    const { stdout, stderr } = await runner(lsExe, ["agentapi", ...args], {
       env,
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
@@ -351,10 +540,14 @@ function createAntigravityAdapter() {
     name: "antigravity",
     supportsPush: true,
 
+    captureBaseline(targetId) {
+      return captureTranscriptBaseline(targetId, resolveBrainDir(), getNow());
+    },
+
     probe() {
       const lsExe = findLsExe();
       const agyCli = findAgyCli();
-      const hub = lsExe ? findActiveAntigravityHub() : null;
+      const hub = lsExe ? findActiveHub() : null;
       const agentApiReady = Boolean(lsExe && hub);
       const available = Boolean(agyCli || agentApiReady);
       return {
@@ -368,7 +561,7 @@ function createAntigravityAdapter() {
         dataDir: resolveAntigravityDaemonDir(),
         transport: agyCli ? "agy_cli" : agentApiReady ? "agentapi" : "none",
         detail: agyCli && agentApiReady
-          ? "Antigravity agy CLI ready (desktop agentapi fallback available)"
+          ? "Antigravity desktop agentapi & agy CLI ready"
           : agyCli
           ? "Antigravity agy CLI ready"
           : agentApiReady
@@ -380,9 +573,9 @@ function createAntigravityAdapter() {
     },
 
     listSessions({ limit = 10 } = {}) {
-      const brainDir = resolveAntigravityBrainDir();
+      const brainDir = resolveBrainDir();
       if (!existsSync(brainDir)) return [];
-      const pushReady = Boolean(findAgyCli() || (findLsExe() && findActiveAntigravityHub()));
+      const pushReady = Boolean(findAgyCli() || (findLsExe() && findActiveHub()));
       let dirs = [];
       try {
         dirs = readdirSync(brainDir)
@@ -399,9 +592,10 @@ function createAntigravityAdapter() {
         return [];
       }
 
+      const nowMs = getNow();
       return dirs.map((d) => {
-        const { entries, mtimeMs } = readTranscriptTail(d.id, 8);
-        const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs);
+        const { entries, mtimeMs } = readTranscriptTail(d.id, 8, brainDir);
+        const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs, nowMs);
         const busyState = inferred.status === "working" ? "busy" : inferred.status === "input_required" ? "waiting" : "idle";
         return {
           agentId: `ag:${d.id.slice(0, 8)}`,
@@ -420,7 +614,7 @@ function createAntigravityAdapter() {
       if (agyCli && taskId && store) {
         try {
           const args = buildAgyArgs({ prompt, model, profile, mode });
-          const child = spawnAsyncCli({
+          const child = runSpawnCli({
             bin: agyCli,
             args,
             cwd: cwd || process.cwd(),
@@ -435,7 +629,7 @@ function createAntigravityAdapter() {
             remoteStopSupported: true,
           };
         } catch (err) {
-          const agentApiReady = Boolean(findLsExe() && findActiveAntigravityHub());
+          const agentApiReady = Boolean(findLsExe() && findActiveHub());
           if (!agentApiReady) throw err;
         }
       }
@@ -477,8 +671,16 @@ function createAntigravityAdapter() {
       } catch {
         // Fallback purely to transcript if metadata call fails transiently.
       }
-      const { entries, mtimeMs } = readTranscriptTail(task.sessionId, 16);
-      const inferred = inferAntigravityState(entries, mtimeMs);
+      const nowMs = getNow();
+      const tail = readTranscriptTail(task.sessionId, 16, resolveBrainDir());
+      const inferred = inferAntigravityState(tail.entries, tail.mtimeMs, nowMs);
+
+      if (isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)) {
+        return {
+          status: "working",
+          statusMessage: "Waiting for Antigravity session to start new turn",
+        };
+      }
 
       const runningHint = /"running"\s*:\s*true|STATUS_RUNNING|in_progress/i.test(metadataText);
       let status = inferred.status;
@@ -509,30 +711,49 @@ function createAntigravityAdapter() {
       };
     },
 
-    async pushMessage({ targetId, title = "External Notification", message, cwd = "", model = "" }) {
+    async pushMessage({ targetId, title = "External Notification", message, cwd = "", model = "", taskId = null, store = null }) {
+      const baseline = captureTranscriptBaseline(targetId, resolveBrainDir(), getNow());
+      const agentApiReady = Boolean(findLsExe() && findActiveHub());
       const agyCli = findAgyCli();
-      if (agyCli && targetId) {
+
+      if (targetId && agentApiReady) {
         try {
-          const payload = title ? `[${title}]\n${message}` : message;
-          const args = buildAgyArgs({ prompt: payload, model, conversationId: targetId });
-          const child = spawnAsyncCli({
-            bin: agyCli,
-            args,
-            cwd: cwd || process.cwd(),
-            taskId: null,
-            store: null,
-          });
-          if (child.pid) {
-            return {
-              delivered: true,
-              transport: "agy_cli",
-              output: `Dispatched follow-up via agy CLI (pid=${child.pid})`,
-            };
-          }
+          const { stdout, stderr } = await runAgentApi(
+            ["send-message", `--title=${title || "External Notification"}`, targetId, message],
+            20_000
+          );
+          return {
+            delivered: true,
+            transport: "agentapi",
+            output: `${stdout}\n${stderr}`.trim().slice(0, 400),
+            baseline,
+          };
         } catch (err) {
-          const agentApiReady = Boolean(findLsExe() && findActiveAntigravityHub());
-          if (!agentApiReady) throw err;
+          if (!agyCli) throw err;
         }
+      }
+
+      if (agyCli && targetId) {
+        const payload = title ? `[${title}]\n${message}` : message;
+        const args = buildAgyArgs({ prompt: payload, model, conversationId: targetId });
+        const child = runSpawnCli({
+          bin: agyCli,
+          args,
+          cwd: cwd || process.cwd(),
+          taskId: taskId && store ? taskId : null,
+          store: taskId && store ? store : null,
+          parseLine: parseAgyStreamLine,
+        });
+        if (child?.pid) {
+          return {
+            delivered: true,
+            transport: "agy_cli",
+            pid: child.pid,
+            output: `Dispatched follow-up via agy CLI (pid=${child.pid})`,
+            baseline,
+          };
+        }
+        throw new Error("Antigravity agy CLI failed to spawn.");
       }
 
       const { stdout, stderr } = await runAgentApi(
@@ -543,6 +764,7 @@ function createAntigravityAdapter() {
         delivered: true,
         transport: "agentapi",
         output: `${stdout}\n${stderr}`.trim().slice(0, 400),
+        baseline,
       };
     },
 
