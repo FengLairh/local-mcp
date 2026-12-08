@@ -96,50 +96,57 @@ function createAppIconPng(size = 64, status = null) {
   const center = (size - 1) / 2;
   const half = size * 0.42;
   const radius = size * 0.22;
-  const stroke = Math.max(1.5, size * 0.078);
+  const ringR = size * 0.245;
+  const ringHalfThick = Math.max(1.2, size * 0.036);
+  const coreR = Math.max(2.0, size * 0.108);
+  const nodeDist = ringR;
+  const nodeR = Math.max(1.5, size * 0.058);
+  const nodeCutR = nodeR + Math.max(1.2, size * 0.034);
+  const borderWidth = Math.max(1.0, size * 0.022);
+  const diag = Math.SQRT1_2;
+  const n1x = center + nodeDist * diag;
+  const n1y = center - nodeDist * diag;
+  const n2x = center - nodeDist * diag;
+  const n2y = center + nodeDist * diag;
 
   for (let y = 0; y < size; y += 1) {
     const t = y / Math.max(1, size - 1);
-    const bgR = Math.round(36 + (24 - 36) * t);
-    const bgG = Math.round(36 + (24 - 36) * t);
-    const bgB = Math.round(40 + (27 - 40) * t);
+    const bgR = Math.round(30 + (17 - 30) * t);
+    const bgG = Math.round(28 + (16 - 28) * t);
+    const bgB = Math.round(25 + (14 - 25) * t);
 
     for (let x = 0; x < size; x += 1) {
       const idx = (y * size + x) * 4;
       const dBox = sdRoundedBox(x, y, center, center, half, half, radius);
       const boxAlpha = clamp01(0.5 - dBox);
-      if (boxAlpha > 0) {
-        blendPixel(rgba, idx, bgR, bgG, bgB, boxAlpha);
+      if (boxAlpha <= 0) continue;
+
+      blendPixel(rgba, idx, bgR, bgG, bgB, boxAlpha);
+
+      // Subtle warm-gold inner chamfer rim
+      const dRim = Math.abs(dBox + borderWidth * 0.9) - borderWidth * 0.5;
+      const rimAlpha = clamp01(0.6 - dRim) * boxAlpha;
+      if (rimAlpha > 0) {
+        blendPixel(rgba, idx, 223, 176, 83, rimAlpha * 0.34);
       }
 
-      const dTop = sdSegment(
-        x,
-        y,
-        size * 0.3,
-        size * 0.36,
-        size * 0.46,
-        size * 0.5
-      );
-      const dBot = sdSegment(
-        x,
-        y,
-        size * 0.46,
-        size * 0.5,
-        size * 0.3,
-        size * 0.64
-      );
-      const dBar = sdSegment(
-        x,
-        y,
-        size * 0.53,
-        size * 0.63,
-        size * 0.7,
-        size * 0.63
-      );
-      const glyphDist = Math.min(dTop, dBot, dBar) - stroke * 0.5;
-      const glyphAlpha = clamp01(0.65 - glyphDist) * boxAlpha;
-      if (glyphAlpha > 0) {
-        blendPixel(rgba, idx, 255, 255, 255, glyphAlpha);
+      const distC = Math.hypot(x - center, y - center);
+      const dNode1 = Math.hypot(x - n1x, y - n1y);
+      const dNode2 = Math.hypot(x - n2x, y - n2y);
+
+      // Ivory precision orbital hub ring with clean breaks around the 2 gold bridge nodes
+      const dRing = Math.abs(distC - ringR) - ringHalfThick;
+      const cutMask = clamp01((Math.min(dNode1, dNode2) - nodeCutR) + 0.6);
+      const ringAlpha = clamp01(0.65 - dRing) * cutMask * boxAlpha;
+      if (ringAlpha > 0) {
+        blendPixel(rgba, idx, 244, 241, 234, ringAlpha);
+      }
+
+      // Warm-gold solid core disc + 2 diagonal bridge nodes
+      const dGold = Math.min(distC - coreR, dNode1 - nodeR, dNode2 - nodeR);
+      const goldAlpha = clamp01(0.65 - dGold) * boxAlpha;
+      if (goldAlpha > 0) {
+        blendPixel(rgba, idx, 223, 176, 83, goldAlpha);
       }
     }
   }

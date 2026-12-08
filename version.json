@@ -1,35 +1,39 @@
 {
-  "version": "0.1.14",
+  "version": "0.1.15",
   "releasedAt": "2026-12-08",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "崩溃恢复页升级为三级自救救生艇：新增「一键拉取最新修复版」（自动热更或双端静默覆盖重启）、「打开最新下载页」、「复制终端一键重装命令」（分平台生成 Win/Mac 单行覆盖指令）与「复制给 AI 排查修复」结构化诊断包",
-    "修复 macOS 恢复页顶栏红绿灯遮挡标题与误显 Windows 窗口按钮的问题（preload 补全 platform 暴露与红绿灯避让边距）",
-    "主题命名升级为原创机能代号：浅/深色主题统一更名为「极昼 · 浅 (ZENITH)」与「曜黑 · 暗 (ECLIPSE)」，并同步多语言文档与英文默认主 README"
+    "macOS 包名规范为 /Applications/LocalMCP.app 并注入多语言 InfoPlist.strings（中文系统显示「本地智控」，英日系统显示「LocalMCP」），安装与卸载自动兼容清理历史中文路径",
+    "重绘 macOS Retina DMG 窗口（540×462）：下方直接展示中/英/日三语「已损坏」提示、截图发给 Codex / Claude / Antigravity 解锁引导与 xattr 命令，右侧保留极简离线安装助手",
+    "升级应用图标为曜黑暖金核心圆盘与双节点轨道环机能标志，彻底区分于 macOS 默认终端图标",
+    "精简 GitHub Release 页面：移除重复下载表与冗余项，将 3 个安装包直链与 macOS / Windows 一行安装命令直接置顶展示"
   ],
   "notesI18n": {
     "zh": [
-      "崩溃恢复页升级为三级自救救生艇：新增「一键拉取最新修复版」（自动热更或双端静默覆盖重启）、「打开最新下载页」、「复制终端一键重装命令」（分平台生成 Win/Mac 单行覆盖指令）与「复制给 AI 排查修复」结构化诊断包",
-      "修复 macOS 恢复页顶栏红绿灯遮挡标题与误显 Windows 窗口按钮的问题（preload 补全 platform 暴露与红绿灯避让边距）",
-      "主题命名升级为原创机能代号：浅/深色主题统一更名为「极昼 · 浅 (ZENITH)」与「曜黑 · 暗 (ECLIPSE)」，并同步多语言文档与英文默认主 README"
+      "macOS 包名规范为 /Applications/LocalMCP.app 并注入多语言 InfoPlist.strings（中文系统显示「本地智控」，英日系统显示「LocalMCP」），安装与卸载自动兼容清理历史中文路径",
+      "重绘 macOS Retina DMG 窗口（540×462）：下方直接展示中/英/日三语「已损坏」提示、截图发给 Codex / Claude / Antigravity 解锁引导与 xattr 命令，右侧保留极简离线安装助手",
+      "升级应用图标为曜黑暖金核心圆盘与双节点轨道环机能标志，彻底区分于 macOS 默认终端图标",
+      "精简 GitHub Release 页面：移除重复下载表与冗余项，将 3 个安装包直链与 macOS / Windows 一行安装命令直接置顶展示"
     ],
     "en": [
-      "Upgraded crash recovery screen into a 3-tier self-healing lifeboat: added 'Pull Latest Fix' (automatic hot-update or silent cross-platform reinstall), 'Open Latest Release', 'Copy One-Line CLI Repair Command' (Win/Mac), and 'Copy AI Diagnostic Pack' for instant agent troubleshooting",
-      "Fixed macOS recovery header traffic-light overlap and stray Windows controls by exposing platform in preload and applying macOS header inset",
-      "Unified original industrial theme branding across all locales: Zenith · Light (ZENITH) and Eclipse · Dark (ECLIPSE), with English as the default root README"
+      "Standardized macOS app bundle to /Applications/LocalMCP.app with localized InfoPlist.strings (displays localized name in Finder while keeping an ASCII disk path)",
+      "Redesigned macOS Retina DMG window (540x462) with trilingual Gatekeeper unlock guidance, AI assistant screenshot prompt, inline xattr command, and a minimal AI-first Install Helper",
+      "Redesigned app icon with an obsidian-and-gold core disc & dual-node orbital hub emblem to distinguish clearly from macOS Terminal",
+      "Streamlined GitHub Release notes by removing duplicate tables and surfacing direct downloads alongside macOS / Windows one-line install commands at the top"
     ],
     "ja": [
-      "クラッシュ復旧画面を 3 段階のセルフ修復ライフボートへ刷新：「最新修正版を自動適用」（ホット更新／サイレント上書き）、「最新リリースを開く」、「端末ワンライン修復コマンドをコピー」、「AI 診断パックをコピー」を追加",
-      "macOS 復旧画面の信号機ボタン重なりと Windows ウィンドウ操作ボタンの誤表示を修正（preload の platform 公開とヘッダー余白を補正）",
-      "テーマ名称をオリジナル機能ブランドへ統一：白昼 · 明 (ZENITH) / 曜黒 · 暗 (ECLIPSE) に刷新"
+      "macOS アプリ実体を /Applications/LocalMCP.app に統一し、多言語 InfoPlist.strings で Finder 表示名を自動切替",
+      "macOS Retina DMG ウィンドウ（540×462）を刷新：下部に中英日 3 言語の「開けない」案内、AI 助手スクショ解除ガイドと xattr コマンドを配置し、右側にミニマル導入助手ページを統合",
+      "アプリアイコンを曜黒＋暖金のコアディスク＆軌道リング意匠へ刷新し、macOS 標準ターミナルとの誤認を解消",
+      "GitHub リリースページを簡素化：重複テーブルを削除し、直リンク表と macOS / Windows ワンライン導入コマンドを上部へ常時表示"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.14/patch-LocalMCP-0.1.14-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.14/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.14/LocalMCP-0.1.14-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.14/LocalMCP-0.1.14-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.14/LocalMCP-0.1.14-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.14/LocalMCP-0.1.14-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/patch-LocalMCP-0.1.15-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-mac-arm64.dmg"
   }
 }
