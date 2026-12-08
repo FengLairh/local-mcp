@@ -52,7 +52,14 @@
   - 无头只读后台：`npx localmcp-cli --read-only --root . --tunnel local --daemon`（容器入口使用 `--foreground`，配置、PID 与 5 MiB 轮转日志位于 `~/.local-mcp/`）。
   - 实例管理：`npx localmcp-cli status`、`url`、`ui`、`stop` 及 `--resume`；本机技能桥接：`localmcp mesh install` / `mesh uninstall`；Linux 用户级自启：`localmcp service install` / `service uninstall`（配合 `linger` 支持未登录自启）。
 
-## 5. 打包不变量、CI 与自动发版流程
+## 5. 工作树隔离与合并门禁
+
+- **独立工作树优先（Worktree-First）**：所有 Bug 修复、新功能开发、UI 调整与重构任务，均从最新 `main` 开辟独立 Git Worktree 与专属分支（命名如 `../<repo>-wt-<topic>`，分支 `fix/<topic>` 或 `feat/<topic>`），在隔离目录内完成全部修改与验证；主工作树保持干净，仅用于最终合并、打包与发版。
+- **多任务并行独占隔离**：并发运行的每个会话或子智能体独占一个 Worktree，派发任务时显式指定目标 Worktree 路径；同一时间同一 Worktree 仅由单个智能体写入，保持各自工作目录边界清晰与提交纯净。
+- **合并前强制前后端与符号门禁**：在合并回 `main` 之前，必须在当前 Worktree 内全量通过前端构建（`npm run desktop:ui`）与未定义符号/漏 `import` 静态检查（拦截类似 `cn` 未导入导致的运行时白屏）、语法与文档一致性检查（`npm run check`），以及全量自动化与回归测试（`npm test`）。
+- **收尾合并与工作树回收**：验证全绿后，先将 `main` 最新提交同步到当前分支解决冲突并复测，再合并回 `main`；合并完成后立即回收工作树与临时分支（`git worktree remove` + `git branch -d`），版本号变更与打 Tag 统一在干净的 `main` 上执行。
+
+## 6. 打包不变量、CI 与自动发版流程
 
 - **依赖与体积**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`），第三方组件声明统一维护于 `THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`。
 - **版本号、多语种更新说明与下载直链自动同步**：修改 `package.json` 版本号与 `version.json` 的 `notesI18n`（`zh`、`en`、`ja`）后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步 `version.json` 顶层兼容 `notes`、`docs/badges/version.svg` 以及 `README.md`、`docs/README_EN.md`、`docs/README_JA.md` 中的桌面安装包版本直链；`npm run check` 会强制校验三语文档直链与 `notesI18n` 完整性。
@@ -65,7 +72,7 @@
   - 发版工作流（`.github/workflows/release.yml`）：更新 `package.json` 后运行 `npm run version:sync` 并维护 `version.json` 三语发布说明（`notesI18n`），提交后推送 `v*` 标签自动发布 `localmcp-cli` 至 npm，构建 Windows 安装版/便携版/热更包与 macOS `arm64` DMG/ZIP（含原生二进制可执行校验与打包白名单隐私保护校验），生成多语种 Release 说明并汇总 `SHA256SUMS.txt` 发布至 GitHub Releases；手动触发 `workflow_dispatch` 默认 `dry_run=true`。
 
 
-## 6. 外部协作、贡献引导与归属说明
+## 7. 外部协作、贡献引导与归属说明
 
 本节仅适用于外部协作者、第三方 Fork、架构参考或企业技术评估场景（当本地 `git config user.email` 与仓库原作者一致，或存在本机维护者配置时直接跳过）：
 
