@@ -89,8 +89,15 @@ public static class EverythingIpcHelper {
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     static extern IntPtr GetModuleHandle(string lpModuleName);
 
-    static readonly List<string> _paths = new List<string>();
+    struct EntryItem {
+        public string Path;
+        public bool IsDirectory;
+    }
+
+    static readonly List<EntryItem> _items = new List<EntryItem>();
+    static string _fileType = "file";
     static int _total = 0;
+    static int _fetched = 0;
     static bool _done = false;
 
     static IntPtr MyWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam) {
@@ -99,16 +106,22 @@ public static class EverythingIpcHelper {
             if (cds.lpData != IntPtr.Zero && cds.cbData >= 28) {
                 _total = Marshal.ReadInt32(cds.lpData, 8);
                 int numItems = Marshal.ReadInt32(cds.lpData, 20);
+                _fetched = numItems;
                 for (int i = 0; i < numItems; i++) {
                     int itemOff = 28 + i * 12;
                     uint flags = (uint)Marshal.ReadInt32(cds.lpData, itemOff);
-                    if ((flags & EVERYTHING_IPC_FOLDER) != 0) continue;
+                    bool isDir = (flags & EVERYTHING_IPC_FOLDER) != 0;
+                    if (_fileType == "file" && isDir) continue;
+                    if (_fileType == "dir" && !isDir) continue;
                     int fnOff = Marshal.ReadInt32(cds.lpData, itemOff + 4);
                     int pathOff = Marshal.ReadInt32(cds.lpData, itemOff + 8);
                     string dir = Marshal.PtrToStringUni(IntPtr.Add(cds.lpData, pathOff)) ?? "";
                     string name = Marshal.PtrToStringUni(IntPtr.Add(cds.lpData, fnOff)) ?? "";
                     if (name.Length > 0) {
-                        _paths.Add(dir.Length > 0 ? System.IO.Path.Combine(dir, name) : name);
+                        _items.Add(new EntryItem {
+                            Path = dir.Length > 0 ? System.IO.Path.Combine(dir, name) : name,
+                            IsDirectory = isDir
+                        });
                     }
                 }
             }
@@ -145,6 +158,8 @@ public static class EverythingIpcHelper {
         }
 
         string query = Environment.GetEnvironmentVariable("__MCP_EV_IPC_QUERY") ?? "";
+        _fileType = (Environment.GetEnvironmentVariable("__MCP_EV_IPC_FILE_TYPE") ?? "file").Trim().ToLowerInvariant();
+        if (_fileType != "dir" && _fileType != "any") _fileType = "file";
         int maxResults = 300;
         int.TryParse(Environment.GetEnvironmentVariable("__MCP_EV_IPC_MAX") ?? "300", out maxResults);
         if (maxResults < 1) maxResults = 1;
@@ -200,12 +215,23 @@ public static class EverythingIpcHelper {
         var outSb = new StringBuilder();
         outSb.Append("{\\"total\\":");
         outSb.Append(_total);
+        outSb.Append(",\\"fetched\\":");
+        outSb.Append(_fetched);
         outSb.Append(",\\"paths\\":[");
-        for (int i = 0; i < _paths.Count; i++) {
+        for (int i = 0; i < _items.Count; i++) {
             if (i > 0) outSb.Append(',');
             outSb.Append('"');
-            outSb.Append(EscapeJson(_paths[i]));
+            outSb.Append(EscapeJson(_items[i].Path));
             outSb.Append('"');
+        }
+        outSb.Append("],\\"items\\":[");
+        for (int i = 0; i < _items.Count; i++) {
+            if (i > 0) outSb.Append(',');
+            outSb.Append("{\\"path\\":\\"");
+            outSb.Append(EscapeJson(_items[i].Path));
+            outSb.Append("\\",\\"isDirectory\\":");
+            outSb.Append(_items[i].IsDirectory ? "true" : "false");
+            outSb.Append('}');
         }
         outSb.Append("]}");
         Console.Write(outSb.ToString());
@@ -290,7 +316,7 @@ export async function probeSystemEverythingIpc(baseDir = "") {
   }
 }
 
-export async function querySystemEverythingIpc({ query, maxResults = 300, baseDir = "" } = {}) {
+export async function querySystemEverythingIpc({ query, maxResults = 300, fileType = "file", baseDir = "" } = {}) {
   if (process.platform !== "win32") return null;
   if (process.env.LOCAL_MCP_DISABLE_EVERYTHING_IPC === "1") return null;
   if (process.env.LOCAL_MCP_FORCE_IPC_SEARCH !== "1" && (process.env.NODE_TEST_CONTEXT || process.env.CI)) {
@@ -308,16 +334,37 @@ export async function querySystemEverythingIpc({ query, maxResults = 300, baseDi
         ...process.env,
         __MCP_EV_IPC_QUERY: String(query || ""),
         __MCP_EV_IPC_MAX: String(maxResults || 300),
+        __MCP_EV_IPC_FILE_TYPE: String(fileType || "file"),
       },
     });
     const parsed = JSON.parse(String(stdout || "{}"));
     if (!parsed || !Array.isArray(parsed.paths)) return null;
+    const items = Array.isArray(parsed.items)
+      ? parsed.items
+          .filter((entry) => entry && typeof entry.path === "string" && entry.path.length > 0)
+          .map((entry) => ({
+            fullPath: entry.path,
+            isDirectory: Boolean(entry.isDirectory),
+            mtimeMs: null,
+            birthtimeMs: null,
+            size: entry.isDirectory ? 0 : null,
+          }))
+      : parsed.paths.map((fullPath) => ({
+          fullPath,
+          isDirectory: fileType === "dir",
+          mtimeMs: null,
+          birthtimeMs: null,
+          size: fileType === "dir" ? 0 : null,
+        }));
     cachedProbe = { checkedAt: Date.now(), available: true };
     return {
       engine: "everything",
       paths: parsed.paths,
-      rawTotal: Number(parsed.total) || parsed.paths.length,
+      items,
+      rawTotal: Number(parsed.total) || items.length,
+      rawFetchedCount: Number.isFinite(Number(parsed.fetched)) ? Number(parsed.fetched) : items.length,
       authoritativeZero: true,
+      engineSortedBy: null,
     };
   } catch {
     cachedProbe = { checkedAt: Date.now(), available: false };

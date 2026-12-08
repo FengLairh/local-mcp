@@ -6,6 +6,19 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { isPathInside } from "./config.js";
 import { probeSystemEverythingIpc, querySystemEverythingIpc } from "./everything-ipc.js";
+import {
+  enrichEntriesMetadata,
+  extractStatMetadata,
+  getRelativeDepth,
+  matchesExtensions,
+  matchesFileType,
+  matchesTimeFilters,
+  normalizeExtensions,
+  normalizeFileType,
+  parseNonNegativeInt,
+  sortSearchEntries,
+  windowsFileTimeToMs,
+} from "./search-filters.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -87,13 +100,13 @@ function isTempPath(targetPath) {
   return false;
 }
 
-function hasHiddenOrSkippedSegment(relPath, skipDirs) {
+function hasHiddenOrSkippedSegment(relPath, skipDirs, isDirectory = false) {
   const parts = relPath.split("/");
   for (let i = 0; i < parts.length; i += 1) {
     const seg = parts[i];
     if (!seg) continue;
     if (seg.startsWith(".")) return true;
-    if (i < parts.length - 1 && skipDirs.has(seg)) return true;
+    if ((i < parts.length - 1 || isDirectory) && skipDirs.has(seg)) return true;
   }
   return false;
 }
@@ -458,18 +471,42 @@ async function ensureEmbeddedEverythingServer({ artifactDir, allowedRoots }) {
   return null;
 }
 
-export function buildEverythingSearchQuery(rootDir, rawPattern) {
+export function buildEverythingSearchQuery(rootDir, rawPattern, options = {}) {
   const rootPrefix = rootDir.endsWith("\\") ? rootDir : `${rootDir}\\`;
-  const parts = [
-    `"${rootPrefix}"`,
-    "file:",
+  const fileType = normalizeFileType(options?.fileType);
+  const extensions = normalizeExtensions(options?.extensions);
+
+  const parts = [`"${rootPrefix}"`];
+  if (fileType === "file") {
+    parts.push("file:");
+  } else if (fileType === "dir") {
+    parts.push("folder:");
+  }
+  parts.push(
     "!\\node_modules\\",
     "!\\.git\\",
     "!\\dist\\",
     "!\\build\\",
     "!\\.next\\",
-    "!\\__pycache__\\",
-  ];
+    "!\\__pycache__\\"
+  );
+
+  if (extensions.length > 0 && fileType !== "dir") {
+    const simpleExts = [];
+    let allPushable = true;
+    for (const ext of extensions) {
+      const tail = ext.includes(".") ? ext.split(".").pop() : ext;
+      if (tail && /^[a-z0-9_-]+$/i.test(tail)) {
+        if (!simpleExts.includes(tail)) simpleExts.push(tail);
+      } else {
+        allPushable = false;
+        break;
+      }
+    }
+    if (allPushable && simpleExts.length > 0) {
+      parts.push(`ext:${simpleExts.join(";")}`);
+    }
+  }
 
   const pattern = String(rawPattern || "").replaceAll("\\", "/").trim();
   if (!pattern || pattern === "*" || pattern === "**" || pattern === "**/*") {
@@ -489,9 +526,21 @@ export function buildEverythingSearchQuery(rootDir, rawPattern) {
   return parts.join(" ");
 }
 
+function mapSortByToEverythingParam(sortBy) {
+  if (sortBy === "mtime") return "date_modified";
+  if (sortBy === "ctime") return "date_created";
+  if (sortBy === "size") return "size";
+  if (sortBy === "name") return "name";
+  return "";
+}
+
 async function searchViaEverything({
   rootDir,
   pattern,
+  fileType = "file",
+  extensions = [],
+  sortBy = "name",
+  sortOrder = "asc",
   fetchLimit,
   artifactDir,
   allowedRoots,
@@ -507,11 +556,13 @@ async function searchViaEverything({
     }
   }
 
+  const query = buildEverythingSearchQuery(rootDir, pattern, { fileType, extensions });
+
   if (!useLocalHttp) {
-    const ipcQuery = buildEverythingSearchQuery(rootDir, pattern);
     const ipcResult = await querySystemEverythingIpc({
-      query: ipcQuery,
+      query,
       maxResults: fetchLimit,
+      fileType,
       baseDir: resolvePersistentEverythingDir(artifactDir),
     });
     if (ipcResult) return ipcResult;
@@ -524,35 +575,59 @@ async function searchViaEverything({
     baseUrl = embedded.baseUrl;
   }
 
-  const query = buildEverythingSearchQuery(rootDir, pattern);
   const params = new URLSearchParams({
     search: query,
     offset: "0",
     count: String(fetchLimit),
     json: "1",
     path_column: "1",
+    size_column: "1",
+    date_modified_column: "1",
+    date_created_column: "1",
   });
+  const evSort = mapSortByToEverythingParam(sortBy);
+  if (evSort) {
+    params.set("sort", evSort);
+    params.set("ascending", sortOrder === "desc" ? "0" : "1");
+  }
   const payload = await fetchJsonWithTimeout(`${baseUrl}?${params.toString()}`, 3500);
   if (!payload || !Array.isArray(payload.results)) return null;
 
-  const paths = [];
+  const items = [];
   for (const item of payload.results) {
-    if (!item || item.type === "folder") continue;
+    if (!item) continue;
+    const isDirectory = item.type === "folder";
+    if (!matchesFileType(isDirectory, fileType)) continue;
     const name = String(item.name || "");
     const parent = String(item.path || "");
     if (!name) continue;
-    paths.push(parent ? path.join(parent, name) : name);
+    const fullPath = parent ? path.join(parent, name) : name;
+    items.push({
+      fullPath,
+      isDirectory,
+      mtimeMs: windowsFileTimeToMs(item.date_modified),
+      birthtimeMs: windowsFileTimeToMs(item.date_created),
+      size: isDirectory ? 0 : parseNonNegativeInt(item.size),
+    });
   }
 
   return {
     engine: "everything",
-    paths,
-    rawTotal: Number(payload.totalResults) || paths.length,
+    paths: items.map((entry) => entry.fullPath),
+    items,
+    rawTotal: Number(payload.totalResults) || payload.results.length,
+    rawFetchedCount: payload.results.length,
     authoritativeZero: true,
+    engineSortedBy: evSort ? sortBy : null,
   };
 }
 
-export function extractMdfindSpec(rawPattern) {
+function formatMdfindIso(ms, roundUp = false) {
+  const secMs = roundUp ? Math.ceil(ms / 1000) * 1000 : Math.floor(ms / 1000) * 1000;
+  return new Date(secMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function extractPatternMdfindClause(rawPattern) {
   const pattern = String(rawPattern || "").replaceAll("\\", "/").trim();
   if (!pattern || pattern === "*" || pattern === "**" || pattern === "**/*") {
     return null;
@@ -579,10 +654,100 @@ export function extractMdfindSpec(rawPattern) {
   };
 }
 
-async function searchViaMdfind({ rootDir, pattern, fetchLimit }) {
+export function extractMdfindSpec(rawPattern, options = {}) {
+  const patternSpec = extractPatternMdfindClause(rawPattern);
+  const extensions = normalizeExtensions(options?.extensions);
+  const hasExplicitFileType = options?.fileType !== undefined && options?.fileType !== null && options?.fileType !== "";
+  const fileType = normalizeFileType(options?.fileType);
+  const modifiedAfterMs = Number.isFinite(options?.modifiedAfterMs) ? options.modifiedAfterMs : null;
+  const modifiedBeforeMs = Number.isFinite(options?.modifiedBeforeMs) ? options.modifiedBeforeMs : null;
+  const createdAfterMs = Number.isFinite(options?.createdAfterMs) ? options.createdAfterMs : null;
+  const createdBeforeMs = Number.isFinite(options?.createdBeforeMs) ? options.createdBeforeMs : null;
+  const hasTimeFilter = modifiedAfterMs !== null
+    || modifiedBeforeMs !== null
+    || createdAfterMs !== null
+    || createdBeforeMs !== null;
+
+  const hasExtendedOptions = extensions.length > 0
+    || (hasExplicitFileType && fileType !== "file")
+    || hasTimeFilter;
+
+  if (!hasExtendedOptions) {
+    return patternSpec;
+  }
+
+  const clauses = [];
+  let authoritativeZero = patternSpec ? patternSpec.authoritativeZero : true;
+
+  if (patternSpec) {
+    clauses.push(patternSpec.predicate);
+  }
+  if (extensions.length > 0) {
+    const sanitize = (s) => s.replace(/["\\]/g, "");
+    const extClauses = extensions
+      .map((ext) => sanitize(ext))
+      .filter(Boolean)
+      .map((ext) => `kMDItemFSName == "*.${ext}"c`);
+    if (extClauses.length === 1) {
+      clauses.push(extClauses[0]);
+    } else if (extClauses.length > 1) {
+      clauses.push(`(${extClauses.join(" || ")})`);
+    }
+  }
+  if (fileType === "dir") {
+    clauses.push('kMDItemContentType == "public.folder"');
+    authoritativeZero = false;
+  } else if (fileType === "any") {
+    authoritativeZero = false;
+  } else if (hasExplicitFileType) {
+    clauses.push('kMDItemContentType != "public.folder"');
+  }
+
+  if (modifiedAfterMs !== null) {
+    clauses.push(`kMDItemFSContentChangeDate >= $time.iso(${formatMdfindIso(modifiedAfterMs, false)})`);
+    authoritativeZero = false;
+  }
+  if (modifiedBeforeMs !== null) {
+    clauses.push(`kMDItemFSContentChangeDate <= $time.iso(${formatMdfindIso(modifiedBeforeMs, true)})`);
+    authoritativeZero = false;
+  }
+  if (createdAfterMs !== null) {
+    clauses.push(`kMDItemFSCreationDate >= $time.iso(${formatMdfindIso(createdAfterMs, false)})`);
+    authoritativeZero = false;
+  }
+  if (createdBeforeMs !== null) {
+    clauses.push(`kMDItemFSCreationDate <= $time.iso(${formatMdfindIso(createdBeforeMs, true)})`);
+    authoritativeZero = false;
+  }
+
+  if (clauses.length === 0) return null;
+  return {
+    predicate: clauses.join(" && "),
+    authoritativeZero,
+  };
+}
+
+async function searchViaMdfind({
+  rootDir,
+  pattern,
+  fileType = "file",
+  extensions = [],
+  modifiedAfterMs = null,
+  modifiedBeforeMs = null,
+  createdAfterMs = null,
+  createdBeforeMs = null,
+  fetchLimit,
+}) {
   const mdfindBin = "/usr/bin/mdfind";
   if (!existsSync(mdfindBin)) return null;
-  const spec = extractMdfindSpec(pattern);
+  const spec = extractMdfindSpec(pattern, {
+    fileType,
+    extensions,
+    modifiedAfterMs,
+    modifiedBeforeMs,
+    createdAfterMs,
+    createdBeforeMs,
+  });
   if (!spec) return null;
 
   try {
@@ -591,18 +756,26 @@ async function searchViaMdfind({ rootDir, pattern, fetchLimit }) {
       timeout: 4000,
     });
     const lines = stdout.split(/\r?\n/).filter(Boolean);
-    const paths = [];
+    const items = [];
+    let inspectedLines = 0;
     for (const line of lines) {
-      if (paths.length >= fetchLimit) break;
+      if (items.length >= fetchLimit) break;
+      inspectedLines += 1;
       try {
-        if (statSync(line).isFile()) paths.push(line);
+        const info = statSync(line);
+        const meta = extractStatMetadata(info);
+        if (!matchesFileType(meta.isDirectory, fileType)) continue;
+        items.push({ fullPath: line, ...meta });
       } catch {}
     }
     return {
       engine: "mdfind",
-      paths,
+      paths: items.map((entry) => entry.fullPath),
+      items,
       rawTotal: lines.length,
+      rawFetchedCount: inspectedLines,
       authoritativeZero: spec.authoritativeZero,
+      engineSortedBy: null,
     };
   } catch {
     return null;
@@ -621,7 +794,7 @@ function detectLinuxLocateBin() {
   return "";
 }
 
-async function searchViaLocate({ rootDir, fetchLimit }) {
+async function searchViaLocate({ rootDir, fileType = "file", fetchLimit }) {
   const bin = detectLinuxLocateBin();
   if (!bin) return null;
   const prefix = rootDir.endsWith("/") ? rootDir : `${rootDir}/`;
@@ -631,18 +804,24 @@ async function searchViaLocate({ rootDir, fetchLimit }) {
       timeout: 4000,
     });
     const lines = stdout.split(/\r?\n/).filter(Boolean);
-    const paths = [];
+    const items = [];
     for (const line of lines) {
       if (!isPathInside(rootDir, line)) continue;
       try {
-        if (statSync(line).isFile()) paths.push(line);
+        const info = statSync(line);
+        const meta = extractStatMetadata(info);
+        if (!matchesFileType(meta.isDirectory, fileType)) continue;
+        items.push({ fullPath: line, ...meta });
       } catch {}
     }
     return {
       engine: path.basename(bin),
-      paths,
+      paths: items.map((entry) => entry.fullPath),
+      items,
       rawTotal: lines.length,
+      rawFetchedCount: lines.length,
       authoritativeZero: false,
+      engineSortedBy: null,
     };
   } catch {
     return null;
@@ -655,6 +834,16 @@ export async function fastSearchCandidateFiles({
   includeHidden = false,
   maxResults = 50,
   forContentScan = false,
+  fileType = "file",
+  extensions = [],
+  modifiedAfterMs = null,
+  modifiedBeforeMs = null,
+  createdAfterMs = null,
+  createdBeforeMs = null,
+  maxDepth = null,
+  sortBy = "name",
+  sortOrder = "asc",
+  needsFullSort = false,
   assertPublicPath,
   matchesFilePattern,
   skipDirs,
@@ -664,33 +853,103 @@ export async function fastSearchCandidateFiles({
   if (process.env.LOCAL_MCP_DISABLE_FAST_SEARCH === "1") return null;
   if (includeHidden) return null;
   if (process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1" && isTempPath(rootDir)) return null;
-
-  const fetchLimit = forContentScan
-    ? 4000
-    : Math.min(Math.max(maxResults * 6, 300), 3000);
-
-  let raw = null;
-  if (process.platform === "win32") {
-    raw = await searchViaEverything({ rootDir, pattern, fetchLimit, artifactDir, allowedRoots });
-  } else if (process.platform === "darwin") {
-    raw = await searchViaMdfind({ rootDir, pattern, fetchLimit });
-  } else if (process.platform === "linux") {
-    raw = await searchViaLocate({ rootDir, fetchLimit });
-  }
-  if (!raw) return null;
-
-  if (forContentScan && raw.rawTotal > fetchLimit) {
+  if (maxDepth !== null && maxDepth <= 2 && process.env.LOCAL_MCP_FORCE_FAST_SEARCH !== "1") {
     return null;
   }
 
-  const matches = [];
+  const normalizedFileType = normalizeFileType(fileType);
+  const normalizedExtensions = normalizeExtensions(extensions);
+  const hasTimeFilter = modifiedAfterMs !== null
+    || modifiedBeforeMs !== null
+    || createdAfterMs !== null
+    || createdBeforeMs !== null;
+  const timeFilters = {
+    hasTimeFilter,
+    modifiedAfterMs,
+    modifiedBeforeMs,
+    createdAfterMs,
+    createdBeforeMs,
+  };
+  const needsStatBeforeSlice = hasTimeFilter
+    || sortBy === "mtime"
+    || sortBy === "ctime"
+    || sortBy === "size";
+
+  const fetchLimit = forContentScan
+    ? 4000
+    : (needsFullSort || hasTimeFilter || maxDepth !== null)
+      ? Math.min(Math.max(maxResults * 20, 2000), 5000)
+      : Math.min(Math.max(maxResults * 6, 300), 3000);
+
+  let raw = null;
+  if (process.platform === "win32") {
+    raw = await searchViaEverything({
+      rootDir,
+      pattern,
+      fileType: normalizedFileType,
+      extensions: normalizedExtensions,
+      sortBy,
+      sortOrder,
+      fetchLimit,
+      artifactDir,
+      allowedRoots,
+    });
+  } else if (process.platform === "darwin") {
+    raw = await searchViaMdfind({
+      rootDir,
+      pattern,
+      fileType: normalizedFileType,
+      extensions: normalizedExtensions,
+      modifiedAfterMs,
+      modifiedBeforeMs,
+      createdAfterMs,
+      createdBeforeMs,
+      fetchLimit,
+    });
+  } else if (process.platform === "linux") {
+    raw = await searchViaLocate({ rootDir, fileType: normalizedFileType, fetchLimit });
+  }
+  if (!raw) return null;
+
+  const rawItems = Array.isArray(raw.items)
+    ? raw.items
+    : (raw.paths || []).map((fullPath) => ({
+        fullPath,
+        isDirectory: normalizedFileType === "dir",
+        mtimeMs: null,
+        birthtimeMs: null,
+        size: normalizedFileType === "dir" ? 0 : null,
+      }));
+
+  const rawFetchedCount = Number.isFinite(raw.rawFetchedCount) ? raw.rawFetchedCount : rawItems.length;
+  const rawWasTruncated = raw.rawTotal > rawFetchedCount;
+  if (forContentScan && rawWasTruncated) {
+    return null;
+  }
+  if (rawWasTruncated) {
+    const hasUnpushedFilter = maxDepth !== null
+      || (raw.engine === "everything" && hasTimeFilter)
+      || (raw.engine !== "everything" && raw.engine !== "mdfind" && (hasTimeFilter || normalizedExtensions.length > 0));
+    const sortUnreliable = needsFullSort && (
+      raw.engineSortedBy !== sortBy
+      || (sortBy === "ctime" && rawItems.some((item) => !Number.isFinite(item.birthtimeMs)))
+    );
+    if (hasUnpushedFilter || sortUnreliable) {
+      return null;
+    }
+  }
+
+  let candidates = [];
   let truncated = false;
 
-  for (const candidatePath of raw.paths) {
+  for (const item of rawItems) {
+    const candidatePath = item.fullPath;
     if (!isSubPath(rootDir, candidatePath)) continue;
     const relPath = relativeSubPath(rootDir, candidatePath);
     if (!relPath || relPath.startsWith("..")) continue;
-    if (hasHiddenOrSkippedSegment(relPath, skipDirs)) continue;
+    if (maxDepth !== null && getRelativeDepth(relPath) > maxDepth) continue;
+    if (!matchesFileType(item.isDirectory, normalizedFileType)) continue;
+    if (hasHiddenOrSkippedSegment(relPath, skipDirs, item.isDirectory)) continue;
     try {
       assertPublicPath(candidatePath);
     } catch {
@@ -698,25 +957,49 @@ export async function fastSearchCandidateFiles({
     }
     const fileName = path.basename(candidatePath);
     if (!matchesFilePattern(relPath, fileName, pattern)) continue;
+    if (!matchesExtensions(fileName, normalizedExtensions)) continue;
 
-    if (!forContentScan && matches.length >= maxResults) {
+    if (!forContentScan && !needsFullSort && !hasTimeFilter && candidates.length >= maxResults) {
       truncated = true;
       break;
     }
-    matches.push({ path: relPath, fullPath: candidatePath });
+    candidates.push({
+      path: relPath,
+      fullPath: candidatePath,
+      isDirectory: Boolean(item.isDirectory),
+      mtimeMs: item.mtimeMs ?? null,
+      birthtimeMs: item.birthtimeMs ?? null,
+      size: item.size ?? null,
+    });
   }
 
-  if (!forContentScan && !truncated && raw.rawTotal > raw.paths.length && matches.length >= maxResults) {
+  if (needsStatBeforeSlice && candidates.length > 0) {
+    candidates = await enrichEntriesMetadata(candidates, { concurrency: 16 });
+    if (hasTimeFilter) {
+      candidates = candidates.filter((entry) => matchesTimeFilters(entry, timeFilters));
+    }
+  }
+
+  candidates = sortSearchEntries(candidates, { sortBy, sortOrder, pattern });
+
+  if (!forContentScan && candidates.length > maxResults) {
+    truncated = true;
+    candidates = candidates.slice(0, maxResults);
+  }
+
+  if (!forContentScan && !truncated && rawWasTruncated && candidates.length >= maxResults) {
     truncated = true;
   }
 
-  matches.sort((a, b) => a.path.localeCompare(b.path));
+  if (!forContentScan && !needsStatBeforeSlice && candidates.length > 0) {
+    candidates = await enrichEntriesMetadata(candidates, { concurrency: 16 });
+  }
 
   return {
     engine: raw.engine,
-    matches,
+    matches: candidates,
     truncated,
-    authoritativeZero: Boolean(raw.authoritativeZero),
+    authoritativeZero: Boolean(raw.authoritativeZero && !hasTimeFilter && maxDepth === null),
   };
 }
 

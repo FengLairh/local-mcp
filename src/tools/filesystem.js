@@ -18,6 +18,15 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta } from "../core/protocol.js";
 import { fastSearchCandidateFiles } from "../core/fast-search.js";
+import {
+  extractStatMetadata,
+  formatSearchMatchMeta,
+  matchesExtensions,
+  matchesFileType,
+  matchesTimeFilters,
+  normalizeSearchOptions,
+  sortSearchEntries,
+} from "../core/search-filters.js";
 import { applyPatchOperations } from "./apply-patch.js";
 
 const MAX_LINE_READ_FILE_BYTES = 16 * 1024 * 1024;
@@ -26,6 +35,7 @@ const MAX_TRANSFER_CHUNK_BYTES = 1048576;
 const MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SORT_CANDIDATES = 20000;
 const DEFAULT_SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "__pycache__"]);
 
 function sha256Buffer(buf) {
@@ -971,7 +981,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Millisecond indexed file search (Everything/mdfind/plocate) by pattern and/or content text/regex.",
+      description: "Indexed search (Everything/mdfind/plocate) by pattern, content, extensions, type, time, depth, and sort.",
       inputSchema: {
         type: "object",
         properties: {
@@ -982,6 +992,19 @@ export function createFilesystemTools({ config, auth }) {
           caseSensitive: { type: "boolean" },
           includeHidden: { type: "boolean" },
           maxResults: { type: "integer", minimum: 1, maximum: 200 },
+          extensions: {
+            type: "array",
+            items: { type: "string" },
+            description: "Extensions e.g. [\"pdf\",\"png\"].",
+          },
+          fileType: { type: "string", enum: ["file", "dir", "any"] },
+          modifiedAfter: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
+          modifiedBefore: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
+          createdAfter: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
+          createdBefore: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
+          maxDepth: { type: "integer", minimum: 1 },
+          sortBy: { type: "string", enum: ["relevance", "mtime", "ctime", "size", "name"] },
+          sortOrder: { type: "string", enum: ["asc", "desc"] },
         },
         additionalProperties: false,
       },
@@ -989,20 +1012,19 @@ export function createFilesystemTools({ config, auth }) {
       _meta: toolMeta("Searching local files", "Local file search ready"),
       async handler(args, { authContext }) {
         auth.requireReadAuth(authContext);
-        if (!args.pattern && !args.query) {
-          throw new Error("Provide at least one of pattern or query.");
-        }
+        const searchOpts = normalizeSearchOptions(args);
         const rootDir = await config.resolveAllowedPath(args.path || ".", { mustExist: true, accessMode: "read" });
         const maxResults = Math.min(Math.max(Number(args.maxResults ?? 50) || 50, 1), 200);
         const includeHidden = Boolean(args.includeHidden);
         const caseSensitive = Boolean(args.caseSensitive);
-        const hasQuery = Boolean(args.query);
+        const hasQuery = Boolean(searchOpts.query);
+        const effectiveMaxDepth = searchOpts.maxDepth ?? Infinity;
 
         let regex = null;
         if (hasQuery && args.isRegex) {
-          regex = new RegExp(args.query, caseSensitive ? "" : "i");
+          regex = new RegExp(searchOpts.query, caseSensitive ? "" : "i");
         }
-        const queryLower = hasQuery && !args.isRegex && !caseSensitive ? args.query.toLowerCase() : null;
+        const queryLower = hasQuery && !args.isRegex && !caseSensitive ? searchOpts.query.toLowerCase() : null;
 
         const matches = [];
         let truncated = false;
@@ -1010,14 +1032,20 @@ export function createFilesystemTools({ config, auth }) {
         let dirsVisited = 0;
         let engine = "walk";
 
-        async function scanFileForQuery(fullPath, relPath) {
-          let info;
-          try {
-            info = await stat(fullPath);
-          } catch {
-            return;
+        async function scanFileForQuery(fullPath, relPath, existingMeta = null) {
+          let meta = existingMeta;
+          if (!meta || !Number.isFinite(meta.size) || !Number.isFinite(meta.mtimeMs)) {
+            let info;
+            try {
+              info = await stat(fullPath);
+            } catch {
+              return;
+            }
+            meta = extractStatMetadata(info);
           }
-          if (info.size > MAX_SEARCH_FILE_BYTES) return;
+          if (meta.isDirectory) return;
+          if (!matchesTimeFilters(meta, searchOpts)) return;
+          if (meta.size > MAX_SEARCH_FILE_BYTES) return;
 
           let buf;
           try {
@@ -1028,13 +1056,14 @@ export function createFilesystemTools({ config, auth }) {
           if (buf.includes(0)) return;
 
           filesScanned += 1;
+          const formattedMeta = formatSearchMatchMeta(meta);
           const lines = buf.toString("utf8").replace(/\r\n/g, "\n").split("\n");
           for (let i = 0; i < lines.length; i += 1) {
             const line = lines[i];
             const hit = regex
               ? regex.test(line)
               : caseSensitive
-                ? line.includes(args.query)
+                ? line.includes(searchOpts.query)
                 : line.toLowerCase().includes(queryLower);
             if (hit) {
               if (matches.length >= maxResults) {
@@ -1045,13 +1074,18 @@ export function createFilesystemTools({ config, auth }) {
                 path: relPath,
                 line: i + 1,
                 text: line.length > 300 ? `${line.slice(0, 300)}...` : line,
+                ...formattedMeta,
               });
             }
           }
         }
 
-        async function visit(currentDir, maxDirs = Infinity) {
-          if (truncated || dirsVisited >= maxDirs) return;
+        const collectedCandidates = [];
+        let candidateLimitHit = false;
+        const collectBeforeSort = searchOpts.needsFullSort;
+
+        async function visit(currentDir, depth = 1, maxDirs = Infinity) {
+          if (truncated || candidateLimitHit || dirsVisited >= maxDirs) return;
           dirsVisited += 1;
           let dirents;
           try {
@@ -1062,43 +1096,106 @@ export function createFilesystemTools({ config, auth }) {
           dirents.sort((a, b) => a.name.localeCompare(b.name));
 
           for (const dirent of dirents) {
-            if (truncated) return;
+            if (truncated || candidateLimitHit) return;
             if (!includeHidden && (dirent.name.startsWith(".") || DEFAULT_SKIP_DIRS.has(dirent.name))) {
               continue;
             }
             const fullPath = path.join(currentDir, dirent.name);
             try { config.assertPublicPath(fullPath); } catch { continue; }
             const relPath = path.relative(rootDir, fullPath).replaceAll("\\", "/");
+            const isDir = dirent.isDirectory();
+            const isFile = dirent.isFile();
 
-            if (dirent.isDirectory()) {
-              if (dirsVisited >= maxDirs) continue;
-              await visit(fullPath, maxDirs);
-              continue;
-            }
-            if (!dirent.isFile()) continue;
-            if (!matchesFilePattern(relPath, dirent.name, args.pattern)) continue;
+            if ((isDir || isFile) && matchesFileType(isDir, searchOpts.fileType)) {
+              const nameOk = matchesFilePattern(relPath, dirent.name, searchOpts.pattern)
+                && matchesExtensions(dirent.name, searchOpts.extensions);
+              if (nameOk) {
+                let meta = null;
+                try {
+                  meta = extractStatMetadata(await stat(fullPath));
+                } catch {}
 
-            if (!hasQuery) {
-              if (matches.length >= maxResults) {
-                truncated = true;
-                return;
+                if (meta && matchesTimeFilters(meta, searchOpts)) {
+                  if (!hasQuery) {
+                    if (collectBeforeSort) {
+                      if (collectedCandidates.length >= MAX_SORT_CANDIDATES) {
+                        candidateLimitHit = true;
+                      } else {
+                        collectedCandidates.push({ path: relPath, fullPath, ...meta });
+                      }
+                    } else {
+                      if (matches.length >= maxResults) {
+                        truncated = true;
+                        return;
+                      }
+                      matches.push({ path: relPath, fullPath, ...formatSearchMatchMeta(meta) });
+                    }
+                  } else if (!meta.isDirectory) {
+                    if (collectBeforeSort) {
+                      if (collectedCandidates.length >= MAX_SORT_CANDIDATES) {
+                        candidateLimitHit = true;
+                      } else {
+                        collectedCandidates.push({ path: relPath, fullPath, ...meta });
+                      }
+                    } else {
+                      await scanFileForQuery(fullPath, relPath, meta);
+                    }
+                  }
+                }
               }
-              matches.push({ path: relPath, fullPath });
-              continue;
             }
 
-            await scanFileForQuery(fullPath, relPath);
+            if (isDir && depth < effectiveMaxDepth && dirsVisited < maxDirs) {
+              await visit(fullPath, depth + 1, maxDirs);
+            }
           }
         }
 
-        const canUseFastIndex = !hasQuery || Boolean(args.pattern);
+        async function finalizeWalkCandidates() {
+          if (!collectBeforeSort || collectedCandidates.length === 0) return;
+          const sorted = sortSearchEntries(collectedCandidates, {
+            sortBy: searchOpts.sortBy,
+            sortOrder: searchOpts.sortOrder,
+            pattern: searchOpts.pattern,
+          });
+          if (!hasQuery) {
+            if (sorted.length > maxResults || candidateLimitHit) {
+              truncated = true;
+            }
+            for (const item of sorted.slice(0, maxResults)) {
+              matches.push({
+                path: item.path,
+                fullPath: item.fullPath,
+                ...formatSearchMatchMeta(item),
+              });
+            }
+          } else {
+            for (const item of sorted) {
+              if (truncated) break;
+              await scanFileForQuery(item.fullPath, item.path, item);
+            }
+            if (candidateLimitHit) truncated = true;
+          }
+        }
+
+        const canUseFastIndex = !hasQuery || Boolean(searchOpts.pattern) || searchOpts.extensions.length > 0;
         const fastRes = canUseFastIndex
           ? await fastSearchCandidateFiles({
               rootDir,
-              pattern: args.pattern,
+              pattern: searchOpts.pattern,
               includeHidden,
               maxResults,
               forContentScan: hasQuery,
+              fileType: searchOpts.fileType,
+              extensions: searchOpts.extensions,
+              modifiedAfterMs: searchOpts.modifiedAfterMs,
+              modifiedBeforeMs: searchOpts.modifiedBeforeMs,
+              createdAfterMs: searchOpts.createdAfterMs,
+              createdBeforeMs: searchOpts.createdBeforeMs,
+              maxDepth: searchOpts.maxDepth,
+              sortBy: searchOpts.sortBy,
+              sortOrder: searchOpts.sortOrder,
+              needsFullSort: searchOpts.needsFullSort,
               assertPublicPath: (p) => config.assertPublicPath(p),
               matchesFilePattern,
               skipDirs: DEFAULT_SKIP_DIRS,
@@ -1110,21 +1207,29 @@ export function createFilesystemTools({ config, auth }) {
         if (fastRes && fastRes.matches.length > 0) {
           engine = fastRes.engine;
           if (!hasQuery) {
-            matches.push(...fastRes.matches);
+            for (const item of fastRes.matches) {
+              matches.push({
+                path: item.path,
+                fullPath: item.fullPath,
+                ...formatSearchMatchMeta(item),
+              });
+            }
             truncated = fastRes.truncated;
           } else {
             for (const cand of fastRes.matches) {
               if (truncated) break;
-              await scanFileForQuery(cand.fullPath, cand.path);
+              await scanFileForQuery(cand.fullPath, cand.path, cand);
             }
           }
         } else if (fastRes && fastRes.matches.length === 0) {
-          await visit(rootDir, fastRes.authoritativeZero ? 150 : Infinity);
+          await visit(rootDir, 1, fastRes.authoritativeZero ? 150 : Infinity);
+          await finalizeWalkCandidates();
           if (matches.length === 0 && fastRes.authoritativeZero) {
             engine = fastRes.engine;
           }
         } else {
-          await visit(rootDir);
+          await visit(rootDir, 1);
+          await finalizeWalkCandidates();
         }
 
         const payload = {
