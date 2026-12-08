@@ -31,7 +31,7 @@ function computeRuntimeAbi(pkg, electronVersion) {
     .filter(([k]) => k !== "cloudflared")
     .sort(([a], [b]) => a.localeCompare(b));
   const digest = crypto.createHash("sha256").update(JSON.stringify(deps)).digest("hex").slice(0, 16);
-  return `abi-e${electronMajor}-b3-${digest}`;
+  return `abi-e${electronMajor}-b4-${digest}`;
 }
 
 function getHotUpdatePaths(dataDir) {

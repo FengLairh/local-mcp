@@ -72,8 +72,8 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 
 连接后按运行平台精简暴露核心工具，自动置顶注入 `GUIDE.md` 偏好规则与本机技能索引（自动同步 `~/.agents`、`~/.codex`、`~/.claude`、`~/.cursor`、`~/.dsh` 等目录，随界面语言自动切换中/英/日技能文档）：
 
-- **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 内置 Everything、macOS 调 Spotlight `mdfind` 毫秒检索）
-- **终端与热更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`self_update`（约 300ms 无损热更新，不断隧道不变密钥）
+- **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 优先走原生 IPC 复用本机 Everything 或内置索引、macOS 调 Spotlight `mdfind` 毫秒检索）
+- **终端、端口预览与热更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（免 SSH 复用现有隧道透出本地端口或云端沙箱反向预览）、`self_update`（约 300ms 无损热更新，不断隧道不变密钥）
 - **无焦点桌面操控**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` 及键鼠兜底（内置 Cua Driver 后台读取无障碍树并点按输入，不抢占鼠标焦点）
 - **多智能体协同与技能包**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，内置 `localmcp-mesh` 多智能体协作与 `localmcp-calendar`（Windows + macOS 本地日程提醒）一键技能包
 

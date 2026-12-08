@@ -72,8 +72,8 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 
 OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優先ルールと多言語対応ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動連携します：
 
-- **ファイル操作＆ミリ秒検索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows は内蔵 Everything、macOS は Spotlight `mdfind` で高速検索）
-- **シェル＆無瞬断アップデート**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`self_update`（トンネルを維持したまま約 300ms でホットスワップ更新）
+- **ファイル操作＆ミリ秒検索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows はネイティブ IPC で既存 Everything を優先再利用／内蔵フォールバック、macOS は Spotlight `mdfind` で高速検索）
+- **シェル・ポートプレビュー＆無瞬断更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（SSH 不要のローカルポート＆クラウドサンドボックス逆中継プレビュー）、`self_update`（トンネルを維持したまま約 300ms でホットスワップ更新）
 - **背景デスクトップ操作**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` ほか（マウスを奪わない Cua 背景アクセシビリティ操作）
 - **マルチエージェント連携＆スキルパック**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`、および表示言語に自動追従する `localmcp-mesh`・`localmcp-calendar`（Windows / macOS カレンダー連携）
 

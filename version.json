@@ -1,35 +1,35 @@
 {
-  "version": "0.1.7",
-  "releasedAt": "2026-12-07",
+  "version": "0.1.8",
+  "releasedAt": "2026-12-08",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "修复桌面端智能体页空白屏与设置页卡片挤压问题：修正智能体页语言参数引用并补充全局异常恢复栏，为全部滚动面板补齐防压缩布局",
-    "加固连续多轮增量热更新稳定性：固化底层依赖目录映射并校验核心运行库完整性，后端热替换异常时自动无感回滚保活隧道",
-    "优化旧版双目录残留清理与三语文档排版：自动修正指向旧版 Program Files 的桌面与开始菜单快捷方式，并改善中英日 README 阅读换行"
+    "全新重构「智能体」与「技能」双页面：左侧导航拆分独立技能页，支持逐智能体独立会话接入开关、专属技能联动筛选、已发现技能目录一键下拉锁定，以及程序/目录/操作列严格垂直对齐",
+    "新增临时端口预览与云端沙箱反向穿透（expose_port）：免 SSH 复用现有安全隧道透出本地服务或通过反向中继实时预览云端沙箱，配齐配置原子写自愈（.bak）与白屏异常一键复制诊断日志恢复引导",
+    "性能、安全与安装包全面升级：Windows 优先走原生 IPC 复用本机 Everything 大幅降低常驻内存，默认安装包切换为标准 MSI 格式并移除内置 frpc 消除杀软误报，默认随机密钥升级为 36 位长 UUID，协议切换为 Apache-2.0（含 NOTICE）"
   ],
   "notesI18n": {
     "zh": [
-      "修复桌面端智能体页空白屏与设置页卡片挤压问题：修正智能体页语言参数引用并补充全局异常恢复栏，为全部滚动面板补齐防压缩布局",
-      "加固连续多轮增量热更新稳定性：固化底层依赖目录映射并校验核心运行库完整性，后端热替换异常时自动无感回滚保活隧道",
-      "优化旧版双目录残留清理与三语文档排版：自动修正指向旧版 Program Files 的桌面与开始菜单快捷方式，并改善中英日 README 阅读换行"
+      "全新重构「智能体」与「技能」双页面：左侧导航拆分独立技能页，支持逐智能体独立会话接入开关、专属技能联动筛选、已发现技能目录一键下拉锁定，以及程序/目录/操作列严格垂直对齐",
+      "新增临时端口预览与云端沙箱反向穿透（expose_port）：免 SSH 复用现有安全隧道透出本地服务或通过反向中继实时预览云端沙箱，配齐配置原子写自愈（.bak）与白屏异常一键复制诊断日志恢复引导",
+      "性能、安全与安装包全面升级：Windows 优先走原生 IPC 复用本机 Everything 大幅降低常驻内存，默认安装包切换为标准 MSI 格式并移除内置 frpc 消除杀软误报，默认随机密钥升级为 36 位长 UUID，协议切换为 Apache-2.0（含 NOTICE）"
     ],
     "en": [
-      "Fixed Desktop UI regressions: resolved Agents tab blank-screen crash, added an error recovery boundary with frameless window controls, and fixed Flexbox vertical squashing across all 7 Settings panels",
-      "Hardened multi-hop in-place hot-updates: flattened node_modules junctions to the immutable base bundle, verified dotenv/MCP SDK integrity, and added automatic backend rollback to keep tunnels alive",
-      "Improved legacy Program Files shortcut repair and enhanced Chinese/English/Japanese README readability"
+      "Redesigned dedicated Agents & Skills pages: split Skills into its own sidebar tab with per-agent session toggles, scoped skill filtering, 1-click discovered folder dropdown lock, and strictly aligned table columns",
+      "Added temporary port preview & reverse sandbox relay (expose_port) over the active tunnel without SSH, plus atomic settings self-healing (.bak) and a crash recovery guide with 1-click diagnostic log copy",
+      "Performance, security & packaging upgrades: native Windows Everything IPC reuse to save ~210 MB RAM, standard single-user MSI installer without bundled frpc to eliminate AV false positives, 36-char UUID default secrets, and Apache-2.0 license with NOTICE"
     ],
     "ja": [
-      "デスクトップ UI の不具合を修正：エージェント画面の白画面クラッシュと設定パネルの縦潰れを解消し、エラー復旧バウンダリを追加",
-      "連続ホットアップデートの安定性を強化：node_modules ジャンクションの多重連鎖による破損を防止し、異常時の自動ロールバックを実装",
-      "旧 Program Files 版ショートカットの自動修復と 3 言語 README の可読性を改善"
+      "「エージェント」と「スキル」画面を独立分割・刷新：エージェント別のセッション連携スイッチ、固有スキル絞り込み、検出済みスキルフォルダのワンクリック固定、および列の厳密な縦揃えに対応",
+      "SSH 不要の一時ポートプレビュー＆クラウドサンドボックス逆中継（expose_port）を追加し、設定ファイルのアトミック保存・自動自己修復（.bak）と診断ログコピー付きリカバリー画面を実装",
+      "性能・セキュリティ・インストーラーを全面強化：Windows ネイティブ IPC による既存 Everything 再利用でメモリ消費を大幅削減、誤検知を防ぐ frpc 非同梱の標準 MSI インストーラーへ移行、36 文字 UUID 既定キーおよび Apache-2.0（NOTICE 付）を採用"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.7/LocalMCP-0.1.7-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.8/LocalMCP-0.1.8-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.8/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.8/LocalMCP-0.1.8-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.8/LocalMCP-0.1.8-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.8/LocalMCP-0.1.8-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.8/LocalMCP-0.1.8-mac-arm64.dmg"
   }
 }
