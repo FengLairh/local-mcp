@@ -1,4 +1,6 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { sendJson } from "./protocol.js";
 
 function safeEqual(a, b) {
@@ -38,10 +40,624 @@ async function readRequestBody(req, maxBytes = 65536) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+export function extractCredentialFromInput(rawInput) {
+  const trimmed = String(rawInput ?? "").trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed) || trimmed.includes("secret-key=")) {
+    try {
+      const parsed = new URL(trimmed.startsWith("http") ? trimmed : `https://local.invalid/${trimmed.replace(/^\/+/, "")}`);
+      const key = parsed.searchParams.get("secret-key");
+      if (key && key.trim()) return key.trim();
+    } catch {
+      const m = trimmed.match(/[?&]secret-key=([^&#\s]+)/i);
+      if (m && m[1]) {
+        try {
+          return decodeURIComponent(m[1]).trim();
+        } catch {
+          return m[1].trim();
+        }
+      }
+    }
+  }
+  return trimmed;
+}
+
+const OAUTH_I18N = {
+  zh: {
+    pageTitle: "连接授权 · 本地智控 LocalMCP",
+    brand: "本地智控 · LocalMCP",
+    headingTpl: "授权 {client} 连接本机",
+    descKeyTpl: "即将接入「{server}」。请粘贴本机「本地智控」客户端「01 接入」页的连接密钥（也支持直接粘贴整段连接链接）。",
+    descPinTpl: "即将接入「{server}」。请输入本机「本地智控」客户端中配置的独立控制授权码。",
+    fieldKeyLabel: "连接密钥",
+    fieldPinLabel: "控制授权码",
+    placeholderKey: "粘贴连接密钥或带 secret-key 的完整链接",
+    placeholderPin: "输入独立控制授权码",
+    showBtn: "显示",
+    hideBtn: "隐藏",
+    submitBtn: "确认授权",
+    errorKey: "连接密钥不匹配，请打开本机「本地智控」客户端核对当前密钥后重试。",
+    errorPin: "控制授权码不匹配，请核对本机设置后重试。",
+    targetLabel: "目标设备",
+  },
+  en: {
+    pageTitle: "Authorize Connection · LocalMCP",
+    brand: "LocalMCP",
+    headingTpl: "Authorize {client}",
+    descKeyTpl: "Connecting to \"{server}\". Paste the Connection Key from the \"01 Connect\" tab in your LocalMCP desktop app (pasting the full MCP URL also works).",
+    descPinTpl: "Connecting to \"{server}\". Enter the Control PIN configured in your LocalMCP desktop app.",
+    fieldKeyLabel: "Connection key",
+    fieldPinLabel: "Control PIN",
+    placeholderKey: "Paste connection key or full MCP URL",
+    placeholderPin: "Enter Control PIN",
+    showBtn: "Show",
+    hideBtn: "Hide",
+    submitBtn: "Authorize connection",
+    errorKey: "Incorrect connection key. Check the active key in your LocalMCP desktop app and try again.",
+    errorPin: "Incorrect Control PIN. Verify your LocalMCP settings and try again.",
+    targetLabel: "Target host",
+  },
+  ja: {
+    pageTitle: "接続の許可 · LocalMCP",
+    brand: "LocalMCP · 本地智控",
+    headingTpl: "{client} の接続を許可",
+    descKeyTpl: "「{server}」へ接続します。LocalMCP デスクトップアプリの「01 接続」画面にある接続キーを貼り付けてください（MCP 接続 URL 全体の貼り付けにも対応）。",
+    descPinTpl: "「{server}」へ接続します。LocalMCP に設定された制御 PIN を入力してください。",
+    fieldKeyLabel: "接続キー",
+    fieldPinLabel: "制御 PIN",
+    placeholderKey: "接続キーまたは MCP URL を貼り付け",
+    placeholderPin: "制御 PIN を入力",
+    showBtn: "表示",
+    hideBtn: "隠す",
+    submitBtn: "認証して接続",
+    errorKey: "接続キーが一致しません。LocalMCP アプリで現在のキーを確認して再試行してください。",
+    errorPin: "制御 PIN が一致しません。設定を確認して再試行してください。",
+    targetLabel: "接続先ホスト",
+  },
+};
+
+function detectAuthorizeLanguage(req, explicitLang, uiLanguage) {
+  const norm = (v) => {
+    const s = String(v || "").trim().toLowerCase();
+    if (!s || s === "auto") return "";
+    if (s.startsWith("zh")) return "zh";
+    if (s.startsWith("ja")) return "ja";
+    if (s.startsWith("en")) return "en";
+    return "";
+  };
+  const fromQuery = norm(explicitLang);
+  if (fromQuery) return { lang: fromQuery, hasExplicit: true };
+
+  const accept = String(req?.headers?.["accept-language"] || "");
+  if (accept) {
+    const parts = accept.split(",").map((p) => p.split(";")[0].trim());
+    for (const part of parts) {
+      const hit = norm(part);
+      if (hit) return { lang: hit, hasExplicit: false };
+    }
+  }
+  const fromConfig = norm(uiLanguage);
+  if (fromConfig) return { lang: fromConfig, hasExplicit: false };
+  return { lang: "zh", hasExplicit: false };
+}
+
+function renderAuthorizeHtml({
+  lang = "zh",
+  hasExplicitLang = false,
+  usePin = false,
+  hasError = false,
+  clientName = "MCP Client",
+  serverName = "LocalMCP",
+  hostDisplay = "",
+  hiddenFields = {},
+}) {
+  const t = OAUTH_I18N[lang] || OAUTH_I18N.zh;
+  const heading = t.headingTpl.replace("{client}", clientName);
+  const desc = (usePin ? t.descPinTpl : t.descKeyTpl).replace("{server}", serverName);
+  const fieldLabel = usePin ? t.fieldPinLabel : t.fieldKeyLabel;
+  const placeholder = usePin ? t.placeholderPin : t.placeholderKey;
+  const errText = usePin ? t.errorPin : t.errorKey;
+
+  const hiddenInputs = Object.entries(hiddenFields)
+    .map(([k, v]) => `<input type="hidden" name="${htmlEscape(k)}" value="${htmlEscape(v)}" />`)
+    .join("\n      ");
+
+  const i18nPayload = JSON.stringify({
+    zh: OAUTH_I18N.zh,
+    en: OAUTH_I18N.en,
+    ja: OAUTH_I18N.ja,
+  }).replaceAll("</", "<\\/");
+
+  const metaPayload = JSON.stringify({
+    lang,
+    hasExplicitLang,
+    usePin,
+    hasError,
+    clientName,
+    serverName,
+  }).replaceAll("</", "<\\/");
+
+  return `<!doctype html>
+<html lang="${htmlEscape(lang)}">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${htmlEscape(t.pageTitle)}</title>
+  <style>
+    :root {
+      --bg: #f5f4f1;
+      --surface: #ffffff;
+      --fg: #161513;
+      --muted-fg: #666159;
+      --muted-bg: #eeece6;
+      --border: rgba(22, 21, 19, 0.13);
+      --input-border: rgba(22, 21, 19, 0.24);
+      --accent: #e0ac42;
+      --accent-ink: #16130d;
+      --primary-bg: #161513;
+      --primary-fg: #f8f7f4;
+      --err: #d13838;
+      --err-bg: rgba(209, 56, 56, 0.07);
+      --grid-line: rgba(22, 21, 19, 0.028);
+      --shadow: 0 10px 28px -14px rgba(22, 21, 19, 0.12);
+      --font-sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Hiragino Sans", "Microsoft YaHei UI", system-ui, sans-serif;
+      --font-mono: "Cascadia Mono", "SFMono-Regular", "Consolas", monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111110;
+        --surface: #191815;
+        --fg: #f2efe9;
+        --muted-fg: #9e988e;
+        --muted-bg: #23211d;
+        --border: rgba(242, 239, 233, 0.11);
+        --input-border: rgba(242, 239, 233, 0.18);
+        --accent: #dfb053;
+        --accent-ink: #16130d;
+        --primary-bg: #dfb053;
+        --primary-fg: #16130d;
+        --err: #e55353;
+        --err-bg: rgba(229, 83, 83, 0.12);
+        --grid-line: rgba(242, 239, 233, 0.022);
+        --shadow: 0 14px 34px -14px rgba(0, 0, 0, 0.72);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      font-family: var(--font-sans);
+      background-color: var(--bg);
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 24px 24px;
+      color: var(--fg);
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      min-height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .sheet {
+      width: 100%;
+      max-width: 440px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 2px solid var(--accent);
+      border-radius: 3px;
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg);
+    }
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 2px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1;
+    }
+    .lang-seg {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+      background: var(--muted-bg);
+    }
+    .lang-opt {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--muted-fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      line-height: 1;
+      padding: 5px 9px;
+      cursor: pointer;
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .lang-opt + .lang-opt {
+      border-left: 1px solid var(--border);
+    }
+    .lang-opt[aria-checked="true"] {
+      background: var(--surface);
+      color: var(--fg);
+      font-weight: 600;
+    }
+    .body {
+      padding: 22px 20px 20px;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.3;
+      color: var(--fg);
+    }
+    .desc {
+      margin: 0 0 16px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--muted-fg);
+    }
+    .host-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 0 16px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .host-label {
+      color: var(--muted-fg);
+      flex-shrink: 0;
+    }
+    .host-val {
+      font-family: var(--font-mono);
+      color: var(--fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    label.field-label {
+      display: block;
+      margin-bottom: 7px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--fg);
+    }
+    .input-group {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    input.key-input {
+      width: 100%;
+      height: 38px;
+      padding: 0 58px 0 11px;
+      border: 1px solid var(--input-border);
+      border-radius: 2px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--font-mono);
+      font-size: 14px;
+      outline: none;
+      transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    input.key-input::placeholder {
+      font-family: var(--font-sans);
+      color: var(--muted-fg);
+      opacity: 0.78;
+    }
+    input.key-input:focus {
+      border-color: var(--accent);
+    }
+    input.key-input[aria-invalid="true"] {
+      border-color: var(--err);
+    }
+    .reveal-btn {
+      position: absolute;
+      right: 4px;
+      height: 30px;
+      padding: 0 8px;
+      border: 0;
+      border-radius: 2px;
+      background: transparent;
+      color: var(--muted-fg);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .reveal-btn:hover {
+      color: var(--fg);
+      background: var(--muted-bg);
+    }
+    .err-box {
+      margin-top: 10px;
+      padding: 9px 11px;
+      border-left: 2px solid var(--err);
+      background: var(--err-bg);
+      color: var(--err);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .submit-btn {
+      margin-top: 18px;
+      width: 100%;
+      height: 38px;
+      border: 1px solid rgba(22, 21, 19, 0.14);
+      border-radius: 2px;
+      background: var(--primary-bg);
+      color: var(--primary-fg);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .submit-btn:hover {
+      opacity: 0.92;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="sheet">
+      <header class="topbar">
+        <span class="brand">
+          <span class="brand-mark">&gt;_</span>
+          <span id="js-brand">${htmlEscape(t.brand)}</span>
+        </span>
+        <div class="lang-seg" role="radiogroup" aria-label="Language">
+          <button type="button" class="lang-opt" role="radio" data-lang="zh" aria-checked="${lang === "zh" ? "true" : "false"}">中文</button>
+          <button type="button" class="lang-opt" role="radio" data-lang="en" aria-checked="${lang === "en" ? "true" : "false"}">EN</button>
+          <button type="button" class="lang-opt" role="radio" data-lang="ja" aria-checked="${lang === "ja" ? "true" : "false"}">日本語</button>
+        </div>
+      </header>
+      <div class="body">
+        <h1 id="js-heading">${htmlEscape(heading)}</h1>
+        <p class="desc" id="js-desc">${htmlEscape(desc)}</p>
+        ${hostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(hostDisplay)}</span></div>` : ""}
+        <form method="POST" action="/oauth/authorize" id="js-auth-form">
+      ${hiddenInputs}
+          <input type="hidden" name="lang" id="js-lang-input" value="${htmlEscape(lang)}" />
+          <label class="field-label" for="js-pin-input" id="js-field-label">${htmlEscape(fieldLabel)}</label>
+          <div class="input-group">
+            <input
+              id="js-pin-input"
+              class="key-input"
+              type="password"
+              name="pin"
+              required
+              autofocus
+              autocomplete="off"
+              spellcheck="false"
+              aria-invalid="${hasError ? "true" : "false"}"
+              placeholder="${htmlEscape(placeholder)}"
+            />
+            <button type="button" class="reveal-btn" id="js-reveal-btn">${htmlEscape(t.showBtn)}</button>
+          </div>
+          ${hasError ? `<div class="err-box" role="alert" id="js-err-box">${htmlEscape(errText)}</div>` : ""}
+          <button type="submit" class="submit-btn" id="js-submit-btn">${htmlEscape(t.submitBtn)}</button>
+        </form>
+      </div>
+    </section>
+  </main>
+  <script>
+    (function () {
+      var I18N = ${i18nPayload};
+      var META = ${metaPayload};
+      var input = document.getElementById("js-pin-input");
+      var revealBtn = document.getElementById("js-reveal-btn");
+      var langInput = document.getElementById("js-lang-input");
+      var revealed = false;
+
+      function extractKey(val) {
+        var s = String(val || "").trim();
+        if (!s) return s;
+        if (/^https?:\\/\\//i.test(s) || s.indexOf("secret-key=") !== -1) {
+          var m = s.match(/[?&]secret-key=([^&#\\s]+)/i);
+          if (m && m[1]) {
+            try { return decodeURIComponent(m[1]).trim(); } catch (_) { return m[1].trim(); }
+          }
+        }
+        return s;
+      }
+
+      function applyLang(next) {
+        if (!I18N[next]) return;
+        META.lang = next;
+        var d = I18N[next];
+        document.documentElement.lang = next;
+        document.title = d.pageTitle;
+        if (langInput) langInput.value = next;
+        var brandEl = document.getElementById("js-brand");
+        if (brandEl) brandEl.textContent = d.brand;
+        var hEl = document.getElementById("js-heading");
+        if (hEl) hEl.textContent = d.headingTpl.replace("{client}", META.clientName);
+        var descEl = document.getElementById("js-desc");
+        if (descEl) descEl.textContent = (META.usePin ? d.descPinTpl : d.descKeyTpl).replace("{server}", META.serverName);
+        var hostLbl = document.getElementById("js-host-label");
+        if (hostLbl) hostLbl.textContent = d.targetLabel;
+        var fLbl = document.getElementById("js-field-label");
+        if (fLbl) fLbl.textContent = META.usePin ? d.fieldPinLabel : d.fieldKeyLabel;
+        if (input) input.placeholder = META.usePin ? d.placeholderPin : d.placeholderKey;
+        if (revealBtn) revealBtn.textContent = revealed ? d.hideBtn : d.showBtn;
+        var errEl = document.getElementById("js-err-box");
+        if (errEl) errEl.textContent = META.usePin ? d.errorPin : d.errorKey;
+        var subEl = document.getElementById("js-submit-btn");
+        if (subEl) subEl.textContent = d.submitBtn;
+        var btns = document.querySelectorAll(".lang-opt");
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].setAttribute("aria-checked", btns[i].getAttribute("data-lang") === next ? "true" : "false");
+        }
+      }
+
+      var btns = document.querySelectorAll(".lang-opt");
+      for (var i = 0; i < btns.length; i++) {
+        btns[i].addEventListener("click", function () {
+          applyLang(this.getAttribute("data-lang"));
+        });
+      }
+
+      if (!META.hasExplicitLang && typeof navigator !== "undefined" && navigator.language) {
+        var nav = String(navigator.language).toLowerCase();
+        var detected = nav.indexOf("zh") === 0 ? "zh" : nav.indexOf("ja") === 0 ? "ja" : nav.indexOf("en") === 0 ? "en" : "";
+        if (detected && detected !== META.lang) applyLang(detected);
+      }
+
+      if (revealBtn && input) {
+        revealBtn.addEventListener("click", function () {
+          revealed = !revealed;
+          input.type = revealed ? "text" : "password";
+          var d = I18N[META.lang] || I18N.zh;
+          revealBtn.textContent = revealed ? d.hideBtn : d.showBtn;
+          input.focus();
+        });
+      }
+
+      if (input) {
+        input.addEventListener("paste", function () {
+          setTimeout(function () {
+            var clean = extractKey(input.value);
+            if (clean && clean !== input.value) input.value = clean;
+          }, 0);
+        });
+      }
+      var form = document.getElementById("js-auth-form");
+      if (form && input) {
+        form.addEventListener("submit", function () {
+          var clean = extractKey(input.value);
+          if (clean) input.value = clean;
+        });
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
 export function createAuthService({ config }) {
   const oauthClients = new Map();
   const oauthCodes = new Map();
   const oauthTokens = new Map();
+
+  function getClientsStorePath() {
+    const dir = config?.state?.artifactDir;
+    return dir ? path.join(dir, "oauth-clients.json") : "";
+  }
+
+  function loadPersistedClients() {
+    const storePath = getClientsStorePath();
+    if (!storePath || !fs.existsSync(storePath)) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+      if (Array.isArray(parsed?.clients)) {
+        for (const item of parsed.clients) {
+          if (item?.clientId && Array.isArray(item.redirectUris)) {
+            oauthClients.set(String(item.clientId), {
+              clientId: String(item.clientId),
+              clientName: String(item.clientName || "MCP Client"),
+              redirectUris: item.redirectUris.map(String),
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
+  function savePersistedClients() {
+    const storePath = getClientsStorePath();
+    if (!storePath) return;
+    try {
+      fs.mkdirSync(path.dirname(storePath), { recursive: true });
+      const all = Array.from(oauthClients.values()).slice(-64);
+      const tmp = `${storePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ clients: all }, null, 2) + "\n", "utf8");
+      fs.renameSync(tmp, storePath);
+    } catch {}
+  }
+
+  loadPersistedClients();
+
+  function getTokenSigningKey(kind = "access") {
+    const base = String(config?.state?.secretKey || "");
+    if (!base) return "";
+    return createHash("sha256").update(`localmcp-oauth-${kind}:${base}`).digest();
+  }
+
+  function signStatelessOAuthToken(kind, { clientId, scope, expiresAt }) {
+    const key = getTokenSigningKey(kind);
+    if (!key) return randomToken(32);
+    const payload = Buffer.from(
+      JSON.stringify({
+        k: kind === "refresh" ? "rt" : "at",
+        c: String(clientId || ""),
+        s: String(scope || "local.read local.control"),
+        e: Number(expiresAt),
+        n: randomBytes(8).toString("base64url"),
+      }),
+      "utf8"
+    ).toString("base64url");
+    const sig = createHmac("sha256", key).update(payload).digest("base64url");
+    return `lmcp_${kind === "refresh" ? "rt" : "at"}_${payload}.${sig}`;
+  }
+
+  function verifyStatelessOAuthToken(token, expectedKind = "access") {
+    const prefix = expectedKind === "refresh" ? "lmcp_rt_" : "lmcp_at_";
+    const expectedTag = expectedKind === "refresh" ? "rt" : "at";
+    if (typeof token !== "string" || !token.startsWith(prefix)) return null;
+    const key = getTokenSigningKey(expectedKind);
+    if (!key) return null;
+    const body = token.slice(prefix.length);
+    const dotIdx = body.indexOf(".");
+    if (dotIdx <= 0) return null;
+    const payloadB64 = body.slice(0, dotIdx);
+    const providedSig = body.slice(dotIdx + 1);
+    const expectedSig = createHmac("sha256", key).update(payloadB64).digest("base64url");
+    if (!safeEqual(providedSig, expectedSig)) return null;
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+      if (decoded?.k !== expectedTag) return null;
+      const expiresAt = Number(decoded?.e || 0);
+      if (!expiresAt || expiresAt <= Date.now()) return null;
+      return {
+        clientId: String(decoded.c || ""),
+        scope: String(decoded.s || ""),
+        expiresAt,
+      };
+    } catch {
+      return null;
+    }
+  }
 
   function isDirectLoopback(req) {
     if (
@@ -84,6 +700,10 @@ export function createAuthService({ config }) {
     }
     const token = extractBearerToken(req);
     if (token) {
+      const stateless = verifyStatelessOAuthToken(token, "access");
+      if (stateless) {
+        return { kind: "oauth", scope: stateless.scope, clientId: stateless.clientId };
+      }
       const record = oauthTokens.get(token);
       if (record && record.expiresAt > Date.now()) {
         return { kind: "oauth", scope: record.scope, clientId: record.clientId };
@@ -150,7 +770,7 @@ export function createAuthService({ config }) {
       token_endpoint: `${origin}/oauth/token`,
       registration_endpoint: `${origin}/oauth/register`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
       scopes_supported: ["local.read", "local.control"],
@@ -181,6 +801,7 @@ export function createAuthService({ config }) {
         clientName: String(body.client_name || "MCP Client"),
         redirectUris,
       });
+      savePersistedClients();
       sendJson(res, 201, {
         client_id: clientId,
         client_name: String(body.client_name || "MCP Client"),
@@ -201,9 +822,14 @@ export function createAuthService({ config }) {
     const codeChallengeMethod = String(submitted.get("code_challenge_method") || "S256");
     const scope = String(submitted.get("scope") || "local.read local.control");
     const approve = req.method === "POST" && submitted.get("approve") === "1";
-    const providedPin = String(submitted.get("pin") || "");
+    const providedPin = extractCredentialFromInput(submitted.get("pin") || "");
+    const explicitLang = submitted.get("lang") || url?.searchParams?.get("lang") || "";
 
-    const client = oauthClients.get(clientId);
+    let client = oauthClients.get(clientId);
+    if (!client) {
+      loadPersistedClients();
+      client = oauthClients.get(clientId);
+    }
     if (!client || !client.redirectUris.includes(redirectUri)) {
       sendJson(res, 400, { error: "invalid_client", error_description: "Unknown client_id or redirect_uri." });
       return;
@@ -213,10 +839,42 @@ export function createAuthService({ config }) {
       sendJson(res, 400, { error: "invalid_request" });
       return;
     }
+
+    const usePin = config.hasConfiguredControlPin();
+    const { lang, hasExplicit } = detectAuthorizeLanguage(req, explicitLang, config.state.uiLanguage);
+    let hostDisplay = "";
+    try {
+      hostDisplay = new URL(publicOrigin(req)).host;
+    } catch {}
+    const hiddenFields = {
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: codeChallengeMethod,
+      scope,
+      approve: "1",
+    };
+
     if (approve) {
-      const approvalKey = config.hasConfiguredControlPin() ? config.state.controlPin : config.state.secretKey;
+      const approvalKey = usePin ? config.state.controlPin : config.state.secretKey;
       if (!safeEqual(providedPin, approvalKey)) {
-        sendJson(res, 403, { error: "access_denied" });
+        const accept = String(req?.headers?.accept || "");
+        if (accept.includes("application/json") && !accept.includes("text/html")) {
+          sendJson(res, 403, { error: "access_denied" });
+          return;
+        }
+        const errHtml = renderAuthorizeHtml({
+          lang,
+          hasExplicitLang: hasExplicit,
+          usePin,
+          hasError: true,
+          clientName: client.clientName,
+          serverName: config.state.serverName || "LocalMCP",
+          hostDisplay,
+          hiddenFields,
+        });
+        res.writeHead(403, { "content-type": "text/html; charset=utf-8" }).end(errHtml);
         return;
       }
       const code = randomToken(24);
@@ -236,23 +894,16 @@ export function createAuthService({ config }) {
       return;
     }
 
-    const pinInput = `<label>Local approval credential: <input type="password" name="pin" required /></label><br/>`;
-
-    const html = `<!doctype html><html><head><meta charset="utf-8"><title>LocalMCP Authorization</title></head>
-<body style="font-family:system-ui,sans-serif;max-width:460px;margin:48px auto;padding:24px;">
-<h2>Authorize ${htmlEscape(client.clientName)}</h2>
-<p>Grant access to <strong>${htmlEscape(config.state.serverName)}</strong> (${htmlEscape(scope)}).</p>
-<form method="POST" action="/oauth/authorize">
-<input type="hidden" name="client_id" value="${htmlEscape(clientId)}" />
-<input type="hidden" name="redirect_uri" value="${htmlEscape(redirectUri)}" />
-<input type="hidden" name="state" value="${htmlEscape(state)}" />
-<input type="hidden" name="code_challenge" value="${htmlEscape(codeChallenge)}" />
-<input type="hidden" name="code_challenge_method" value="${htmlEscape(codeChallengeMethod)}" />
-<input type="hidden" name="scope" value="${htmlEscape(scope)}" />
-<input type="hidden" name="approve" value="1" />
-${pinInput}
-<button type="submit" style="margin-top:12px;padding:8px 16px;">Approve</button>
-</form></body></html>`;
+    const html = renderAuthorizeHtml({
+      lang,
+      hasExplicitLang: hasExplicit,
+      usePin,
+      hasError: false,
+      clientName: client.clientName,
+      serverName: config.state.serverName || "LocalMCP",
+      hostDisplay,
+      hiddenFields,
+    });
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);
   }
 
@@ -265,15 +916,51 @@ ${pinInput}
         : new URLSearchParams(raw);
 
       const grantType = params.get("grant_type");
-      const code = String(params.get("code") || "");
       const clientId = String(params.get("client_id") || "");
-      const redirectUri = String(params.get("redirect_uri") || "");
-      const codeVerifier = String(params.get("code_verifier") || "");
+      const ttl = Math.max(60, Number(config.state.oauthTokenTtlSeconds) || 2592000);
+      const refreshTtl = Math.max(ttl, 90 * 86400);
+
+      if (grantType === "refresh_token") {
+        const refreshToken = String(params.get("refresh_token") || "");
+        const verified = verifyStatelessOAuthToken(refreshToken, "refresh");
+        if (!verified || (clientId && verified.clientId && verified.clientId !== clientId)) {
+          sendJson(res, 400, { error: "invalid_grant", error_description: "Invalid or expired refresh_token." });
+          return;
+        }
+        const expiresAt = Date.now() + ttl * 1000;
+        const nextAccess = signStatelessOAuthToken("access", {
+          clientId: verified.clientId,
+          scope: verified.scope,
+          expiresAt,
+        });
+        const nextRefresh = signStatelessOAuthToken("refresh", {
+          clientId: verified.clientId,
+          scope: verified.scope,
+          expiresAt: Date.now() + refreshTtl * 1000,
+        });
+        oauthTokens.set(nextAccess, {
+          clientId: verified.clientId,
+          scope: verified.scope,
+          expiresAt,
+        });
+        sendJson(res, 200, {
+          access_token: nextAccess,
+          refresh_token: nextRefresh,
+          token_type: "Bearer",
+          expires_in: ttl,
+          scope: verified.scope,
+        });
+        return;
+      }
 
       if (grantType !== "authorization_code") {
         sendJson(res, 400, { error: "unsupported_grant_type" });
         return;
       }
+
+      const code = String(params.get("code") || "");
+      const redirectUri = String(params.get("redirect_uri") || "");
+      const codeVerifier = String(params.get("code_verifier") || "");
 
       const record = oauthCodes.get(code);
       oauthCodes.delete(code);
@@ -290,16 +977,26 @@ ${pinInput}
         return;
       }
 
-      const accessToken = randomToken(32);
-      const ttl = Math.max(60, Number(config.state.oauthTokenTtlSeconds) || 86400);
+      const expiresAt = Date.now() + ttl * 1000;
+      const accessToken = signStatelessOAuthToken("access", {
+        clientId,
+        scope: record.scope,
+        expiresAt,
+      });
+      const refreshToken = signStatelessOAuthToken("refresh", {
+        clientId,
+        scope: record.scope,
+        expiresAt: Date.now() + refreshTtl * 1000,
+      });
       oauthTokens.set(accessToken, {
         clientId,
         scope: record.scope,
-        expiresAt: Date.now() + ttl * 1000,
+        expiresAt,
       });
 
       sendJson(res, 200, {
         access_token: accessToken,
+        refresh_token: refreshToken,
         token_type: "Bearer",
         expires_in: ttl,
         scope: record.scope,

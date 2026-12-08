@@ -176,7 +176,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     allowAgents: (env.ALLOW_AGENTS ?? "1") === "1",
     controlPin: String(env.LOCAL_CONTROL_PIN ?? ""),
     requireOAuthApprovalPin: env.OAUTH_REQUIRE_APPROVAL_PIN === "1",
-    oauthTokenTtlSeconds: Number(env.OAUTH_TOKEN_TTL_SECONDS ?? 86400),
+    oauthTokenTtlSeconds: Number(env.OAUTH_TOKEN_TTL_SECONDS ?? 2592000),
     maxCommandOutputChars: Number(env.MAX_COMMAND_OUTPUT_CHARS ?? 20000),
     maxReadBytes: Number(env.MAX_READ_BYTES ?? 262144),
     maxDirectoryEntries: Number(env.MAX_DIRECTORY_ENTRIES ?? 300),

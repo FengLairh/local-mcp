@@ -229,8 +229,11 @@ test("canonical paths contain reads and writes across directory links", async t 
 test("OAuth requires local approval and exchanges a bound S256 code once", async t => {
   const config = createRuntimeConfig({ cwd: await temporary(t), env: { SECRET_KEY: randomUUID() } });
   const auth = createAuthService({ config });
-  function request(text, method = "POST") {
-    return Object.assign(Readable.from([Buffer.from(text)]), { method, headers: { host: "localhost" } });
+  function request(text, method = "POST", extraHeaders = {}) {
+    return Object.assign(Readable.from([Buffer.from(text)]), {
+      method,
+      headers: { host: "localhost", ...extraHeaders },
+    });
   }
   function response() {
     return {
@@ -240,12 +243,41 @@ test("OAuth requires local approval and exchanges a bound S256 code once", async
   }
   const redirect = "http://localhost/callback";
   const registration = response();
-  await auth.handleRegister(request(JSON.stringify({ redirect_uris: [redirect] })), registration);
+  await auth.handleRegister(request(JSON.stringify({ client_name: "Gemini", redirect_uris: [redirect] })), registration);
   assert.equal(registration.status, 201);
+  const clientId = JSON.parse(registration.body).client_id;
   const verifier = randomUUID() + randomUUID();
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+  // Localized Endfield GET /oauth/authorize page (zh / en / ja)
+  const getParams = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirect,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    scope: "local.read",
+  });
+  const getZh = response();
+  await auth.handleAuthorize(
+    request("", "GET", { "accept-language": "zh-CN,zh;q=0.9" }),
+    getZh,
+    new URL(`http://localhost/oauth/authorize?${getParams}`)
+  );
+  assert.equal(getZh.status, 200);
+  assert.ok(getZh.body.includes("授权 Gemini 连接本机") && getZh.body.includes("连接密钥"));
+
+  const getJa = response();
+  await auth.handleAuthorize(
+    request("", "GET", { "accept-language": "ja-JP,ja;q=0.9" }),
+    getJa,
+    new URL(`http://localhost/oauth/authorize?${getParams}`)
+  );
+  assert.equal(getJa.status, 200);
+  assert.ok(getJa.body.includes("Gemini の接続を許可") && getJa.body.includes("接続キー"));
+
   const fields = new URLSearchParams({
-    client_id: JSON.parse(registration.body).client_id, redirect_uri: redirect,
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
+    client_id: clientId, redirect_uri: redirect,
+    code_challenge: challenge, code_challenge_method: "S256",
     scope: "local.read", approve: "1", state: randomUUID(),
   });
   const authorize = async () => {
@@ -253,8 +285,12 @@ test("OAuth requires local approval and exchanges a bound S256 code once", async
     await auth.handleAuthorize(request(fields.toString()), res, new URL("http://localhost/oauth/authorize"));
     return res;
   };
-  assert.equal((await authorize()).status, 403);
-  fields.set("pin", config.state.secretKey);
+  const denied = await authorize();
+  assert.equal(denied.status, 403);
+  assert.ok(String(denied.body).includes("连接密钥不匹配"));
+
+  // Pasting full MCP URL with ?secret-key= also succeeds seamlessly
+  fields.set("pin", `https://mcp.example.com/mcp?secret-key=${encodeURIComponent(config.state.secretKey)}`);
   const approved = await authorize();
   assert.equal(approved.status, 302);
   const callback = new URL(approved.headers.Location);
@@ -264,9 +300,39 @@ test("OAuth requires local approval and exchanges a bound S256 code once", async
   const token = response();
   await auth.handleToken(request(payload.toString()), token);
   assert.equal(token.status, 200);
-  const ctx = auth.authenticateRequest({ headers: { authorization: "Bearer " + JSON.parse(token.body).access_token } }, callback);
-  auth.requireReadAuth(ctx);
-  assert.throws(() => auth.requireControlAuth("", ctx));
+  const tokenJson = JSON.parse(token.body);
+  assert.ok(tokenJson.refresh_token);
+
+  // Stateless token + persisted client registration survive backend restart (fresh createAuthService)
+  const restartedAuth = createAuthService({ config });
+  const ctx = restartedAuth.authenticateRequest({ headers: { authorization: "Bearer " + tokenJson.access_token } }, callback);
+  restartedAuth.requireReadAuth(ctx);
+  assert.throws(() => restartedAuth.requireControlAuth("", ctx));
+
+  // Refresh token works across restart
+  const refreshPayload = new URLSearchParams({
+    grant_type: "refresh_token",
+    client_id: clientId,
+    refresh_token: tokenJson.refresh_token,
+  });
+  const refreshed = response();
+  await restartedAuth.handleToken(request(refreshPayload.toString()), refreshed);
+  assert.equal(refreshed.status, 200);
+  const refreshedCtx = restartedAuth.authenticateRequest(
+    { headers: { authorization: "Bearer " + JSON.parse(refreshed.body).access_token } },
+    callback
+  );
+  restartedAuth.requireReadAuth(refreshedCtx);
+
+  // Rotating secretKey immediately invalidates previously issued stateless tokens
+  const prevSecret = config.state.secretKey;
+  config.state.secretKey = randomUUID();
+  assert.equal(
+    restartedAuth.authenticateRequest({ headers: { authorization: "Bearer " + tokenJson.access_token } }, callback).kind,
+    "anonymous"
+  );
+  config.state.secretKey = prevSecret;
+
   const replay = response();
   await auth.handleToken(request(payload.toString()), replay);
   assert.equal(replay.status, 400);
