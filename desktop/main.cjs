@@ -702,42 +702,112 @@ class McpDesktopApplication {
     return lines.join("\n");
   }
 
+  buildCliRepairCommand() {
+    if (process.platform === "darwin") {
+      return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app && mv /tmp/LocalMCP-fix/LocalMCP.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+    }
+    if (process.platform === "win32") {
+      return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+    }
+    return "npx -y localmcp-cli@latest --ui";
+  }
+
+  buildRecoveryContext(reason = "") {
+    const report = this.buildDiagnosticReport(reason);
+    const releaseUrl = "https://github.com/ssesweb/local-mcp/releases/latest";
+    const cliRepairCmd = this.buildCliRepairCommand();
+    const agentPrompt = [
+      "LocalMCP 桌面客户端进入了崩溃恢复页，请帮我排查并修复（优先尝试在线更新或覆盖安装最新版，保留原有配置与密钥）：",
+      "",
+      `- Platform: ${process.platform} ${process.arch}`,
+      `- Current Version: ${this.runtime.appVersion || "unknown"}`,
+      `- Data Dir: ${this.runtimePaths.dataDir}`,
+      `- Latest Release: ${releaseUrl}`,
+      `- CLI One-Line Repair Command:`,
+      `  ${cliRepairCmd}`,
+      "",
+      "建议动作：如果 LocalMCP MCP 工具仍在线可先调用 self_update；否则在终端执行上述单行修复命令覆盖安装最新版，或根据下方堆栈定位源码问题。",
+      "",
+      report,
+    ].join("\n");
+    return {
+      report,
+      agentPrompt,
+      cliRepairCmd,
+      releaseUrl,
+      platform: process.platform,
+      version: this.runtime.appVersion || "",
+      dataDir: this.runtimePaths.dataDir,
+    };
+  }
+
   loadRecoveryPage(win, reason = "") {
     if (!win || win.isDestroyed()) return;
-    const report = this.buildDiagnosticReport(reason);
-    const escapedReport = report
+    const ctx = this.buildRecoveryContext(reason);
+    const escapedReport = ctx.report
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
+    const escapedCli = ctx.cliRepairCmd
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    const payloadJson = JSON.stringify({
+      releaseUrl: ctx.releaseUrl,
+      cliRepairCmd: ctx.cliRepairCmd,
+      agentPrompt: ctx.agentPrompt,
+    }).replace(/</g, "\\u003c");
+    const isMac = process.platform === "darwin";
     const html = `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><title>LocalMCP 恢复模式</title>
 <style>
-  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:28px;line-height:1.5}
-  .box{max-width:720px;margin:0 auto;border:1px solid #2c2a24;background:#181714;border-radius:6px;padding:22px}
+  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:${isMac ? "44px 28px 28px" : "28px"};line-height:1.5}
+  .box{max-width:740px;margin:0 auto;border:1px solid #2c2a24;border-top:2px solid #dfb053;background:#181714;border-radius:3px;padding:22px}
   h1{margin:0 0 8px;font-size:18px;color:#dfb053}
   p{margin:0 0 14px;font-size:13.5px;color:#a8a498}
-  .btns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
-  button{cursor:pointer;border-radius:4px;padding:8px 14px;font-size:13.5px;font-weight:600;border:1px solid #3a372e;background:#24221c;color:#ecebe6}
+  .btns{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+  button{cursor:pointer;border-radius:2px;padding:7px 13px;font-size:13px;font-weight:600;border:1px solid #3a372e;background:#24221c;color:#ecebe6}
+  button:hover{border-color:#dfb053}
   button.primary{background:#dfb053;color:#16130d;border-color:#dfb053}
-  textarea{width:100%;height:240px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:4px;padding:10px;font-family:Consolas,monospace;font-size:12.5px;resize:vertical}
+  .cli{margin:10px 0;padding:8px 10px;background:#0e0e0c;border:1px solid #2c2a24;border-radius:2px;font-family:Consolas,monospace;font-size:12px;color:#dfb053;word-break:break-all;user-select:all}
+  textarea{width:100%;height:210px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:2px;padding:10px;font-family:Consolas,monospace;font-size:12.5px;resize:vertical}
   #msg{font-size:13px;color:#dfb053;min-height:20px;margin-top:8px}
 </style></head><body><div class="box">
-<h1>界面加载异常 · 恢复引导</h1>
-<p>渲染界面未能正常启动。你可以先复制下方诊断日志反馈排查，或一键重置为默认配置（原配置会自动备份为 .bak）。</p>
+<h1>界面加载异常 · 恢复救生艇</h1>
+<p>若因版本代码异常导致白屏，优先点击「一键拉取最新修复版」在线更新；也可打开下载页、复制终端单行修复命令或发给 AI 助手自动处理。</p>
 <div class="btns">
-  <button class="primary" onclick="doReset()">重置为默认配置并重新加载</button>
+  <button class="primary" onclick="doRepairUpdate()">一键拉取最新修复版</button>
+  <button onclick="doOpenRelease()">打开最新下载页</button>
   <button onclick="doReload()">重新加载界面</button>
-  <button onclick="doCopy()">复制诊断日志</button>
+  <button onclick="doReset()">重置默认配置并重启</button>
+</div>
+<div class="btns">
+  <button onclick="doCopyCli()">复制终端一键重装命令</button>
+  <button onclick="doCopyAgent()">复制给 AI 排查修复</button>
   <button onclick="doOpenDir()">打开配置目录</button>
 </div>
+<div class="cli" title="终端单行覆盖安装最新修复版">${escapedCli}</div>
 <textarea id="log" readonly>${escapedReport}</textarea>
 <div id="msg"></div>
 <script>
 const api = window.mcpDesktop;
+const RECOVERY = ${payloadJson};
 function tip(t){ document.getElementById('msg').textContent = t; }
-async function doCopy(){
-  const txt = document.getElementById('log').value;
-  try { if (api) await api.invoke('copyText', { text: txt }); else await navigator.clipboard.writeText(txt); tip('已复制诊断日志到剪贴板'); } catch(e){ tip('复制失败：' + e); }
+async function copyStr(txt, okTip){
+  try { if (api) await api.invoke('copyText', { text: txt }); else await navigator.clipboard.writeText(txt); tip(okTip); } catch(e){ tip('复制失败：' + e); }
+}
+function doCopyCli(){ return copyStr(RECOVERY.cliRepairCmd, '已复制终端一键重装命令，粘贴到终端回车即可覆盖升级'); }
+function doCopyAgent(){ return copyStr(RECOVERY.agentPrompt, '已复制 AI 诊断修复包，直接发给 Codex / Claude / Antigravity 即可'); }
+async function doOpenRelease(){
+  try { if (api) await api.invoke('openExternalUrl', { url: RECOVERY.releaseUrl }); else window.open(RECOVERY.releaseUrl, '_blank'); } catch(e){ tip('打开失败：' + e); }
+}
+async function doRepairUpdate(){
+  tip('正在检查并拉取最新修复版...');
+  try {
+    const res = await api.invoke('repairViaUpdate');
+    if (res && res.upToDate) tip('当前已是最新版本，请尝试点击「打开最新下载页」或执行上方终端命令覆盖安装。');
+    else tip('已拉取修复版，正在自动应用并重启...');
+  } catch(e){ tip('在线修复失败：' + (e && e.message ? e.message : e) + '，请尝试打开下载页或终端命令'); }
 }
 async function doReload(){
   try { if (api) await api.invoke('reloadMainWindow'); else location.reload(); } catch(e){ tip('重载失败：' + e); }
@@ -1071,10 +1141,56 @@ async function doOpenDir(){
         case "setSessionEngineEnabled":
           return await this.runtime.setSessionEngineEnabled(payload?.engine, Boolean(payload?.enabled));
         case "getDiagnosticReport":
-          return {
-            report: this.buildDiagnosticReport(payload?.error || ""),
-            dataDir: this.runtimePaths.dataDir,
-          };
+          return this.buildRecoveryContext(payload?.error || "");
+        case "repairViaUpdate": {
+          const info = await this.runtime.checkForUpdates({ silent: false });
+          if (!info?.hasUpdate && !payload?.force) {
+            return { ok: true, upToDate: true, currentVersion: info?.currentVersion || this.runtime.appVersion };
+          }
+          const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false }).catch(() => null);
+          if (hotRes?.mode === "hot") {
+            setTimeout(() => {
+              void this.applyOrRelaunchHotUpdate({ forceSilent: false });
+            }, 250);
+            return { ok: true, hotApplied: true, version: hotRes.version || info?.latestVersion };
+          }
+          const prep = await this.runtime.downloadAndPrepareUpdate();
+          const relaunchArgs = [];
+          if (
+            process.platform === "win32" &&
+            (prep.ext === ".exe" || prep.ext === ".msi") &&
+            this.runtimePaths.mode === "installed"
+          ) {
+            launchWindowsSilentInstaller({
+              installerPath: prep.installerPath,
+              currentPid: process.pid,
+              relaunchArgs,
+            });
+            setTimeout(() => {
+              this.quitting = true;
+              app.quit();
+            }, 350);
+            return { ok: true, launchedInstaller: true, silent: true };
+          }
+          if (process.platform === "darwin" && prep.ext === ".zip") {
+            const appBundlePath = resolveMacAppBundlePath(process.execPath);
+            if (appBundlePath) {
+              launchMacSilentInstaller({
+                zipPath: prep.installerPath,
+                currentPid: process.pid,
+                appBundlePath,
+                relaunchArgs,
+              });
+              setTimeout(() => {
+                this.quitting = true;
+                app.quit();
+              }, 350);
+              return { ok: true, launchedInstaller: true, silent: true };
+            }
+          }
+          await shell.openPath(prep.installerPath);
+          return { ok: true, launchedInstaller: false, installerPath: prep.installerPath };
+        }
         case "openDataDir":
           await shell.openPath(this.runtimePaths.dataDir);
           return { ok: true };

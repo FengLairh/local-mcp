@@ -4,11 +4,37 @@ import App from "./App.jsx";
 import "./styles.css";
 
 const desktopApi = typeof window !== "undefined" ? window.mcpDesktop : null;
+const RELEASE_URL = "https://github.com/ssesweb/local-mcp/releases/latest";
+
+function detectIsMac() {
+  if (desktopApi?.platform) return desktopApi.platform === "darwin";
+  if (typeof navigator !== "undefined") {
+    return /Mac|Darwin/i.test(navigator.platform || navigator.userAgent || "");
+  }
+  return false;
+}
+
+function defaultCliRepairCmd(isMac) {
+  if (isMac) {
+    return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app && mv /tmp/LocalMCP-fix/LocalMCP.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+  }
+  return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+}
 
 class DesktopErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { error: null, report: "", statusTip: "", busy: false };
+    const isMac = detectIsMac();
+    this.state = {
+      error: null,
+      report: "",
+      agentPrompt: "",
+      cliRepairCmd: defaultCliRepairCmd(isMac),
+      releaseUrl: RELEASE_URL,
+      platform: isMac ? "darwin" : "win32",
+      statusTip: "",
+      busy: false,
+    };
   }
 
   static getDerivedStateFromError(error) {
@@ -26,27 +52,66 @@ class DesktopErrorBoundary extends React.Component {
       desktopApi
         .invoke("getDiagnosticReport", { error: stack })
         .then((res) => {
-          if (res?.report) this.setState({ report: res.report });
+          if (!res) return;
+          this.setState({
+            report: res.report || stack,
+            agentPrompt: res.agentPrompt || res.report || stack,
+            cliRepairCmd: res.cliRepairCmd || this.state.cliRepairCmd,
+            releaseUrl: res.releaseUrl || RELEASE_URL,
+            platform: res.platform || this.state.platform,
+          });
         })
         .catch(() => {
-          this.setState({ report: stack });
+          this.setState({ report: stack, agentPrompt: stack });
         });
     } else {
-      this.setState({ report: stack });
+      this.setState({ report: stack, agentPrompt: stack });
     }
   }
 
-  async handleCopyLogs() {
-    const text = this.state.report || this.state.error?.stack || this.state.error?.message || String(this.state.error);
+  async copyTextWithTip(text, okTip) {
     try {
       if (desktopApi?.invoke) {
         await desktopApi.invoke("copyText", { text });
       } else {
         await navigator.clipboard.writeText(text);
       }
-      this.setState({ statusTip: "已复制错误与诊断日志到剪贴板" });
+      this.setState({ statusTip: okTip });
     } catch (err) {
       this.setState({ statusTip: `复制失败：${err?.message || err}` });
+    }
+  }
+
+  async handleRepairUpdate() {
+    this.setState({ busy: true, statusTip: "正在检查并拉取最新修复版..." });
+    try {
+      const res = await desktopApi?.invoke?.("repairViaUpdate");
+      if (res?.upToDate) {
+        this.setState({
+          busy: false,
+          statusTip: "当前已是最新版本，请点击「打开最新下载页」或复制下方终端命令覆盖安装。",
+        });
+      } else {
+        this.setState({ statusTip: "已拉取最新修复版，正在自动安装并重启..." });
+      }
+    } catch (err) {
+      this.setState({
+        busy: false,
+        statusTip: `在线修复失败：${err?.message || err}，请打开下载页或使用终端单行命令覆盖安装。`,
+      });
+    }
+  }
+
+  async handleOpenRelease() {
+    const url = this.state.releaseUrl || RELEASE_URL;
+    try {
+      if (desktopApi?.invoke) {
+        await desktopApi.invoke("openExternalUrl", { url });
+      } else {
+        window.open(url, "_blank", "noopener");
+      }
+    } catch (err) {
+      this.setState({ statusTip: `打开下载页失败：${err?.message || err}` });
     }
   }
 
@@ -67,13 +132,15 @@ class DesktopErrorBoundary extends React.Component {
     if (!this.state.error) {
       return this.props.children;
     }
-    const isMac = desktopApi?.platform === "darwin";
+    const isMac = this.state.platform === "darwin" || detectIsMac();
     const msg = this.state.error?.message || String(this.state.error);
     const diagText = this.state.report || this.state.error?.stack || msg;
+    const agentText = this.state.agentPrompt || diagText;
     return (
       <div className="flex h-full flex-col bg-background text-foreground">
         <header className={`win-dragbar ${isMac ? "is-mac" : ""}`}>
           <div className="flex h-full items-center gap-2">
+            {isMac && <span className="mac-divider" aria-hidden="true" />}
             <span className="text-[14px] font-semibold">本地智控</span>
             <span className="font-mono text-[13px] text-muted-foreground">// LocalMCP</span>
           </div>
@@ -99,20 +166,30 @@ class DesktopErrorBoundary extends React.Component {
           )}
         </header>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 overflow-y-auto p-6">
-          <div className="w-full max-w-2xl rounded-[3px] border border-border bg-card p-5">
+          <div className="w-full max-w-2xl rounded-[3px] border border-border border-t-2 border-t-[#e0ac42] bg-card p-5 dark:border-t-[#dfb053]">
             <div className="font-mono text-[13px] text-muted-foreground">[ UI // RECOVER ]</div>
-            <div className="mt-1 text-[16px] font-semibold">界面渲染出现异常 · 恢复引导</div>
+            <div className="mt-1 text-[16px] font-semibold">界面渲染出现异常 · 恢复救生艇</div>
             <div className="mt-1 break-all font-mono text-[13px] text-muted-foreground select-text">
               {msg}
             </div>
+
             <div className="mt-4 flex flex-wrap items-center gap-2">
+              {desktopApi?.invoke && (
+                <button
+                  type="button"
+                  disabled={this.state.busy}
+                  className="cursor-pointer rounded-[2px] border border-foreground/20 bg-[#dfb053] px-3.5 py-1.5 text-[13.5px] font-semibold text-[#16130d] hover:opacity-90 disabled:opacity-60"
+                  onClick={() => this.handleRepairUpdate()}
+                >
+                  一键拉取最新修复版
+                </button>
+              )}
               <button
                 type="button"
-                disabled={this.state.busy}
-                className="cursor-pointer rounded-[2px] border border-foreground/20 bg-[#dfb053] px-3.5 py-1.5 text-[13.5px] font-semibold text-[#16130d] disabled:opacity-60"
-                onClick={() => this.handleResetDefaults()}
+                className="cursor-pointer rounded-[2px] border border-border bg-muted/40 px-3.5 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-muted/70"
+                onClick={() => this.handleOpenRelease()}
               >
-                重置为默认配置并重启
+                打开最新下载页
               </button>
               <button
                 type="button"
@@ -124,30 +201,64 @@ class DesktopErrorBoundary extends React.Component {
               </button>
               <button
                 type="button"
-                className="cursor-pointer rounded-[2px] border border-border bg-muted/40 px-3.5 py-1.5 text-[13.5px] font-medium text-foreground hover:bg-muted/70"
-                onClick={() => this.handleCopyLogs()}
+                disabled={this.state.busy}
+                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:text-foreground"
+                onClick={() => this.handleResetDefaults()}
               >
-                复制错误日志
+                重置默认配置
+              </button>
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3 py-1 text-[13px] font-medium text-foreground/90 hover:bg-muted/50"
+                onClick={() =>
+                  this.copyTextWithTip(
+                    this.state.cliRepairCmd,
+                    "已复制终端一键重装命令，粘贴到终端回车即可覆盖升级（保留原有配置）"
+                  )
+                }
+              >
+                复制终端一键重装命令
+              </button>
+              <button
+                type="button"
+                className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3 py-1 text-[13px] font-medium text-foreground/90 hover:bg-muted/50"
+                onClick={() =>
+                  this.copyTextWithTip(
+                    agentText,
+                    "已复制 AI 诊断修复包，直接发给 Codex / Claude / Antigravity 即可排查或自愈"
+                  )
+                }
+              >
+                复制给 AI 排查修复
               </button>
               {desktopApi?.invoke && (
                 <button
                   type="button"
-                  className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3.5 py-1.5 text-[13.5px] font-medium text-muted-foreground hover:text-foreground"
+                  className="cursor-pointer rounded-[2px] border border-border bg-transparent px-3 py-1 text-[13px] font-medium text-muted-foreground hover:text-foreground"
                   onClick={() => desktopApi.invoke("openDataDir")}
                 >
                   打开配置目录
                 </button>
               )}
             </div>
+
             {this.state.statusTip && (
               <div className="mt-2.5 text-[13px] text-[#b8821e] dark:text-[#dfb053]">
                 {this.state.statusTip}
               </div>
             )}
+
+            <div className="mt-3 rounded-[2px] border border-border bg-background px-2.5 py-2 font-mono text-[12px] break-all text-muted-foreground select-all">
+              {this.state.cliRepairCmd}
+            </div>
+
             <textarea
               readOnly
               value={diagText}
-              className="mt-3 h-48 w-full resize-y rounded-[2px] border border-border bg-background p-2.5 font-mono text-[12.5px] text-muted-foreground"
+              className="mt-2.5 h-40 w-full resize-y rounded-[2px] border border-border bg-background p-2.5 font-mono text-[12.5px] text-muted-foreground"
             />
           </div>
         </div>
