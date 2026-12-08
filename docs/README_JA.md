@@ -27,7 +27,7 @@
 <br>
 
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step1-ja.webp?v=0.1.13" width="820" alt="LocalMCP ワンクリック接続と URL コピーのデモ" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-ja.webp" width="820" alt="LocalMCP ワンクリック接続と URL コピーのデモ" />
 </p>
 <p align="center"><sub>Step 01 · ワンクリックでスマートトンネル接続＆URL コピー（シークレットキーは標準でマスク保護）</sub></p>
 
@@ -86,7 +86,7 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 <summary><strong>Gemini Web 連携デモ</strong>（カスタマイズ → URL 貼付 → ツール確認・接続）</summary>
 <br>
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step2-gemini-ja.webp" width="820" alt="Gemini Web での LocalMCP 連携デモ" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-ja.webp" width="820" alt="Gemini Web での LocalMCP 連携デモ" />
 </p>
 </details>
 
@@ -94,7 +94,7 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 <summary><strong>ChatGPT Web 連携デモ</strong>（プラグイン → カスタム MCP 追加 → 認証なし）</summary>
 <br>
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step2-chatgpt-ja.webp" width="820" alt="ChatGPT Web での LocalMCP 連携デモ" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-ja.webp" width="820" alt="ChatGPT Web での LocalMCP 連携デモ" />
 </p>
 </details>
 
@@ -103,7 +103,7 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 クラウドチャットで `@` を入力して登録済みの LocalMCP を選択すれば、ローカル PC の稼働確認・ファイル検索・安全なコマンド実行をリアルタイムで行えます。ウィンドウを閉じるとトレイに軽量常駐し、許可フォルダ・権限・内蔵スキルパックをいつでも切り替えられます。
 
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step3-gemini-live-ja.webp" width="820" alt="Gemini チャットで @LocalMCP を実行するデモ" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-ja.webp" width="820" alt="Gemini チャットで @LocalMCP を実行するデモ" />
 </p>
 
 <br>

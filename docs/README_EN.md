@@ -27,7 +27,7 @@
 <br>
 
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step1-en.webp?v=0.1.13" width="820" alt="LocalMCP One-Click Connect and Copy URL Demo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-en.webp" width="820" alt="LocalMCP One-Click Connect and Copy URL Demo" />
 </p>
 <p align="center"><sub>Step 01 · One-Click Smart Tunnel Connect &amp; Copy URL (Secret Key Masked by Default)</sub></p>
 
@@ -86,7 +86,7 @@ Open **LocalMCP** and click the center ring to connect (shown in the hero demo a
 <summary><strong>Gemini Web Setup</strong> (More → Customize → Paste MCP URL → Confirm Tools)</summary>
 <br>
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step2-gemini-en.webp" width="820" alt="Connect LocalMCP in Gemini Web Demo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="820" alt="Connect LocalMCP in Gemini Web Demo" />
 </p>
 </details>
 
@@ -94,7 +94,7 @@ Open **LocalMCP** and click the center ring to connect (shown in the hero demo a
 <summary><strong>ChatGPT Web Setup</strong> (Plugins → Add Custom MCP Server → No Authentication)</summary>
 <br>
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step2-chatgpt-en.webp" width="820" alt="Connect LocalMCP in ChatGPT Web Demo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-en.webp" width="820" alt="Connect LocalMCP in ChatGPT Web Demo" />
 </p>
 </details>
 
@@ -103,7 +103,7 @@ Open **LocalMCP** and click the center ring to connect (shown in the hero demo a
 Type `@` in your cloud chat to pick your linked LocalMCP instance and run guarded local queries, file search, or shell actions live; closing the window keeps LocalMCP lightweight in the system tray with real-time folder, permission, and skill-pack toggles.
 
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step3-gemini-live-en.webp" width="820" alt="Invoke @LocalMCP Live in Gemini Chat Demo" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="820" alt="Invoke @LocalMCP Live in Gemini Chat Demo" />
 </p>
 
 <br>

@@ -27,7 +27,7 @@
 <br>
 
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step1-zh.webp?v=0.1.13" width="820" alt="LocalMCP 一键建立连接并复制地址演示" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step1-zh.webp" width="820" alt="LocalMCP 一键建立连接并复制地址演示" />
 </p>
 <p align="center"><sub>Step 01 · 一键建立加密隧道并复制连接地址（连接密钥默认掩码保护）</sub></p>
 
@@ -86,7 +86,7 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 <summary><strong>Gemini 网页版接入演示</strong>（自定义 → 粘贴地址 → 确认工具并关联）</summary>
 <br>
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step2-gemini-v4.webp" width="820" alt="Gemini 网页版接入 LocalMCP 演示" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-zh.webp" width="820" alt="Gemini 网页版接入 LocalMCP 演示" />
 </p>
 </details>
 
@@ -94,7 +94,7 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 <summary><strong>ChatGPT 网页版接入演示</strong>（插件 → 添加自定义 MCP → 无需身份验证）</summary>
 <br>
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step2-chatgpt-v5.webp" width="820" alt="ChatGPT 网页版接入 LocalMCP 演示" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-zh.webp" width="820" alt="ChatGPT 网页版接入 LocalMCP 演示" />
 </p>
 </details>
 
@@ -103,7 +103,7 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 在云端对话中输入 `@` 选中已关联的 LocalMCP 即可实时读取本机状态、检索文件或执行受控命令；关闭窗口后自动轻量驻留系统托盘，随时在面板实时开关授权目录、细粒度权限与内置技能包。
 
 <p align="center">
-  <img src="https://www.quietphoenix.top/upload/localmcp-step3-gemini-live-v2.webp" width="820" alt="Gemini 对话中 @LocalMCP 实时调用本机演示" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="820" alt="Gemini 对话中 @LocalMCP 实时调用本机演示" />
 </p>
 
 <br>
