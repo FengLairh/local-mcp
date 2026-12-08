@@ -2976,8 +2976,8 @@ test("search_files filters, time ranges, maxDepth, sorting, metadata, and cross-
     ["sub1/deep/very-old.pdf", "root-oldest.pdf"]
   );
 
-  // Created time filter (freshly created files match createdAfter 1h, excluded by createdBefore 1d)
-  const createdHit = await callSearch({ path: dir, extensions: ["png"], createdAfter: "1h" });
+  // Created time filter (allow 2h window: macOS APFS clamps birthtime to utimes mtime of nowSec - 3600)
+  const createdHit = await callSearch({ path: dir, extensions: ["png"], createdAfter: "2h" });
   assert.equal(createdHit.isError, undefined);
   assert.deepEqual(createdHit.structuredContent.matches.map((m) => m.path), ["root-new.png"]);
   const createdMiss = await callSearch({ path: dir, extensions: ["png"], createdBefore: "1d" });
