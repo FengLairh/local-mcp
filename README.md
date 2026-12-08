@@ -27,16 +27,18 @@
 <br>
 
 <p align="center">
-  <img src="docs/screenshots/desktop-win-connected.jpg" width="820" alt="Windows 已连接状态" />
+  <img src="https://www.quietphoenix.top/upload/localmcp-step1-zh.webp?v=0.1.13" width="820" alt="LocalMCP 一键建立连接并复制地址演示" />
 </p>
-<p align="center"><sub>Windows · 智能隧道路由已连接（连接密钥默认掩码保护）</sub></p>
+<p align="center"><sub>Step 01 · 一键建立加密隧道并复制连接地址（连接密钥默认掩码保护）</sub></p>
 
+<details>
+<summary>查看 macOS Apple Silicon 原生界面与菜单栏常驻截图</summary>
 <br>
-
 <p align="center">
   <img src="docs/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS 桌面端与菜单栏常驻" />
 </p>
 <p align="center"><sub>macOS · 原生 Apple Silicon 桌面端与菜单栏常驻</sub></p>
+</details>
 
 <br>
 
@@ -74,9 +76,35 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 
 ## 快速使用
 
-1. 打开 **本地智控**，点击中心圆环建立连接（支持自动跟随系统或切换 **中文 / English / 日本語**）
-2. 点击 **复制连接地址** 填入云端 Gemini / ChatGPT，或点击 **手机遥控** 扫码进入远程会话工作台
-3. 关闭窗口自动轻量驻留系统托盘，随时在面板实时开关授权目录、细粒度权限与内置技能包
+### 1. 一键启动并复制连接地址
+
+打开 **本地智控**，点击中心圆环建立连接（见顶部演示，支持自动跟随系统或切换 **简体中文 / English / 日本語**），点击 **复制连接地址** 即可使用，或点击 **手机遥控** 扫码进入远程会话工作台。
+
+### 2. 在云端 AI 中接入 LocalMCP
+
+<details open>
+<summary><strong>Gemini 网页版接入演示</strong>（自定义 → 粘贴地址 → 确认工具并关联）</summary>
+<br>
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step2-gemini-v4.webp" width="820" alt="Gemini 网页版接入 LocalMCP 演示" />
+</p>
+</details>
+
+<details>
+<summary><strong>ChatGPT 网页版接入演示</strong>（插件 → 添加自定义 MCP → 无需身份验证）</summary>
+<br>
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step2-chatgpt-v5.webp" width="820" alt="ChatGPT 网页版接入 LocalMCP 演示" />
+</p>
+</details>
+
+### 3. 对话中 `@LocalMCP` 实时控制本机
+
+在云端对话中输入 `@` 选中已关联的 LocalMCP 即可实时读取本机状态、检索文件或执行受控命令；关闭窗口后自动轻量驻留系统托盘，随时在面板实时开关授权目录、细粒度权限与内置技能包。
+
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step3-gemini-live-v2.webp" width="820" alt="Gemini 对话中 @LocalMCP 实时调用本机演示" />
+</p>
 
 <br>
 

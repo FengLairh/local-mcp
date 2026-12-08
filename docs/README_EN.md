@@ -27,16 +27,18 @@
 <br>
 
 <p align="center">
-  <img src="screenshots/desktop-win-connected.jpg" width="820" alt="Windows Connected View" />
+  <img src="https://www.quietphoenix.top/upload/localmcp-step1-en.webp?v=0.1.13" width="820" alt="LocalMCP One-Click Connect and Copy URL Demo" />
 </p>
-<p align="center"><sub>Windows · Smart Tunnel Connected (Secret Key Masked by Default)</sub></p>
+<p align="center"><sub>Step 01 · One-Click Smart Tunnel Connect &amp; Copy URL (Secret Key Masked by Default)</sub></p>
 
+<details>
+<summary>View macOS Apple Silicon native desktop &amp; menu bar screenshot</summary>
 <br>
-
 <p align="center">
   <img src="screenshots/desktop-mac-standby.jpg" width="820" alt="macOS Desktop & Menu Bar" />
 </p>
-<p align="center"><sub>macOS · Native Apple Silicon Desktop & Menu Bar App</sub></p>
+<p align="center"><sub>macOS · Native Apple Silicon Desktop &amp; Menu Bar App</sub></p>
+</details>
 
 <br>
 
@@ -74,9 +76,35 @@ On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints th
 
 ## Quick Start
 
-1. Open **LocalMCP** and click the center ring to connect (supports **Auto / 简体中文 / English / 日本語**)
-2. Click **Copy URL** to paste into Gemini / ChatGPT, or click **Mobile Remote** to scan the QR code
-3. Close the window to stay lightweight in the system tray with live folder, permission, and skill-pack toggles
+### 1. Start Tunnel & Copy Connector URL
+
+Open **LocalMCP** and click the center ring to connect (shown in the hero demo above; supports **Auto / 简体中文 / English / 日本語**), then click **Copy Connector URL** or open **Mobile Remote** to scan the QR code.
+
+### 2. Connect LocalMCP in Cloud AI
+
+<details open>
+<summary><strong>Gemini Web Setup</strong> (More → Customize → Paste MCP URL → Confirm Tools)</summary>
+<br>
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step2-gemini-en.webp" width="820" alt="Connect LocalMCP in Gemini Web Demo" />
+</p>
+</details>
+
+<details>
+<summary><strong>ChatGPT Web Setup</strong> (Plugins → Add Custom MCP Server → No Authentication)</summary>
+<br>
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step2-chatgpt-en.webp" width="820" alt="Connect LocalMCP in ChatGPT Web Demo" />
+</p>
+</details>
+
+### 3. Invoke `@LocalMCP` Live in Chat
+
+Type `@` in your cloud chat to pick your linked LocalMCP instance and run guarded local queries, file search, or shell actions live; closing the window keeps LocalMCP lightweight in the system tray with real-time folder, permission, and skill-pack toggles.
+
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step3-gemini-live-en.webp" width="820" alt="Invoke @LocalMCP Live in Gemini Chat Demo" />
+</p>
 
 <br>
 

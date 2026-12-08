@@ -27,16 +27,18 @@
 <br>
 
 <p align="center">
-  <img src="screenshots/desktop-win-connected.jpg" width="820" alt="Windows 接続画面" />
+  <img src="https://www.quietphoenix.top/upload/localmcp-step1-ja.webp?v=0.1.13" width="820" alt="LocalMCP ワンクリック接続と URL コピーのデモ" />
 </p>
-<p align="center"><sub>Windows · スマートトンネル接続完了（シークレットキーは標準でマスク保護）</sub></p>
+<p align="center"><sub>Step 01 · ワンクリックでスマートトンネル接続＆URL コピー（シークレットキーは標準でマスク保護）</sub></p>
 
+<details>
+<summary>macOS Apple Silicon ネイティブ画面＆メニューバー常駐のスクリーンショットを見る</summary>
 <br>
-
 <p align="center">
   <img src="screenshots/desktop-mac-standby.jpg" width="820" alt="macOS デスクトップ＆メニューバー" />
 </p>
 <p align="center"><sub>macOS · Apple Silicon ネイティブ対応＆メニューバー常駐</sub></p>
+</details>
 
 <br>
 
@@ -74,9 +76,35 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 
 ## 使い方
 
-1. **LocalMCP** を開き、中央リングをクリックして接続（**自動 / 中文 / English / 日本語** 切替対応）
-2. **URL をコピー** して Gemini / ChatGPT に貼り付けるか、**スマホリモコン** で QR コードを読み取る
-3. ウィンドウを閉じるとトレイに軽量常駐し、許可フォルダ・権限・内蔵スキルパックをリアルタイム切替
+### 1. ワンクリック接続して URL をコピー
+
+**LocalMCP** を開き、中央リングをクリックして接続します（上部デモ参照、**自動 / 简体中文 / English / 日本語** 切替対応）。**接続 URL をコピー** してクラウド AI に貼り付けるか、**スマホリモコン** で QR コードを読み取ります。
+
+### 2. クラウド AI に LocalMCP を登録
+
+<details open>
+<summary><strong>Gemini Web 連携デモ</strong>（カスタマイズ → URL 貼付 → ツール確認・接続）</summary>
+<br>
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step2-gemini-ja.webp" width="820" alt="Gemini Web での LocalMCP 連携デモ" />
+</p>
+</details>
+
+<details>
+<summary><strong>ChatGPT Web 連携デモ</strong>（プラグイン → カスタム MCP 追加 → 認証なし）</summary>
+<br>
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step2-chatgpt-ja.webp" width="820" alt="ChatGPT Web での LocalMCP 連携デモ" />
+</p>
+</details>
+
+### 3. チャットで `@LocalMCP` を呼び出してリアルタイム操作
+
+クラウドチャットで `@` を入力して登録済みの LocalMCP を選択すれば、ローカル PC の稼働確認・ファイル検索・安全なコマンド実行をリアルタイムで行えます。ウィンドウを閉じるとトレイに軽量常駐し、許可フォルダ・権限・内蔵スキルパックをいつでも切り替えられます。
+
+<p align="center">
+  <img src="https://www.quietphoenix.top/upload/localmcp-step3-gemini-live-ja.webp" width="820" alt="Gemini チャットで @LocalMCP を実行するデモ" />
+</p>
 
 <br>
 
