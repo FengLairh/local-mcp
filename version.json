@@ -1,35 +1,35 @@
 {
-  "version": "0.1.10",
+  "version": "0.1.11",
   "releasedAt": "2026-12-08",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "热更新 / 全量更新透明标识与实时 MB 进度：设置页更新区直接标明当前走「热更新（免重启不断连）」或「全量更新（自动覆盖重连）」及预计包体积，下载按钮实时显示已下载 / 总 MB 与重连续传状态",
-    "下载断线自动重连与 HTTP Range 断点续传：取消固定 180 秒总超时，改为 25 秒空闲流式看门狗与最多 5 次自动退避重连，支持跨重启续传、完成校验复用，以及启动时自动清理低版本/超时安装包与旧版 NSIS 残留",
-    "安装流程提速与官方一行命令极速安装：修复 Windows .msi 全量包静默升级漏判并瘦身依赖散碎文件以加速安装；新增 Windows PowerShell 与 macOS 一行命令极速安装脚本（自动断点续传、SHA-256 校验与清除 macOS 隔离属性）"
+    "macOS DMG 体验与 Cloudflare 授权续接优化：DMG 内置免拦截全语言离线「安装助手.html」（一键复制终端指令秒装、自动解除“已损坏”提示并推出磁盘），正常启动与更新后自动推出残留 DMG，防 /Volumes 内误双击运行；Cloudflare 首次登录落到首页后屏幕右下角自动悬浮「已登录 → 继续选域名」一键续接窗",
+    "OAuth 2.1 授权页重做与长效免重输：对齐客户端 Endfield 浅/深色视觉风格与中/英/日三语引导，支持直接粘贴整条带 secret-key 的连接链接自动提取密钥；升级为 30 天无状态 HMAC 签名令牌与 90 天自动续期令牌，重启或热更新不再重复弹窗",
+    "新增维护、一键重置与双端分级干净卸载：设置页新增「清理技能注入与缓存」「恢复初始设置（一键重置）」及 Windows/macOS 双端分级卸载（标准保留配置 / 彻底抹除零残留），并为 Windows .msi 接入非升级真卸载自动清理钩子"
   ],
   "notesI18n": {
     "zh": [
-      "热更新 / 全量更新透明标识与实时 MB 进度：设置页更新区直接标明当前走「热更新（免重启不断连）」或「全量更新（自动覆盖重连）」及预计包体积，下载按钮实时显示已下载 / 总 MB 与重连续传状态",
-      "下载断线自动重连与 HTTP Range 断点续传：取消固定 180 秒总超时，改为 25 秒空闲流式看门狗与最多 5 次自动退避重连，支持跨重启续传、完成校验复用，以及启动时自动清理低版本/超时安装包与旧版 NSIS 残留",
-      "安装流程提速与官方一行命令极速安装：修复 Windows .msi 全量包静默升级漏判并瘦身依赖散碎文件以加速安装；新增 Windows PowerShell 与 macOS 一行命令极速安装脚本（自动断点续传、SHA-256 校验与清除 macOS 隔离属性）"
+      "macOS DMG 体验与 Cloudflare 授权续接优化：DMG 内置免拦截全语言离线「安装助手.html」（一键复制终端指令秒装、自动解除“已损坏”提示并推出磁盘），正常启动与更新后自动推出残留 DMG，防 /Volumes 内误双击运行；Cloudflare 首次登录落到首页后屏幕右下角自动悬浮「已登录 → 继续选域名」一键续接窗",
+      "OAuth 2.1 授权页重做与长效免重输：对齐客户端 Endfield 浅/深色视觉风格与中/英/日三语引导，支持直接粘贴整条带 secret-key 的连接链接自动提取密钥；升级为 30 天无状态 HMAC 签名令牌与 90 天自动续期令牌，重启或热更新不再重复弹窗",
+      "新增维护、一键重置与双端分级干净卸载：设置页新增「清理技能注入与缓存」「恢复初始设置（一键重置）」及 Windows/macOS 双端分级卸载（标准保留配置 / 彻底抹除零残留），并为 Windows .msi 接入非升级真卸载自动清理钩子"
     ],
     "en": [
-      "Transparent Hot Patch vs Full Update badges & live MB progress: clearly indicates Hot Patch (zero-drop) or Full Update (auto-install & reconnect) with expected size, plus real-time downloaded/total MB and resuming status",
-      "Auto-reconnecting resumable downloads & automatic cleanup: replaced fixed 180s timeout with a 25s idle stall watchdog, up to 5 HTTP Range (206) resume retries across restarts, verified package reuse, and startup pruning of outdated/expired downloads & legacy NSIS leftovers",
-      "Faster installer & official one-line install scripts: fixed Windows .msi silent upgrade detection and pruned non-runtime node_modules clutter; added official Windows PowerShell and macOS one-line install scripts with resumable download, SHA-256 verification, and automatic macOS quarantine clearing"
+      "macOS DMG & Cloudflare auth continuation upgrades: bundled offline trilingual 'Install Helper.html' inside DMG (1-click terminal command to install, clear Gatekeeper 'damaged' quarantine, and eject disk), automatic stale DMG ejection on startup/update, /Volumes launch guard, plus a floating bottom-right 'Logged in -> Pick Domain' continuation HUD for first-time Cloudflare logins",
+      "Redesigned Endfield OAuth 2.1 authorization page & persistent tokens: unified light/dark Endfield styling with zh/en/ja localization, smart key extraction when pasting a full MCP URL, and restart-proof 30-day stateless HMAC access tokens + 90-day refresh tokens",
+      "Maintenance, 1-click Factory Reset & clean uninstall on Windows/macOS: added 'Clean Skill Injections & Cache', 'Factory Reset', and two-tier in-app Uninstall (Standard keep config vs. Complete zero-trace purge), plus a Windows .msi real-uninstall cleanup hook that skips upgrades"
     ],
     "ja": [
-      "ホット更新 / フル更新の明示表示とリアルタイム MB 進捗：設定画面の更新欄に「ホット更新（無瞬断・再起動不要）」または「フル更新（自動上書き再接続）」と予想サイズを表示し、ダウンロード中・再接続中の MB 進捗をリアルタイム更新",
-      "切断時の自動再接続・HTTP Range レジュームと履歴自動整理：固定 180 秒タイムアウトを 25 秒アイドル監視＋最大 5 回の自動レジューム再試行へ刷新し、起動時の旧バージョン／期限切れパッケージおよび旧 NSIS 残骸の自動削除を追加",
-      "インストール高速化と公式ワンライン導入スクリプト：Windows .msi サイレント更新の判定漏れ修正と依存ファイルのスリム化を実施し、レジューム・SHA-256 検証・macOS 隔離属性解除に対応した Windows / macOS 向け一行インストールスクリプトを追加"
+      "macOS DMG 体験＆Cloudflare 認証継続の強化：DMG 内にオフライン三言語「Install Helper.html」（ワンクリックで導入・「破損」警告解除・ディスク自動取り出し）を同梱し、起動時の残留 DMG 自動イジェクトと /Volumes 直起動保護を追加。Cloudflare 初回ログイン後に画面右下へ「ログイン済 → ドメイン選択」ミニ HUD を表示",
+      "Endfield デザイン統一の OAuth 2.1 認可画面＆長期トークン：ライト／ダーク対応の三言語 UI へ刷新し、MCP URL 全体の貼り付けからのキー自動抽出に対応。再起動やホット更新でも再入力不要な 30 日間ステートレス HMAC トークン＋90 日リフレッシュトークンを導入",
+      "メンテナンス・ワンクリック初期化・クリーンアンインストール：設定画面に「スキル連携＆キャッシュ整理」「初期設定にリセット」および Windows / macOS 対応の 2 段階アンインストール（設定保持／完全消去）を追加し、Windows .msi アンインストール時の自動クリーンアップフックを実装"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/patch-LocalMCP-0.1.10-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.10/LocalMCP-0.1.10-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/patch-LocalMCP-0.1.11-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.11/LocalMCP-0.1.11-mac-arm64.dmg"
   }
 }
