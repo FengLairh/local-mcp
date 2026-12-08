@@ -1,35 +1,35 @@
 {
-  "version": "0.1.15",
-  "releasedAt": "2026-12-08",
+  "version": "0.1.16",
+  "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "macOS 包名规范为 /Applications/LocalMCP.app 并注入多语言 InfoPlist.strings（中文系统显示「本地智控」，英日系统显示「LocalMCP」），安装与卸载自动兼容清理历史中文路径",
-    "重绘 macOS Retina DMG 窗口（540×462）：下方直接展示中/英/日三语「已损坏」提示、截图发给 Codex / Claude / Antigravity 解锁引导与 xattr 命令，右侧保留极简离线安装助手",
-    "精简 GitHub Release 页面：移除重复下载表与冗余项，将 3 个安装包直链与 macOS / Windows 一行安装命令直接置顶展示"
+    "修复 macOS 增量热更包在 Windows CI 构建下写入反斜杠导致解压校验失败的问题，支持兼容旧包名 /Applications/本地智控.app 平滑迁移至 /Applications/LocalMCP.app，热更异常时自动回退全量更新",
+    "增强 search_files 跨平台文件检索：新增扩展名、文件类型、修改/创建时间范围、目录深度与排序过滤，返回时间与体积元信息，索引截断时自动回退精确遍历",
+    "优化 Cloudflare 隧道默认子域名前缀生成：优先提取简短硬件标识并附加 4 位随机后缀防多设备冲突，清洗非法字符与默认乱码主机名，前后端统一限制 32 字符上限并兼容既有域名配置"
   ],
   "notesI18n": {
     "zh": [
-      "macOS 包名规范为 /Applications/LocalMCP.app 并注入多语言 InfoPlist.strings（中文系统显示「本地智控」，英日系统显示「LocalMCP」），安装与卸载自动兼容清理历史中文路径",
-      "重绘 macOS Retina DMG 窗口（540×462）：下方直接展示中/英/日三语「已损坏」提示、截图发给 Codex / Claude / Antigravity 解锁引导与 xattr 命令，右侧保留极简离线安装助手",
-      "精简 GitHub Release 页面：移除重复下载表与冗余项，将 3 个安装包直链与 macOS / Windows 一行安装命令直接置顶展示"
+      "修复 macOS 增量热更包在 Windows CI 构建下写入反斜杠导致解压校验失败的问题，支持兼容旧包名 /Applications/本地智控.app 平滑迁移至 /Applications/LocalMCP.app，热更异常时自动回退全量更新",
+      "增强 search_files 跨平台文件检索：新增扩展名、文件类型、修改/创建时间范围、目录深度与排序过滤，返回时间与体积元信息，索引截断时自动回退精确遍历",
+      "优化 Cloudflare 隧道默认子域名前缀生成：优先提取简短硬件标识并附加 4 位随机后缀防多设备冲突，清洗非法字符与默认乱码主机名，前后端统一限制 32 字符上限并兼容既有域名配置"
     ],
     "en": [
-      "Standardized macOS app bundle to /Applications/LocalMCP.app with localized InfoPlist.strings (displays localized name in Finder while keeping an ASCII disk path)",
-      "Redesigned macOS Retina DMG window (540x462) with trilingual Gatekeeper unlock guidance, AI assistant screenshot prompt, inline xattr command, and a minimal AI-first Install Helper",
-      "Streamlined GitHub Release notes by removing duplicate tables and surfacing direct downloads alongside macOS / Windows one-line install commands at the top"
+      "Fixed macOS hot-patch extraction failures caused by backslash ZIP entries built on Windows CI, added seamless migration from legacy /Applications/本地智控.app to /Applications/LocalMCP.app, and automatic fallback to full-package updates",
+      "Enhanced cross-platform search_files with extension, file type, modified/created time range, maxDepth, sorting, and file metadata support, with automatic exact walk fallback when index results truncate",
+      "Improved default Cloudflare tunnel subdomain prefix naming using short hardware tags plus a 4-char random suffix to avoid multi-device collisions, sanitizing noisy hostnames and enforcing a 32-char limit while preserving existing custom domains"
     ],
     "ja": [
-      "macOS アプリ実体を /Applications/LocalMCP.app に統一し、多言語 InfoPlist.strings で Finder 表示名を自動切替",
-      "macOS Retina DMG ウィンドウ（540×462）を刷新：下部に中英日 3 言語の「開けない」案内、AI 助手スクショ解除ガイドと xattr コマンドを配置し、右側にミニマル導入助手ページを統合",
-      "GitHub リリースページを簡素化：重複テーブルを削除し、直リンク表と macOS / Windows ワンライン導入コマンドを上部へ常時表示"
+      "Windows CI ビルド時にホットパッチ ZIP へバックスラッシュが混入して macOS 展開検証に失敗する不具合を修正し、旧 /Applications/本地智控.app から /Applications/LocalMCP.app への自動移行およびフル更新フォールバックを追加",
+      "クロスプラットフォーム search_files を強化：拡張子・種別・更新/作成日時範囲・最大階層・並び替え・メタ情報取得に対応し、インデックス切り捨て時は正確な走査へ自動フォールバック",
+      "Cloudflare トンネルのデフォルトサブドメイン生成を改善：短いハードウェア識別子と 4 桁ランダム接尾辞で複数端末の衝突を防ぎ、不正文字や既定ホスト名を整形しつつ 32 文字上限チェックと既存ドメイン互換を維持"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/patch-LocalMCP-0.1.15-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.15/LocalMCP-0.1.15-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/patch-LocalMCP-0.1.16-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-mac-arm64.dmg"
   }
 }
