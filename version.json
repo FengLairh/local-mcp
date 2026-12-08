@@ -1,35 +1,35 @@
 {
-  "version": "0.1.16",
+  "version": "0.1.17",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "修复 macOS 增量热更包在 Windows CI 构建下写入反斜杠导致解压校验失败的问题，支持兼容旧包名 /Applications/本地智控.app 平滑迁移至 /Applications/LocalMCP.app，热更异常时自动回退全量更新",
-    "增强 search_files 跨平台文件检索：新增扩展名、文件类型、修改/创建时间范围、目录深度与排序过滤，返回时间与体积元信息，索引截断时自动回退精确遍历",
-    "优化 Cloudflare 隧道默认子域名前缀生成：优先提取简短硬件标识并附加 4 位随机后缀防多设备冲突，清洗非法字符与默认乱码主机名，前后端统一限制 32 字符上限并兼容既有域名配置"
+    "升级多引擎前台直发与连发协同：Antigravity 优先走桌面端原生 agentapi（支持 --as-user 前台直发与旧版自动降级，并修复已有会话跨会话推送环境隔离与旧回复基线误判），Codex 优先原生 codex queue --resume 并平滑降级 codex exec resume",
+    "扩展多引擎续跑与会话发现路由：新增 OpenCode（HTTP 实时前台直推 + CLI 回退）、升级 DSH 与 WorkBuddy/CodeBuddy、补齐 Gemini CLI --resume 续跑，支持 agent_list 多引擎会话发现与 <engine>:<sessionId> 直接连发并联动 /ui SSE 实时刷新",
+    "重构全局 localmcp-mesh 技能为运行时动态能力自省模式：三语 SKILL.md 去除静态工具清单并自动写入无需 cd 的绝对路径，mesh.mjs 完整支持 8 个子命令、无硬编码协议版本且全程脱敏 secret-key"
   ],
   "notesI18n": {
     "zh": [
-      "修复 macOS 增量热更包在 Windows CI 构建下写入反斜杠导致解压校验失败的问题，支持兼容旧包名 /Applications/本地智控.app 平滑迁移至 /Applications/LocalMCP.app，热更异常时自动回退全量更新",
-      "增强 search_files 跨平台文件检索：新增扩展名、文件类型、修改/创建时间范围、目录深度与排序过滤，返回时间与体积元信息，索引截断时自动回退精确遍历",
-      "优化 Cloudflare 隧道默认子域名前缀生成：优先提取简短硬件标识并附加 4 位随机后缀防多设备冲突，清洗非法字符与默认乱码主机名，前后端统一限制 32 字符上限并兼容既有域名配置"
+      "升级多引擎前台直发与连发协同：Antigravity 优先走桌面端原生 agentapi（支持 --as-user 前台直发与旧版自动降级，并修复已有会话跨会话推送环境隔离与旧回复基线误判），Codex 优先原生 codex queue --resume 并平滑降级 codex exec resume",
+      "扩展多引擎续跑与会话发现路由：新增 OpenCode（HTTP 实时前台直推 + CLI 回退）、升级 DSH 与 WorkBuddy/CodeBuddy、补齐 Gemini CLI --resume 续跑，支持 agent_list 多引擎会话发现与 <engine>:<sessionId> 直接连发并联动 /ui SSE 实时刷新",
+      "重构全局 localmcp-mesh 技能为运行时动态能力自省模式：三语 SKILL.md 去除静态工具清单并自动写入无需 cd 的绝对路径，mesh.mjs 完整支持 8 个子命令、无硬编码协议版本且全程脱敏 secret-key"
     ],
     "en": [
-      "Fixed macOS hot-patch extraction failures caused by backslash ZIP entries built on Windows CI, added seamless migration from legacy /Applications/本地智控.app to /Applications/LocalMCP.app, and automatic fallback to full-package updates",
-      "Enhanced cross-platform search_files with extension, file type, modified/created time range, maxDepth, sorting, and file metadata support, with automatic exact walk fallback when index results truncate",
-      "Improved default Cloudflare tunnel subdomain prefix naming using short hardware tags plus a 4-char random suffix to avoid multi-device collisions, sanitizing noisy hostnames and enforcing a 32-char limit while preserving existing custom domains"
+      "Upgraded multi-engine foreground push & follow-up orchestration: Antigravity now prefers desktop agentapi with --as-user live foreground delivery, legacy fallback, isolated env and baseline anti-stale protection; Codex prefers native codex queue --resume with graceful codex exec resume fallback",
+      "Expanded multi-engine session discovery & routing: added OpenCode (live HTTP foreground push + CLI fallback), upgraded DSH and WorkBuddy/CodeBuddy, enabled Gemini CLI --resume, unified <engine>:<sessionId> direct messaging, and wired real-time /ui SSE refresh",
+      "Refactored global localmcp-mesh skill to dynamic runtime capability introspection: trilingual SKILL.md embeds no-cd absolute script paths without hardcoded tool lists, and mesh.mjs supports all 8 subcommands without hardcoded protocol versions while strictly redacting secret-key"
     ],
     "ja": [
-      "Windows CI ビルド時にホットパッチ ZIP へバックスラッシュが混入して macOS 展開検証に失敗する不具合を修正し、旧 /Applications/本地智控.app から /Applications/LocalMCP.app への自動移行およびフル更新フォールバックを追加",
-      "クロスプラットフォーム search_files を強化：拡張子・種別・更新/作成日時範囲・最大階層・並び替え・メタ情報取得に対応し、インデックス切り捨て時は正確な走査へ自動フォールバック",
-      "Cloudflare トンネルのデフォルトサブドメイン生成を改善：短いハードウェア識別子と 4 桁ランダム接尾辞で複数端末の衝突を防ぎ、不正文字や既定ホスト名を整形しつつ 32 文字上限チェックと既存ドメイン互換を維持"
+      "マルチエンジンのフォアグラウンド即時送信・連続追問を強化：Antigravity はデスクトップ版 agentapi（--as-user 即時送信・旧版自動フォールバック・環境分離・旧返信誤判定防止）を優先し、Codex はネイティブ codex queue --resume 優先＋codex exec resume 自動降格に対応",
+      "マルチエンジンのセッション検出と継続送信を拡張：OpenCode（HTTP リアルタイム送信＋CLI フォールバック）を追加し、DSH・WorkBuddy/CodeBuddy・Gemini CLI --resume に対応。<engine>:<sessionId> 指定送信と /ui SSE 即時更新を連携",
+      "グローバル localmcp-mesh スキルを動的機能イントロスペクション方式へ刷新：3 言語 SKILL.md から固定ツール一覧を廃止して cd 不要の絶対パスを自動埋め込み、mesh.mjs は 8 サブコマンド全対応・プロトコル版固定廃止・secret-key 完全秘匿を実現"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/patch-LocalMCP-0.1.16-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.16/LocalMCP-0.1.16-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/patch-LocalMCP-0.1.17-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-mac-arm64.dmg"
   }
 }
