@@ -32,6 +32,7 @@ import { migrateLegacyUserData } from "../desktop/migration.cjs";
 import hotUpdater from "../desktop/hot-updater.cjs";
 import { buildHotPatchBundle, createZipFromDirectory } from "./build-hot-patch.mjs";
 import { createAgentHub } from "../src/agents/hub.js";
+import { buildAgentApiEnv, createAntigravityAdapter } from "../src/agents/providers.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../src/core/mesh.js";
@@ -3567,4 +3568,247 @@ test("RuntimeManager uses conflict-safe default CF prefix, validates manual inpu
   const legacyMcpRes = await legacyMcpMgr.resolveCloudflareZoneInfo({ force: true });
   assert.equal(legacyMcpRes.hostname, "mcp.example.com");
   assert.equal(legacyMcpMgr.settings.cfAuthHostname, "mcp.example.com");
+});
+
+test("buildAgentApiEnv strips inherited ANTIGRAVITY_* vars and injects target hub credentials", t => {
+  const prev = {
+    ANTIGRAVITY_CONVERSATION_ID: process.env.ANTIGRAVITY_CONVERSATION_ID,
+    ANTIGRAVITY_LS_ADDRESS: process.env.ANTIGRAVITY_LS_ADDRESS,
+    ANTIGRAVITY_CSRF_TOKEN: process.env.ANTIGRAVITY_CSRF_TOKEN,
+    antigravity_extra: process.env.antigravity_extra,
+  };
+  process.env.ANTIGRAVITY_CONVERSATION_ID = "stale-session-id";
+  process.env.ANTIGRAVITY_LS_ADDRESS = "127.0.0.1:9999";
+  process.env.ANTIGRAVITY_CSRF_TOKEN = "stale-csrf";
+  process.env.antigravity_extra = "should-be-removed";
+  t.after(() => {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const env = buildAgentApiEnv({ httpPort: 41234, csrfToken: "fresh-csrf-token" });
+  assert.equal(env.ANTIGRAVITY_LS_ADDRESS, "127.0.0.1:41234");
+  assert.equal(env.ANTIGRAVITY_CSRF_TOKEN, "fresh-csrf-token");
+  assert.equal(env.ANTIGRAVITY_CONVERSATION_ID, undefined);
+  assert.equal(env.antigravity_extra, undefined);
+  assert.equal(process.env.ANTIGRAVITY_CONVERSATION_ID, "stale-session-id");
+});
+
+test("Antigravity existing-session push prefers agentapi, redacts CSRF, and falls back to agy CLI with pid tracking", async t => {
+  const dir = await temporary(t);
+  const brainDir = path.join(dir, "brain");
+  const sessionId = randomUUID();
+  const prevParentSession = process.env.ANTIGRAVITY_CONVERSATION_ID;
+  process.env.ANTIGRAVITY_CONVERSATION_ID = "caller-session-should-not-leak";
+  t.after(() => {
+    if (prevParentSession === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+    else process.env.ANTIGRAVITY_CONVERSATION_ID = prevParentSession;
+  });
+
+  const agentApiCalls = [];
+  const spawnCalls = [];
+  let failAgentApi = false;
+
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => "language_server_mock",
+    findAgyCli: () => "agy_mock",
+    findActiveHub: () => ({ pid: process.pid, httpPort: 54321, csrfToken: "secret-csrf-xyz" }),
+    brainDir,
+    execAgentApi: async (file, args, opts) => {
+      agentApiCalls.push({ file, args, env: opts.env });
+      if (failAgentApi) throw new Error("daemon rejected request");
+      return { stdout: "Delivered ok token=secret-csrf-xyz", stderr: "" };
+    },
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      if (opts.taskId && opts.store) {
+        opts.store.updateTask(opts.taskId, { pid: process.pid, status: "working" });
+      }
+      return { pid: process.pid };
+    },
+  });
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["antigravity", adapter]]),
+  });
+
+  const first = await hub.dispatchTask({
+    target: sessionId,
+    prompt: "check existing session push",
+    title: "Cross-session check",
+  });
+  assert.equal(first.delivery, "push");
+  assert.equal(first.task.sessionId, sessionId);
+  assert.equal(first.task.remoteStopSupported, false);
+  assert.equal(agentApiCalls.length, 1);
+  assert.equal(spawnCalls.length, 0);
+  assert.deepEqual(agentApiCalls[0].args.slice(0, 4), [
+    "agentapi",
+    "send-message",
+    "--title=Cross-session check",
+    sessionId,
+  ]);
+  assert.equal(agentApiCalls[0].env.ANTIGRAVITY_LS_ADDRESS, "127.0.0.1:54321");
+  assert.equal(agentApiCalls[0].env.ANTIGRAVITY_CSRF_TOKEN, "secret-csrf-xyz");
+  assert.equal(agentApiCalls[0].env.ANTIGRAVITY_CONVERSATION_ID, undefined);
+
+  const directPush = await adapter.pushMessage({
+    targetId: sessionId,
+    title: "Direct",
+    message: "hello",
+  });
+  assert.equal(directPush.transport, "agentapi");
+  assert.ok(!directPush.output.includes("secret-csrf-xyz"));
+  assert.ok(directPush.output.includes("[REDACTED]"));
+
+  failAgentApi = true;
+  const fallback = await hub.dispatchTask({
+    target: sessionId,
+    prompt: "fallback via agy cli",
+    model: "gemini-test-model",
+  });
+  assert.equal(fallback.delivery, "push");
+  assert.equal(spawnCalls.length, 1);
+  assert.ok(spawnCalls[0].args.includes("--conversation"));
+  assert.ok(spawnCalls[0].args.includes(sessionId));
+  assert.ok(spawnCalls[0].args.includes("--model"));
+  assert.ok(spawnCalls[0].args.includes("gemini-test-model"));
+  assert.equal(spawnCalls[0].taskId, fallback.task.taskId);
+  assert.equal(fallback.task.remoteStopSupported, true);
+  assert.equal(hub.store.getTask(fallback.task.taskId).pid, process.pid);
+
+  const inspectedFallback = await hub.getOrUpdateResult({ task_id: fallback.task.taskId });
+  assert.equal(inspectedFallback.task.status, "working");
+  assert.match(inspectedFallback.task.statusMessage, /agy CLI is running/i);
+});
+
+test("Antigravity existing-session baseline prevents stale old-reply completion and handles same-text & input_required resumes", async t => {
+  const dir = await temporary(t);
+  const brainDir = path.join(dir, "brain");
+  const sessionId = randomUUID();
+  const transcriptPath = path.join(brainDir, sessionId, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(transcriptPath), { recursive: true });
+
+  const writeTranscript = async (entries, mtimeMs) => {
+    const body = entries.map(e => JSON.stringify(e)).join("\n") + "\n";
+    await writeFile(transcriptPath, body, "utf8");
+    const ts = new Date(mtimeMs);
+    await utimes(transcriptPath, ts, ts);
+  };
+
+  const t0 = 1_770_000_000_000;
+  let fakeNow = t0;
+  let metadataStdout = JSON.stringify({ running: false });
+
+  const entries = [
+    { type: "USER_INPUT", content: "previous prompt", timestamp: new Date(t0 - 300_000).toISOString() },
+    { type: "PLANNER_RESPONSE", status: "DONE", content: "old completed reply", timestamp: new Date(t0 - 240_000).toISOString() },
+  ];
+  await writeTranscript(entries, t0 - 240_000);
+
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => "language_server_mock",
+    findAgyCli: () => "",
+    findActiveHub: () => ({ pid: process.pid, httpPort: 54322, csrfToken: "csrf-baseline" }),
+    brainDir,
+    now: () => fakeNow,
+    execAgentApi: async (_file, args) => {
+      if (args[1] === "get-conversation-metadata") {
+        return { stdout: metadataStdout, stderr: "" };
+      }
+      return { stdout: "sent", stderr: "" };
+    },
+  });
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["antigravity", adapter]]),
+  });
+
+  const job1 = await hub.dispatchTask({ target: sessionId, prompt: "turn 2 prompt" });
+  const task1Stored = hub.store.getTask(job1.task.taskId);
+  assert.equal(task1Stored.baselineLineCount, 2);
+  assert.equal(task1Stored.baselineSummary, "old completed reply");
+
+  // 1. Transcript untouched (> 180s old): must NOT misclassify stale reply as completed.
+  fakeNow = t0 + 10_000;
+  let poll1 = await hub.getOrUpdateResult({ task_id: job1.task.taskId });
+  assert.equal(poll1.task.status, "working");
+  assert.match(poll1.task.statusMessage, /Waiting for Antigravity session/i);
+
+  // 2. Only USER_INPUT appended and > 180s elapsed: must STILL wait, not fall back to old PLANNER_RESPONSE.
+  entries.push({ type: "USER_INPUT", content: "turn 2 prompt", timestamp: new Date(t0 + 15_000).toISOString() });
+  await writeTranscript(entries, t0 + 15_000);
+  fakeNow = t0 + 250_000;
+  poll1 = await hub.getOrUpdateResult({ task_id: job1.task.taskId });
+  assert.equal(poll1.task.status, "working");
+
+  // 3. New PLANNER_RESPONSE written while metadata still says running: keep working until idle.
+  entries.push({ type: "PLANNER_RESPONSE", status: "DONE", content: "fresh turn 2 reply", timestamp: new Date(t0 + 255_000).toISOString() });
+  await writeTranscript(entries, t0 + 255_000);
+  fakeNow = t0 + 256_000;
+  metadataStdout = JSON.stringify({ running: true });
+  poll1 = await hub.getOrUpdateResult({ task_id: job1.task.taskId });
+  assert.equal(poll1.task.status, "working");
+
+  metadataStdout = JSON.stringify({ running: false });
+  poll1 = await hub.getOrUpdateResult({ task_id: job1.task.taskId });
+  assert.equal(poll1.task.status, "completed");
+  assert.equal(poll1.task.result.summary, "fresh turn 2 reply");
+
+  // 4. Same-text reply on a brand-new turn (new plannerLineIndex >= baselineLineCount) must complete.
+  fakeNow = t0 + 300_000;
+  const job2 = await hub.dispatchTask({ target: sessionId, prompt: "repeat previous answer" });
+  entries.push({ type: "USER_INPUT", content: "repeat previous answer", timestamp: new Date(t0 + 301_000).toISOString() });
+  entries.push({ type: "PLANNER_RESPONSE", status: "DONE", content: "fresh turn 2 reply", timestamp: new Date(t0 + 302_000).toISOString() });
+  await writeTranscript(entries, t0 + 302_000);
+  fakeNow = t0 + 303_000;
+  const poll2 = await hub.getOrUpdateResult({ task_id: job2.task.taskId });
+  assert.equal(poll2.task.status, "completed");
+  assert.equal(poll2.task.result.summary, "fresh turn 2 reply");
+
+  // 5. input_required (ask_question) -> agent_notify via raw UUID refreshes baseline and waits for next turn.
+  fakeNow = t0 + 400_000;
+  const job3 = await hub.dispatchTask({ target: sessionId, prompt: "ask before deploy" });
+  entries.push({ type: "USER_INPUT", content: "ask before deploy", timestamp: new Date(t0 + 401_000).toISOString() });
+  entries.push({
+    type: "PLANNER_RESPONSE",
+    status: "DONE",
+    content: "Confirm production deploy?",
+    tool_calls: [{ id: "tc_1", name: "ask_question" }],
+    timestamp: new Date(t0 + 402_000).toISOString(),
+  });
+  await writeTranscript(entries, t0 + 402_000);
+  fakeNow = t0 + 403_000;
+  let poll3 = await hub.getOrUpdateResult({ task_id: job3.task.taskId });
+  assert.equal(poll3.task.status, "input_required");
+
+  fakeNow = t0 + 410_000;
+  const resumed = await hub.notifyOrInbox({
+    task_id: job3.task.taskId,
+    to_agent: sessionId,
+    message: "yes, proceed",
+    from_agent: "reviewer",
+  });
+  assert.equal(resumed.delivery, "push");
+  assert.equal(resumed.task.status, "working");
+  assert.equal(hub.store.getTask(job3.task.taskId).baselineLineCount, entries.length);
+
+  // Polling before new planner response must NOT bounce back to stale input_required.
+  fakeNow = t0 + 415_000;
+  poll3 = await hub.getOrUpdateResult({ task_id: job3.task.taskId });
+  assert.equal(poll3.task.status, "working");
+
+  entries.push({ type: "USER_INPUT", content: "yes, proceed", timestamp: new Date(t0 + 416_000).toISOString() });
+  entries.push({ type: "PLANNER_RESPONSE", status: "DONE", content: "Deployed cleanly.", timestamp: new Date(t0 + 418_000).toISOString() });
+  await writeTranscript(entries, t0 + 418_000);
+  fakeNow = t0 + 419_000;
+  poll3 = await hub.getOrUpdateResult({ task_id: job3.task.taskId });
+  assert.equal(poll3.task.status, "completed");
+  assert.equal(poll3.task.result.summary, "Deployed cleanly.");
 });

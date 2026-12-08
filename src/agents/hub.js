@@ -143,8 +143,30 @@ export class AgentHub {
   }
 
   async pushTask(provider, task, params) {
+    const preBaseline =
+      typeof provider?.captureBaseline === "function" && params?.targetId
+        ? provider.captureBaseline(params.targetId)
+        : null;
     try {
-      return await provider.pushMessage(params);
+      const pushRes = await provider.pushMessage(params);
+      if (task?.taskId) {
+        const patch = {};
+        const baseline =
+          pushRes && typeof pushRes === "object" && pushRes.baseline && typeof pushRes.baseline === "object"
+            ? pushRes.baseline
+            : preBaseline;
+        if (baseline && typeof baseline === "object") {
+          Object.assign(patch, baseline);
+        }
+        if (pushRes?.pid) {
+          patch.pid = pushRes.pid;
+          patch.remoteStopSupported = true;
+        }
+        if (Object.keys(patch).length > 0) {
+          this.store.updateTask(task.taskId, patch);
+        }
+      }
+      return pushRes;
     } catch {
       this.store.updateTask(task.taskId, { status: "failed", statusMessage: "Provider delivery failed", pid: null });
       throw new Error(`Provider delivery failed for task ${task.taskId}.`);
@@ -204,17 +226,16 @@ export class AgentHub {
           ttlMs,
           remoteStopSupported: chosenEngine !== "antigravity",
         });
-        const pushRes = await this.pushTask(provider, task, {
+        await this.pushTask(provider, task, {
           targetId: registeredTarget.targetId,
           title: title || `Task ${task.taskId}`,
           message: `[Task ${task.taskId}${from_agent ? ` from ${from_agent}` : ""}]\n${prompt}`,
           cwd: registeredTarget.workspace || resolvedCwd,
+          model,
           taskId: task.taskId,
           store: this.store,
         });
-        if (pushRes?.pid) {
-          task = this.store.updateTask(task.taskId, { pid: pushRes.pid });
-        }
+        task = this.store.getTask(task.taskId) || task;
         this.store.setAgentStatus(registeredTarget.agentId, "busy");
         delivery = "push";
       } else if (canPushProvider && !registeredTarget.targetId) {
@@ -265,7 +286,12 @@ export class AgentHub {
         targetId: cleanTarget,
         title: title || `Task ${task.taskId}`,
         message: `[Task ${task.taskId}${from_agent ? ` from ${from_agent}` : ""}]\n${prompt}`,
+        cwd: resolvedCwd,
+        model,
+        taskId: task.taskId,
+        store: this.store,
       });
+      task = this.store.getTask(task.taskId) || task;
       delivery = "push";
     } else if (cleanTarget && !targetIsEngine && !cleanEngine) {
       chosenEngine = "custom";
@@ -592,20 +618,39 @@ export class AgentHub {
     const pushEngine = reg?.deliveryMode === "push" ? reg.engine : rawUuid ? "antigravity" : "";
     const pushTargetId = reg?.targetId || rawUuid;
 
+    const existingTaskBefore = task_id ? this.store.getTask(task_id) : null;
+    const targetMatchesTask = Boolean(
+      existingTaskBefore &&
+        (existingTaskBefore.targetAgent === (reg?.agentId || cleanTo) ||
+          (Boolean(pushTargetId) && existingTaskBefore.sessionId === pushTargetId))
+    );
+    const shouldResumeTask = Boolean(
+      existingTaskBefore && existingTaskBefore.status === "input_required" && targetMatchesTask
+    );
+
+    let pushBaseline = null;
+    let pushPid = null;
     if (pushEngine && pushTargetId && this.providers.has(pushEngine)) {
       const provider = this.providers.get(pushEngine);
       if (provider.probe().available && provider.pushMessage) {
+        const preBaseline =
+          typeof provider.captureBaseline === "function" ? provider.captureBaseline(pushTargetId) : null;
         try {
           const pushRes = await provider.pushMessage({
             targetId: pushTargetId,
             title: title || (from_agent ? `Message from ${from_agent}` : "Agent Notification"),
             message: from_agent ? `[From ${from_agent}] ${message}` : message,
             cwd: reg?.workspace || this.defaultCwd,
-            taskId: task_id || undefined,
-            store: this.store,
+            taskId: shouldResumeTask ? task_id : undefined,
+            store: shouldResumeTask ? this.store : undefined,
           });
           delivery = "push";
           pushOutput = pushRes?.output || "";
+          pushPid = pushRes?.pid || null;
+          pushBaseline =
+            pushRes && typeof pushRes === "object" && pushRes.baseline && typeof pushRes.baseline === "object"
+              ? pushRes.baseline
+              : preBaseline;
         } catch (err) {
           pushError = err instanceof Error ? err.message : String(err);
           delivery = "inbox_fallback";
@@ -629,14 +674,13 @@ export class AgentHub {
     }
 
     let updatedTask = null;
-    if (task_id) {
-      const existingTask = this.store.getTask(task_id);
-      if (existingTask && existingTask.status === "input_required" && existingTask.targetAgent === (reg?.agentId || cleanTo)) {
-        updatedTask = this.store.updateTask(task_id, {
-          status: "working",
-          statusMessage: `Input supplied by ${from_agent || "caller"}`,
-        });
-      }
+    if (shouldResumeTask) {
+      updatedTask = this.store.updateTask(task_id, {
+        status: "working",
+        statusMessage: `Input supplied by ${from_agent || "caller"}`,
+        ...(pushBaseline || {}),
+        ...(pushPid ? { pid: pushPid, remoteStopSupported: true } : {}),
+      });
     }
 
     await this.audit({
