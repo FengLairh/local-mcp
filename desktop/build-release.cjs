@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const rceditMod = require("rcedit");
 const { buildWindowsIcon } = require("./build-ico.cjs");
+const { ensureMsiAssets } = require("./build-msi-assets.cjs");
 const {
   ensureCloudflaredBinary,
   ensureCuaDriverBinaries,
@@ -35,41 +36,275 @@ const WIX_UNINSTALL_CUSTOM_ACTION =
 const WIX_UNINSTALL_SEQUENCE_ITEM =
   '<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>';
 
-function injectWixUninstallCleanup(wxsXml) {
+const WIX_CLOSE_APP_CUSTOM_ACTION =
+  '<CustomAction Id="closeRunningApp" Directory="TARGETDIR" ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;Get-Process LocalMCP,cloudflared,frpc,cua-driver -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600&quot;" Execute="immediate" Impersonate="yes" Return="ignore"/>';
+
+const WIX_CLOSE_APP_SEQUENCE_ITEM =
+  '<Custom Action="closeRunningApp" Before="InstallValidate">1</Custom>';
+
+function xmlAttrEscape(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function injectWixUninstallCleanup(wxsXml, options = {}) {
   const xml = String(wxsXml || "");
   if (!xml) {
     throw new Error("Empty WiX project XML.");
   }
-  if (xml.includes('Id="cleanupOnUninstall"') && xml.includes('Action="cleanupOnUninstall"')) {
-    return xml;
+
+  let next = xml;
+
+  // 1. Disable Windows Restart Manager FilesInUse dialog & close running instances before InstallValidate
+  if (!next.includes('Id="MSIRESTARTMANAGERCONTROL"')) {
+    next = next.replace(
+      /(<Product\b[^>]*>)/,
+      '$1\n    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable"/>'
+    );
   }
-  if (/<InstallExecuteSequence\b[^>]*>/.test(xml) && xml.includes("</InstallExecuteSequence>")) {
-    let next = xml;
-    if (!next.includes('Id="cleanupOnUninstall"')) {
+
+  // 2. Speed up upgrades by avoiding full pre-uninstall file churn
+  if (/<MajorUpgrade\b[^>]*>/.test(next) && !/Schedule=/.test(next)) {
+    next = next.replace(
+      /<MajorUpgrade\b/,
+      '<MajorUpgrade Schedule="afterInstallExecute"'
+    );
+  }
+
+  // 3. Inject uninstall cleanup & pre-validate process closer into InstallExecuteSequence / InstallUISequence
+  const hasCleanupAction = next.includes('Id="cleanupOnUninstall"');
+  const hasCleanupSeq = next.includes('Action="cleanupOnUninstall"');
+  const hasCloseAction = next.includes('Id="closeRunningApp"');
+  const hasCloseExecSeq =
+    /<InstallExecuteSequence\b[^>]*>[\s\S]*?Action="closeRunningApp"[\s\S]*?<\/InstallExecuteSequence>/.test(next);
+
+  const actionDecls = [];
+  if (!hasCleanupAction) actionDecls.push(`    ${WIX_UNINSTALL_CUSTOM_ACTION}`);
+  if (!hasCloseAction) actionDecls.push(`    ${WIX_CLOSE_APP_CUSTOM_ACTION}`);
+
+  if (/<InstallExecuteSequence\b[^>]*>/.test(next) && next.includes("</InstallExecuteSequence>")) {
+    if (actionDecls.length > 0) {
       next = next.replace(
         /(<InstallExecuteSequence\b[^>]*>)/,
-        `${WIX_UNINSTALL_CUSTOM_ACTION}\n      $1`
+        `${actionDecls.join("\n")}\n      $1`
       );
     }
-    if (!next.includes('Action="cleanupOnUninstall"')) {
+    if (!hasCloseExecSeq) {
+      next = next.replace(
+        /(<InstallExecuteSequence\b[^>]*>)/,
+        `$1\n          ${WIX_CLOSE_APP_SEQUENCE_ITEM}`
+      );
+    }
+    if (!hasCleanupSeq) {
       next = next.replace(
         "</InstallExecuteSequence>",
         `  ${WIX_UNINSTALL_SEQUENCE_ITEM}\n        </InstallExecuteSequence>`
       );
     }
-    return next;
-  }
-  if (xml.includes("</Product>")) {
+  } else if (next.includes("</Product>")) {
     const snippet = [
-      `    ${WIX_UNINSTALL_CUSTOM_ACTION}`,
+      ...actionDecls,
       "    <InstallExecuteSequence>",
+      `      ${WIX_CLOSE_APP_SEQUENCE_ITEM}`,
       `      ${WIX_UNINSTALL_SEQUENCE_ITEM}`,
       "    </InstallExecuteSequence>",
       "  </Product>",
     ].join("\n");
-    return xml.replace("</Product>", snippet);
+    next = next.replace("</Product>", snippet);
+  } else {
+    throw new Error("Unable to locate <InstallExecuteSequence> or </Product> in WiX XML.");
   }
-  throw new Error("Unable to locate <InstallExecuteSequence> or </Product> in WiX XML.");
+
+  // 4. Optional branding bitmaps, streamlined 2-step UI, localized font & culture overrides
+  if (options.dialogBmpPath && !next.includes('Id="WixUIDialogBmp"')) {
+    next = next.replace(
+      "</Product>",
+      `    <WixVariable Id="WixUIDialogBmp" Value="${xmlAttrEscape(options.dialogBmpPath)}"/>\n  </Product>`
+    );
+  }
+  if (options.bannerBmpPath && !next.includes('Id="WixUIBannerBmp"')) {
+    next = next.replace(
+      "</Product>",
+      `    <WixVariable Id="WixUIBannerBmp" Value="${xmlAttrEscape(options.bannerBmpPath)}"/>\n  </Product>`
+    );
+  }
+
+  if (options.streamlineWizard) {
+    // Skip redundant InstallScopeDlg & InstallDirDlg for single-user installer:
+    // WelcomeDlg -> VerifyReadyDlg -> ProgressDlg -> ExitDialog
+    next = next.replace(
+      /<Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallScopeDlg"([^>]*)>NOT Installed<\/Publish>/,
+      '<Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg"$1>NOT Installed</Publish>'
+    );
+    next = next.replace(
+      /<Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallScopeDlg"([^>]*)>NOT Installed<\/Publish>/,
+      '<Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg"$1>NOT Installed</Publish>'
+    );
+    next = next.replace(
+      /<Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="[^"]*"\/>/,
+      '<Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.LaunchAppText)"/>'
+    );
+  }
+
+  if (options.fontFace) {
+    const face = xmlAttrEscape(options.fontFace);
+    const fontBlock = [
+      "    <UI>",
+      `      <TextStyle Id="LocalMcpFontBigger" FaceName="${face}" Size="12" Bold="yes"/>`,
+      `      <TextStyle Id="LocalMcpFontTitle" FaceName="${face}" Size="10" Bold="yes"/>`,
+      "    </UI>",
+    ].join("\n");
+    if (next.includes('Id="LocalMcpFontBigger"')) {
+      next = next.replace(/FaceName="[^"]*"(\s+Size="(?:12|10)")/g, `FaceName="${face}"$1`);
+    } else if (next.includes("</Product>")) {
+      next = next.replace("</Product>", `${fontBlock}\n  </Product>`);
+    }
+  }
+
+  if (options.languageId) {
+    next = next.replace(
+      /(<Product\b[^>]*\bLanguage=")[^"]+(")/,
+      `$1${String(options.languageId)}$2`
+    );
+  }
+
+  if (options.productName) {
+    next = next.replace(
+      /(<Product\b[^>]*\bName=")[^"]+(")/,
+      `$1${xmlAttrEscape(options.productName)}$2`
+    );
+  }
+
+  return next;
+}
+
+function findWixToolsetDir() {
+  const cacheRoot = path.join(
+    process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || "", "AppData", "Local"),
+    "electron-builder",
+    "Cache"
+  );
+  if (!fs.existsSync(cacheRoot)) return null;
+  const dirs = fs.readdirSync(cacheRoot, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name.startsWith("wix"));
+  for (const d of dirs) {
+    const base = path.join(cacheRoot, d.name);
+    if (fs.existsSync(path.join(base, "candle.exe")) && fs.existsSync(path.join(base, "light.exe"))) {
+      return base;
+    }
+    for (const sub of fs.readdirSync(base, { withFileTypes: true })) {
+      if (!sub.isDirectory()) continue;
+      const cand = path.join(base, sub.name);
+      if (fs.existsSync(path.join(cand, "candle.exe")) && fs.existsSync(path.join(cand, "light.exe"))) {
+        return cand;
+      }
+    }
+  }
+  return null;
+}
+
+function buildAndEmbedLocalizedMsiTransforms({ baseMsiPath, savedWxsPath, appOutDir, cabCacheDir }) {
+  const wixDir = findWixToolsetDir();
+  if (!wixDir) {
+    console.warn("[release] Skipping MSI multilingual transform embedding: WiX cache directory not found.");
+    return;
+  }
+  if (!fs.existsSync(savedWxsPath)) {
+    console.warn("[release] Skipping MSI multilingual transform embedding: saved WXS not found.");
+    return;
+  }
+
+  const workDir = path.join(RELEASE_DIR, "_msi-l10n-work");
+  fs.mkdirSync(workDir, { recursive: true });
+  const baseWxs = fs.readFileSync(savedWxsPath, "utf8");
+  const candleExe = path.join(wixDir, "candle.exe");
+  const lightExe = path.join(wixDir, "light.exe");
+  const l10nDir = path.join(ROOT_DIR, "desktop", "msi-l10n");
+
+  const locales = [
+    {
+      lcid: "2052",
+      culture: "zh-cn",
+      wxl: path.join(l10nDir, "zh-CN.wxl"),
+      fontFace: "Microsoft YaHei UI",
+      productName: DISPLAY_NAME,
+    },
+    {
+      lcid: "1041",
+      culture: "ja-jp",
+      wxl: path.join(l10nDir, "ja-JP.wxl"),
+      fontFace: "Yu Gothic UI",
+      productName: ASCII_NAME,
+    },
+  ];
+
+  const transformSpecs = [];
+  try {
+    for (const loc of locales) {
+      console.log(`[release] Building localized MSI transform (${loc.culture} / ${loc.lcid})...`);
+      const locWxsPath = path.join(workDir, `project-${loc.lcid}.wxs`);
+      const locObjPath = path.join(workDir, `project-${loc.lcid}.wixobj`);
+      const locMsiPath = path.join(workDir, `loc-${loc.lcid}.msi`);
+
+      const locXml = injectWixUninstallCleanup(baseWxs, {
+        languageId: loc.lcid,
+        fontFace: loc.fontFace,
+        productName: loc.productName,
+      });
+      fs.writeFileSync(locWxsPath, locXml, "utf8");
+
+      execFileSync(
+        candleExe,
+        ["-arch", "x64", `-dappDir=${appOutDir}`, "-out", locObjPath, locWxsPath],
+        { cwd: workDir, stdio: "inherit" }
+      );
+      execFileSync(
+        lightExe,
+        [
+          "-out",
+          locMsiPath,
+          "-spdb",
+          "-sw1076",
+          "-sval",
+          `-dappDir=${appOutDir}`,
+          "-ext",
+          "WixUIExtension",
+          "-loc",
+          loc.wxl,
+          `-cultures:${loc.culture}`,
+          "-cc",
+          cabCacheDir,
+          locObjPath,
+        ],
+        { cwd: workDir, stdio: "inherit" }
+      );
+      transformSpecs.push(`${loc.lcid}=${locMsiPath}`);
+    }
+
+    const embedScript = path.join(ROOT_DIR, "desktop", "msi-embed-l10n.ps1");
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        embedScript,
+        "-BaseMsi",
+        baseMsiPath,
+        "-TransformsSpec",
+        transformSpecs.join(";"),
+      ],
+      { cwd: ROOT_DIR, stdio: "inherit" }
+    );
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(cabCacheDir, { recursive: true, force: true });
+  }
 }
 
 function pruneNodeModules(modulesDir) {
@@ -307,11 +542,19 @@ async function main() {
     fs.rmSync(path.join(portableDir, "portable.flag"), { force: true });
     fs.rmSync(path.join(portableDir, "data"), { recursive: true, force: true });
 
+    const msiAssets = ensureMsiAssets(path.join(ROOT_DIR, "desktop", ".generated"));
     const msiName = `${ASCII_NAME}-${PKG_VERSION}-win-x64.msi`;
+    const msiOutputPath = path.join(RELEASE_DIR, msiName);
     const ebConfigPath = path.join(RELEASE_DIR, "_eb-msi.cjs");
+    const savedWxsPath = path.join(RELEASE_DIR, "_msi-project-patched.wxs");
+    const cabCacheDir = path.join(RELEASE_DIR, "_msi-cab-cache");
+    const enWxlPath = path.join(ROOT_DIR, "desktop", "msi-l10n", "en-US.wxl");
+    fs.rmSync(cabCacheDir, { recursive: true, force: true });
+    fs.mkdirSync(cabCacheDir, { recursive: true });
+
     const ebConfig = {
       appId: "dev.localmcp.desktop",
-      productName: DISPLAY_NAME,
+      productName: ASCII_NAME,
       publish: null,
       copyright: "Copyright (c) 2026 Tong Li (ssesweb)",
       directories: {
@@ -323,44 +566,69 @@ async function main() {
         executableName: ASCII_NAME,
       },
       msi: {
-        oneClick: true,
+        oneClick: false,
         perMachine: false,
         createDesktopShortcut: true,
         createStartMenuShortcut: true,
         shortcutName: DISPLAY_NAME,
         runAfterFinish: true,
+        warningsAsErrors: false,
+        additionalLightArgs: [
+          "-loc",
+          enWxlPath,
+          "-cultures:en-us",
+          "-cc",
+          cabCacheDir,
+        ],
         artifactName: msiName,
       },
     };
     const buildReleaseModulePath = path.join(ROOT_DIR, "desktop", "build-release.cjs");
+    const injectOpts = {
+      dialogBmpPath: msiAssets.dialogBmpPath,
+      bannerBmpPath: msiAssets.bannerBmpPath,
+      streamlineWizard: true,
+      fontFace: "Segoe UI",
+    };
     const ebConfigSource = [
       '"use strict";',
       'const fs = require("node:fs");',
       `const { injectWixUninstallCleanup } = require(${JSON.stringify(buildReleaseModulePath)});`,
       `const baseConfig = ${JSON.stringify(ebConfig, null, 2)};`,
+      `const injectOpts = ${JSON.stringify(injectOpts, null, 2)};`,
+      `const savedWxsPath = ${JSON.stringify(savedWxsPath)};`,
       "module.exports = {",
       "  ...baseConfig,",
       "  msiProjectCreated: async (wxsPath) => {",
       '    const raw = fs.readFileSync(wxsPath, "utf8");',
-      "    const patched = injectWixUninstallCleanup(raw);",
+      "    const patched = injectWixUninstallCleanup(raw, injectOpts);",
       '    fs.writeFileSync(wxsPath, patched, "utf8");',
+      '    fs.writeFileSync(savedWxsPath, patched, "utf8");',
       "  },",
       "};",
       "",
     ].join("\n");
     fs.writeFileSync(ebConfigPath, ebConfigSource, "utf8");
 
-    console.log("[release] Building single-user Windows MSI installer via electron-builder...");
+    console.log("[release] Building single-user multilingual Windows MSI installer via electron-builder...");
     const ebBin = path.join(ROOT_DIR, "node_modules", ".bin", "electron-builder.cmd");
     execSync(`"${ebBin}" --win msi --x64 --publish never --prepackaged "${portableDir}" --config "${ebConfigPath}"`, {
       cwd: ROOT_DIR,
       stdio: "inherit",
     });
 
+    buildAndEmbedLocalizedMsiTransforms({
+      baseMsiPath: msiOutputPath,
+      savedWxsPath,
+      appOutDir: portableDir,
+      cabCacheDir,
+    });
+
     // Restore portable markers in portableDir so the unpacked portable folder remains ready to run.
     fs.writeFileSync(path.join(portableDir, "portable.flag"), "portable=1\n", "utf8");
     fs.mkdirSync(path.join(portableDir, "data"), { recursive: true });
     fs.rmSync(ebConfigPath, { force: true });
+    fs.rmSync(savedWxsPath, { force: true });
   }
 
   console.log("[release] Building lightweight hot-patch bundle...");

@@ -1,9 +1,38 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
+@font-face {
+  font-family: "Chakra Petch";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./assets/fonts/chakra-petch-500.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+2000-206F;
+}
+
+@font-face {
+  font-family: "Chakra Petch";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./assets/fonts/chakra-petch-600.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+2000-206F;
+}
+
+@font-face {
+  font-family: "Chakra Petch";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./assets/fonts/chakra-petch-700.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+2000-206F;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -65,8 +94,8 @@
   --core-active-bg: #161513;
   --core-active-fg: #f8f7f4;
   --panel-shadow: 0 6px 20px -10px rgba(22, 21, 19, 0.10);
-  --font-sans: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", monospace;
+  --font-sans: "Chakra Petch", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Chakra Petch", "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
 }
 
 .dark {
@@ -121,6 +150,9 @@
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
     user-select: none;
+  }
+  .font-mono {
+    font-variant-numeric: tabular-nums;
   }
 }
 
@@ -283,28 +315,6 @@
   align-items: center;
   justify-content: center;
   perspective: 760px;
-}
-
-.hg-pulse-wave {
-  position: absolute;
-  width: 184px;
-  height: 184px;
-  border-radius: 50%;
-  border: 1px solid var(--foreground);
-  pointer-events: none;
-  opacity: 0;
-}
-
-.dark .hg-pulse-wave {
-  border-color: var(--hg-accent);
-}
-
-.hg-core-frame.is-connected .hg-pulse-wave {
-  animation: hg-ping 3.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
-}
-
-.hg-core-frame.is-connected .hg-pulse-wave.is-delayed {
-  animation-delay: 1.6s;
 }
 
 .hg-comet-ring {
@@ -475,19 +485,21 @@
   color: var(--core-active-fg);
   border-color: var(--foreground);
   box-shadow:
-    0 18px 36px -14px rgba(17, 18, 20, 0.45),
-    inset 0 0 0 3px var(--hg-accent),
-    inset 0 0 0 6px var(--core-active-bg),
-    inset 0 0 0 7px color-mix(in srgb, var(--hg-accent) 32%, transparent);
+    0 calc(18px - var(--hg-dip, 0) * 8px) calc(36px - var(--hg-dip, 0) * 14px) -14px rgba(17, 18, 20, 0.48),
+    0 0 0 calc(var(--hg-dip, 0) * 2.5px) rgba(224, 172, 66, 0.28),
+    inset 0 0 0 calc(3px + var(--hg-dip, 0) * 2.2px) var(--hg-accent),
+    inset 0 0 0 calc(6px + var(--hg-dip, 0) * 1.8px) var(--core-active-bg),
+    inset 0 0 0 calc(7px + var(--hg-dip, 0) * 1.8px) color-mix(in srgb, var(--hg-accent) 36%, transparent);
 }
 
 .dark .hg-core-frame.is-connected .hg-core-disc {
-  border-color: rgba(223, 176, 83, 0.45);
+  border-color: rgba(223, 176, 83, 0.48);
   box-shadow:
-    0 18px 36px -14px rgba(0, 0, 0, 0.82),
-    inset 0 0 0 1.5px rgba(223, 176, 83, 0.65),
-    inset 0 0 0 6px var(--core-active-bg),
-    inset 0 0 0 7px rgba(242, 239, 233, 0.08);
+    0 calc(18px - var(--hg-dip, 0) * 8px) calc(36px - var(--hg-dip, 0) * 14px) -14px rgba(0, 0, 0, 0.85),
+    0 0 0 calc(var(--hg-dip, 0) * 2.5px) rgba(223, 176, 83, 0.28),
+    inset 0 0 0 calc(1.5px + var(--hg-dip, 0) * 2px) rgba(235, 192, 104, 0.85),
+    inset 0 0 0 calc(6px + var(--hg-dip, 0) * 1.8px) var(--core-active-bg),
+    inset 0 0 0 calc(7px + var(--hg-dip, 0) * 1.8px) rgba(242, 239, 233, 0.1);
 }
 
 .hg-core-frame.is-error .hg-core-disc {
@@ -581,17 +593,6 @@
   }
 }
 
-@keyframes hg-ping {
-  0% {
-    transform: scale(0.98);
-    opacity: 0.42;
-  }
-  100% {
-    transform: scale(1.42);
-    opacity: 0;
-  }
-}
-
 @keyframes hg-eq-wave {
   0%, 100% {
     transform: scaleY(0.28);
@@ -607,7 +608,6 @@
   .hg-core-frame.is-connected .hg-comet-ring,
   .hg-core-frame.is-connecting .hg-comet-ring,
   .hg-core-frame.is-connected .hg-ring-vernier,
-  .hg-core-frame.is-connected .hg-pulse-wave,
   .hg-eq-bar {
     animation: none;
   }

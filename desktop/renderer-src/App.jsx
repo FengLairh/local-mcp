@@ -11,6 +11,7 @@ import {
   FileText,
   Folder,
   Minus,
+  Monitor,
   Moon,
   Package,
   Power,
@@ -91,7 +92,7 @@ function formatFreedBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatAuditEntry(rec, idx = 0, logsCopy) {
+function formatAuditEntry(rec, idx = 0, logsCopy, toolNames) {
   if (!rec || typeof rec !== "object") return rec;
   if (rec.raw && String(rec.raw).trim().startsWith("{")) {
     try {
@@ -101,27 +102,35 @@ function formatAuditEntry(rec, idx = 0, logsCopy) {
           obj.ok === false ||
           obj.status === "error" ||
           (typeof obj.exitCode === "number" && obj.exitCode !== 0);
+        const authText = obj.authKind
+          ? obj.authKind === "secret-key"
+            ? logsCopy?.authSecret || "密钥鉴权"
+            : obj.authKind === "ui-session"
+            ? logsCopy?.authCockpit || "远程工作台"
+            : obj.authKind === "oauth"
+            ? "OAuth"
+            : String(obj.authKind)
+          : "";
+        const durationText = typeof obj.durationMs === "number" ? `${obj.durationMs}ms` : "";
         const parts = [];
         if (isError) parts.push(logsCopy?.auditFailed || "调用失败");
-        if (typeof obj.durationMs === "number") parts.push(`${obj.durationMs}ms`);
-        if (obj.authKind) {
-          parts.push(
-            obj.authKind === "secret-key"
-              ? logsCopy?.authSecret || "密钥鉴权"
-              : obj.authKind === "ui-session"
-              ? logsCopy?.authCockpit || "远程工作台"
-              : obj.authKind === "oauth"
-              ? "OAuth"
-              : String(obj.authKind)
-          );
-        }
+        if (durationText) parts.push(durationText);
+        if (authText) parts.push(authText);
+        const label = toolNames?.[obj.tool] || "";
+        const head = label && label !== obj.tool ? `${label} [${obj.tool}]` : `[${obj.tool}]`;
         return {
           ...rec,
           id: rec.id || `${obj.time || idx}-${idx}`,
           time: obj.time || rec.time || "",
           level: isError ? "error" : "info",
           tool: obj.tool,
-          message: parts.length > 0 ? `[${obj.tool}]  ${parts.join(" · ")}` : `[${obj.tool}]`,
+          message: parts.length > 0 ? `${head}  ${parts.join(" · ")}` : head,
+          auditMeta: {
+            label: label || obj.tool,
+            tool: obj.tool,
+            durationText,
+            authText,
+          },
         };
       }
     } catch {}
@@ -797,6 +806,253 @@ export default function App() {
   const coreRotY = useSpring(coreRotYRaw, coreSpring);
   const gimbalAngle = useSpring(gimbalAngleRaw, { stiffness: 170, damping: 24, mass: 0.8 });
 
+  const rippleCanvasRef = useRef(null);
+  const signalPulsesRef = useRef([]);
+  const lastSignalKickRef = useRef(0);
+  const [recentSignal, setRecentSignal] = useState(null);
+  const recentSignalTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (view !== "connect") return undefined;
+    const canvas = rippleCanvasRef.current;
+    const stageEl = stageRef.current;
+    const coreEl = coreFrameRef.current;
+    if (!canvas || !stageEl || !coreEl) return undefined;
+
+    const isActive = state?.phase === "connected" || state?.phase === "connecting";
+    const reducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const ctx = canvas.getContext("2d", { alpha: true });
+    if (!ctx) return undefined;
+
+    if (!isActive || reducedMotion) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return undefined;
+    }
+
+    let width = 0;
+    let height = 0;
+    let cx = 0;
+    let cy = 0;
+    let maxR = 960;
+    const startR = 96;
+
+    const syncGeometry = () => {
+      const canvasRect = canvas.getBoundingClientRect();
+      const cRect = coreEl.getBoundingClientRect();
+      if (!canvasRect.width || !canvasRect.height || !cRect.width) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      width = Math.ceil(canvasRect.width);
+      height = Math.ceil(canvasRect.height);
+      const targetW = Math.round(width * dpr);
+      const targetH = Math.round(height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cx = cRect.left + cRect.width / 2 - canvasRect.left;
+      cy = cRect.top + cRect.height / 2 - canvasRect.top;
+      const maxDx = Math.max(cx, width - cx);
+      const maxDy = Math.max(cy, height - cy);
+      maxR = Math.max(460, Math.ceil(Math.hypot(maxDx, maxDy)) + 32);
+    };
+
+    syncGeometry();
+    const settleTimer = setTimeout(syncGeometry, 200);
+    const ro = new ResizeObserver(syncGeometry);
+    ro.observe(canvas);
+    ro.observe(coreEl);
+    window.addEventListener("resize", syncGeometry);
+
+    const isConnecting = state?.phase === "connecting";
+    const periodMs = isConnecting ? 2200 : 6000;
+    const waveCount = isConnecting ? 2 : 3;
+    const beatMs = periodMs / waveCount; // 2000ms per connected pulse beat
+    const dipEnd = 0.13; // 260ms soft press-down accumulation
+    const settleEnd = 0.56; // 860ms underdamped spring rebound & settle
+    const burstDurationMs = 1500;
+    const startTime = performance.now();
+    let rafId = 0;
+
+    const discEl = coreEl.querySelector(".hg-core-disc");
+
+    // Gentle water ease-out curve
+    const easeWater = (t) => 1 - Math.pow(1 - t, 2.35);
+
+    const drawRing = (r, lineWidth, rgba) => {
+      if (r <= 1 || lineWidth <= 0.15) return;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = rgba;
+      ctx.stroke();
+    };
+
+    const resetDiscStyle = () => {
+      if (!discEl) return;
+      discEl.style.removeProperty("scale");
+      discEl.style.removeProperty("--hg-dip");
+    };
+
+    const render = (now) => {
+      if (document.hidden) {
+        rafId = requestAnimationFrame(render);
+        return;
+      }
+      ctx.clearRect(0, 0, width, height);
+      const elapsed = now - startTime;
+      const rgb = isDark ? "238, 198, 114" : "186, 134, 34";
+      const glowRgb = isDark ? "223, 176, 83" : "218, 162, 52";
+      const span = (isConnecting ? maxR * 0.42 : maxR) - startR;
+
+      // Connecting: inward converging rings gathering toward the dial core
+      if (isConnecting) {
+        resetDiscStyle();
+        const gatherSpan = 148;
+        for (let i = 0; i < 2; i += 1) {
+          const phase = ((elapsed + (i * periodMs) / 2) % periodMs) / periodMs;
+          const p = easeWater(phase);
+          const r = startR + gatherSpan * (1 - p);
+          const alpha = Math.sin(phase * Math.PI) * 0.72;
+          const w = 1.1 + p * 1.4;
+          drawRing(r, w * 2.8, `rgba(${glowRgb}, ${(alpha * 0.14).toFixed(4)})`);
+          drawRing(r, w, `rgba(${rgb}, ${(alpha * (isDark ? 0.62 : 0.56)).toFixed(4)})`);
+        }
+      } else {
+        // Connected: physics-synced core disc dip + underdamped spring rebound
+        if (discEl) {
+          const beatPhase = (elapsed % beatMs) / beatMs;
+          let dipAmount = 0; // 1 = max press down, negative = slight spring overshoot
+          if (beatPhase < dipEnd) {
+            const u = beatPhase / dipEnd;
+            // Soft weighted press-in (easeInOutSine)
+            dipAmount = 0.5 - 0.5 * Math.cos(Math.PI * u);
+          } else if (beatPhase < settleEnd) {
+            const u = (beatPhase - dipEnd) / (settleEnd - dipEnd);
+            // Underdamped spring: crisp rebound with gentle overshoot & micro-settle
+            dipAmount = Math.exp(-5.8 * u) * Math.cos(13.2 * u);
+          }
+
+          // Overlay crisp tactile spring kick when a real MCP tool call arrives
+          const kickAge = now - lastSignalKickRef.current;
+          if (kickAge >= 0 && kickAge < 760) {
+            const kt = kickAge / 760;
+            let kickDip = 0;
+            if (kt < 0.16) {
+              kickDip = 0.5 - 0.5 * Math.cos(Math.PI * (kt / 0.16));
+            } else {
+              const ku = (kt - 0.16) / 0.84;
+              kickDip = Math.exp(-6.2 * ku) * Math.cos(14.0 * ku);
+            }
+            if (Math.abs(kickDip * 1.15) > Math.abs(dipAmount)) {
+              dipAmount = kickDip * 1.15;
+            }
+          }
+
+          const scaleVal = 1 - dipAmount * 0.032; // dips to 0.968, overshoots to ~1.011
+          const ringBoost = Math.max(0, dipAmount);
+          discEl.style.scale = scaleVal.toFixed(4);
+          discEl.style.setProperty("--hg-dip", ringBoost.toFixed(3));
+        }
+
+        // Connected: ambient outward full-screen water ripples released at exact rebound moment (dipEnd)
+        const releaseShiftMs = dipEnd * beatMs;
+        for (let i = 0; i < waveCount; i += 1) {
+          const shifted = elapsed - releaseShiftMs + i * beatMs;
+          if (shifted < 0) continue;
+          const phase = (shifted % periodMs) / periodMs;
+          const p = easeWater(phase);
+          const r = startR + span * p;
+
+          const fadeIn = Math.min(1, phase / 0.07);
+          const fadeOut = Math.pow(1 - phase, 1.35);
+          const alpha = fadeIn * fadeOut;
+
+          const coreW = 2.6 * (1 - p * 0.78);
+          const haloW = coreW * 3.4;
+
+          drawRing(r, haloW, `rgba(${glowRgb}, ${(alpha * (isDark ? 0.11 : 0.1)).toFixed(4)})`);
+          drawRing(r, coreW, `rgba(${rgb}, ${(alpha * (isDark ? 0.56 : 0.52)).toFixed(4)})`);
+
+          if (r > startR + 22) {
+            const echoR = r - 18 - p * 18;
+            const echoW = Math.max(0.35, coreW * 0.45);
+            drawRing(echoR, echoW, `rgba(${rgb}, ${(alpha * 0.28).toFixed(4)})`);
+          }
+        }
+
+        // Real MCP tool-call signal pulses (distinct hue + crisp full-screen sweep)
+        const activeSignals = signalPulsesRef.current;
+        if (activeSignals.length > 0) {
+          const sigDurMs = 2100;
+          let writeIdx = 0;
+          for (let i = 0; i < activeSignals.length; i += 1) {
+            const sig = activeSignals[i];
+            const age = now - sig.bornAt;
+            if (age < 0 || age >= sigDurMs) continue;
+            activeSignals[writeIdx++] = sig;
+            const st = age / sigDurMs;
+            const sp = easeWater(st);
+            const sr = startR + (maxR - startR) * sp;
+            const sFadeIn = Math.min(1, st / 0.06);
+            const sFadeOut = Math.pow(1 - st, 1.25);
+            const sAlpha = sFadeIn * sFadeOut;
+            const sCoreW = 3.4 * (1 - sp * 0.76);
+            const sRgb =
+              sig.kind === "error"
+                ? isDark
+                  ? "248, 113, 113"
+                  : "212, 62, 54"
+                : sig.kind === "agent"
+                ? isDark
+                  ? "167, 139, 250"
+                  : "109, 74, 255"
+                : sig.kind === "write"
+                ? isDark
+                  ? "251, 166, 72"
+                  : "216, 112, 18"
+                : isDark
+                ? "94, 234, 212"
+                : "16, 148, 136";
+            drawRing(sr, sCoreW * 3.6, `rgba(${sRgb}, ${(sAlpha * 0.18).toFixed(4)})`);
+            drawRing(sr, sCoreW, `rgba(${sRgb}, ${(sAlpha * 0.82).toFixed(4)})`);
+            if (sr > startR + 26) {
+              drawRing(sr - 20 - sp * 16, Math.max(0.45, sCoreW * 0.48), `rgba(${sRgb}, ${(sAlpha * 0.42).toFixed(4)})`);
+            }
+          }
+          activeSignals.length = writeIdx;
+        }
+
+        // Single crisp ignition ripple synced with the first rebound
+        const burstElapsed = elapsed - releaseShiftMs;
+        if (burstElapsed >= 0 && burstElapsed < burstDurationMs) {
+          const bt = burstElapsed / burstDurationMs;
+          const bp = easeWater(bt);
+          const br = startR + (maxR - startR) * bp;
+          const bAlpha = Math.pow(1 - bt, 1.45);
+          const bW = 3.6 * (1 - bp * 0.8);
+          drawRing(br, bW * 3.2, `rgba(${glowRgb}, ${(bAlpha * 0.14).toFixed(4)})`);
+          drawRing(br, bW, `rgba(${rgb}, ${(bAlpha * 0.68).toFixed(4)})`);
+        }
+      }
+
+      rafId = requestAnimationFrame(render);
+    };
+
+    rafId = requestAnimationFrame(render);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
+      ro.disconnect();
+      window.removeEventListener("resize", syncGeometry);
+      resetDiscStyle();
+    };
+  }, [view, state?.phase, isDark]);
+
   const handleStageMouseMove = (e) => {
     const el = stageRef.current;
     if (!el) return;
@@ -928,10 +1184,33 @@ export default function App() {
 
   useEffect(() => {
     if (!api) return undefined;
-    const offAudit = api.onAuditEvent(() => {
+    const offAudit = api.onAuditEvent((entry) => {
       if (view === "logs" && logSource === "audit") {
         void loadLogs("audit");
       }
+      const toolName = String(entry?.tool || entry?.name || "mcp").trim();
+      const isErr =
+        entry?.ok === false ||
+        entry?.status === "error" ||
+        (typeof entry?.exitCode === "number" && entry.exitCode !== 0);
+      const isAgent = /^(?:agent_|ui_session_)/.test(toolName);
+      const isWrite =
+        /^(?:write_file|edit_file|apply_patch|run_shell|run_command|run_powershell|run_applescript|desktop_act|move_mouse|mouse_click|press_keys|type_text|gui_|open_target|open_|transfer_file|expose_port|self_update)/.test(
+          toolName
+        );
+      const kind = isErr ? "error" : isAgent ? "agent" : isWrite ? "write" : "read";
+      const now = performance.now();
+      if (now - lastSignalKickRef.current >= 260) {
+        lastSignalKickRef.current = now;
+        const list = signalPulsesRef.current;
+        list.push({ bornAt: now + 110, kind });
+        if (list.length > 4) list.shift();
+      }
+      setRecentSignal({ tool: toolName, kind, id: Date.now() });
+      if (recentSignalTimerRef.current) clearTimeout(recentSignalTimerRef.current);
+      recentSignalTimerRef.current = setTimeout(() => {
+        setRecentSignal(null);
+      }, 2800);
     });
 
     const offLog = api.onLogLine((entry) => {
@@ -981,7 +1260,11 @@ export default function App() {
     try {
       const { records } = await api.invoke("getLogs", { source: src, limit: 300 });
       const list = Array.isArray(records) ? records : [];
-      setLogRecords(src === "audit" ? list.map((r, i) => formatAuditEntry(r, i, dCopy.logs)) : list);
+      setLogRecords(
+        src === "audit"
+          ? list.map((r, i) => formatAuditEntry(r, i, dCopy.logs, dCopy.toolNames))
+          : list
+      );
     } catch (err) {
       pushToast(err.message || String(err), true);
     }
@@ -1358,7 +1641,7 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex h-full items-center gap-3 pr-1">
+        <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "pr-1" : ""}`}>
           <span
             className={`inline-flex items-center gap-1.5 font-mono text-[13px] font-semibold tracking-wide ${
               state.phase === "connected"
@@ -1402,7 +1685,10 @@ export default function App() {
                 type="button"
                 className="win-btn is-close"
                 aria-label={dCopy.win.hideToTray}
-                onClick={() => api.invoke("winClose")}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  api.invoke("winClose");
+                }}
               >
                 <X size={14} strokeWidth={1.7} />
               </button>
@@ -1456,16 +1742,45 @@ export default function App() {
           </div>
 
           <div className="mt-auto flex flex-col border-t border-border py-1.5">
-            <button
-              type="button"
-              className="flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-normal text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
-              onClick={() => updateSetting({ theme: isDark ? "light" : "dark" })}
-            >
-              {isDark ? <Sun size={15} strokeWidth={1.7} /> : <Moon size={15} strokeWidth={1.7} />}
-              <span className="truncate">
-                {isDark ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark}
-              </span>
-            </button>
+            {(() => {
+              const themeOrder = ["auto", "light", "dark"];
+              const curTheme = themeOrder.includes(state.settings.theme) ? state.settings.theme : "auto";
+              const nextTheme = themeOrder[(themeOrder.indexOf(curTheme) + 1) % themeOrder.length];
+              const themeLabel =
+                curTheme === "auto"
+                  ? UI_COPY.theme.auto
+                  : curTheme === "light"
+                  ? UI_COPY.theme.light
+                  : UI_COPY.theme.dark;
+              return (
+                <button
+                  type="button"
+                  className="flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] font-normal text-muted-foreground transition-colors duration-120 hover:bg-accent/60 hover:text-foreground"
+                  onClick={() => updateSetting({ theme: nextTheme })}
+                >
+                  {curTheme === "auto" ? (
+                    <Monitor size={15} strokeWidth={1.7} className="shrink-0" />
+                  ) : curTheme === "light" ? (
+                    <Sun size={15} strokeWidth={1.7} className="shrink-0" />
+                  ) : (
+                    <Moon size={15} strokeWidth={1.7} className="shrink-0" />
+                  )}
+                  <span className="truncate">{themeLabel}</span>
+                  <span className="ml-auto flex shrink-0 items-center gap-1" aria-hidden="true">
+                    {themeOrder.map((mode) => (
+                      <span
+                        key={mode}
+                        className={`size-1.5 rounded-full transition-colors ${
+                          curTheme === mode
+                            ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                            : "bg-foreground/20"
+                        }`}
+                      />
+                    ))}
+                  </span>
+                </button>
+              );
+            })()}
             <button
               type="button"
               className={`relative flex h-10 w-full cursor-pointer items-center gap-2.5 px-3 text-[13.5px] transition-colors duration-120 ${
@@ -1505,11 +1820,18 @@ export default function App() {
           <span className="hg-crosshair-y" aria-hidden="true" />
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            {view === "connect" && (
+              <canvas
+                ref={rippleCanvasRef}
+                className="pointer-events-none absolute inset-0 z-0 h-full w-full"
+                aria-hidden="true"
+              />
+            )}
             <AnimatePresence mode="wait">
               {view === "connect" && (
                 <motion.section
                   key="connect"
-                  className="flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
+                  className="relative z-10 flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
@@ -1517,8 +1839,6 @@ export default function App() {
                 >
                   <div className="flex flex-col items-center">
                     <div ref={coreFrameRef} className={coreFrameClass}>
-                      <span className="hg-pulse-wave" aria-hidden="true" />
-                      <span className="hg-pulse-wave is-delayed" aria-hidden="true" />
                       <span className="hg-comet-ring" aria-hidden="true" />
 
                       <svg className="hg-ring-outer" viewBox="0 0 268 268" aria-hidden="true">
@@ -1659,12 +1979,47 @@ export default function App() {
                         </span>
                       </motion.button>
                     </div>
+                    <div className="mt-3 flex h-7 items-center justify-center">
+                      <AnimatePresence mode="wait">
+                        {recentSignal && (
+                          <motion.button
+                            key={recentSignal.id}
+                            type="button"
+                            title={recentSignal.tool}
+                            initial={{ opacity: 0, y: 4 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -3 }}
+                            transition={{ duration: 0.16 }}
+                            onClick={() => {
+                              setLogSource("audit");
+                              setView("logs");
+                            }}
+                            className="inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card/90 px-3 py-1 text-[13px] text-foreground shadow-xs backdrop-blur-[2px] transition-colors hover:border-foreground/40"
+                          >
+                            <span
+                              className={`size-2 shrink-0 rounded-full ${
+                                recentSignal.kind === "error"
+                                  ? "bg-destructive"
+                                  : recentSignal.kind === "agent"
+                                  ? "bg-[#6d4aff] dark:bg-[#a78bfa]"
+                                  : recentSignal.kind === "write"
+                                  ? "bg-[#d87012] dark:bg-[#fba648]"
+                                  : "bg-[#109488] dark:bg-[#5eead4]"
+                              }`}
+                            />
+                            <span className="max-w-[180px] truncate font-medium">
+                              {dCopy.toolNames?.[recentSignal.tool] || recentSignal.tool}
+                            </span>
+                          </motion.button>
+                        )}
+                      </AnimatePresence>
+                    </div>
                   </div>
 
                   <div
                     ref={panelRef}
                     onMouseMove={handlePanelMouseMove}
-                    className="hg-panel flex max-h-full w-[344px] flex-col overflow-hidden rounded-[2px]"
+                    className="hg-panel relative z-10 flex max-h-full w-[344px] flex-col overflow-hidden rounded-[2px]"
                   >
                     <span className="hg-panel-sheen" aria-hidden="true" />
                     <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
@@ -2483,25 +2838,60 @@ export default function App() {
                       {filteredLogs.length === 0 ? (
                         <div className="text-muted-foreground">{dCopy.logs.empty}</div>
                       ) : (
-                        filteredLogs.map((r) => (
-                          <div key={r.id} className="break-all py-0.5">
-                            {r.time && (
-                              <span className="mr-2 text-muted-foreground">
-                                {formatShortTime(r.time)}
-                              </span>
-                            )}
-                            <span
-                              className={`mr-2 font-semibold ${
-                                r.level === "error"
-                                  ? "text-destructive"
-                                  : "text-[#b8821e] dark:text-[#dfb053]"
-                              }`}
+                        filteredLogs.map((r) =>
+                          r.auditMeta ? (
+                            <div
+                              key={r.id}
+                              className="grid grid-cols-[64px_38px_104px_156px_64px_minmax(0,1fr)] items-baseline gap-x-2.5 py-0.5 hover:bg-muted/35"
                             >
-                              {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
-                            </span>
-                            <span>{r.message}</span>
-                          </div>
-                        ))
+                              <span className="font-mono text-muted-foreground tabular-nums">
+                                {r.time ? formatShortTime(r.time) : ""}
+                              </span>
+                              <span
+                                className={`font-semibold ${
+                                  r.level === "error"
+                                    ? "text-destructive"
+                                    : "text-[#b8821e] dark:text-[#dfb053]"
+                                }`}
+                              >
+                                {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
+                              </span>
+                              <span className="truncate font-sans text-foreground" title={r.auditMeta.label}>
+                                {r.auditMeta.label}
+                              </span>
+                              <span
+                                className="truncate font-mono text-muted-foreground"
+                                title={r.auditMeta.tool}
+                              >
+                                [{r.auditMeta.tool}]
+                              </span>
+                              <span className="text-right font-mono text-foreground/85 tabular-nums">
+                                {r.auditMeta.durationText}
+                              </span>
+                              <span className="truncate font-sans text-muted-foreground">
+                                {r.auditMeta.authText}
+                              </span>
+                            </div>
+                          ) : (
+                            <div key={r.id} className="break-all py-0.5">
+                              {r.time && (
+                                <span className="mr-2 text-muted-foreground">
+                                  {formatShortTime(r.time)}
+                                </span>
+                              )}
+                              <span
+                                className={`mr-2 font-semibold ${
+                                  r.level === "error"
+                                    ? "text-destructive"
+                                    : "text-[#b8821e] dark:text-[#dfb053]"
+                                }`}
+                              >
+                                {r.level === "error" ? dCopy.logs.levelError : dCopy.logs.levelInfo}
+                              </span>
+                              <span>{r.message}</span>
+                            </div>
+                          )
+                        )
                       )}
                     </div>
                   </div>
@@ -3305,14 +3695,32 @@ export default function App() {
                     </div>
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex items-center justify-between gap-4 py-3">
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          <span className="text-[14px] text-foreground">{dCopy.settings.cleanCacheLabel}</span>
-                          <span className="text-[13px] text-muted-foreground">{dCopy.settings.cleanCacheDesc}</span>
-                        </div>
+                        <span className="text-[14px] text-foreground">{dCopy.settings.reloadUiLabel}</span>
                         <Button
                           type="button"
                           variant="outline"
                           size="xs"
+                          className="min-w-[104px]"
+                          disabled={cleaningCache || resettingFactory || uninstallingApp}
+                          onClick={async () => {
+                            if (api) {
+                              await api.invoke("reloadMainWindow");
+                            } else {
+                              window.location.reload();
+                            }
+                          }}
+                        >
+                          {dCopy.settings.reloadUiBtn}
+                        </Button>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4 py-3">
+                        <span className="text-[14px] text-foreground">{dCopy.settings.cleanCacheLabel}</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="min-w-[104px]"
                           disabled={cleaningCache || resettingFactory || uninstallingApp}
                           onClick={async () => {
                             setCleaningCache(true);
@@ -3341,6 +3749,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="min-w-[104px]"
                             disabled={resettingFactory || uninstallingApp}
                             onClick={() => {
                               setUninstallConfirmOpen(false);
@@ -3444,7 +3853,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="border-destructive/45 text-destructive hover:border-destructive/75 hover:bg-destructive/10 hover:text-destructive"
+                            className="min-w-[104px] hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive"
                             disabled={resettingFactory || uninstallingApp}
                             onClick={() => {
                               if (state.mode === "dev") {

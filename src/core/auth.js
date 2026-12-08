@@ -67,7 +67,7 @@ const OAUTH_I18N = {
     pageTitle: "连接授权 · 本地智控 LocalMCP",
     brand: "本地智控 · LocalMCP",
     headingTpl: "授权 {client} 连接本机",
-    descKeyTpl: "即将接入「{server}」。请粘贴本机「本地智控」客户端「01 接入」页的连接密钥（也支持直接粘贴整段连接链接）。",
+    descKeyTpl: "即将接入「{server}」，两步完成本机授权：",
     descPinTpl: "即将接入「{server}」。请输入本机「本地智控」客户端中配置的独立控制授权码。",
     fieldKeyLabel: "连接密钥",
     fieldPinLabel: "控制授权码",
@@ -75,16 +75,20 @@ const OAUTH_I18N = {
     placeholderPin: "输入独立控制授权码",
     showBtn: "显示",
     hideBtn: "隐藏",
+    pasteBtn: "粘贴",
     submitBtn: "确认授权",
     errorKey: "连接密钥不匹配，请打开本机「本地智控」客户端核对当前密钥后重试。",
     errorPin: "控制授权码不匹配，请核对本机设置后重试。",
     targetLabel: "目标设备",
+    step1Pre: "打开本地智控「01 接入」，点击",
+    step1Chip: "复制连接地址",
+    step2Text: "回到此页点击下方「粘贴」并确认授权",
   },
   en: {
     pageTitle: "Authorize Connection · LocalMCP",
     brand: "LocalMCP",
     headingTpl: "Authorize {client}",
-    descKeyTpl: "Connecting to \"{server}\". Paste the Connection Key from the \"01 Connect\" tab in your LocalMCP desktop app (pasting the full MCP URL also works).",
+    descKeyTpl: "Connecting to \"{server}\" — complete in two quick steps:",
     descPinTpl: "Connecting to \"{server}\". Enter the Control PIN configured in your LocalMCP desktop app.",
     fieldKeyLabel: "Connection key",
     fieldPinLabel: "Control PIN",
@@ -92,16 +96,20 @@ const OAUTH_I18N = {
     placeholderPin: "Enter Control PIN",
     showBtn: "Show",
     hideBtn: "Hide",
+    pasteBtn: "Paste",
     submitBtn: "Authorize connection",
     errorKey: "Incorrect connection key. Check the active key in your LocalMCP desktop app and try again.",
     errorPin: "Incorrect Control PIN. Verify your LocalMCP settings and try again.",
     targetLabel: "Target host",
+    step1Pre: "Open LocalMCP \"01 Connect\" and click",
+    step1Chip: "Copy Connector URL",
+    step2Text: "Return here, click Paste below, and authorize",
   },
   ja: {
     pageTitle: "接続の許可 · LocalMCP",
     brand: "LocalMCP · 本地智控",
     headingTpl: "{client} の接続を許可",
-    descKeyTpl: "「{server}」へ接続します。LocalMCP デスクトップアプリの「01 接続」画面にある接続キーを貼り付けてください（MCP 接続 URL 全体の貼り付けにも対応）。",
+    descKeyTpl: "「{server}」へ接続します（2 ステップで完了）：",
     descPinTpl: "「{server}」へ接続します。LocalMCP に設定された制御 PIN を入力してください。",
     fieldKeyLabel: "接続キー",
     fieldPinLabel: "制御 PIN",
@@ -109,10 +117,14 @@ const OAUTH_I18N = {
     placeholderPin: "制御 PIN を入力",
     showBtn: "表示",
     hideBtn: "隠す",
+    pasteBtn: "貼付",
     submitBtn: "認証して接続",
     errorKey: "接続キーが一致しません。LocalMCP アプリで現在のキーを確認して再試行してください。",
     errorPin: "制御 PIN が一致しません。設定を確認して再試行してください。",
     targetLabel: "接続先ホスト",
+    step1Pre: "LocalMCP の「01 接続」を開き、クリック：",
+    step1Chip: "接続URLをコピー",
+    step2Text: "下の「貼付」を押して認証を完了",
   },
 };
 
@@ -354,15 +366,22 @@ function renderAuthorizeHtml({
       font-weight: 600;
       color: var(--fg);
     }
+    .input-row {
+      display: flex;
+      align-items: stretch;
+      gap: 8px;
+    }
     .input-group {
       position: relative;
+      flex: 1;
+      min-width: 0;
       display: flex;
       align-items: center;
     }
     input.key-input {
       width: 100%;
       height: 38px;
-      padding: 0 58px 0 11px;
+      padding: 0 38px 0 11px;
       border: 1px solid var(--input-border);
       border-radius: 2px;
       background: var(--bg);
@@ -383,22 +402,57 @@ function renderAuthorizeHtml({
     input.key-input[aria-invalid="true"] {
       border-color: var(--err);
     }
-    .reveal-btn {
+    .eye-btn {
       position: absolute;
       right: 4px;
+      width: 30px;
       height: 30px;
-      padding: 0 8px;
+      padding: 0;
       border: 0;
       border-radius: 2px;
       background: transparent;
       color: var(--muted-fg);
-      font-family: var(--font-sans);
-      font-size: 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
+      transition: color 120ms ease, background-color 120ms ease;
     }
-    .reveal-btn:hover {
+    .eye-btn:hover {
       color: var(--fg);
       background: var(--muted-bg);
+    }
+    .paste-btn {
+      height: 38px;
+      padding: 0 12px;
+      border: 1px solid var(--input-border);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: border-color 120ms ease, background-color 120ms ease, transform 80ms ease;
+    }
+    .paste-btn:hover {
+      border-color: var(--accent);
+      background: var(--muted-bg);
+    }
+    .paste-btn:active {
+      transform: translateY(1px);
+    }
+    .paste-btn svg,
+    .eye-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
     }
     .err-box {
       margin-top: 10px;
@@ -426,6 +480,49 @@ function renderAuthorizeHtml({
     .submit-btn:hover {
       opacity: 0.92;
     }
+    .step-list {
+      margin: 0 0 16px;
+      padding: 10px 0 10px 12px;
+      border-left: 2px solid var(--accent);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .step-item {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted-fg);
+    }
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--fg);
+      opacity: 0.72;
+    }
+    .step-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 8px;
+      border-radius: 2px;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.5;
+      animation: step-chip-pulse 3.2s ease-in-out infinite;
+    }
+    @keyframes step-chip-pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(224, 172, 66, 0); }
+      50% { box-shadow: 0 0 0 3px rgba(224, 172, 66, 0.28); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .step-chip { animation: none; }
+    }
   </style>
 </head>
 <body>
@@ -445,25 +542,58 @@ function renderAuthorizeHtml({
       <div class="body">
         <h1 id="js-heading">${htmlEscape(heading)}</h1>
         <p class="desc" id="js-desc">${htmlEscape(desc)}</p>
+        ${!usePin ? `<div class="step-list">
+          <div class="step-item">
+            <span class="step-num">01</span>
+            <span id="js-step1-pre">${htmlEscape(t.step1Pre)}</span>
+            <span class="step-chip" id="js-step1-chip">${htmlEscape(t.step1Chip)}</span>
+          </div>
+          <div class="step-item">
+            <span class="step-num">02</span>
+            <span id="js-step2-text">${htmlEscape(t.step2Text)}</span>
+          </div>
+        </div>` : ""}
         ${hostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(hostDisplay)}</span></div>` : ""}
         <form method="POST" action="/oauth/authorize" id="js-auth-form">
       ${hiddenInputs}
           <input type="hidden" name="lang" id="js-lang-input" value="${htmlEscape(lang)}" />
           <label class="field-label" for="js-pin-input" id="js-field-label">${htmlEscape(fieldLabel)}</label>
-          <div class="input-group">
-            <input
-              id="js-pin-input"
-              class="key-input"
-              type="password"
-              name="pin"
-              required
-              autofocus
-              autocomplete="off"
-              spellcheck="false"
-              aria-invalid="${hasError ? "true" : "false"}"
-              placeholder="${htmlEscape(placeholder)}"
-            />
-            <button type="button" class="reveal-btn" id="js-reveal-btn">${htmlEscape(t.showBtn)}</button>
+          <div class="input-row">
+            <div class="input-group">
+              <input
+                id="js-pin-input"
+                class="key-input"
+                type="password"
+                name="pin"
+                required
+                autofocus
+                autocomplete="off"
+                spellcheck="false"
+                aria-invalid="${hasError ? "true" : "false"}"
+                placeholder="${htmlEscape(placeholder)}"
+              />
+              <button
+                type="button"
+                class="eye-btn"
+                id="js-reveal-btn"
+                aria-label="${htmlEscape(t.showBtn)}"
+                title="${htmlEscape(t.showBtn)}"
+              >
+                <svg id="js-eye-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+                  <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+                  <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+                  <line x1="2" x2="22" y1="2" y2="22"/>
+                </svg>
+              </button>
+            </div>
+            <button type="button" class="paste-btn" id="js-paste-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="8" height="4" x="8" y="2" rx="1" ry="1"/>
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+              </svg>
+              <span id="js-paste-text">${htmlEscape(t.pasteBtn)}</span>
+            </button>
           </div>
           ${hasError ? `<div class="err-box" role="alert" id="js-err-box">${htmlEscape(errText)}</div>` : ""}
           <button type="submit" class="submit-btn" id="js-submit-btn">${htmlEscape(t.submitBtn)}</button>
@@ -510,11 +640,23 @@ function renderAuthorizeHtml({
         var fLbl = document.getElementById("js-field-label");
         if (fLbl) fLbl.textContent = META.usePin ? d.fieldPinLabel : d.fieldKeyLabel;
         if (input) input.placeholder = META.usePin ? d.placeholderPin : d.placeholderKey;
-        if (revealBtn) revealBtn.textContent = revealed ? d.hideBtn : d.showBtn;
+        var pasteTxt = document.getElementById("js-paste-text");
+        if (pasteTxt) pasteTxt.textContent = d.pasteBtn;
+        if (revealBtn) {
+          var eyeLbl = revealed ? d.hideBtn : d.showBtn;
+          revealBtn.setAttribute("aria-label", eyeLbl);
+          revealBtn.setAttribute("title", eyeLbl);
+        }
         var errEl = document.getElementById("js-err-box");
         if (errEl) errEl.textContent = META.usePin ? d.errorPin : d.errorKey;
         var subEl = document.getElementById("js-submit-btn");
         if (subEl) subEl.textContent = d.submitBtn;
+        var s1Pre = document.getElementById("js-step1-pre");
+        if (s1Pre) s1Pre.textContent = d.step1Pre;
+        var s1Chip = document.getElementById("js-step1-chip");
+        if (s1Chip) s1Chip.textContent = d.step1Chip;
+        var s2Txt = document.getElementById("js-step2-text");
+        if (s2Txt) s2Txt.textContent = d.step2Text;
         var btns = document.querySelectorAll(".lang-opt");
         for (var i = 0; i < btns.length; i++) {
           btns[i].setAttribute("aria-checked", btns[i].getAttribute("data-lang") === next ? "true" : "false");
@@ -534,14 +676,58 @@ function renderAuthorizeHtml({
         if (detected && detected !== META.lang) applyLang(detected);
       }
 
+      var EYE_ON_SVG = '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>';
+      var EYE_OFF_SVG = '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>';
       if (revealBtn && input) {
         revealBtn.addEventListener("click", function () {
           revealed = !revealed;
           input.type = revealed ? "text" : "password";
           var d = I18N[META.lang] || I18N.zh;
-          revealBtn.textContent = revealed ? d.hideBtn : d.showBtn;
+          var eyeLbl = revealed ? d.hideBtn : d.showBtn;
+          revealBtn.setAttribute("aria-label", eyeLbl);
+          revealBtn.setAttribute("title", eyeLbl);
+          var eyeIcon = document.getElementById("js-eye-icon");
+          if (eyeIcon) eyeIcon.innerHTML = revealed ? EYE_ON_SVG : EYE_OFF_SVG;
           input.focus();
         });
+      }
+
+      var pasteBtn = document.getElementById("js-paste-btn");
+      function looksLikeSecret(raw) {
+        var s = String(raw || "").trim();
+        if (!s) return false;
+        if (s.indexOf("secret-key=") !== -1) return true;
+        return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+      }
+      function readFromClipboard(autoMode) {
+        if (!input || !navigator.clipboard || !navigator.clipboard.readText) {
+          if (!autoMode && input) input.focus();
+          return;
+        }
+        navigator.clipboard.readText().then(function (txt) {
+          var raw = String(txt || "").trim();
+          if (!raw) return;
+          if (autoMode && !looksLikeSecret(raw)) return;
+          var clean = extractKey(raw);
+          if (clean) {
+            input.value = clean;
+            input.focus();
+          }
+        }).catch(function () {
+          if (!autoMode && input) input.focus();
+        });
+      }
+      if (pasteBtn) {
+        pasteBtn.addEventListener("click", function () {
+          readFromClipboard(false);
+        });
+      }
+      if (input && !input.value && navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: "clipboard-read" }).then(function (st) {
+          if (st && st.state === "granted" && !input.value) {
+            readFromClipboard(true);
+          }
+        }).catch(function () {});
       }
 
       if (input) {

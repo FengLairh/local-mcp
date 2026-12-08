@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="ja-jp" Codepage="65001" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="WelcomeDlgTitle">{\LocalMcpFontBigger}LocalMCP セットアップ</String>
+  <String Id="WelcomeDlgDescription">現在の Windows アカウントに LocalMCP をインストールまたは上書き更新します。実行中の旧バージョンは自動的に終了し、設定・キー・GUIDE.md はそのまま保持されます。</String>
+  <String Id="VerifyReadyDlgInstallTitle">{\LocalMcpFontTitle}LocalMCP のインストール準備完了</String>
+  <String Id="VerifyReadyDlgInstallText">「インストール」をクリックして続行してください。旧バージョンは自動で安全に更新されます。</String>
+  <String Id="ProgressDlgTitleInstalling">{\LocalMcpFontTitle}LocalMCP をインストール中</String>
+  <String Id="ProgressDlgTextInstalling">コンポーネントを配置して設定しています。しばらくお待ちください...</String>
+  <String Id="ExitDialogTitle">{\LocalMcpFontBigger}LocalMCP のインストール完了</String>
+  <String Id="ExitDialogDescription">「完了」をクリックしてセットアップを終了します。</String>
+  <String Id="LaunchAppText">LocalMCP を今すぐ起動</String>
+</WixLocalization>

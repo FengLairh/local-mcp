@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" Codepage="65001" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="WelcomeDlgTitle">{\LocalMcpFontBigger}LocalMCP Setup</String>
+  <String Id="WelcomeDlgDescription">Install or upgrade LocalMCP for your current Windows account. Running instances will be closed automatically and your settings, keys, and GUIDE.md will be preserved.</String>
+  <String Id="VerifyReadyDlgInstallTitle">{\LocalMcpFontTitle}Ready to install LocalMCP</String>
+  <String Id="VerifyReadyDlgInstallText">Click Install to continue. Previous versions will be upgraded seamlessly without prompting.</String>
+  <String Id="ProgressDlgTitleInstalling">{\LocalMcpFontTitle}Installing LocalMCP</String>
+  <String Id="ProgressDlgTextInstalling">Please wait while LocalMCP is installed and configured...</String>
+  <String Id="ExitDialogTitle">{\LocalMcpFontBigger}LocalMCP is ready</String>
+  <String Id="ExitDialogDescription">Click Finish to exit Setup.</String>
+  <String Id="LaunchAppText">Launch LocalMCP now</String>
+</WixLocalization>
