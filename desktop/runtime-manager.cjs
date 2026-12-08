@@ -74,7 +74,7 @@ function parseReleaseMarkdownNotes(rawBody) {
       inFence = !inFence;
       continue;
     }
-    if (inFence || line.startsWith("|")) continue;
+    if (inFence || line.startsWith("|") || line.startsWith(">")) continue;
     if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
       notesI18n.zh = notesI18n.zh || [];

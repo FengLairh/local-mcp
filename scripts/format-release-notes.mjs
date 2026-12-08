@@ -40,16 +40,27 @@ export function buildReleaseNotesMarkdown({
 
   const lines = [];
 
-  // 1. Simplified Chinese (expanded by default)
-  lines.push("<details open>");
-  lines.push("<summary><b>简体中文 — 快速下载与更新说明</b></summary>");
-  lines.push("");
-  lines.push("| 平台 | 一键下载 | 说明 |");
+  // Top: Direct downloads + 1-line install (always visible, outside language <details>)
+  lines.push("| 平台 / Platform | 下载 / Download | 说明 / Notes |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push(`| **Windows 安装包** | [**${winMsiName}**](${winMsiUrl}) | Windows 10 / 11 (x64) 推荐 |`);
-  lines.push(`| **macOS 安装包** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon (M1 – M4) |`);
-  lines.push(`| **Windows 便携版** | [**${winZipName}**](${winZipUrl}) | 免安装解压即用 |`);
-  lines.push("| **命令行 CLI** | `npx localmcp-cli` | Node.js 20+ 跨平台 |");
+  lines.push(`| **Windows** | [**${winMsiName}**](${winMsiUrl}) | Win 10/11 (x64) 推荐 |`);
+  lines.push(`| **macOS** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon · 未签名若提示已损坏，用下方一行命令或 DMG 内安装助手 |`);
+  lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | 绿色解压版 |`);
+  lines.push("");
+  lines.push("**macOS 一行安装（推荐，自动解除「已损坏」拦截）**");
+  lines.push("```bash");
+  lines.push("curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash");
+  lines.push("```");
+  lines.push("");
+  lines.push("**Windows 一行安装 (PowerShell)**");
+  lines.push("```powershell");
+  lines.push("irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex");
+  lines.push("```");
+  lines.push("");
+
+  // 1. Simplified Chinese changelog (expanded by default)
+  lines.push("<details open>");
+  lines.push("<summary><b>简体中文 — 更新说明</b></summary>");
   lines.push("");
   for (const item of zhNotes) {
     lines.push(`- ${String(item).trim()}`);
@@ -58,16 +69,9 @@ export function buildReleaseNotesMarkdown({
   lines.push("</details>");
   lines.push("");
 
-  // 2. English (1-click collapsible)
+  // 2. English changelog
   lines.push("<details>");
-  lines.push("<summary><b>English — Quick Download &amp; Release Notes</b></summary>");
-  lines.push("");
-  lines.push("| Platform | Direct Download | Notes |");
-  lines.push("| :--- | :--- | :--- |");
-  lines.push(`| **Windows Installer** | [**${winMsiName}**](${winMsiUrl}) | Windows 10 / 11 (x64) Recommended |`);
-  lines.push(`| **macOS Installer** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon (M1 – M4) |`);
-  lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | Standalone ZIP (No install) |`);
-  lines.push("| **Node.js CLI** | `npx localmcp-cli` | Node.js 20+ Cross-platform |");
+  lines.push("<summary><b>English — Release Notes</b></summary>");
   lines.push("");
   for (const item of enNotes) {
     lines.push(`- ${String(item).trim()}`);
@@ -76,35 +80,13 @@ export function buildReleaseNotesMarkdown({
   lines.push("</details>");
   lines.push("");
 
-  // 3. Japanese (1-click collapsible)
+  // 3. Japanese changelog
   lines.push("<details>");
-  lines.push("<summary><b>日本語 — クイックダウンロード＆更新内容</b></summary>");
-  lines.push("");
-  lines.push("| プラットフォーム | ダウンロード | 備考 |");
-  lines.push("| :--- | :--- | :--- |");
-  lines.push(`| **Windows インストーラー** | [**${winMsiName}**](${winMsiUrl}) | Windows 10 / 11 (x64) 推奨 |`);
-  lines.push(`| **macOS インストーラー** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon (M1 – M4) |`);
-  lines.push(`| **Windows ポータブル版** | [**${winZipName}**](${winZipUrl}) | 解凍してすぐ起動 |`);
-  lines.push("| **コマンドライン CLI** | `npx localmcp-cli` | Node.js 20+ 対応 |");
+  lines.push("<summary><b>日本語 — 更新内容</b></summary>");
   lines.push("");
   for (const item of jaNotes) {
     lines.push(`- ${String(item).trim()}`);
   }
-  lines.push("");
-  lines.push("</details>");
-  lines.push("");
-  lines.push("<details>");
-  lines.push("<summary><b>一行命令极速安装 / One-Line Quick Install / ワンライン高速インストール</b></summary>");
-  lines.push("");
-  lines.push("Windows (PowerShell):");
-  lines.push("```powershell");
-  lines.push("irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex");
-  lines.push("```");
-  lines.push("");
-  lines.push("macOS (Apple Silicon):");
-  lines.push("```bash");
-  lines.push("curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash");
-  lines.push("```");
   lines.push("");
   lines.push("</details>");
 

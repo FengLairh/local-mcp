@@ -232,73 +232,55 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
 
   const i18n = {
     zh: {
-      docTitle: "本地智控 · macOS 安装助手",
-      brandSub: "macOS 离线安装助手",
-      subtitle: "免重下 1 秒安装、自动解除 macOS“已损坏”拦截并自动推出 DMG 磁盘。",
-      card1Tag: "推荐 · 交给 AI 助手或终端",
-      card1Title: "一键安装到应用程序 + 解锁“已损坏” + 自动推出磁盘",
-      card1Desc: "不会敲命令也没关系：点击下方按钮复制指令，直接发给 Codex / Claude / Antigravity 助手即可自动完成安装与解锁。",
-      card2Tag: "已有应用解锁",
-      card2Title: "已拖入 Applications 提示“已损坏，无法打开”？一键解锁",
-      card2Desc: "未公证开源应用在 macOS 首次打开可能触发 Gatekeeper 拦截，复制给 AI 助手或终端执行即可解除隔离并启动。",
-      aiInstallBtn: "复制给 AI 助手（解锁并安装）",
-      aiRepairBtn: "复制给 AI 助手（解锁应用）",
-      aiCopiedBtn: "已复制！直接发给 Codex / Claude 助手即可",
-      copyBtn: "复制终端命令",
-      copiedBtn: "已复制！请打开终端 Command+V 回车",
-      showCmdLabel: "查看终端命令（极客可手动粘贴）",
-      stepsTitle: "2 步完成",
-      step1: "方式 A（最省事）：点击金色按钮，直接发给你的 AI 助手（Codex / Claude / Antigravity）让它自动执行",
-      step2: "方式 B（手动终端）：按 ⌘ + 空格 搜索「终端」，粘贴命令回车即可自动启动",
-      releasesLabel: "GitHub Releases 发布页",
-      aiInstallPrompt: `请帮我在 macOS 上安装并解锁 LocalMCP（本地智控 ${verBadge}）：执行以下命令将已挂载 DMG 里的应用安装到 /Applications/LocalMCP.app、清除 Gatekeeper 隔离属性、推出 DMG 并启动应用（保留原有配置）：\n\n${INSTALL_CMD}`,
-      aiRepairPrompt: `请帮我解锁 macOS 上的 LocalMCP（本地智控 ${verBadge}，解决“已损坏无法打开”提示）：执行以下命令清除 Gatekeeper 隔离属性并启动应用：\n\n${REPAIR_CMD}`,
+      docTitle: "本地智控 · macOS 安装",
+      brand: "本地智控 · LocalMCP",
+      heading: "安装并解锁本地智控",
+      lead: "解除 macOS 未签名拦截，自动移入应用程序并推出磁盘。",
+      aiBtn: "复制给 AI 助手（安装并解锁）",
+      aiCopied: "已复制，直接发给 Codex / Claude 即可",
+      cliBtn: "复制终端命令",
+      cliCopied: "已复制！请打开终端 Command+V 回车",
+      repairSummary: "已拖入应用程序但提示“已损坏”？",
+      repairAiBtn: "复制解锁指令给 AI 助手",
+      repairCliBtn: "复制解锁命令",
+      rawSummary: "查看原始终端命令",
+      releasesLabel: "GitHub Releases",
+      aiInstallPrompt: `请帮我在 macOS 上安装并解锁 LocalMCP（本地智控 ${verBadge}）：执行以下命令将应用安装到 /Applications/LocalMCP.app、清除 Gatekeeper 隔离属性、推出 DMG 并启动（保留原有配置）：\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `请帮我解锁 macOS 上的 LocalMCP（本地智控 ${verBadge}，解决“已损坏无法打开”提示）：执行以下命令清除 Gatekeeper 隔离属性并启动：\n\n${REPAIR_CMD}`,
     },
     en: {
-      docTitle: "LocalMCP · macOS Install Helper",
-      brandSub: "macOS Offline Install Helper",
-      subtitle: "1-second offline install, auto-clear macOS \"damaged\" warning, and auto-eject DMG volume.",
-      card1Tag: "RECOMMENDED · AI OR TERMINAL",
-      card1Title: "Install to Applications + Unlock \"Damaged\" Warning + Eject DMG",
-      card1Desc: "Skip manual shell commands: click below and paste into Codex / Claude / Antigravity to install and unlock automatically.",
-      card2Tag: "QUICK UNLOCK",
-      card2Title: "Already dragged to Applications and seeing \"is damaged\"? Unlock in 1 click",
-      card2Desc: "Unsigned open-source apps may trigger macOS Gatekeeper quarantine. Send to your AI assistant or run in Terminal to unlock and launch.",
-      aiInstallBtn: "Copy for AI Assistant (Install & Unlock)",
-      aiRepairBtn: "Copy for AI Assistant (Unlock App)",
-      aiCopiedBtn: "Copied! Send directly to Codex / Claude",
-      copyBtn: "Copy Terminal Command",
-      copiedBtn: "Copied! Open Terminal, press Command+V & Enter",
-      showCmdLabel: "Show raw terminal command",
-      stepsTitle: "2 Quick Ways",
-      step1: "Option A (Easiest): Click the gold button and paste directly into Codex / Claude / Antigravity",
-      step2: "Option B (Terminal): Press ⌘ + Space, open \"Terminal\", paste the command and press Enter",
+      docTitle: "LocalMCP · macOS Setup",
+      brand: "LocalMCP",
+      heading: "Install & Unlock LocalMCP",
+      lead: "Clears macOS Gatekeeper quarantine, moves to Applications, and ejects the disk.",
+      aiBtn: "Copy for AI Assistant (Install & Unlock)",
+      aiCopied: "Copied — paste directly into Codex / Claude",
+      cliBtn: "Copy Terminal Command",
+      cliCopied: "Copied! Open Terminal, press Command+V & Enter",
+      repairSummary: "Already in Applications and seeing \"is damaged\"?",
+      repairAiBtn: "Copy Unlock Prompt for AI",
+      repairCliBtn: "Copy Unlock Command",
+      rawSummary: "Show raw command",
       releasesLabel: "GitHub Releases",
-      aiInstallPrompt: `Please install and unlock LocalMCP (${verBadge}) on my Mac by running the command below (installs to /Applications/LocalMCP.app, clears Gatekeeper quarantine, ejects the DMG, and launches the app):\n\n${INSTALL_CMD}`,
-      aiRepairPrompt: `Please unlock LocalMCP (${verBadge}) on my Mac to fix the macOS Gatekeeper "is damaged" prompt by running:\n\n${REPAIR_CMD}`,
+      aiInstallPrompt: `Please install and unlock LocalMCP (${verBadge}) on my Mac by running:\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `Please unlock LocalMCP (${verBadge}) on my Mac to clear the Gatekeeper warning by running:\n\n${REPAIR_CMD}`,
     },
     ja: {
-      docTitle: "LocalMCP · macOS インストール支援",
-      brandSub: "macOS オフライン導入ガイド",
-      subtitle: "再ダウンロード不要で 1 秒導入、「壊れているため開けません」を自動解除し DMG を取り出します。",
-      card1Tag: "推奨 · AI 助手または端末",
-      card1Title: "Applications へ導入 + 「壊れている」解除 + DMG 自動取り出し",
-      card1Desc: "コマンド操作不要：下のボタンを押して Codex / Claude / Antigravity に送るだけで自動導入・解除できます。",
-      card2Tag: "導入済みアプリの解除",
-      card2Title: "Applications に移動後「壊れているため開けません」と出る場合",
-      card2Desc: "未公証のオープンソースアプリで Gatekeeper が反応した場合、AI 助手へ送るか端末で実行して即座に起動できます。",
-      aiInstallBtn: "AI 助手へコピー（自動導入・解除）",
-      aiRepairBtn: "AI 助手へコピー（隔離解除）",
-      aiCopiedBtn: "コピー完了！Codex / Claude にそのまま送信",
-      copyBtn: "端末コマンドをコピー",
-      copiedBtn: "コピー完了！ターミナルで Command+V → Enter",
-      showCmdLabel: "端末コマンドを表示",
-      stepsTitle: "2 つの実行方法",
-      step1: "方法 A（おすすめ）：金色ボタンでコピーして Codex / Claude / Antigravity にそのまま送信",
-      step2: "方法 B（手動）：⌘ + Space で「ターミナル」を開き、コマンドを貼り付けて Enter",
-      releasesLabel: "GitHub Releases ページ",
-      aiInstallPrompt: `macOS で LocalMCP（${verBadge}）を導入して Gatekeeper の警告を解除してください（/Applications/LocalMCP.app へ配置し、DMG を取り出して起動）：\n\n${INSTALL_CMD}`,
-      aiRepairPrompt: `macOS で LocalMCP（${verBadge}）の Gatekeeper 隔離を解除して起動してください：\n\n${REPAIR_CMD}`,
+      docTitle: "LocalMCP · macOS 導入",
+      brand: "LocalMCP",
+      heading: "LocalMCP を導入・解除",
+      lead: "macOS の未署名ブロックを解除し、Applications へ配置して DMG を取り出します。",
+      aiBtn: "AI 助手へコピー（導入・解除）",
+      aiCopied: "コピー完了 — Codex / Claude にそのまま送信",
+      cliBtn: "端末コマンドをコピー",
+      cliCopied: "コピー完了！ターミナルで Command+V → Enter",
+      repairSummary: "既に配置済みで「壊れている」と表示される場合",
+      repairAiBtn: "解除指示を AI 助手へコピー",
+      repairCliBtn: "解除コマンドをコピー",
+      rawSummary: "コマンドを表示",
+      releasesLabel: "GitHub Releases",
+      aiInstallPrompt: `macOS で LocalMCP（${verBadge}）を導入して Gatekeeper の警告を解除してください：\n\n${INSTALL_CMD}`,
+      aiRepairPrompt: `macOS で LocalMCP（${verBadge}）の隔離属性を解除して起動してください：\n\n${REPAIR_CMD}`,
     },
   };
 
@@ -313,279 +295,174 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
   <title>${escapeHtml(i18n.zh.docTitle)}</title>
   <style>
     :root {
-      --bg: #f5f4f1;
-      --card: #ffffff;
+      --bg: #f6f5f2;
       --fg: #161513;
-      --muted: #666159;
-      --border: rgba(22, 21, 19, 0.14);
+      --muted: #6e6960;
+      --line: rgba(22, 21, 19, 0.12);
       --gold: #dfb053;
       --gold-ink: #16130d;
       --ok: #1b8a5a;
-      --code-bg: #171614;
-      --code-fg: #f3efe7;
+      --code-bg: rgba(22, 21, 19, 0.045);
       --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans", "Segoe UI", sans-serif;
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111110;
+        --fg: #f2efe9;
+        --muted: #9a948a;
+        --line: rgba(242, 239, 233, 0.12);
+        --code-bg: rgba(242, 239, 233, 0.05);
+      }
+    }
     * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
     body {
-      margin: 0;
-      padding: 28px 18px 40px;
       background: var(--bg);
       color: var(--fg);
       font-family: var(--sans);
-      font-size: 14px;
-      line-height: 1.55;
-      background-image:
-        linear-gradient(to right, rgba(22, 21, 19, 0.03) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(22, 21, 19, 0.03) 1px, transparent 1px);
-      background-size: 24px 24px;
-    }
-    .wrap {
-      max-width: 780px;
-      margin: 0 auto;
-    }
-    .topbar {
+      -webkit-font-smoothing: antialiased;
       display: flex;
-      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px;
+    }
+    .shell { width: 100%; max-width: 520px; }
+    .top {
+      display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding-bottom: 16px;
-      border-bottom: 2px solid var(--fg);
-      margin-bottom: 20px;
+      gap: 16px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--line);
     }
     .brand {
-      display: flex;
+      display: inline-flex;
       align-items: center;
       gap: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
     }
-    .badge {
+    .mark {
+      width: 20px;
+      height: 20px;
+      border-radius: 2px;
       background: var(--gold);
       color: var(--gold-ink);
       font-family: var(--mono);
-      font-size: 13px;
+      font-size: 11px;
       font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 2px;
-    }
-    .brand-title {
-      font-size: 18px;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }
-    .brand-sub {
-      color: var(--muted);
-      font-size: 13px;
-    }
-    .lang-bar {
       display: inline-flex;
-      gap: 6px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      padding: 3px;
-      border-radius: 3px;
+      align-items: center;
+      justify-content: center;
     }
+    .ver { font-family: var(--mono); font-size: 12px; color: var(--muted); font-weight: 500; }
+    .lang { display: inline-flex; gap: 12px; }
     .lang-btn {
       border: 0;
       background: transparent;
       color: var(--muted);
+      font: inherit;
       font-size: 13px;
-      font-weight: 600;
-      padding: 5px 10px;
-      border-radius: 2px;
+      padding: 2px 0;
       cursor: pointer;
+      border-bottom: 1.5px solid transparent;
     }
-    .lang-btn.active {
-      background: var(--fg);
-      color: #f8f7f4;
-    }
-    .subtitle {
-      margin: 0 0 18px;
-      color: var(--muted);
-      font-size: 14px;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-top: 3px solid var(--gold);
-      border-radius: 3px;
-      padding: 18px 20px;
-      margin-bottom: 16px;
-      box-shadow: 0 6px 20px -12px rgba(22, 21, 19, 0.14);
-    }
-    .card.secondary {
-      border-top-color: rgba(22, 21, 19, 0.35);
-    }
-    .card-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 8px;
-    }
-    .tag {
-      display: inline-block;
-      font-family: var(--mono);
-      font-size: 13px;
-      font-weight: 700;
-      padding: 2px 8px;
+    .lang-btn:hover { color: var(--fg); }
+    .lang-btn.active { color: var(--fg); font-weight: 600; border-bottom-color: var(--gold); }
+    .hero { padding: 48px 0 40px; }
+    h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.25; }
+    .lead { margin: 12px 0 0; font-size: 15px; line-height: 1.65; color: var(--muted); }
+    .actions { margin-top: 30px; display: flex; flex-wrap: wrap; gap: 10px; }
+    .btn {
+      height: 40px;
+      padding: 0 18px;
       border-radius: 2px;
-      background: rgba(223, 176, 83, 0.24);
-      color: var(--gold-ink);
-    }
-    .card.secondary .tag {
-      background: #eeece6;
-      color: var(--fg);
-    }
-    .card h2 {
-      margin: 6px 0;
-      font-size: 16px;
-      line-height: 1.4;
-    }
-    .card p {
-      margin: 0 0 12px;
-      color: var(--muted);
-      font-size: 13.5px;
-    }
-    .cmd-box {
-      background: var(--code-bg);
-      color: var(--code-fg);
-      font-family: var(--mono);
-      font-size: 13px;
-      line-height: 1.5;
-      padding: 12px 14px;
-      border-radius: 3px;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-all;
-      margin: 0 0 12px;
-      user-select: all;
-    }
-    .copy-btn {
+      font: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      border: 0;
+      transition: opacity 120ms ease, border-color 120ms ease;
+    }
+    .btn-primary { border: 1px solid var(--gold); background: var(--gold); color: var(--gold-ink); }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-ghost { border: 1px solid var(--line); background: transparent; color: var(--fg); font-weight: 500; }
+    .btn-ghost:hover { border-color: var(--fg); }
+    .btn-sm { height: 32px; padding: 0 12px; font-size: 13px; }
+    .btn.copied { border-color: var(--ok) !important; background: var(--ok) !important; color: #ffffff !important; }
+    .extras { border-top: 1px solid var(--line); padding-top: 20px; display: flex; flex-direction: column; gap: 12px; }
+    details summary { cursor: pointer; font-size: 13px; color: var(--muted); list-style: none; user-select: none; }
+    details summary::-webkit-details-marker { display: none; }
+    details summary::before { content: "+ "; font-family: var(--mono); opacity: 0.7; }
+    details[open] summary::before { content: "- "; }
+    details summary:hover { color: var(--fg); }
+    .sub-actions { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 8px; }
+    .cmd-box {
+      margin: 10px 0 0;
+      padding: 12px;
       border-radius: 2px;
-      padding: 9px 16px;
-      font-size: 14px;
-      font-weight: 700;
-      cursor: pointer;
-      background: var(--gold);
-      color: var(--gold-ink);
-      transition: opacity 0.15s ease, background 0.15s ease;
-    }
-    .card.secondary .copy-btn {
-      background: var(--fg);
-      color: #f8f7f4;
-    }
-    .copy-btn:hover { opacity: 0.92; }
-    .copy-btn.copied {
-      background: var(--ok) !important;
-      color: #ffffff !important;
-    }
-    .steps {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 3px;
-      padding: 14px 18px;
-      margin-top: 18px;
-    }
-    .steps h3 {
-      margin: 0 0 8px;
-      font-size: 14px;
-    }
-    .steps ol {
-      margin: 0;
-      padding-left: 20px;
-      color: var(--fg);
-      font-size: 13.5px;
-    }
-    .steps li {
-      margin: 4px 0;
-    }
-    .footer {
-      margin-top: 18px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 13px;
+      background: var(--code-bg);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
       color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-all;
+      user-select: all;
     }
-    .footer a {
-      color: var(--fg);
-      font-weight: 600;
-      text-decoration: underline;
-    }
+    .foot { margin-top: 36px; display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); }
+    .foot a { color: inherit; text-decoration: none; border-bottom: 1px solid var(--line); }
+    .foot a:hover { color: var(--fg); border-bottom-color: var(--fg); }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="topbar">
+  <main class="shell">
+    <header class="top">
       <div class="brand">
-        <span class="badge">LOCALMCP ${verBadge}</span>
-        <div>
-          <div class="brand-title">本地智控 · LocalMCP</div>
-          <div class="brand-sub" data-i18n="brandSub">${escapeHtml(i18n.zh.brandSub)}</div>
-        </div>
+        <span class="mark">&gt;_</span>
+        <span data-i18n="brand">${escapeHtml(i18n.zh.brand)}</span>
+        <span class="ver">${verBadge}</span>
       </div>
-      <div class="lang-bar" role="group" aria-label="Language">
+      <nav class="lang" aria-label="Language">
         <button type="button" class="lang-btn" data-lang="zh">简体中文</button>
         <button type="button" class="lang-btn" data-lang="en">English</button>
         <button type="button" class="lang-btn" data-lang="ja">日本語</button>
-      </div>
-    </div>
+      </nav>
+    </header>
 
-    <p class="subtitle" data-i18n="subtitle">${escapeHtml(i18n.zh.subtitle)}</p>
+    <section class="hero">
+      <h1 data-i18n="heading">${escapeHtml(i18n.zh.heading)}</h1>
+      <p class="lead" data-i18n="lead">${escapeHtml(i18n.zh.lead)}</p>
+      <div class="actions">
+        <button type="button" class="btn btn-primary copy-btn" data-ai="install" data-i18n="aiBtn">${escapeHtml(i18n.zh.aiBtn)}</button>
+        <button type="button" class="btn btn-ghost copy-btn" data-copy="install" data-i18n="cliBtn">${escapeHtml(i18n.zh.cliBtn)}</button>
+      </div>
+    </section>
 
-    <section class="card">
-      <div class="card-head">
-        <span class="tag" data-i18n="card1Tag">${escapeHtml(i18n.zh.card1Tag)}</span>
-      </div>
-      <h2 data-i18n="card1Title">${escapeHtml(i18n.zh.card1Title)}</h2>
-      <p data-i18n="card1Desc">${escapeHtml(i18n.zh.card1Desc)}</p>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <button type="button" class="copy-btn" data-ai="install" data-i18n="aiInstallBtn">${escapeHtml(i18n.zh.aiInstallBtn)}</button>
-        <button type="button" class="copy-btn" style="background:transparent;color:var(--fg);border:1px solid var(--border);" data-copy="install" data-i18n="copyBtn">${escapeHtml(i18n.zh.copyBtn)}</button>
-      </div>
-      <details style="margin-top:10px;">
-        <summary style="cursor:pointer;font-size:12.5px;color:var(--muted);" data-i18n="showCmdLabel">${escapeHtml(i18n.zh.showCmdLabel)}</summary>
-        <pre class="cmd-box" id="cmd-install" style="margin-top:8px;">${escapeHtml(INSTALL_CMD)}</pre>
+    <section class="extras">
+      <details>
+        <summary data-i18n="repairSummary">${escapeHtml(i18n.zh.repairSummary)}</summary>
+        <div class="sub-actions">
+          <button type="button" class="btn btn-ghost btn-sm copy-btn" data-ai="repair" data-i18n="repairAiBtn">${escapeHtml(i18n.zh.repairAiBtn)}</button>
+          <button type="button" class="btn btn-ghost btn-sm copy-btn" data-copy="repair" data-i18n="repairCliBtn">${escapeHtml(i18n.zh.repairCliBtn)}</button>
+        </div>
+      </details>
+      <details>
+        <summary data-i18n="rawSummary">${escapeHtml(i18n.zh.rawSummary)}</summary>
+        <pre class="cmd-box" id="cmd-install">${escapeHtml(INSTALL_CMD)}</pre>
+        <pre class="cmd-box" id="cmd-repair">${escapeHtml(REPAIR_CMD)}</pre>
       </details>
     </section>
 
-    <section class="card secondary">
-      <div class="card-head">
-        <span class="tag" data-i18n="card2Tag">${escapeHtml(i18n.zh.card2Tag)}</span>
-      </div>
-      <h2 data-i18n="card2Title">${escapeHtml(i18n.zh.card2Title)}</h2>
-      <p data-i18n="card2Desc">${escapeHtml(i18n.zh.card2Desc)}</p>
-      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-        <button type="button" class="copy-btn" data-ai="repair" data-i18n="aiRepairBtn">${escapeHtml(i18n.zh.aiRepairBtn)}</button>
-        <button type="button" class="copy-btn" style="background:transparent;color:var(--fg);border:1px solid var(--border);" data-copy="repair" data-i18n="copyBtn">${escapeHtml(i18n.zh.copyBtn)}</button>
-      </div>
-      <details style="margin-top:10px;">
-        <summary style="cursor:pointer;font-size:12.5px;color:var(--muted);" data-i18n="showCmdLabel">${escapeHtml(i18n.zh.showCmdLabel)}</summary>
-        <pre class="cmd-box" id="cmd-repair" style="margin-top:8px;">${escapeHtml(REPAIR_CMD)}</pre>
-      </details>
-    </section>
-
-    <section class="steps">
-      <h3 data-i18n="stepsTitle">${escapeHtml(i18n.zh.stepsTitle)}</h3>
-      <ol>
-        <li data-i18n="step1">${escapeHtml(i18n.zh.step1)}</li>
-        <li data-i18n="step2">${escapeHtml(i18n.zh.step2)}</li>
-      </ol>
-    </section>
-
-    <div class="footer">
+    <footer class="foot">
       <span>LocalMCP ${verBadge}</span>
-      <a href="https://github.com/ssesweb/local-mcp/releases" target="_blank" rel="noopener noreferrer" data-i18n="releasesLabel">${escapeHtml(i18n.zh.releasesLabel)}</a>
-    </div>
-  </div>
+      <a href="https://github.com/ssesweb/local-mcp/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="releasesLabel">${escapeHtml(i18n.zh.releasesLabel)}</a>
+    </footer>
+  </main>
 
   <script>
     (function () {
@@ -627,27 +504,23 @@ function createMacDmgInstallHelperHtml({ version = "" } = {}) {
         document.body.appendChild(ta);
         ta.select();
         var ok = false;
-        try {
-          ok = document.execCommand("copy");
-        } catch (e) {
-          ok = false;
-        }
+        try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
         document.body.removeChild(ta);
         return ok;
       }
 
       function copyText(text, btn, isAi) {
-        var origKey = btn.getAttribute("data-i18n") || "copyBtn";
+        var origKey = btn.getAttribute("data-i18n") || "cliBtn";
         var finish = function () {
           var dict = I18N[currentLang] || I18N.zh;
           btn.classList.add("copied");
-          btn.textContent = isAi ? dict.aiCopiedBtn : dict.copiedBtn;
+          btn.textContent = isAi ? dict.aiCopied : dict.cliCopied;
           clearTimeout(btn._resetTimer);
           btn._resetTimer = setTimeout(function () {
             btn.classList.remove("copied");
             var latest = I18N[currentLang] || I18N.zh;
-            btn.textContent = latest[origKey] || latest.copyBtn;
-          }, 3200);
+            btn.textContent = latest[origKey] || latest.cliBtn;
+          }, 3000);
         };
         if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
           navigator.clipboard.writeText(text).then(finish, function () {

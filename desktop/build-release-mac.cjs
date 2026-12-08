@@ -1,6 +1,6 @@
 "use strict";
 
-const { execFileSync, execSync } = require("node:child_process");
+const { execFileSync, execSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { ensureCloudflaredBinary, ensureCuaDriverBinaries } = require("./release-bins.cjs");
@@ -136,7 +136,17 @@ async function main() {
 
     const { createAppIconPng } = require("./icon-gen.cjs");
     fs.writeFileSync(iconPng, createAppIconPng(512, null));
-    fs.writeFileSync(dmgBgPng, createMacDmgBackgroundPng({ width: 540, height: 420 }));
+    const swiftBgScript = path.join(ROOT_DIR, "desktop", "render-dmg-bg-mac.swift");
+    let renderedSwiftBg = false;
+    if (fs.existsSync(swiftBgScript)) {
+      const swiftRes = spawnSync("swift", [swiftBgScript, dmgBgPng], { stdio: "pipe" });
+      if (swiftRes.status === 0 && fs.existsSync(dmgBgPng)) {
+        renderedSwiftBg = true;
+      }
+    }
+    if (!renderedSwiftBg) {
+      fs.writeFileSync(dmgBgPng, createMacDmgBackgroundPng({ width: 540, height: 420 }));
+    }
     fs.writeFileSync(helperHtmlPath, createMacDmgInstallHelperHtml({ version: PKG_VERSION }), "utf8");
 
     const ebConfig = {
@@ -156,9 +166,9 @@ async function main() {
         window: { width: 540, height: 462 },
         iconSize: 80,
         contents: [
-          { x: 145, y: 124, type: "file" },
-          { x: 395, y: 124, type: "link", path: "/Applications" },
-          { x: 270, y: 274, type: "file", path: helperHtmlPath, name: "Install Helper · 安装助手.html" },
+          { x: 145, y: 118, type: "file" },
+          { x: 395, y: 118, type: "link", path: "/Applications" },
+          { x: 440, y: 300, type: "file", path: helperHtmlPath, name: "Install Helper · 安装助手.html" },
         ],
       },
       mac: {
