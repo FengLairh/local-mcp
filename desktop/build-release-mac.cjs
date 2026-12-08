@@ -44,12 +44,19 @@ async function main() {
       name: "local-mcp",
       productName: DISPLAY_NAME,
       version: PKG_VERSION,
+      license: rootPkg.license || "Apache-2.0",
       type: "module",
       main: "desktop/main.cjs",
       dependencies: { ...rootPkg.dependencies },
     };
     delete prodPkg.dependencies.cloudflared;
     fs.writeFileSync(path.join(stageDir, "package.json"), JSON.stringify(prodPkg, null, 2), "utf8");
+    for (const legalFile of ["LICENSE", "NOTICE"]) {
+      const legalSrc = path.join(ROOT_DIR, legalFile);
+      if (fs.existsSync(legalSrc)) {
+        fs.copyFileSync(legalSrc, path.join(stageDir, legalFile));
+      }
+    }
 
     for (const rel of [
       "desktop/main.cjs",
