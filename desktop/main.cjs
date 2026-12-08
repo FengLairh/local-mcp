@@ -1071,6 +1071,8 @@ async function doOpenDir(){
           return await this.runtime.stopSession();
         case "authorizeCloudflare":
           return await this.runtime.authorizeCloudflareLogin({ reset: Boolean(payload?.reset) });
+        case "suggestCfPrefix":
+          return { prefix: this.runtime.suggestCloudflarePrefix() };
         case "cancelCloudflareAuth":
           this.closeCfAuthOverlay();
           return this.runtime.cancelCloudflareAuth();

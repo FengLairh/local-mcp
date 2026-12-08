@@ -51,7 +51,26 @@ function deriveCfPrefix(settings) {
       return host.slice(0, -(zone.length + 1));
     }
   }
-  return settings?.cfAuthPrefix ?? "mcp";
+  if (settings?.cfAuthPrefix !== undefined && settings?.cfAuthPrefix !== null) {
+    return String(settings.cfAuthPrefix);
+  }
+  return settings?.defaultCfAuthPrefix || "";
+}
+
+const CF_PREFIX_MAX_LENGTH = 32;
+
+function sanitizeCfPrefixInput(raw, maxLength = CF_PREFIX_MAX_LENGTH) {
+  const limit = Math.max(1, Math.min(63, Number(maxLength) || CF_PREFIX_MAX_LENGTH));
+  const normalized = String(raw ?? "")
+    .trim()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!normalized) return "";
+  return normalized.slice(0, limit).replace(/-+$/g, "");
 }
 
 function formatDuration(isoStart) {
@@ -748,7 +767,7 @@ export default function App() {
   const [guidePreviewOpen, setGuidePreviewOpen] = useState(false);
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [cfHostDraft, setCfHostDraft] = useState("");
-  const [cfPrefixDraft, setCfPrefixDraft] = useState("mcp");
+  const [cfPrefixDraft, setCfPrefixDraft] = useState("");
   const [secretDraft, setSecretDraft] = useState("");
   const [frpTesting, setFrpTesting] = useState(false);
   const [frpDraft, setFrpDraft] = useState({
@@ -1490,15 +1509,20 @@ export default function App() {
 
   const commitCfPrefix = async (overridePrefix) => {
     const raw = overridePrefix !== undefined ? overridePrefix : cfPrefixDraft;
-    const cleaned = String(raw || "")
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9.-]+/g, "")
-      .replace(/^\.+|\.+$/g, "");
+    const trimmedRaw = String(raw ?? "").trim();
+    const cleaned = sanitizeCfPrefixInput(trimmedRaw);
+    if (trimmedRaw && !cleaned) {
+      setCfPrefixDraft(deriveCfPrefix(state?.settings));
+      pushToast(dCopy.settings.cfPrefixInvalidToast, true);
+      return;
+    }
     setCfPrefixDraft(cleaned);
     const next = await updateSetting({ cfAuthPrefix: cleaned });
-    if (next?.settings?.cfAuthHostname !== undefined) {
-      setCfHostDraft(next.settings.cfAuthHostname);
+    if (next?.settings) {
+      setCfPrefixDraft(deriveCfPrefix(next.settings));
+      if (next.settings.cfAuthHostname !== undefined) {
+        setCfHostDraft(next.settings.cfAuthHostname);
+      }
     }
     if (next) {
       pushToast(
@@ -1510,8 +1534,18 @@ export default function App() {
   };
 
   const randomizeCfPrefix = async () => {
-    const slug = "mcp-" + Math.random().toString(36).slice(2, 6);
-    await commitCfPrefix(slug);
+    const next = await updateSetting({ randomizeCfAuthPrefix: true });
+    if (next?.settings) {
+      setCfPrefixDraft(deriveCfPrefix(next.settings));
+      if (next.settings.cfAuthHostname !== undefined) {
+        setCfHostDraft(next.settings.cfAuthHostname);
+      }
+      pushToast(
+        next.settings.cfAuthHostname
+          ? dCopy.settings.cfBoundToast.replace("{host}", next.settings.cfAuthHostname)
+          : dCopy.settings.cfPrefixSavedToast
+      );
+    }
   };
 
   const startCfAuth = async (reset = false) => {
@@ -2214,8 +2248,8 @@ export default function App() {
                             <div className="flex items-center gap-1.5">
                               <Input
                                 type="text"
-                                className="h-7.5 w-[96px] px-2 font-mono text-[13.5px]"
-                                placeholder="mcp"
+                                className="h-7.5 w-[144px] px-2 font-mono text-[13.5px]"
+                                placeholder={state.settings.defaultCfAuthPrefix || "mcp-device"}
                                 title={dCopy.connect.cfPrefixTitle}
                                 value={cfPrefixDraft}
                                 onChange={(e) => setCfPrefixDraft(e.target.value)}
@@ -3304,8 +3338,8 @@ export default function App() {
                         <div className="flex items-center gap-1.5">
                           <Input
                             type="text"
-                            className="h-8 w-[96px] font-mono text-[13.5px]"
-                            placeholder="mcp"
+                            className="h-8 w-[180px] font-mono text-[13.5px]"
+                            placeholder={state.settings.defaultCfAuthPrefix || "mcp-device"}
                             value={cfPrefixDraft}
                             onChange={(e) => setCfPrefixDraft(e.target.value)}
                             onBlur={() => {
