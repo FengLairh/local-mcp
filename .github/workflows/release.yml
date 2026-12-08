@@ -102,7 +102,7 @@ jobs:
           $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
           $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
           $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
-          $patchZip = Join-Path "dist-release" "LocalMCP-$ver-app-patch.zip"
+          $patchZip = Join-Path "dist-release" "patch-LocalMCP-$ver-app-patch.zip"
           $patchManifest = Join-Path "dist-release" "patch-manifest.json"
 
           foreach ($p in @($setupPath, $zipPath)) {
@@ -187,32 +187,7 @@ jobs:
             $tagName = "v$pkgVer"
           }
 
-          $v = Get-Content version.json -Raw -Encoding UTF8 | ConvertFrom-Json
-          $noteLines = @("## LocalMCP $tagName", "")
-          if ($v.notesI18n) {
-            if ($v.notesI18n.zh) {
-              $noteLines += "### 简体中文"
-              foreach ($line in $v.notesI18n.zh) { $noteLines += "- $line" }
-              $noteLines += ""
-            }
-            if ($v.notesI18n.en) {
-              $noteLines += "### English"
-              foreach ($line in $v.notesI18n.en) { $noteLines += "- $line" }
-              $noteLines += ""
-            }
-            if ($v.notesI18n.ja) {
-              $noteLines += "### 日本語"
-              foreach ($line in $v.notesI18n.ja) { $noteLines += "- $line" }
-              $noteLines += ""
-            }
-          } elseif ($v.notes) {
-            foreach ($line in $v.notes) { $noteLines += "- $line" }
-            $noteLines += ""
-          }
-          $noteLines += @("### SHA-256 Checksums", '```text')
-          $noteLines += (Get-Content "release-out/SHA256SUMS.txt")
-          $noteLines += '```'
-          [System.IO.File]::WriteAllLines("release-notes.md", $noteLines, [System.Text.UTF8Encoding]::new($false))
+          node scripts/format-release-notes.mjs --tag $tagName --sums "release-out/SHA256SUMS.txt" --out "release-notes.md"
 
           $files = Get-ChildItem "release-out/*" -File | ForEach-Object { $_.FullName }
           gh release view $tagName *> $null
@@ -222,6 +197,7 @@ jobs:
           } else {
             gh release create $tagName $files --title "LocalMCP $tagName" --notes-file "release-notes.md"
           }
+          node scripts/prune-old-releases.mjs --apply --active-version $pkgVer
 
   build-macos:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}

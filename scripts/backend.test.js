@@ -1254,6 +1254,58 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   assert.equal(upd.hasUpdate, true);
   assert.equal(upd.latestVersion, "98.0.0");
   assert.deepEqual(upd.notesI18n.ja, ["公開済み更新"]);
+
+  const { buildReleaseNotesMarkdown } = await import("./format-release-notes.mjs");
+  const { computeReleasesToPrune } = await import("./prune-old-releases.mjs");
+  const mdBody = buildReleaseNotesMarkdown({
+    tagName: "v98.1.0",
+    versionMeta: {
+      version: "98.1.0",
+      notesI18n: {
+        zh: ["第一条中文说明", "第二条中文说明"],
+        en: ["First EN note", "Second EN note"],
+        ja: ["日本語ノート1", "日本語ノート2"],
+      },
+    },
+    checksumLines: ["abc123  LocalMCP-98.1.0-win-x64.msi"],
+  });
+  assert.ok(mdBody.indexOf("win-x64.msi") < mdBody.indexOf("mac-arm64.dmg"));
+  assert.ok(mdBody.indexOf("mac-arm64.dmg") < mdBody.indexOf("win-x64-portable.zip"));
+
+  const ghSrv = createHttpServer((req, res) => {
+    if (req.url === "/gh-latest") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tag_name: "v98.1.0",
+          html_url: "https://github.com/ssesweb/local-mcp/releases/tag/v98.1.0",
+          body: mdBody,
+          assets: [
+            { name: "LocalMCP-98.1.0-win-x64.msi", browser_download_url: "https://example.com/win.msi" },
+            { name: "patch-LocalMCP-98.1.0-app-patch.zip", browser_download_url: "https://example.com/patch-LocalMCP-98.1.0-app-patch.zip" },
+            { name: "patch-manifest.json", browser_download_url: "https://example.com/patch-manifest.json" },
+          ],
+        })
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => ghSrv.listen(0, "127.0.0.1", resolve));
+  t.after(() => { ghSrv.closeAllConnections?.(); ghSrv.close(); });
+  const ghParsed = await manager.fetchSingleUpdateSource(`http://127.0.0.1:${ghSrv.address().port}/gh-latest`);
+  assert.equal(ghParsed.patchUrl, "https://example.com/patch-LocalMCP-98.1.0-app-patch.zip");
+  assert.deepEqual(ghParsed.notesI18n.zh, ["第一条中文说明", "第二条中文说明"]);
+  assert.deepEqual(ghParsed.notesI18n.en, ["First EN note", "Second EN note"]);
+  assert.deepEqual(ghParsed.notesI18n.ja, ["日本語ノート1", "日本語ノート2"]);
+
+  const prunePlan = computeReleasesToPrune(
+    ["v0.1.9", "v0.1.8", "v0.1.0", "v0.0.18", "v0.0.17", "v0.0.1"],
+    "0.1.9"
+  );
+  assert.equal(prunePlan.activeSeries, "0.1");
+  assert.deepEqual(prunePlan.keep, ["v0.1.9", "v0.1.8", "v0.1.0", "v0.0.18"]);
+  assert.deepEqual(prunePlan.prune, ["v0.0.17", "v0.0.1"]);
 });
 
 test("unified tool catalog auto-injects mesh skill, cleans up on disable, and pins GUIDE.md to top of MCP instructions", async t => {

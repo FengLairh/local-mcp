@@ -60,7 +60,7 @@ function compareSemver(a, b) {
 }
 
 function parseReleaseMarkdownNotes(rawBody) {
-  const clean = String(rawBody || "").split(/###\s*SHA-256/i)[0];
+  const clean = String(rawBody || "").split(/(?:###|<summary[^>]*>(?:<b>)?)\s*SHA-256/i)[0];
   const lines = clean.split(/\r?\n/);
   const notesI18n = {};
   let currentLang = "";
@@ -68,26 +68,27 @@ function parseReleaseMarkdownNotes(rawBody) {
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
-    if (!line || line.startsWith("```")) continue;
-    if (/^###\s*(简体中文|中文)\b/i.test(line)) {
+    if (!line || line.startsWith("```") || line.startsWith("|")) continue;
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(简体中文|中文)/i.test(line)) {
       currentLang = "zh";
       notesI18n.zh = notesI18n.zh || [];
       continue;
     }
-    if (/^###\s*English\b/i.test(line)) {
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*English\b/i.test(line)) {
       currentLang = "en";
       notesI18n.en = notesI18n.en || [];
       continue;
     }
-    if (/^###\s*(日本語|Japanese)\b/i.test(line)) {
+    if (/^(?:###|<summary[^>]*>(?:<b>)?)\s*(日本語|Japanese)/i.test(line)) {
       currentLang = "ja";
       notesI18n.ja = notesI18n.ja || [];
       continue;
     }
-    if (/^#{1,3}\s+/.test(line)) {
+    if (/^<\/details>/i.test(line) || /^#{1,3}\s+/.test(line)) {
       currentLang = "";
       continue;
     }
+    if (/^<\/?[a-z][^>]*>$/i.test(line)) continue;
     const item = line.replace(/^[-*]\s*/, "").trim();
     if (!item) continue;
     if (currentLang) {
@@ -274,7 +275,7 @@ class RuntimeManager extends EventEmitter {
         downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
         patchUrl =
           data.downloads?.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl =
           data.downloads?.patchManifest ||
           `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
@@ -303,7 +304,7 @@ class RuntimeManager extends EventEmitter {
         downloadUrl = this.pickPlatformDownloadUrl(assetDownloads, releasePage);
         patchUrl =
           assetDownloads.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/LocalMCP-${latestVersion}-app-patch.zip`;
+          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
         patchManifestUrl =
           assetDownloads.patchManifest ||
           `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;

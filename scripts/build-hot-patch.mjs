@@ -73,7 +73,7 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
     }
   }
 
-  const patchFile = `${ASCII_NAME}-${version}-app-patch.zip`;
+  const patchFile = `patch-${ASCII_NAME}-${version}-app-patch.zip`;
   const patchPath = path.join(outDir, patchFile);
   fs.rmSync(patchPath, { force: true });
 

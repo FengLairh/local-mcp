@@ -25,7 +25,7 @@
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-app-patch.zip",
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/patch-LocalMCP-0.1.9-app-patch.zip",
     "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/patch-manifest.json",
     "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-win-x64.msi",
     "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.9/LocalMCP-0.1.9-win-x64-portable.zip",

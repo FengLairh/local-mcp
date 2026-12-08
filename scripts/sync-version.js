@@ -23,7 +23,7 @@ if (existsSync(versionJsonPath)) {
     vj.notesI18n = { zh: [...vj.notes], en: [...vj.notes], ja: [...vj.notes] };
   }
   vj.downloads = {
-    patch: `${dlBase}/LocalMCP-${ver}-app-patch.zip`,
+    patch: `${dlBase}/patch-LocalMCP-${ver}-app-patch.zip`,
     patchManifest: `${dlBase}/patch-manifest.json`,
     winSetup: `${dlBase}/LocalMCP-${ver}-win-x64.msi`,
     winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
