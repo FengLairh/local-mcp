@@ -29,6 +29,14 @@ const {
   isLegacyProgramFilesInstall,
   stageHotPatch,
 } = require("./hot-updater.cjs");
+const {
+  TUNNEL_SUBDOMAIN_MAX_LENGTH,
+  MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
+  sanitizeDnsLabel,
+  sanitizeTunnelSubdomainPrefix,
+  sanitizeCfAuthPrefixInput,
+  generateTunnelSubdomainPrefix,
+} = require("./tunnel-subdomain.cjs");
 
 const execFileAsync = promisify(execFile);
 
@@ -1308,6 +1316,9 @@ class RuntimeManager extends EventEmitter {
       if (seed.PUBLIC_MCP_URL) seedCfHost = new URL(seed.PUBLIC_MCP_URL).host;
     } catch {}
 
+    const suggestedCfPrefix = this.getDefaultCfAuthPrefix();
+    this._suggestedCfPrefix = suggestedCfPrefix;
+
     const defaults = {
       connectionMode: seed.CONNECTION_MODE === "local" ? "local" : "tunnel",
       primarySkillDir: seed.PRIMARY_SKILL_DIR || "",
@@ -1316,7 +1327,7 @@ class RuntimeManager extends EventEmitter {
       tunnelProvider: "auto",
       deviceName: String(seed.MCP_SERVER_NAME || "").trim(),
       cfAuthHostname: seedCfHost,
-      cfAuthPrefix: "mcp",
+      cfAuthPrefix: suggestedCfPrefix,
       cfAuthZoneName: "",
       cfAuthZoneId: "",
       cfAuthTunnelName: "mcp-local-control",
@@ -1450,6 +1461,14 @@ class RuntimeManager extends EventEmitter {
     return rawHost ? `LocalMCP (${rawHost})` : `LocalMCP (${fallback})`;
   }
 
+  getDefaultCfAuthPrefix(opts = {}) {
+    return generateTunnelSubdomainPrefix(opts);
+  }
+
+  suggestCloudflarePrefix(opts = {}) {
+    return generateTunnelSubdomainPrefix(opts);
+  }
+
   saveSettings(partial = {}) {
     if (partial.connectionMode !== undefined && (!["local", "tunnel"].includes(partial.connectionMode) || !["stopped", "idle", "error"].includes(this.phase))) throw new Error("请先停止服务");
     const nextPerms = partial.permissions
@@ -1485,6 +1504,16 @@ class RuntimeManager extends EventEmitter {
     if (partial.primarySkillDir && /[\r\n]/.test(partial.primarySkillDir)) throw Error("目录路径含换行符");
     delete rest.customSecretKey;
     delete rest.randomizeSecretKey;
+    delete rest.randomizeCfAuthPrefix;
+    if (partial.randomizeCfAuthPrefix && rest.cfAuthPrefix === undefined) {
+      const currentPrefix = String(this.settings.cfAuthPrefix || "").trim().toLowerCase();
+      let nextPrefix = this.getDefaultCfAuthPrefix();
+      for (let i = 0; i < 3 && nextPrefix === currentPrefix; i += 1) {
+        nextPrefix = this.getDefaultCfAuthPrefix();
+      }
+      this._suggestedCfPrefix = nextPrefix;
+      rest.cfAuthPrefix = nextPrefix;
+    }
     if (rest.deviceName !== undefined) {
       rest.deviceName = String(rest.deviceName || "").trim();
     }
@@ -1501,11 +1530,13 @@ class RuntimeManager extends EventEmitter {
         .toLowerCase();
     }
     if (rest.cfAuthPrefix !== undefined) {
-      const cleanedPrefix = String(rest.cfAuthPrefix || "")
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9.-]+/g, "")
-        .replace(/^\.+|\.+$/g, "");
+      const rawPrefix = String(rest.cfAuthPrefix ?? "").trim();
+      const cleanedPrefix = sanitizeCfAuthPrefixInput(rawPrefix, {
+        maxLength: TUNNEL_SUBDOMAIN_MAX_LENGTH,
+      });
+      if (rawPrefix && !cleanedPrefix) {
+        throw new Error("子域名前缀仅支持小写字母、数字和连字符（最多 32 位）");
+      }
       rest.cfAuthPrefix = cleanedPrefix;
       const zone = String(rest.cfAuthZoneName ?? this.settings.cfAuthZoneName ?? "").trim();
       if (zone && rest.cfAuthHostname === undefined) {
@@ -1986,8 +2017,13 @@ class RuntimeManager extends EventEmitter {
             if (host === zone) return "";
             if (host.endsWith(`.${zone}`)) return host.slice(0, -(zone.length + 1));
           }
-          return this.settings.cfAuthPrefix ?? "mcp";
+          if (this.settings.cfAuthPrefix !== undefined && this.settings.cfAuthPrefix !== null) {
+            return String(this.settings.cfAuthPrefix);
+          }
+          return this._suggestedCfPrefix || this.getDefaultCfAuthPrefix();
         })(),
+        defaultCfAuthPrefix: this._suggestedCfPrefix || this.getDefaultCfAuthPrefix(),
+        cfAuthPrefixMaxLength: TUNNEL_SUBDOMAIN_MAX_LENGTH,
         cfAuthZoneName: this.settings.cfAuthZoneName || "",
         cfAuthLoginUrl: this.cfAuthLoginUrl || "",
         frpServerAddr: this.settings.frpServerAddr || "",
@@ -2601,17 +2637,28 @@ class RuntimeManager extends EventEmitter {
       const zoneName = String(data?.result?.name || "").trim().toLowerCase();
       if (!zoneName) return { zoneName: this.settings.cfAuthZoneName || "", zoneID: meta.zoneID };
 
-      const prefix = String(this.settings.cfAuthPrefix ?? "mcp").trim().toLowerCase();
+      const hasSavedPrefix =
+        this.settings.cfAuthPrefix !== undefined && this.settings.cfAuthPrefix !== null;
+      const prefix = hasSavedPrefix
+        ? sanitizeCfAuthPrefixInput(this.settings.cfAuthPrefix, {
+            maxLength: TUNNEL_SUBDOMAIN_MAX_LENGTH,
+          })
+        : (this._suggestedCfPrefix || this.getDefaultCfAuthPrefix());
       const currentHost = String(this.settings.cfAuthHostname || "").trim().toLowerCase();
-      const nextHost =
-        force || !currentHost || !currentHost.endsWith(zoneName)
-          ? (prefix ? `${prefix}.${zoneName}` : zoneName)
-          : currentHost;
-      this.saveSettings({
+      const hostMatchesZone =
+        Boolean(currentHost) && (currentHost === zoneName || currentHost.endsWith(`.${zoneName}`));
+      const nextHost = hostMatchesZone
+        ? currentHost
+        : (prefix ? `${prefix}.${zoneName}` : zoneName);
+      const nextPatch = {
         cfAuthZoneId: meta.zoneID,
         cfAuthZoneName: zoneName,
         cfAuthHostname: nextHost,
-      });
+      };
+      if (!hostMatchesZone && !hasSavedPrefix) {
+        nextPatch.cfAuthPrefix = prefix;
+      }
+      this.saveSettings(nextPatch);
       this.emitState();
       return { zoneName, zoneID: meta.zoneID, hostname: nextHost };
     } finally {
@@ -4051,4 +4098,10 @@ class RuntimeManager extends EventEmitter {
 module.exports = {
   RuntimeManager,
   adoptDownloadedCloudflareCert,
+  TUNNEL_SUBDOMAIN_MAX_LENGTH,
+  MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
+  sanitizeDnsLabel,
+  sanitizeTunnelSubdomainPrefix,
+  sanitizeCfAuthPrefixInput,
+  generateTunnelSubdomainPrefix,
 };

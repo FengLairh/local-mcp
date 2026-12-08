@@ -105,6 +105,7 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
     "desktop/migration.cjs",
     "desktop/preload.cjs",
     "desktop/runtime-manager.cjs",
+    "desktop/tunnel-subdomain.cjs",
     "desktop/frp-helper.cjs",
     "desktop/icon-gen.cjs",
     "desktop/win-uninstall-cleanup.ps1",

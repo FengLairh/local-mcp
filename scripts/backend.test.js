@@ -10,7 +10,21 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { RuntimeManager } from "../desktop/runtime-manager.cjs";
+import {
+  RuntimeManager,
+  MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
+  sanitizeDnsLabel,
+  sanitizeCfAuthPrefixInput,
+  generateTunnelSubdomainPrefix,
+} from "../desktop/runtime-manager.cjs";
+import {
+  extractCpuTag,
+  extractGpuTag,
+  extractHardwareTag,
+  extractCleanHostnameSlug,
+  sanitizeTunnelSubdomainPrefix,
+  detectLocalGpuNames,
+} from "../desktop/tunnel-subdomain.cjs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import frp from "../desktop/frp-helper.cjs";
@@ -3169,4 +3183,388 @@ test("Everything HTTP index reuses FILETIME metadata, pushes sort/ext/folder, an
     fallbackOnTruncated.structuredContent.matches.map((m) => m.path),
     ["alpha.pdf", "reports/beta.pdf"]
   );
+});
+
+test("tunnel subdomain naming prioritizes short hardware tags and falls back cleanly on noisy/default hostnames", () => {
+  const validDnsLabelRe = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+  assert.equal(MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH, 32);
+
+  // 1. Hardware tag extraction: Apple Silicon / Intel Mac / discrete GPUs / CPUs
+  assert.equal(extractCpuTag([{ model: "Apple M1 Pro" }], "darwin"), "m1");
+  assert.equal(extractCpuTag([{ model: "Apple M2" }], "darwin"), "m2");
+  assert.equal(extractCpuTag([{ model: "Apple M3 Max" }], "darwin"), "m3");
+  assert.equal(extractCpuTag([{ model: "Apple M4" }], "darwin"), "m4");
+  assert.equal(extractCpuTag([{ model: "Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz" }], "darwin"), "intel");
+  assert.equal(extractCpuTag([{ model: "Intel(R) Core(TM) i7-13700H" }], "win32"), "i7");
+  assert.equal(extractCpuTag([{ model: "Intel(R) Core(TM) Ultra 7 155H" }], "win32"), "ultra7");
+  assert.equal(extractCpuTag([{ model: "AMD Ryzen 9 7950X 16-Core Processor" }], "linux"), "ryzen");
+
+  assert.equal(
+    extractGpuTag([
+      "Intel(R) UHD Graphics",
+      "OrayIddDriver Device",
+      "GameViewer Virtual Display Adapter",
+      "NVIDIA GeForce RTX 4060 Laptop GPU",
+    ]),
+    "4060"
+  );
+  assert.equal(extractGpuTag(["NVIDIA GeForce RTX 3090 Ti"]), "3090");
+  assert.equal(extractGpuTag(["AMD Radeon RX 7900 XTX"]), "rx7900");
+  assert.equal(extractGpuTag(["Intel(R) Arc(TM) A770 Graphics"]), "a770");
+  assert.equal(extractGpuTag(["NVIDIA A100-SXM4-80GB"]), "a100");
+  assert.equal(extractGpuTag(["Microsoft Basic Display Adapter", "Intel(R) Iris(R) Xe Graphics"]), "");
+
+  // Preferred short hardware-based prefixes
+  const macM1 = generateTunnelSubdomainPrefix({
+    hostname: "tonglideMacBook-Air.local",
+    platform: "darwin",
+    cpus: [{ model: "Apple M1" }],
+    gpuNames: [],
+    randomSuffix: "a3f2",
+  });
+  assert.equal(macM1, "mcp-m1-a3f2");
+  assert.match(macM1, validDnsLabelRe);
+
+  const win4060 = generateTunnelSubdomainPrefix({
+    hostname: "DESKTOP-9F8A7B6C",
+    platform: "win32",
+    cpus: [{ model: "Intel(R) Core(TM) i7-13700H" }],
+    gpuNames: ["Intel(R) UHD Graphics", "NVIDIA GeForce RTX 4060 Laptop GPU"],
+    randomSuffix: "k9c1",
+  });
+  assert.equal(win4060, "mcp-4060-k9c1");
+  assert.match(win4060, validDnsLabelRe);
+
+  const winCpuFallback = generateTunnelSubdomainPrefix({
+    hostname: "DESKTOP-9F8A7B6C",
+    platform: "win32",
+    cpus: [{ model: "Intel(R) Core(TM) i7-13700H" }],
+    gpuNames: ["Intel(R) UHD Graphics"],
+    randomSuffix: "8b2d",
+  });
+  assert.equal(winCpuFallback, "mcp-i7-8b2d");
+
+  const linuxRyzen = generateTunnelSubdomainPrefix({
+    hostname: "ubuntu",
+    platform: "linux",
+    cpus: [{ model: "AMD Ryzen 7 7840HS" }],
+    gpuNames: [],
+    randomSuffix: "4d8e",
+  });
+  assert.equal(linuxRyzen, "mcp-ryzen-4d8e");
+
+  assert.equal(
+    extractHardwareTag({
+      platform: "linux",
+      cpus: [{ model: "QEMU Virtual CPU version 2.5+" }],
+      gpuNames: [],
+      detectGpu: false,
+    }),
+    ""
+  );
+  assert.deepEqual(detectLocalGpuNames({ platform: "freebsd", useCache: false }), []);
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "DESKTOP-9F8A7B6C",
+      platform: "win32",
+      cpus: [{ model: "Unknown Virtual CPU" }],
+      detectGpu: false,
+      randomSuffix: "q7m2",
+    }),
+    "mcp-win-q7m2"
+  );
+
+  // 2. Noisy/default/Chinese/symbol hostnames reject cleanly and fall back to platform when hardware unavailable
+  for (const noisyHost of [
+    "",
+    "   ",
+    "localhost",
+    "localhost.localdomain",
+    "mcp",
+    "DESKTOP-9F8A7B6C",
+    "LAPTOP-AB12CD34",
+    "tonglideMacBook-Air.local",
+    "MacBook-Pro.local",
+    "同力的主力电脑",
+    "张三的电脑1",
+    "我的主力机a2",
+    "___---!!!@@@$$$",
+    "🔥🔥🔥",
+    "ubuntu",
+    "ip-172-31-10-5",
+    "iZ2ze8a9b0cZ",
+    "9f8a7b6c5d4e",
+  ]) {
+    assert.equal(extractCleanHostnameSlug(noisyHost), "", `expected noisy hostname to be rejected: ${noisyHost}`);
+  }
+
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "tonglideMacBook-Air.local",
+      platform: "darwin",
+      cpus: [],
+      gpuNames: [],
+      randomSuffix: "7b2e",
+    }),
+    "mcp-mac-7b2e"
+  );
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "DESKTOP-9F8A7B6C",
+      platform: "win32",
+      cpus: [],
+      gpuNames: [],
+      randomSuffix: "9x4q",
+    }),
+    "mcp-win-9x4q"
+  );
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "同力的主力电脑",
+      platform: "linux",
+      cpus: [],
+      gpuNames: [],
+      randomSuffix: "3p9x",
+    }),
+    "mcp-linux-3p9x"
+  );
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "",
+      platform: "",
+      cpus: [],
+      gpuNames: [],
+      randomSuffix: "9j0k",
+    }),
+    "mcp-9j0k"
+  );
+
+  // 3. Meaningful custom hostnames are cleaned (accents, symbols, leading mcp- dedupe) and truncated <=32 cleanly
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "mcp-office-box",
+      platform: "linux",
+      cpus: [],
+      gpuNames: [],
+      randomSuffix: "4d8e",
+    }),
+    "mcp-office-box-4d8e"
+  );
+  assert.equal(
+    generateTunnelSubdomainPrefix({
+      hostname: "---Café---München___Lab---",
+      platform: "linux",
+      cpus: [],
+      gpuNames: [],
+      randomSuffix: "ab12",
+    }),
+    "mcp-cafe-munchen-lab-ab12"
+  );
+
+  const overlong = generateTunnelSubdomainPrefix({
+    hostname: "engineering-workstation-0123456789-shenzhen-office.local",
+    platform: "linux",
+    cpus: [],
+    gpuNames: [],
+    randomSuffix: "a7f2",
+  });
+  assert.ok(overlong.length <= 32, `expected <=32 chars, got ${overlong.length}: ${overlong}`);
+  assert.match(overlong, validDnsLabelRe);
+  assert.ok(!overlong.includes("--"), `unexpected double hyphen: ${overlong}`);
+  assert.ok(overlong.endsWith("-a7f2"), `random suffix must be preserved: ${overlong}`);
+
+  // Truncation boundary landing right on a hyphen must strip the trailing hyphen cleanly
+  const hyphenBoundary = generateTunnelSubdomainPrefix({
+    hostname: "abcdefghijklmnopqrstuv-wxyz-0123456",
+    platform: "win32",
+    cpus: [],
+    gpuNames: [],
+    randomSuffix: "a7f2",
+  });
+  assert.equal(hyphenBoundary, "mcp-abcdefghijklmnopqrstuv-a7f2");
+  assert.ok(hyphenBoundary.length <= 32);
+  assert.ok(!hyphenBoundary.includes("--"));
+  assert.ok(!hyphenBoundary.endsWith("-"));
+
+  // 4. Manual prefix sanitization enforces <=32 chars, lowercase, [a-z0-9-], collapsed/trimmed hyphens
+  assert.equal(sanitizeDnsLabel(`${"a".repeat(31)}-tail`, 32), "a".repeat(31));
+  assert.equal(sanitizeTunnelSubdomainPrefix(""), "");
+  assert.equal(sanitizeTunnelSubdomainPrefix("  ---My_Dev..Box---2026!!!  "), "my-dev-box-2026");
+  assert.equal(sanitizeTunnelSubdomainPrefix("我的电脑🔥"), "");
+  const manualLong = sanitizeCfAuthPrefixInput(`Dev_Team--${"x".repeat(30)}-end`);
+  assert.ok(manualLong.length <= 32);
+  assert.match(manualLong, validDnsLabelRe);
+  assert.ok(!manualLong.endsWith("-"));
+  assert.ok(!manualLong.includes("--"));
+
+  // 5. Multi-device collision avoidance: repeated calls on identical hardware/hostname generate distinct suffixes
+  const samples = new Set();
+  for (let i = 0; i < 20; i += 1) {
+    const p = generateTunnelSubdomainPrefix({
+      hostname: "MacBook-Pro.local",
+      platform: "darwin",
+      cpus: [{ model: "Apple M3" }],
+      gpuNames: [],
+    });
+    assert.ok(p.length <= 32);
+    assert.match(p, validDnsLabelRe);
+    assert.ok(p.startsWith("mcp-m3-"));
+    assert.ok(!p.includes("--"));
+    samples.add(p);
+  }
+  assert.ok(samples.size >= 18, `expected mostly unique prefixes, got ${samples.size}/20`);
+});
+
+test("RuntimeManager uses conflict-safe default CF prefix, validates manual input <=32, and preserves saved custom domains", async (t) => {
+  const dir = await temporary(t);
+  const freshDataDir = path.join(dir, "fresh");
+  const legacyDataDir = path.join(dir, "legacy");
+  await mkdir(freshDataDir, { recursive: true });
+  await mkdir(legacyDataDir, { recursive: true });
+
+  const validDnsLabelRe = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+  // 1. Fresh instance generates a stable, non-bare-mcp default prefix <=32 chars
+  const freshMgr = new RuntimeManager(root, { dataDir: freshDataDir });
+  t.after(() => freshMgr.dispose());
+  const snap1 = freshMgr.getSnapshot();
+  const snap2 = freshMgr.getSnapshot();
+  assert.notEqual(snap1.settings.cfAuthPrefix, "mcp");
+  assert.ok(snap1.settings.cfAuthPrefix.startsWith("mcp-"));
+  assert.ok(snap1.settings.cfAuthPrefix.length <= 32);
+  assert.match(snap1.settings.cfAuthPrefix, validDnsLabelRe);
+  assert.equal(snap1.settings.cfAuthPrefix, snap2.settings.cfAuthPrefix);
+  assert.equal(snap1.settings.defaultCfAuthPrefix, snap2.settings.defaultCfAuthPrefix);
+  assert.equal(snap1.settings.cfAuthPrefixMaxLength, 32);
+
+  // 2. First Cloudflare zone resolution binds <generated-prefix>.<zone>, not bare mcp.<zone>
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  let mockZone = { id: "zone-1", name: "example.com" };
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ result: { name: mockZone.name } }),
+  });
+  freshMgr.readCloudflareCertMeta = () => ({
+    zoneID: mockZone.id,
+    accountID: "acct-1",
+    apiToken: "tok-1",
+  });
+
+  const resolved = await freshMgr.resolveCloudflareZoneInfo({ force: true });
+  assert.equal(resolved.zoneName, "example.com");
+  assert.equal(resolved.hostname, `${snap1.settings.cfAuthPrefix}.example.com`);
+  assert.notEqual(resolved.hostname, "mcp.example.com");
+
+  // 3. Manual custom prefix input is sanitized, truncated <=32 without trailing hyphen, and rejects all-invalid input
+  freshMgr.saveSettings({ cfAuthPrefix: "  My_Office--Node!!  " });
+  assert.equal(freshMgr.settings.cfAuthPrefix, "my-office-node");
+  assert.equal(freshMgr.settings.cfAuthHostname, "my-office-node.example.com");
+
+  freshMgr.saveSettings({ cfAuthPrefix: `${"a".repeat(31)}-overflow-suffix` });
+  assert.equal(freshMgr.settings.cfAuthPrefix, "a".repeat(31));
+  assert.equal(freshMgr.settings.cfAuthHostname, `${"a".repeat(31)}.example.com`);
+
+  assert.throws(
+    () => freshMgr.saveSettings({ cfAuthPrefix: "我的中文电脑!!!" }),
+    /32/
+  );
+  // Explicit empty string still allows binding root zone domain
+  freshMgr.saveSettings({ cfAuthPrefix: "" });
+  assert.equal(freshMgr.settings.cfAuthPrefix, "");
+  assert.equal(freshMgr.settings.cfAuthHostname, "example.com");
+
+  // 4. Randomizing prefix updates cfAuthPrefix and synced cfAuthHostname cleanly
+  const beforeRand = freshMgr.settings.cfAuthPrefix;
+  freshMgr.saveSettings({ randomizeCfAuthPrefix: true });
+  const afterRand = freshMgr.settings.cfAuthPrefix;
+  assert.notEqual(afterRand, beforeRand);
+  assert.ok(afterRand.length <= 32);
+  assert.match(afterRand, validDnsLabelRe);
+  assert.equal(freshMgr.settings.cfAuthHostname, `${afterRand}.example.com`);
+
+  // 5. Resetting settings generates a fresh conflict-safe default prefix (never bare "mcp")
+  const resetSnap = freshMgr.resetSettingsToDefaults();
+  assert.notEqual(resetSnap.settings.cfAuthPrefix, "mcp");
+  assert.ok(resetSnap.settings.cfAuthPrefix.startsWith("mcp-"));
+  assert.ok(resetSnap.settings.cfAuthPrefix.length <= 32);
+  assert.match(resetSnap.settings.cfAuthPrefix, validDnsLabelRe);
+
+  // 6. Backward compatibility: pre-existing saved custom hostname/prefix (including legacy mcp.<zone>) is never overwritten
+  const legacyArtifactDir = path.join(legacyDataDir, ".mcp-artifacts");
+  await mkdir(legacyArtifactDir, { recursive: true });
+  await writeFile(
+    path.join(legacyArtifactDir, "desktop-settings.json"),
+    JSON.stringify(
+      {
+        cfAuthHostname: "my-custom.example.com",
+        cfAuthZoneName: "example.com",
+        cfAuthZoneId: "zone-1",
+        cfAuthPrefix: "my-custom",
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+
+  const legacyMgr = new RuntimeManager(root, { dataDir: legacyDataDir });
+  t.after(() => legacyMgr.dispose());
+  assert.equal(legacyMgr.settings.cfAuthHostname, "my-custom.example.com");
+  assert.equal(legacyMgr.settings.cfAuthPrefix, "my-custom");
+  assert.equal(legacyMgr.getSnapshot().settings.cfAuthPrefix, "my-custom");
+
+  // Re-authorizing the same zone must keep user's saved custom hostname intact
+  legacyMgr.readCloudflareCertMeta = () => ({
+    zoneID: "zone-1",
+    accountID: "acct-1",
+    apiToken: "tok-1",
+  });
+  const sameZoneRes = await legacyMgr.resolveCloudflareZoneInfo({ force: true });
+  assert.equal(sameZoneRes.hostname, "my-custom.example.com");
+  assert.equal(legacyMgr.settings.cfAuthHostname, "my-custom.example.com");
+
+  // Switching to a brand-new zone composes with the user's saved prefix
+  mockZone = { id: "zone-2", name: "other-zone.org" };
+  legacyMgr.readCloudflareCertMeta = () => ({
+    zoneID: "zone-2",
+    accountID: "acct-1",
+    apiToken: "tok-2",
+  });
+  const newZoneRes = await legacyMgr.resolveCloudflareZoneInfo({ force: true });
+  assert.equal(newZoneRes.hostname, "my-custom.other-zone.org");
+
+  // Legacy bare mcp.<zone> saved by an existing user is also preserved without forced overwrite
+  const legacyMcpDir = path.join(dir, "legacy-mcp");
+  const legacyMcpArtifactDir = path.join(legacyMcpDir, ".mcp-artifacts");
+  await mkdir(legacyMcpArtifactDir, { recursive: true });
+  await writeFile(
+    path.join(legacyMcpArtifactDir, "desktop-settings.json"),
+    JSON.stringify(
+      {
+        cfAuthHostname: "mcp.example.com",
+        cfAuthZoneName: "example.com",
+        cfAuthZoneId: "zone-1",
+        cfAuthPrefix: "mcp",
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+  const legacyMcpMgr = new RuntimeManager(root, { dataDir: legacyMcpDir });
+  t.after(() => legacyMcpMgr.dispose());
+  assert.equal(legacyMcpMgr.settings.cfAuthHostname, "mcp.example.com");
+  assert.equal(legacyMcpMgr.settings.cfAuthPrefix, "mcp");
+  mockZone = { id: "zone-1", name: "example.com" };
+  legacyMcpMgr.readCloudflareCertMeta = () => ({
+    zoneID: "zone-1",
+    accountID: "acct-1",
+    apiToken: "tok-1",
+  });
+  const legacyMcpRes = await legacyMcpMgr.resolveCloudflareZoneInfo({ force: true });
+  assert.equal(legacyMcpRes.hostname, "mcp.example.com");
+  assert.equal(legacyMcpMgr.settings.cfAuthHostname, "mcp.example.com");
 });
