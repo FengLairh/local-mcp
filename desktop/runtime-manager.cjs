@@ -797,6 +797,7 @@ class RuntimeManager extends EventEmitter {
       autoScanDrives: true,
       autoInjectMesh: true,
       enabledSkillPacks: [],
+      disabledSessionEngines: [],
       launchAtStartup: false,
       silentStartup: false,
       lightweightModeOnClose: true,
@@ -825,9 +826,38 @@ class RuntimeManager extends EventEmitter {
       allowedRoots: Array.from(new Set([...detectedDrives, ...seedRoots])),
     };
 
+    const parseSettingsFile = (filePath) => {
+      if (!filePath || !fs.existsSync(filePath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Invalid settings object");
+      }
+      return parsed;
+    };
+
+    let saved = null;
+    const bakPath = `${this.settingsPath}.bak`;
     try {
-      if (fs.existsSync(this.settingsPath)) {
-        const saved = JSON.parse(fs.readFileSync(this.settingsPath, "utf8"));
+      saved = parseSettingsFile(this.settingsPath);
+    } catch {
+      try {
+        if (fs.existsSync(this.settingsPath)) {
+          const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+          fs.copyFileSync(this.settingsPath, `${this.settingsPath}.corrupt-${stamp}`);
+        }
+      } catch {}
+      try {
+        saved = parseSettingsFile(bakPath);
+        if (saved) {
+          fs.writeFileSync(this.settingsPath, JSON.stringify(saved, null, 2), "utf8");
+        }
+      } catch {
+        saved = null;
+      }
+    }
+
+    try {
+      if (saved) {
         const autoScanDrives = saved.autoScanDrives !== undefined ? Boolean(saved.autoScanDrives) : true;
         const savedValidRoots =
           Array.isArray(saved.allowedRoots) && saved.allowedRoots.length > 0
@@ -854,10 +884,13 @@ class RuntimeManager extends EventEmitter {
           enabledSkillPacks: Array.isArray(saved.enabledSkillPacks)
             ? Array.from(new Set(saved.enabledSkillPacks.map((s) => String(s || "").trim()).filter(Boolean)))
             : [],
+          disabledSessionEngines: Array.isArray(saved.disabledSessionEngines)
+            ? Array.from(new Set(saved.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
+            : [],
           manualAllowedRoots,
           permissions: {
             ...defaults.permissions,
-            ...(saved.permissions || {}),
+            ...(saved.permissions && typeof saved.permissions === "object" ? saved.permissions : {}),
           },
           allowedRoots: effectiveRoots,
         };
@@ -941,6 +974,12 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
+    if (rest.disabledSessionEngines !== undefined) {
+      rest.disabledSessionEngines = Array.isArray(rest.disabledSessionEngines)
+        ? Array.from(new Set(rest.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
+        : [];
+    }
+
     this.settings = {
       ...this.settings,
       ...rest,
@@ -948,7 +987,7 @@ class RuntimeManager extends EventEmitter {
       permissions: nextPerms,
       allowedRoots: nextRoots,
     };
-    fs.writeFileSync(this.settingsPath, JSON.stringify(this.settings, null, 2), "utf8");
+    this.writeSettingsAtomic(this.settings);
 
     if (
       (partial.customSecretKey !== undefined || partial.randomizeSecretKey) &&
@@ -960,7 +999,7 @@ class RuntimeManager extends EventEmitter {
       this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
       this.ensureBackendSse(this.sessionPort, this.sessionSecret);
     } else if (
-      (partial.deviceName !== undefined || partial.language !== undefined) &&
+      (partial.deviceName !== undefined || partial.language !== undefined || partial.disabledSessionEngines !== undefined) &&
       this.phase === "connected" &&
       this.sessionPort &&
       this.sessionSecret
@@ -974,6 +1013,37 @@ class RuntimeManager extends EventEmitter {
     }
 
     return this.settings;
+  }
+
+  writeSettingsAtomic(data) {
+    const serialized = JSON.stringify(data, null, 2);
+    const tmpPath = `${this.settingsPath}.tmp`;
+    const bakPath = `${this.settingsPath}.bak`;
+    try {
+      if (fs.existsSync(this.settingsPath)) {
+        const prev = fs.readFileSync(this.settingsPath, "utf8");
+        JSON.parse(prev);
+        fs.writeFileSync(bakPath, prev, "utf8");
+      }
+    } catch {}
+    fs.writeFileSync(tmpPath, serialized, "utf8");
+    fs.renameSync(tmpPath, this.settingsPath);
+  }
+
+  resetSettingsToDefaults() {
+    const bakPath = `${this.settingsPath}.bak`;
+    try {
+      if (fs.existsSync(this.settingsPath)) {
+        fs.copyFileSync(this.settingsPath, bakPath);
+      }
+    } catch {}
+    try {
+      fs.rmSync(this.settingsPath, { force: true });
+    } catch {}
+    this.settings = this.loadSettings();
+    this.writeSettingsAtomic(this.settings);
+    this.emitState();
+    return this.getSnapshot();
   }
 
   getConnectorUrl({ masked = false } = {}) {
@@ -1205,6 +1275,7 @@ class RuntimeManager extends EventEmitter {
       "MCP_PATH=/mcp",
       "CONNECTION_MODE=" + this.settings.connectionMode,
       `PRIMARY_SKILL_DIR=${JSON.stringify(this.settings.primarySkillDir || "")}`,
+      `DISABLED_SESSION_ENGINES=${JSON.stringify((this.settings.disabledSessionEngines || []).join(","))}`,
       `TUNNEL_MODE=${tunnelMode}`,
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
       `SECRET_KEY=${secret}`,
@@ -1385,6 +1456,7 @@ class RuntimeManager extends EventEmitter {
       MCP_PATH: "/mcp",
       CONNECTION_MODE: this.settings.connectionMode,
       PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
+      DISABLED_SESSION_ENGINES: (this.settings.disabledSessionEngines || []).join(","),
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
       UI_LANGUAGE: String(this.settings.language || "auto").trim(),
@@ -2791,6 +2863,21 @@ class RuntimeManager extends EventEmitter {
     return await this.discoverLocalTools({ autoSync: false, homedir });
   }
 
+  async setSessionEngineEnabled(engine, enabled, { homedir = os.homedir() } = {}) {
+    const clean = String(engine || "").trim().toLowerCase();
+    if (!clean) throw new Error("Missing engine id.");
+    const next = new Set(
+      (Array.isArray(this.settings.disabledSessionEngines) ? this.settings.disabledSessionEngines : []).map((s) =>
+        String(s || "").trim().toLowerCase()
+      )
+    );
+    if (enabled) next.delete(clean);
+    else next.add(clean);
+    this.saveSettings({ disabledSessionEngines: Array.from(next) });
+    this.emitState();
+    return await this.discoverLocalTools({ autoSync: false, homedir });
+  }
+
   async discoverLocalTools({ autoSync = true, homedir = os.homedir() } = {}) {
     const { discoverLocalSkills } = await this.importAppModule("src", "core", "context-discovery.js");
     const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule("src", "core", "tool-catalog.js");
@@ -2841,19 +2928,29 @@ class RuntimeManager extends EventEmitter {
       missing: 6,
     };
 
+    const disabledSet = new Set(
+      (Array.isArray(this.settings.disabledSessionEngines) ? this.settings.disabledSessionEngines : []).map((s) =>
+        String(s || "").trim().toLowerCase()
+      )
+    );
+
     const catalogRows = [];
     if (skills.activeDirectory.id === "custom") {
+      const customDirRec = skills.directories.find((d) => d.id === "custom");
       catalogRows.push({
         id: "custom",
         label: skills.activeDirectory.label,
         engine: "",
         isPrimary: true,
+        installedProgram: false,
+        sessionEnabled: false,
         detected: true,
         status: "primary",
         skillDir: skills.activeDirectory.path,
         executable: "",
         openTargetPath: skills.activeDirectory.path,
         skillCount: skills.activeDirectory.skillCount,
+        dirSkills: customDirRec?.skills || [],
         linked: false,
         hasMesh: installed,
       });
@@ -2867,7 +2964,8 @@ class RuntimeManager extends EventEmitter {
       const isPrimary = path.relative(skillDir, skills.activeDirectory.path) === "";
       const skillDirExists = fs.existsSync(skillDir);
       const parentExists = skillDirExists || fs.existsSync(parentDir);
-      const detected = Boolean(isPrimary || dirRecord || parentExists || agentRecord?.installed || agentRecord?.running);
+      const installedProgram = Boolean(agentRecord?.installed || agentRecord?.running);
+      const detected = Boolean(isPrimary || dirRecord || parentExists || installedProgram);
       const executable = agentRecord?.executable || "";
       const openTargetPath = skillDirExists
         ? skillDir
@@ -2890,12 +2988,15 @@ class RuntimeManager extends EventEmitter {
         label: entry.label,
         engine: entry.engine || "",
         isPrimary,
+        installedProgram,
+        sessionEnabled: Boolean(entry.engine && !disabledSet.has(String(entry.engine).toLowerCase())),
         detected,
         status,
         skillDir,
         executable,
         openTargetPath,
         skillCount: dirRecord?.skillCount ?? 0,
+        dirSkills: dirRecord?.skills || [],
         linked: Boolean(dirRecord?.linked),
         hasMesh: Boolean(dirRecord?.hasMesh || (isPrimary && installed)),
       });
@@ -2913,6 +3014,7 @@ class RuntimeManager extends EventEmitter {
       ...skills,
       installed,
       autoInjectMesh: autoInject,
+      disabledSessionEngines: Array.from(disabledSet),
       skillPacks,
       agents,
       catalogRows,

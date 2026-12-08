@@ -154,6 +154,7 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
   const [error, setError] = useState("");
   const [showMissing, setShowMissing] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
+  const [selectedScope, setSelectedScope] = useState("all");
 
   useEffect(() => {
     if (!api) return undefined;
@@ -216,34 +217,92 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
     }
   }
 
-  const skillPacks = library?.skillPacks || [];
+  async function handleToggleSessionEngine(row, checked) {
+    if (!row.engine) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api.invoke("setSessionEngineEnabled", { engine: row.engine, enabled: checked });
+      setLibrary(next);
+      const tpl = checked ? libCopy.sessionEnabledToast : libCopy.sessionDisabledToast;
+      pushToast?.((tpl || "{name}").replace("{name}", row.label));
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
+  async function handleLockDefaultDir(row) {
+    if (!row?.skillDir) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.invoke("setPrimarySkillDir", { dir: row.skillDir });
+      setLibrary(await api.invoke("discoverLocalTools"));
+      pushToast?.((libCopy.defaultDirUpdatedToast || "{name}").replace("{name}", row.label));
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const skillPacks = library?.skillPacks || [];
   const catalogRows = library?.catalogRows || [];
-  const detectedRows = catalogRows.filter((r) => r.status !== "missing");
-  const missingRows = catalogRows.filter((r) => r.status === "missing");
-  const visibleRows =
-    showMissing || detectedRows.length === 0 ? catalogRows : detectedRows;
+  const agentRows = catalogRows.filter((r) => Boolean(r.engine));
+  const installedAgentRows = agentRows.filter((r) => r.installedProgram);
+  const detectedAgentRows = agentRows.filter((r) => r.status !== "missing");
+  const missingAgentRows = agentRows.filter((r) => r.status === "missing");
+  const visibleAgentRows =
+    showMissing || detectedAgentRows.length === 0 ? agentRows : detectedAgentRows;
+
+  const primarySkillNameSet = useMemo(() => {
+    const primaryDir = (library?.directories || []).find((d) => d.id === library?.activeDirectory?.id);
+    return new Set((primaryDir?.skills || []).map((s) => s.name));
+  }, [library?.directories, library?.activeDirectory?.id]);
+
+  const scopeTabs = useMemo(() => {
+    const tabs = [
+      {
+        id: "all",
+        label: (libCopy.allSkillsTab || "全部 ({n})").replace("{n}", String(library?.skills?.length || 0)),
+      },
+    ];
+    for (const row of detectedAgentRows) {
+      tabs.push({
+        id: row.id,
+        label: `${row.label} (${row.skillCount})`,
+      });
+    }
+    return tabs;
+  }, [detectedAgentRows, library?.skills?.length, libCopy.allSkillsTab]);
+
+  const activeScopeRow = useMemo(
+    () => (selectedScope === "all" ? null : agentRows.find((r) => r.id === selectedScope) || null),
+    [agentRows, selectedScope]
+  );
 
   const statusTextMap = {
     primary: libCopy.statusPrimary,
     running: libCopy.statusRunning,
     ready: libCopy.statusReady,
     session: libCopy.statusSession,
-    linked: libCopy.statusLinked,
-    detected: libCopy.statusDetected,
+    linked: libCopy.onlyLinkedTag || libCopy.statusLinked,
+    detected: libCopy.onlyLinkedTag || libCopy.statusDetected,
     missing: libCopy.statusMissing,
   };
 
   const filteredSkills = useMemo(() => {
-    const all = library?.skills || [];
+    const base = activeScopeRow ? activeScopeRow.dirSkills || [] : library?.skills || [];
     const kw = skillQuery.trim().toLowerCase();
-    if (!kw) return all;
-    return all.filter(
+    if (!kw) return base;
+    return base.filter(
       (s) =>
         String(s.name || "").toLowerCase().includes(kw) ||
         String(s.description || "").toLowerCase().includes(kw)
     );
-  }, [library?.skills, skillQuery]);
+  }, [activeScopeRow, library?.skills, skillQuery]);
 
   return (
     <motion.section
@@ -273,22 +332,157 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
         </p>
       )}
 
-      <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[3px] px-4">
-        <div className="flex min-h-11 items-center justify-between gap-3 py-2">
-          <span className="text-[14px] text-foreground">{libCopy.autoInjectLabel}</span>
-          <Switch
-            checked={Boolean(library?.autoInjectMesh ?? true)}
-            disabled={busy || !library}
-            onCheckedChange={handleToggleAutoInject}
-          />
+      <section className="flex shrink-0 flex-col gap-2">
+        <div className="flex items-baseline gap-2.5">
+          <span className="font-mono text-[13px] text-muted-foreground">
+            [ AGENTS // {installedAgentRows.length} ]
+          </span>
+          <h3 className="text-[14.5px] font-semibold text-foreground">
+            {(libCopy.installedAgentsHeading || "本机智能体（已安装 {n} 个）").replace(
+              "{n}",
+              String(installedAgentRows.length)
+            )}
+          </h3>
         </div>
+        <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
+          <div className="hg-hatch grid grid-cols-[172px_minmax(0,1fr)_128px_72px] items-center gap-3 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
+            <span>{libCopy.colName}</span>
+            <span>{libCopy.colLocation}</span>
+            <span className="text-right">{libCopy.colSkillStatus}</span>
+            <span className="text-right">{libCopy.colSessionAccess || "接入会话"}</span>
+          </div>
+          <div className="divide-y divide-border">
+            {visibleAgentRows.map((row) => {
+              const tooltip = row.executable
+                ? `${row.executable}\n${row.skillDir}`
+                : row.skillDir;
+              const countText = libCopy.skillUnit.replace("{n}", String(row.skillCount));
+              const statusText = statusTextMap[row.status] || libCopy.statusDetected;
+              const isRunning = row.status === "running";
+              const isMissing = row.status === "missing";
+              const isSelected = selectedScope === row.id;
+              return (
+                <div
+                  key={row.id}
+                  onClick={() => setSelectedScope(isSelected ? "all" : row.id)}
+                  className={`grid min-h-11 cursor-pointer grid-cols-[172px_minmax(0,1fr)_128px_72px] items-center gap-3 px-4 py-2 text-[14px] transition-colors ${
+                    isSelected
+                      ? "bg-[#e0ac42]/10 dark:bg-[#dfb053]/10"
+                      : "hover:bg-muted/30"
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`truncate font-medium ${
+                        isMissing ? "text-muted-foreground" : "text-foreground"
+                      }`}
+                    >
+                      {row.label}
+                    </span>
+                    {row.isPrimary ? (
+                      <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                        {libCopy.defaultDirBadge || libCopy.badgePrimary}
+                      </span>
+                    ) : row.installedProgram && row.hasMesh ? (
+                      <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                        {libCopy.badgeMesh}
+                      </span>
+                    ) : null}
+                  </div>
+
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <span
+                      className="min-w-0 truncate font-mono text-[13px] text-muted-foreground select-text"
+                      title={tooltip}
+                    >
+                      {formatToolLocation(row)}
+                    </span>
+                    <div
+                      className="flex shrink-0 items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {!row.isPrimary && row.skillDir && !isMissing && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={busy}
+                          onClick={() => handleLockDefaultDir(row)}
+                        >
+                          {libCopy.setDefaultDirBtn || "设为默认"}
+                        </Button>
+                      )}
+                      {row.openTargetPath && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => api.invoke("openPath", { path: row.openTargetPath })}
+                        >
+                          {libCopy.openDirBtn}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  <span
+                    className={`shrink-0 text-right font-mono text-[13.5px] tabular-nums ${
+                      isRunning
+                        ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
+                        : !row.installedProgram
+                        ? "text-muted-foreground"
+                        : "text-foreground"
+                    }`}
+                  >
+                    {countText} / {statusText}
+                  </span>
+
+                  <div
+                    className="flex justify-end"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <Switch
+                      checked={Boolean(row.sessionEnabled)}
+                      disabled={busy || !row.engine}
+                      onCheckedChange={(checked) => handleToggleSessionEngine(row, checked)}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          {missingAgentRows.length > 0 && detectedAgentRows.length > 0 && (
+            <button
+              type="button"
+              className="flex w-full cursor-pointer items-center justify-center gap-1.5 border-t border-border bg-muted/20 py-2 font-mono text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+              onClick={() => setShowMissing((v) => !v)}
+            >
+              <span>
+                {showMissing
+                  ? libCopy.hideMissingBtn
+                  : libCopy.showMissingBtn.replace("{n}", String(missingAgentRows.length))}
+              </span>
+              <ChevronDown
+                size={14}
+                strokeWidth={1.8}
+                className={`transition-transform ${showMissing ? "rotate-180" : ""}`}
+              />
+            </button>
+          )}
+        </div>
+      </section>
+
+      <div className="hg-panel flex shrink-0 flex-col divide-y divide-border rounded-[3px] px-4">
         <div className="flex min-h-11 flex-wrap items-center justify-between gap-3 py-2">
-          <div className="flex min-w-0 flex-1 items-baseline gap-3">
-            <span className="shrink-0 text-[14px] text-muted-foreground">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span className="shrink-0 text-[14px] font-medium text-foreground">
               {libCopy.skillsHeading}
             </span>
+            <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+              {libCopy.lockedBadge || "已锁定"}
+            </span>
             <span
-              className="min-w-0 truncate font-mono text-[13.5px] text-foreground select-text"
+              className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text"
               title={library?.activeDirectory?.path || ""}
             >
               {library?.activeDirectory?.path || ""}
@@ -313,156 +507,57 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
             </Button>
           </div>
         </div>
-      </div>
-
-      {skillPacks.length > 0 && (
-        <section className="flex shrink-0 flex-col gap-2">
-          <div className="flex items-baseline gap-2.5">
-            <span className="font-mono text-[13px] text-muted-foreground">
-              [ PACKS // {skillPacks.length} ]
-            </span>
-            <h3 className="text-[14.5px] font-semibold text-foreground">
-              {libCopy.packsHeading}
-            </h3>
-          </div>
-          <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
-            {skillPacks.map((pack) => (
-              <div
-                key={pack.id}
-                className="flex min-h-12 items-center justify-between gap-4 py-2.5"
-              >
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[14px] font-medium text-foreground">
-                      {pack.title}
-                    </span>
-                    <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                      {pack.skillName}
-                    </span>
-                    {pack.platformBadge && (
-                      <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                        {pack.platformBadge}
-                      </span>
-                    )}
-                  </div>
-                  <span className="truncate text-[13px] text-muted-foreground" title={pack.summary}>
-                    {pack.summary}
-                  </span>
-                </div>
-                <Switch
-                  checked={Boolean(pack.installed)}
-                  disabled={busy}
-                  onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
-                />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
-        <div className="hg-hatch grid grid-cols-[172px_minmax(0,1fr)_auto] items-center gap-3 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
-          <span>{libCopy.colName}</span>
-          <span>{libCopy.colLocation}</span>
-          <span className="text-right">{libCopy.colSkillStatus}</span>
+        <div className="flex min-h-11 items-center justify-between gap-3 py-2">
+          <span className="text-[14px] text-foreground">{libCopy.autoInjectLabel}</span>
+          <Switch
+            checked={Boolean(library?.autoInjectMesh ?? true)}
+            disabled={busy || !library}
+            onCheckedChange={handleToggleAutoInject}
+          />
         </div>
-        <div className="divide-y divide-border px-4">
-          {visibleRows.map((row) => {
-            const tooltip = row.executable
-              ? `${row.executable}\n${row.skillDir}`
-              : row.skillDir;
-            const countText = libCopy.skillUnit.replace("{n}", String(row.skillCount));
-            const statusText = statusTextMap[row.status] || libCopy.statusDetected;
-            const isRunning = row.status === "running";
-            const isMissing = row.status === "missing";
-            return (
-              <div
-                key={row.id}
-                className="grid min-h-11 grid-cols-[172px_minmax(0,1fr)_auto] items-center gap-3 py-2 text-[14px]"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <span
-                    className={`truncate font-medium ${
-                      isMissing ? "text-muted-foreground" : "text-foreground"
-                    }`}
-                  >
-                    {row.label}
-                  </span>
-                  {row.isPrimary ? (
-                    <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                      {libCopy.badgePrimary}
-                    </span>
-                  ) : row.hasMesh ? (
-                    <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                      {libCopy.badgeMesh}
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="flex min-w-0 items-center justify-between gap-2">
-                  <span
-                    className="min-w-0 truncate font-mono text-[13px] text-muted-foreground select-text"
-                    title={tooltip}
-                  >
-                    {formatToolLocation(row)}
-                  </span>
-                  {row.openTargetPath && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="shrink-0"
-                      onClick={() => api.invoke("openPath", { path: row.openTargetPath })}
-                    >
-                      {libCopy.openDirBtn}
-                    </Button>
-                  )}
-                </div>
-
-                <span
-                  className={`shrink-0 text-right font-mono text-[13.5px] tabular-nums ${
-                    isRunning
-                      ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
-                      : isMissing
-                      ? "text-muted-foreground"
-                      : "text-foreground"
-                  }`}
-                >
-                  {countText} / {statusText}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-        {missingRows.length > 0 && detectedRows.length > 0 && (
-          <button
-            type="button"
-            className="flex w-full cursor-pointer items-center justify-center gap-1.5 border-t border-border bg-muted/20 py-2 font-mono text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
-            onClick={() => setShowMissing((v) => !v)}
+        {skillPacks.map((pack) => (
+          <div
+            key={pack.id}
+            className="flex min-h-12 items-center justify-between gap-4 py-2.5"
           >
-            <span>
-              {showMissing
-                ? libCopy.hideMissingBtn
-                : libCopy.showMissingBtn.replace("{n}", String(missingRows.length))}
-            </span>
-            <ChevronDown
-              size={14}
-              strokeWidth={1.8}
-              className={`transition-transform ${showMissing ? "rotate-180" : ""}`}
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[14px] font-medium text-foreground">
+                  {pack.title}
+                </span>
+                <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                  {pack.skillName}
+                </span>
+                {pack.platformBadge && (
+                  <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                    {pack.platformBadge}
+                  </span>
+                )}
+              </div>
+              <span className="truncate text-[13px] text-muted-foreground" title={pack.summary}>
+                {pack.summary}
+              </span>
+            </div>
+            <Switch
+              checked={Boolean(pack.installed)}
+              disabled={busy}
+              onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
             />
-          </button>
-        )}
+          </div>
+        ))}
       </div>
 
       {library && (
         <section className="flex shrink-0 flex-col gap-2.5 pt-1">
-          <div className="flex items-center justify-between gap-3 border-b border-border pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
             <div className="flex items-baseline gap-2.5">
               <span className="font-mono text-[13px] text-muted-foreground">
                 [ INDEX // {filteredSkills.length} ]
               </span>
               <h2 className="text-[16px] font-semibold">
-                {libCopy.indexHeading.replace("{n}", String(library.skills.length))}
+                {activeScopeRow
+                  ? `${activeScopeRow.label}（${filteredSkills.length}）`
+                  : libCopy.indexHeading.replace("{n}", String(library.skills.length))}
               </h2>
             </div>
             <Input
@@ -473,18 +568,49 @@ function LibraryPage({ libCopy, uiLocale, pushToast }) {
               onChange={(e) => setSkillQuery(e.target.value)}
             />
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {scopeTabs.map((tab) => {
+              const active = selectedScope === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSelectedScope(tab.id)}
+                  className={`cursor-pointer rounded-[2px] border px-2.5 py-1 font-mono text-[13px] transition-colors ${
+                    active
+                      ? "border-[#e0ac42] bg-[#e0ac42]/15 font-semibold text-[#b8821e] dark:border-[#dfb053] dark:bg-[#dfb053]/15 dark:text-[#dfb053]"
+                      : "border-border bg-muted/20 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
           <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
-            {filteredSkills.map((skill) => (
-              <div
-                key={skill.name}
-                className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-baseline gap-4 py-2.5 text-[14px]"
-              >
-                <span className="break-all font-medium">{skill.name}</span>
-                <span className="truncate text-muted-foreground" title={skill.description}>
-                  {skill.description}
-                </span>
-              </div>
-            ))}
+            {filteredSkills.map((skill) => {
+              const isShared = activeScopeRow && primarySkillNameSet.has(skill.name);
+              return (
+                <div
+                  key={skill.name}
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-baseline gap-4 py-2.5 text-[14px]"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="break-all font-medium">{skill.name}</span>
+                    {activeScopeRow && (
+                      <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                        {isShared
+                          ? libCopy.skillSourceShared || "主目录"
+                          : libCopy.skillSourceLocal || "独立"}
+                      </span>
+                    )}
+                  </div>
+                  <span className="truncate text-muted-foreground" title={skill.description}>
+                    {skill.description}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

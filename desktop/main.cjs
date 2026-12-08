@@ -381,7 +381,95 @@ class McpDesktopApplication {
       }
     });
 
+    win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
+      if (errorCode === -3 || this.quitting || win.isDestroyed()) return;
+      if (String(validatedURL || "").startsWith("data:")) return;
+      this.loadRecoveryPage(win, `did-fail-load (${errorCode}): ${errorDescription || "Renderer failed to load"}`);
+    });
+
+    win.webContents.on("render-process-gone", (_event, details) => {
+      if (this.quitting || win.isDestroyed()) return;
+      this.loadRecoveryPage(win, `render-process-gone: ${details?.reason || "crashed"} (exitCode=${details?.exitCode ?? "?"})`);
+    });
+
     void win.loadFile(this.resolveRendererIndex());
+  }
+
+  buildDiagnosticReport(extraError = "") {
+    const lines = [
+      `LocalMCP Diagnostic Report`,
+      `Time: ${new Date().toISOString()}`,
+      `App Version: ${this.runtime?.appVersion || "unknown"}`,
+      `Platform: ${process.platform} ${process.arch} (Electron ${process.versions.electron || "?"}, Node ${process.versions.node || "?"})`,
+      `Data Dir: ${this.runtimePaths?.dataDir || ""}`,
+      `Settings Path: ${this.runtime?.settingsPath || ""}`,
+    ];
+    if (extraError) {
+      lines.push("", "--- Error ---", String(extraError));
+    }
+    try {
+      const backendLogs = this.runtime.readLogs("backend", 40);
+      if (backendLogs.length > 0) {
+        lines.push("", "--- Recent Backend Logs ---");
+        for (const item of backendLogs.slice(-25)) {
+          lines.push(`[${item.time || ""}] ${item.title || ""} ${item.detail || ""}`.trim());
+        }
+      }
+    } catch {}
+    return lines.join("\n");
+  }
+
+  loadRecoveryPage(win, reason = "") {
+    if (!win || win.isDestroyed()) return;
+    const report = this.buildDiagnosticReport(reason);
+    const escapedReport = report
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+    const html = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>LocalMCP 恢复模式</title>
+<style>
+  body{margin:0;background:#111110;color:#ecebe6;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:28px;line-height:1.5}
+  .box{max-width:720px;margin:0 auto;border:1px solid #2c2a24;background:#181714;border-radius:6px;padding:22px}
+  h1{margin:0 0 8px;font-size:18px;color:#dfb053}
+  p{margin:0 0 14px;font-size:13.5px;color:#a8a498}
+  .btns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+  button{cursor:pointer;border-radius:4px;padding:8px 14px;font-size:13.5px;font-weight:600;border:1px solid #3a372e;background:#24221c;color:#ecebe6}
+  button.primary{background:#dfb053;color:#16130d;border-color:#dfb053}
+  textarea{width:100%;height:240px;box-sizing:border-box;background:#0e0e0c;color:#c9c5b8;border:1px solid #2c2a24;border-radius:4px;padding:10px;font-family:Consolas,monospace;font-size:12.5px;resize:vertical}
+  #msg{font-size:13px;color:#dfb053;min-height:20px;margin-top:8px}
+</style></head><body><div class="box">
+<h1>界面加载异常 · 恢复引导</h1>
+<p>渲染界面未能正常启动。你可以先复制下方诊断日志反馈排查，或一键重置为默认配置（原配置会自动备份为 .bak）。</p>
+<div class="btns">
+  <button class="primary" onclick="doReset()">重置为默认配置并重新加载</button>
+  <button onclick="doReload()">重新加载界面</button>
+  <button onclick="doCopy()">复制诊断日志</button>
+  <button onclick="doOpenDir()">打开配置目录</button>
+</div>
+<textarea id="log" readonly>${escapedReport}</textarea>
+<div id="msg"></div>
+<script>
+const api = window.mcpDesktop;
+function tip(t){ document.getElementById('msg').textContent = t; }
+async function doCopy(){
+  const txt = document.getElementById('log').value;
+  try { if (api) await api.invoke('copyText', { text: txt }); else await navigator.clipboard.writeText(txt); tip('已复制诊断日志到剪贴板'); } catch(e){ tip('复制失败：' + e); }
+}
+async function doReload(){
+  try { if (api) await api.invoke('reloadMainWindow'); else location.reload(); } catch(e){ tip('重载失败：' + e); }
+}
+async function doReset(){
+  try { if (api) { await api.invoke('resetSettingsToDefaults', { reload: true }); tip('已重置默认配置，正在重新加载...'); } } catch(e){ tip('重置失败：' + e); }
+}
+async function doOpenDir(){
+  try { if (api) await api.invoke('openDataDir'); } catch(e){ tip('打开失败：' + e); }
+}
+</script></div></body></html>`;
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    if (!win.isVisible() && !IS_SMOKE_TEST) {
+      win.show();
+    }
   }
 
   showMainWindow() {
@@ -674,12 +762,36 @@ class McpDesktopApplication {
           return await this.runtime.setAutoInjectMesh(Boolean(payload?.enabled));
         case "toggleSkillPack":
           return await this.runtime.setSkillPackEnabled(payload?.id, Boolean(payload?.enabled));
+        case "setSessionEngineEnabled":
+          return await this.runtime.setSessionEngineEnabled(payload?.engine, Boolean(payload?.enabled));
+        case "getDiagnosticReport":
+          return {
+            report: this.buildDiagnosticReport(payload?.error || ""),
+            dataDir: this.runtimePaths.dataDir,
+          };
+        case "openDataDir":
+          await shell.openPath(this.runtimePaths.dataDir);
+          return { ok: true };
+        case "reloadMainWindow":
+          if (this.win && !this.win.isDestroyed()) {
+            void this.win.loadFile(this.resolveRendererIndex());
+          }
+          return { ok: true };
+        case "resetSettingsToDefaults": {
+          const snap = this.runtime.resetSettingsToDefaults();
+          if (payload?.reload && this.win && !this.win.isDestroyed()) {
+            void this.win.loadFile(this.resolveRendererIndex());
+          }
+          return snap;
+        }
         case "setPrimarySkillDir": {
           const { cleanupOwnedMeshEverywhere, meshInstalled } = await this.runtime.importAppModule("src", "core", "mesh.js");
           const { uninstallSkillPack } = await this.runtime.importAppModule("src", "core", "skill-packs.js");
           const oldPrimary = this.runtime.settings.primarySkillDir;
           let dir = "";
-          if (!payload.reset) {
+          if (payload?.dir) {
+            dir = String(payload.dir).trim();
+          } else if (!payload.reset) {
             const result = await dialog.showOpenDialog(this.win, { properties: ["openDirectory"] });
             if (result.canceled) return;
             dir = result.filePaths[0];

@@ -2002,3 +2002,34 @@ test("expose_port mode='reverse' relays HTTP over HTTPS long-poll + POST fallbac
     await manager.dispose();
   }
 });
+
+
+test("desktop settings atomic backup self-heals corrupted JSON and per-agent session switch persists", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  try {
+    manager.saveSettings({ deviceName: "HealthyBox", disabledSessionEngines: ["dsh"] });
+    // Second write populates .bak with previous valid settings
+    manager.saveSettings({ deviceName: "HealthyBoxV2", disabledSessionEngines: ["dsh", "claude"] });
+    assert.deepEqual(manager.settings.disabledSessionEngines, ["dsh", "claude"]);
+
+    // Corrupt primary desktop-settings.json
+    await writeFile(manager.settingsPath, "{ broken json !!!", "utf8");
+    const recovered = manager.loadSettings();
+    assert.equal(recovered.deviceName, "HealthyBox");
+    assert.deepEqual(recovered.disabledSessionEngines, ["dsh"]);
+
+    // Per-agent session toggle persists cleanly
+    await manager.setSessionEngineEnabled("codex", false, { homedir: dir });
+    assert.ok(manager.settings.disabledSessionEngines.includes("codex"));
+    await manager.setSessionEngineEnabled("codex", true, { homedir: dir });
+    assert.equal(manager.settings.disabledSessionEngines.includes("codex"), false);
+
+    // resetSettingsToDefaults restores clean defaults
+    const snap = manager.resetSettingsToDefaults();
+    assert.equal(snap.settings.deviceName, "");
+    assert.deepEqual(manager.settings.disabledSessionEngines, []);
+  } finally {
+    await manager.dispose();
+  }
+});

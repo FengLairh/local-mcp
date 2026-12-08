@@ -154,6 +154,10 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     port: Number(env.PORT ?? 8787),
     connectionMode: env.CONNECTION_MODE === "local" ? "local" : "tunnel",
     primarySkillDir: expandHome(env.PRIMARY_SKILL_DIR || ""),
+    disabledSessionEngines: String(env.DISABLED_SESSION_ENGINES || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
     host: env.CONNECTION_MODE === "local" ? "127.0.0.1" : String(env.HOST ?? "127.0.0.1").trim() || "127.0.0.1",
     mcpPath: String(env.MCP_PATH ?? "/mcp").trim() || "/mcp",
     secretKey: resolveOrCreateSecretKey(),
@@ -208,6 +212,10 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
+      state.disabledSessionEngines = String(pick("DISABLED_SESSION_ENGINES") || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
       state.secretKey = pick("SECRET_KEY") || state.secretKey;
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);

@@ -1482,16 +1482,21 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }
 
   function collectAll({ engineFilter = "", runningOnly = false, detailId = "" } = {}) {
-    const probes = agentHub.probeEngines();
+    const disabledSet = new Set(
+      (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : []).map((e) =>
+        String(e || "").trim().toLowerCase()
+      )
+    );
+    const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
     const probeMap = new Map(probes.map((p) => [p.engine, p]));
     const registered = agentHub.store.listRegistered({});
 
     const rawList = [
-      ...scanAntigravitySessions(homeDir, detailId),
-      ...scanCodexSessions(homeDir, detailId),
-      ...scanClaudeSessions(homeDir, detailId),
-      ...scanDshSessions(homeDir, detailId),
-      ...scanOpenCodeSessions(homeDir, detailId),
+      ...(disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, detailId)),
+      ...(disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, detailId)),
+      ...(disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, detailId)),
+      ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, detailId)),
+      ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, detailId)),
     ];
 
     // Check if any DSH registered agent matches cwd/engine for inbox reply
@@ -1584,7 +1589,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
     }
 
-    let list = Array.from(byKey.values()).sort((a, b) => {
+    let list = Array.from(byKey.values())
+      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
+      .sort((a, b) => {
       if (a.status === "running" && b.status !== "running") return -1;
       if (b.status === "running" && a.status !== "running") return 1;
       return b.mtimeMs - a.mtimeMs;

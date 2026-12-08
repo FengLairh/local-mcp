@@ -184,7 +184,10 @@ export function discoverLocalSkills({
 
   const result = {
     skills: [...recognized.values()].sort((a, b) => a.name.localeCompare(b.name)),
-    directories: directories.map(({ _skills, latestUpdatedAtMs: _ms, ...rest }) => rest),
+    directories: directories.map(({ _skills, latestUpdatedAtMs: _ms, ...rest }) => ({
+      ...rest,
+      skills: _skills.map(({ name, description }) => ({ name, description })),
+    })),
     activeDirectory,
     mostRecentSkill,
   };
