@@ -131,11 +131,7 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.deepEqual(manager.readLogs("audit", 100), []);
     manager.stopBackendSse();
   } finally {
-    if (manager.backendChild) {
-      const exited = once(manager.backendChild, "exit");
-      manager.backendChild.kill();
-      await exited;
-    }
+    await manager.dispose();
   }
 });
 
@@ -438,7 +434,7 @@ test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and 
     res.end(downloadBytes);
   });
   await new Promise(resolve => dlServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => dlServer.close());
+  t.after(() => { dlServer.closeAllConnections?.(); dlServer.close(); });
   const dlPort = dlServer.address().port;
   const dlRes = await callOk("transfer_file", {
     action: "download_url",
@@ -464,7 +460,7 @@ test("upgraded read_file, write_file, edit_file, apply_patch, transfer_file and 
     });
   });
   await new Promise(resolve => ulServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => ulServer.close());
+  t.after(() => { ulServer.closeAllConnections?.(); ulServer.close(); });
   const ulPort = ulServer.address().port;
   const putRes = await callOk("transfer_file", { action: "upload_url", path: "xfer/from-http.bin", url: "http://127.0.0.1:" + ulPort + "/put" });
   assert.equal(putRes.bytesSent, downloadBytes.length);
@@ -747,7 +743,7 @@ test("MCP self_update tool checks remote version and performs lossless post-resp
     res.writeHead(404).end();
   });
   await new Promise(resolve => updateSrv.listen(0, "127.0.0.1", resolve));
-  t.after(() => updateSrv.close());
+  t.after(() => { updateSrv.closeAllConnections?.(); updateSrv.close(); });
   serverOrigin = `http://127.0.0.1:${updateSrv.address().port}`;
 
   const manager = new RuntimeManager(root, {
@@ -799,17 +795,18 @@ test("MCP self_update tool checks remote version and performs lossless post-resp
     assert.equal(applyRes.tunnelPreserved, true);
     assert.equal(applyRes.connectorUrlUnchanged, true);
 
-    // Wait for the 300ms post-response deferred hot-swap to complete
+    // Wait for the 300ms post-response deferred hot-swap to finish cleanly
     const deadline = Date.now() + 8000;
     let statusAfter = null;
     while (Date.now() < deadline) {
       await delay(200);
       try {
         statusAfter = await callMcp("computer_status", {});
-        if (statusAfter.version === "9.9.9") break;
+        if (statusAfter.version === "9.9.9" && !manager.backendHotSwapping) break;
       } catch {}
     }
     assert.equal(statusAfter?.version, "9.9.9");
+    assert.equal(manager.backendHotSwapping, false);
     assert.equal(manager.publicOrigin, "https://self-update-keep-alive.trycloudflare.com");
     assert.equal(manager.getConnectorUrl(), `https://self-update-keep-alive.trycloudflare.com/mcp?secret-key=${manager.sessionSecret}`);
   } finally {
@@ -1243,7 +1240,7 @@ test("multi-language copy, localized release notes, and release-asset readiness 
     res.writeHead(404).end();
   });
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
-  t.after(() => srv.close());
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
   srvOrigin = ["http", "://127.0.0.1:", String(srv.address().port)].join("");
 
   const manager = new RuntimeManager(root, {
@@ -1360,7 +1357,7 @@ test("fast-search query builders, Everything loopback index acceleration, and ze
       res.end(JSON.stringify({ totalResults: fakeResults.length, results: fakeResults }));
     });
     await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
-    t.after(() => srv.close());
+    t.after(() => { srv.closeAllConnections?.(); srv.close(); });
 
     const prevHttp = process.env.EVERYTHING_HTTP_URL;
     const prevForce = process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
@@ -1694,7 +1691,7 @@ test("expose_port proxies local HTTP, redirects, and WebSocket through LocalMCP 
 
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const upstreamPort = upstream.address().port;
-  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  t.after(() => new Promise((resolve) => { upstream.closeAllConnections?.(); upstream.close(resolve); }));
 
   const manager = new RuntimeManager(root, { dataDir: dir });
   manager.nodeBinary = process.execPath;
@@ -1921,6 +1918,7 @@ test("expose_port mode='reverse' relays HTTP over authenticated WebSocket from r
     assert.equal(closed.structuredContent.removedCount, 1);
     const afterClose = await fetch(`${origin}/p/${token}/`);
     assert.equal(afterClose.status, 404);
+    try { ws.close(); } catch {}
   } finally {
     await manager.dispose();
   }

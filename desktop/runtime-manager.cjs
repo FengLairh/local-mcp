@@ -166,6 +166,8 @@ class RuntimeManager extends EventEmitter {
 
     this.backendChild = null;
     this.backendHotSwapping = false;
+    this.hotSwapTimer = null;
+    this.activeHotSwapPromise = null;
     this.tunnelChild = null;
     this.cfAuthChild = null;
     this.cfAuthLoginUrl = "";
@@ -1434,6 +1436,9 @@ class RuntimeManager extends EventEmitter {
   }
 
   async spawnBackend(gen, port) {
+    if (this.disposed || this.generation !== gen) {
+      throw new Error("本地 MCP 服务启动已取消");
+    }
     if (this.publicOrigin && this.sessionSecret) {
       this.writeSessionEnvFile(port, this.sessionSecret, {
         tunnelMode: this.settings.connectionMode === "local" ? "local" : this.activeProvider || "cloudflare_quick",
@@ -1497,8 +1502,21 @@ class RuntimeManager extends EventEmitter {
     });
 
     const ready = await this.waitForHttpReady(`http://127.0.0.1:${port}/health`, 8000, gen);
-    if (!ready) {
-      throw new Error("本地 MCP 服务启动超时");
+    if (!ready || this.disposed || this.generation !== gen) {
+      if (this.backendChild === child) {
+        this.backendChild = null;
+      }
+      if (child.pid && child.exitCode == null && child.signalCode == null) {
+        const exited = new Promise((resolve) => child.once("exit", resolve));
+        await this.killProcessTree(child.pid).catch(() => {});
+        if (child.exitCode == null && child.signalCode == null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 1000))]);
+      }
+      throw new Error(this.disposed || this.generation !== gen ? "本地 MCP 服务启动已取消" : "本地 MCP 服务启动超时");
     }
   }
 
@@ -1597,7 +1615,9 @@ class RuntimeManager extends EventEmitter {
         message: `已校验 v${targetVersion} 增量包，将在 300ms 后无损热切换后端（隧道域名与连接密钥保持不变）。`,
       });
 
-      setTimeout(() => {
+      clearTimeout(this.hotSwapTimer);
+      this.hotSwapTimer = setTimeout(() => {
+        this.hotSwapTimer = null;
         if (this.disposed) return;
         if (this.listenerCount("request-hot-apply") > 0) {
           this.emit("request-hot-apply");
@@ -1609,17 +1629,25 @@ class RuntimeManager extends EventEmitter {
           bundledAppDir: this.getBundledAppDir(),
         });
         if (activated) {
-          void this.hotSwapBackendAndVersion(activated).catch((err) => {
+          const swapPromise = this.hotSwapBackendAndVersion(activated).catch((err) => {
             this.writeAppLog("error", `Fallback hotSwapBackendAndVersion failed: ${err?.message || err}`);
           });
+          this.activeHotSwapPromise = swapPromise;
+          swapPromise.finally(() => {
+            if (this.activeHotSwapPromise === swapPromise) {
+              this.activeHotSwapPromise = null;
+            }
+          });
         }
-      }, 300).unref?.();
+      }, 300);
+      this.hotSwapTimer.unref?.();
     } catch (err) {
       reply(false, err instanceof Error ? err.message : String(err));
     }
   }
 
   async hotSwapBackendAndVersion(activated) {
+    if (this.disposed) return this.getSnapshot();
     const prevRootDir = this.rootDir;
     const prevVersion = this.appVersion;
     const prevUpdateInfo = this.updateInfo;
@@ -1655,7 +1683,8 @@ class RuntimeManager extends EventEmitter {
       }
     } catch {}
 
-    if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+    if (this.phase === "connected" && this.sessionPort && this.sessionSecret && !this.disposed) {
+      const swapGen = this.generation;
       this.backendHotSwapping = true;
       try {
         this.stopBackendSse();
@@ -1667,11 +1696,16 @@ class RuntimeManager extends EventEmitter {
         } catch {}
         if (oldPid) {
           await this.killProcessTree(oldPid);
+          if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
           await new Promise((r) => setTimeout(r, 150));
         }
+        if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
         try {
-          await this.spawnBackend(this.generation, this.sessionPort);
+          await this.spawnBackend(swapGen, this.sessionPort);
         } catch (spawnErr) {
+          if (this.disposed || this.generation !== swapGen) {
+            return this.getSnapshot();
+          }
           this.writeAppLog(
             "warn",
             `Hot-swap backend v${activated.version} failed (${spawnErr?.message || spawnErr}), rolling back to v${prevVersion}`
@@ -1683,10 +1717,18 @@ class RuntimeManager extends EventEmitter {
             const { activeFile } = getHotUpdatePaths(this.dataDir);
             fs.rmSync(activeFile, { force: true });
           } catch {}
-          await this.spawnBackend(this.generation, this.sessionPort).catch(() => {});
-          this.ensureBackendSse(this.sessionPort, this.sessionSecret);
-          this.emitState();
+          if (!this.disposed && this.generation === swapGen) {
+            await this.spawnBackend(swapGen, this.sessionPort).catch(() => {});
+          }
+          if (!this.disposed && this.generation === swapGen) {
+            this.ensureBackendSse(this.sessionPort, this.sessionSecret);
+            this.emitState();
+          }
           throw spawnErr;
+        }
+        if (this.disposed || this.generation !== swapGen) {
+          await this.cleanupChildrenOnly();
+          return this.getSnapshot();
         }
         this.ensureBackendSse(this.sessionPort, this.sessionSecret);
         this.writeAppLog(
@@ -1697,7 +1739,9 @@ class RuntimeManager extends EventEmitter {
         this.backendHotSwapping = false;
       }
     }
-    this.emitState();
+    if (!this.disposed) {
+      this.emitState();
+    }
     return this.getSnapshot();
   }
 
@@ -3146,19 +3190,41 @@ class RuntimeManager extends EventEmitter {
     }
     try {
       process.kill(Number(pid), "SIGTERM");
-      await new Promise((r) => setTimeout(r, 200));
+    } catch (err) {
+      if (err?.code === "ESRCH") return;
+    }
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise((r) => setTimeout(r, 20));
+      try {
+        process.kill(Number(pid), 0);
+      } catch (err) {
+        if (err?.code === "ESRCH") return;
+      }
+    }
+    try {
       process.kill(Number(pid), "SIGKILL");
     } catch {}
   }
 
   async dispose() {
     this.disposed = true;
+    if (this.hotSwapTimer) {
+      clearTimeout(this.hotSwapTimer);
+      this.hotSwapTimer = null;
+    }
     if (this.agentDiscoveryTimer) {
       clearInterval(this.agentDiscoveryTimer);
       this.agentDiscoveryTimer = null;
     }
     this.generation += 1;
     await this.cleanupChildrenOnly();
+    if (this.activeHotSwapPromise) {
+      await Promise.race([
+        this.activeHotSwapPromise.catch(() => {}),
+        new Promise((r) => setTimeout(r, 3000)),
+      ]);
+      await this.cleanupChildrenOnly();
+    }
   }
 }
 
