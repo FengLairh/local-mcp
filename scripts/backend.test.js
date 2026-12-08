@@ -2754,3 +2754,373 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
     astCheck(tmpUninst);
   }
 });
+
+test("search_files filters, time ranges, maxDepth, sorting, metadata, and cross-platform query builders", async t => {
+  const {
+    normalizeExtensions,
+    parseTimeFilter,
+    normalizeSearchOptions,
+    windowsFileTimeToMs,
+  } = await import("../src/core/search-filters.js");
+  const { buildEverythingSearchQuery, extractMdfindSpec } = await import("../src/core/fast-search.js");
+
+  // 1. Unit checks for filter normalization and time parsing
+  assert.deepEqual(normalizeExtensions(["pdf", ".PNG", "*.JPG", " .tar.gz ", "", "pdf"]), [
+    "pdf",
+    "png",
+    "jpg",
+    "tar.gz",
+  ]);
+
+  const fixedNow = Date.parse("2026-12-08T12:00:00.000Z");
+  assert.equal(parseTimeFilter("24h", "modifiedAfter", { nowMs: fixedNow }), fixedNow - 24 * 3600 * 1000);
+  assert.equal(parseTimeFilter("7d", "modifiedAfter", { nowMs: fixedNow }), fixedNow - 7 * 86400 * 1000);
+  assert.equal(parseTimeFilter("-30m", "modifiedAfter", { nowMs: fixedNow }), fixedNow - 30 * 60 * 1000);
+  assert.equal(
+    parseTimeFilter("2026-12-01", "modifiedAfter", { boundary: "after", nowMs: fixedNow }),
+    Date.parse("2026-12-01T00:00:00.000Z")
+  );
+  assert.equal(
+    parseTimeFilter("2026-12-01", "modifiedBefore", { boundary: "before", nowMs: fixedNow }),
+    Date.parse("2026-12-01T23:59:59.999Z")
+  );
+  assert.throws(() => parseTimeFilter("not-a-valid-date", "modifiedAfter"), /Invalid time filter/);
+
+  // 2026-01-01T00:00:00.000Z in Windows FILETIME (100ns ticks since 1601-01-01)
+  const expected2026Ms = Date.parse("2026-01-01T00:00:00.000Z");
+  const ft2026 = String(BigInt(expected2026Ms) * 10000n + 116444736000000000n);
+  assert.equal(windowsFileTimeToMs(ft2026), expected2026Ms);
+  assert.equal(windowsFileTimeToMs("0"), null);
+  assert.equal(windowsFileTimeToMs("18446744073709551615"), null);
+  assert.equal(windowsFileTimeToMs(""), null);
+
+  assert.throws(() => normalizeSearchOptions({}), /Provide at least one search or filter criterion/);
+  assert.throws(() => normalizeSearchOptions({ fileType: "dir", query: "hello" }), /Cannot combine fileType="dir"/);
+  const depthOnlyOpts = normalizeSearchOptions({ maxDepth: 2, sortBy: "mtime", sortOrder: "asc" });
+  assert.equal(depthOnlyOpts.maxDepth, 2);
+  assert.equal(depthOnlyOpts.sortBy, "mtime");
+  assert.equal(depthOnlyOpts.sortOrder, "asc");
+
+  // 2. Cross-platform index query builders (Windows Everything + macOS Spotlight mdfind)
+  const evDirQuery = buildEverythingSearchQuery("C:\\Work\\Docs", "", { fileType: "dir" });
+  assert.ok(evDirQuery.includes("folder:"));
+  assert.ok(!evDirQuery.includes("file:"));
+  const evExtQuery = buildEverythingSearchQuery("C:\\Work\\Docs", "", {
+    fileType: "file",
+    extensions: [".PDF", "png"],
+  });
+  assert.ok(evExtQuery.includes("file:"));
+  assert.ok(evExtQuery.includes("ext:pdf;png"));
+  const evAnyQuery = buildEverythingSearchQuery("C:\\Work\\Docs", "report", { fileType: "any" });
+  assert.ok(!evAnyQuery.includes("file:") && !evAnyQuery.includes("folder:"));
+
+  const mdExt = extractMdfindSpec("", { extensions: [".pdf", "png"] });
+  assert.equal(mdExt.predicate, '(kMDItemFSName == "*.pdf"c || kMDItemFSName == "*.png"c)');
+  const mdDirAndTime = extractMdfindSpec("", {
+    fileType: "dir",
+    modifiedAfterMs: Date.parse("2026-12-01T00:00:00.000Z"),
+    createdBeforeMs: Date.parse("2026-12-08T00:00:00.000Z"),
+  });
+  assert.ok(mdDirAndTime.predicate.includes('kMDItemContentType == "public.folder"'));
+  assert.ok(mdDirAndTime.predicate.includes("kMDItemFSContentChangeDate >= $time.iso(2026-12-01T00:00:00Z)"));
+  assert.ok(mdDirAndTime.predicate.includes("kMDItemFSCreationDate <= $time.iso(2026-12-08T00:00:00Z)"));
+  assert.equal(mdDirAndTime.authoritativeZero, false);
+
+  // 3. End-to-end search_files against a real 3-level directory tree (fallback walk)
+  const dir = await realpath(await temporary(t));
+  const sub1 = path.join(dir, "sub1");
+  const sub2 = path.join(dir, "sub2");
+  const deep = path.join(sub1, "deep");
+  await mkdir(deep, { recursive: true });
+  await mkdir(sub2, { recursive: true });
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fOldestRoot = path.join(dir, "root-oldest.pdf");
+  const fNewPng = path.join(dir, "root-new.png");
+  const fMidPdf = path.join(sub1, "mid.pdf");
+  const fMidTxt = path.join(sub1, "mid.txt");
+  const fDeepVeryOld = path.join(deep, "very-old.pdf");
+  const fDeepTxt = path.join(deep, "deep.txt");
+
+  await writeFile(fOldestRoot, "1234567890");
+  await writeFile(fNewPng, "x".repeat(500));
+  await writeFile(fMidPdf, "y".repeat(120));
+  await writeFile(fMidTxt, "line1\nfound target-needle in depth 2\n");
+  await writeFile(fDeepVeryOld, "old");
+  await writeFile(fDeepTxt, "found target-needle in depth 3\n");
+
+  await utimes(fOldestRoot, nowSec - 10 * 86400, nowSec - 10 * 86400);
+  await utimes(fNewPng, nowSec - 3600, nowSec - 3600);
+  await utimes(fMidPdf, nowSec - 3 * 86400, nowSec - 3 * 86400);
+  await utimes(fMidTxt, nowSec - 2 * 86400, nowSec - 2 * 86400);
+  await utimes(fDeepVeryOld, nowSec - 30 * 86400, nowSec - 30 * 86400);
+  await utimes(fDeepTxt, nowSec - 1800, nowSec - 1800);
+
+  const stateDir = await realpath(await temporary(t));
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_WRITES: "1" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: path.join(stateDir, "audit") }),
+    agentHub: createAgentHub({ baseDir: path.join(stateDir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+
+  const callSearch = (argumentsObj) =>
+    registry.callTool({ params: { name: "search_files", arguments: argumentsObj } }, { kind: "secret-key" });
+
+  // Reference scenario: earliest files within 2 levels
+  const earliestDepth2 = await callSearch({
+    path: dir,
+    maxDepth: 2,
+    sortBy: "mtime",
+    sortOrder: "asc",
+    maxResults: 2,
+  });
+  assert.equal(earliestDepth2.isError, undefined);
+  assert.equal(earliestDepth2.structuredContent.truncated, true);
+  assert.deepEqual(
+    earliestDepth2.structuredContent.matches.map((m) => m.path),
+    ["root-oldest.pdf", "sub1/mid.pdf"]
+  );
+  const firstMatch = earliestDepth2.structuredContent.matches[0];
+  assert.equal(firstMatch.isDirectory, false);
+  assert.equal(firstMatch.size, 10);
+  assert.ok(typeof firstMatch.mtime === "string" && !Number.isNaN(Date.parse(firstMatch.mtime)));
+  assert.ok(typeof firstMatch.birthtime === "string" && !Number.isNaN(Date.parse(firstMatch.birthtime)));
+
+  // Extension filter with mixed case and leading dots
+  const extRes = await callSearch({ path: dir, extensions: [".PDF", "png"], sortBy: "size", sortOrder: "desc" });
+  assert.equal(extRes.isError, undefined);
+  assert.deepEqual(
+    extRes.structuredContent.matches.map((m) => m.path),
+    ["root-new.png", "sub1/mid.pdf", "root-oldest.pdf", "sub1/deep/very-old.pdf"]
+  );
+
+  // Relative time filter: modifiedAfter / modifiedBefore
+  const recentRes = await callSearch({ path: dir, modifiedAfter: "5d", sortBy: "mtime", sortOrder: "desc" });
+  assert.equal(recentRes.isError, undefined);
+  const recentPaths = recentRes.structuredContent.matches.map((m) => m.path);
+  assert.ok(recentPaths.includes("sub1/deep/deep.txt"));
+  assert.ok(recentPaths.includes("root-new.png"));
+  assert.ok(!recentPaths.includes("root-oldest.pdf"));
+  assert.ok(!recentPaths.includes("sub1/deep/very-old.pdf"));
+
+  const olderRes = await callSearch({ path: dir, modifiedBefore: "5d", sortBy: "mtime", sortOrder: "asc" });
+  assert.equal(olderRes.isError, undefined);
+  assert.deepEqual(
+    olderRes.structuredContent.matches.map((m) => m.path),
+    ["sub1/deep/very-old.pdf", "root-oldest.pdf"]
+  );
+
+  // Created time filter (freshly created files match createdAfter 1h, excluded by createdBefore 1d)
+  const createdHit = await callSearch({ path: dir, extensions: ["png"], createdAfter: "1h" });
+  assert.equal(createdHit.isError, undefined);
+  assert.deepEqual(createdHit.structuredContent.matches.map((m) => m.path), ["root-new.png"]);
+  const createdMiss = await callSearch({ path: dir, extensions: ["png"], createdBefore: "1d" });
+  assert.equal(createdMiss.isError, undefined);
+  assert.equal(createdMiss.structuredContent.count, 0);
+
+  // fileType: dir and any with maxDepth
+  const dirOnly = await callSearch({ path: dir, fileType: "dir", maxDepth: 1, sortBy: "name", sortOrder: "asc" });
+  assert.equal(dirOnly.isError, undefined);
+  assert.deepEqual(dirOnly.structuredContent.matches.map((m) => m.path), ["sub1", "sub2"]);
+  assert.ok(dirOnly.structuredContent.matches.every((m) => m.isDirectory === true && m.size === 0));
+
+  const anyDepth1 = await callSearch({ path: dir, fileType: "any", maxDepth: 1, sortBy: "name", sortOrder: "desc" });
+  assert.equal(anyDepth1.isError, undefined);
+  assert.deepEqual(
+    anyDepth1.structuredContent.matches.map((m) => m.path),
+    ["sub2", "sub1", "root-oldest.pdf", "root-new.png"]
+  );
+
+  // Relevance sort
+  const relSort = await callSearch({ path: dir, pattern: "mid", sortBy: "relevance" });
+  assert.equal(relSort.isError, undefined);
+  assert.ok(relSort.structuredContent.matches.length === 2);
+  assert.ok(relSort.structuredContent.matches.every((m) => m.path.startsWith("sub1/mid.")));
+
+  // Content search combined with extensions + maxDepth + metadata
+  const contentDepth2 = await callSearch({
+    path: dir,
+    query: "target-needle",
+    extensions: ["txt"],
+    maxDepth: 2,
+  });
+  assert.equal(contentDepth2.isError, undefined);
+  assert.equal(contentDepth2.structuredContent.count, 1);
+  assert.equal(contentDepth2.structuredContent.matches[0].path, "sub1/mid.txt");
+  assert.equal(contentDepth2.structuredContent.matches[0].line, 2);
+  assert.equal(contentDepth2.structuredContent.matches[0].isDirectory, false);
+  assert.ok(contentDepth2.structuredContent.matches[0].size > 0);
+  assert.ok(typeof contentDepth2.structuredContent.matches[0].mtime === "string");
+
+  // Error handling for invalid filter inputs
+  const badDate = await callSearch({ path: dir, modifiedAfter: "yesterday-ish" });
+  assert.equal(badDate.isError, true);
+  const badDirQuery = await callSearch({ path: dir, fileType: "dir", query: "target-needle" });
+  assert.equal(badDirQuery.isError, true);
+});
+
+test("Everything HTTP index reuses FILETIME metadata, pushes sort/ext/folder, and falls back safely on truncated maxDepth", async t => {
+  if (process.platform !== "win32") return;
+
+  const dir = await realpath(await temporary(t));
+  const sub = path.join(dir, "reports");
+  const deep = path.join(sub, "archive");
+  await mkdir(deep, { recursive: true });
+  const f1 = path.join(dir, "alpha.pdf");
+  const f2 = path.join(sub, "beta.pdf");
+  const f3 = path.join(deep, "gamma.pdf");
+  await writeFile(f1, "a".repeat(50));
+  await writeFile(f2, "b".repeat(200));
+  await writeFile(f3, "c".repeat(10));
+
+  const toFt = (iso) => String(BigInt(Date.parse(iso)) * 10000n + 116444736000000000n);
+  const seenUrls = [];
+  let mockTotal = 4;
+  let mockResults = [
+    {
+      type: "file",
+      path: dir,
+      name: "alpha.pdf",
+      size: "50",
+      date_modified: toFt("2026-12-02T10:00:00.000Z"),
+      date_created: toFt("2026-12-01T08:00:00.000Z"),
+    },
+    {
+      type: "file",
+      path: sub,
+      name: "beta.pdf",
+      size: "200",
+      date_modified: toFt("2026-12-05T10:00:00.000Z"),
+      date_created: toFt("2026-12-04T08:00:00.000Z"),
+    },
+    {
+      type: "file",
+      path: deep,
+      name: "gamma.pdf",
+      size: "10",
+      date_modified: toFt("2026-11-01T10:00:00.000Z"),
+      date_created: toFt("2026-11-01T08:00:00.000Z"),
+    },
+    {
+      type: "folder",
+      path: dir,
+      name: "reports",
+      date_modified: toFt("2026-12-06T10:00:00.000Z"),
+      date_created: toFt("2026-12-01T07:00:00.000Z"),
+    },
+  ];
+
+  const srv = createHttpServer((req, res) => {
+    const u = new URL(req.url, "http://127.0.0.1");
+    const s = u.searchParams.get("search") || "";
+    res.writeHead(200, { "content-type": "application/json" });
+    if (!s) {
+      res.end(JSON.stringify({ totalResults: 1200, results: [] }));
+      return;
+    }
+    seenUrls.push(u);
+    res.end(JSON.stringify({ totalResults: mockTotal, results: mockResults }));
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => { srv.closeAllConnections?.(); srv.close(); });
+
+  const prevHttp = process.env.EVERYTHING_HTTP_URL;
+  const prevForce = process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+  process.env.EVERYTHING_HTTP_URL = ["http", "://127.0.0.1:", String(srv.address().port)].join("");
+  process.env.LOCAL_MCP_FORCE_FAST_SEARCH = "1";
+  t.after(() => {
+    if (prevHttp === undefined) delete process.env.EVERYTHING_HTTP_URL;
+    else process.env.EVERYTHING_HTTP_URL = prevHttp;
+    if (prevForce === undefined) delete process.env.LOCAL_MCP_FORCE_FAST_SEARCH;
+    else process.env.LOCAL_MCP_FORCE_FAST_SEARCH = prevForce;
+  });
+
+  const stateDir = await realpath(await temporary(t));
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_WRITES: "1" },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: path.join(stateDir, "audit") }),
+    agentHub: createAgentHub({ baseDir: path.join(stateDir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+
+  const evRes = await registry.callTool(
+    {
+      params: {
+        name: "search_files",
+        arguments: {
+          path: dir,
+          extensions: ["pdf"],
+          maxDepth: 2,
+          sortBy: "mtime",
+          sortOrder: "asc",
+        },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(evRes.isError, undefined);
+  assert.equal(evRes.structuredContent.engine, "everything");
+  assert.deepEqual(
+    evRes.structuredContent.matches.map((m) => m.path),
+    ["alpha.pdf", "reports/beta.pdf"]
+  );
+  assert.equal(evRes.structuredContent.matches[0].mtime, "2026-12-02T10:00:00.000Z");
+  assert.equal(evRes.structuredContent.matches[0].birthtime, "2026-12-01T08:00:00.000Z");
+  assert.equal(evRes.structuredContent.matches[0].size, 50);
+  assert.equal(evRes.structuredContent.matches[0].isDirectory, false);
+
+  const lastQuery = seenUrls[seenUrls.length - 1];
+  assert.equal(lastQuery.searchParams.get("sort"), "date_modified");
+  assert.equal(lastQuery.searchParams.get("ascending"), "1");
+  assert.equal(lastQuery.searchParams.get("date_modified_column"), "1");
+  assert.equal(lastQuery.searchParams.get("date_created_column"), "1");
+  assert.ok(lastQuery.searchParams.get("search").includes("ext:pdf"));
+
+  // Directory search through Everything HTTP
+  const evDirRes = await registry.callTool(
+    { params: { name: "search_files", arguments: { path: dir, fileType: "dir" } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(evDirRes.isError, undefined);
+  assert.equal(evDirRes.structuredContent.engine, "everything");
+  assert.deepEqual(evDirRes.structuredContent.matches.map((m) => m.path), ["reports"]);
+  assert.equal(evDirRes.structuredContent.matches[0].isDirectory, true);
+  assert.equal(evDirRes.structuredContent.matches[0].size, 0);
+
+  // Truncated rawTotal with maxDepth must fall back to walk so shallow files are never lost
+  mockTotal = 9999;
+  mockResults = [
+    {
+      type: "file",
+      path: deep,
+      name: "gamma.pdf",
+      size: "10",
+      date_modified: toFt("2026-11-01T10:00:00.000Z"),
+      date_created: toFt("2026-11-01T08:00:00.000Z"),
+    },
+  ];
+  const fallbackOnTruncated = await registry.callTool(
+    {
+      params: {
+        name: "search_files",
+        arguments: { path: dir, extensions: ["pdf"], maxDepth: 2, sortBy: "name", sortOrder: "asc" },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(fallbackOnTruncated.isError, undefined);
+  assert.equal(fallbackOnTruncated.structuredContent.engine, "walk");
+  assert.deepEqual(
+    fallbackOnTruncated.structuredContent.matches.map((m) => m.path),
+    ["alpha.pdf", "reports/beta.pdf"]
+  );
+});
