@@ -252,6 +252,7 @@ class RuntimeManager extends EventEmitter {
     this.hotSwapTimer = null;
     this.activeHotSwapPromise = null;
     this.tunnelChild = null;
+    this.trackedTunnelChildren = new Set();
     this.cfAuthChild = null;
     this.cfAuthLoginUrl = "";
     this.sseRequest = null;
@@ -2482,7 +2483,12 @@ class RuntimeManager extends EventEmitter {
   }
 
   async stopSession() {
-    if (this.phase === "idle" && !this.backendChild && !this.tunnelChild) {
+    if (
+      this.phase === "idle" &&
+      !this.backendChild &&
+      !this.tunnelChild &&
+      (!this.trackedTunnelChildren || this.trackedTunnelChildren.size === 0)
+    ) {
       return this.getSnapshot();
     }
     this.generation += 1;
@@ -2505,6 +2511,116 @@ class RuntimeManager extends EventEmitter {
     return this.getSnapshot();
   }
 
+  _registerTunnelChild(child) {
+    if (!child) return child;
+    if (!this.trackedTunnelChildren) {
+      this.trackedTunnelChildren = new Set();
+    }
+    this.trackedTunnelChildren.add(child);
+    this.tunnelChild = child;
+    child.once("exit", () => {
+      this.trackedTunnelChildren?.delete(child);
+    });
+    return child;
+  }
+
+  async _terminateChildInstance(child) {
+    if (!child) return;
+    this.trackedTunnelChildren?.delete(child);
+    if (this.tunnelChild === child) {
+      this.tunnelChild = null;
+    }
+    if (this.backendChild === child) {
+      this.backendChild = null;
+    }
+    const alive = child.pid && child.exitCode == null && child.signalCode == null;
+    if (!alive) return;
+    const exited = new Promise((resolve) => child.once("exit", resolve));
+    await this.killProcessTree(child.pid).catch(() => {});
+    if (child.exitCode == null && child.signalCode == null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 1500))]);
+  }
+
+  async reapStaleConfigProcesses(configFilePath) {
+    const cleanPath = String(configFilePath || "").trim();
+    if (!cleanPath) return 0;
+    const resolved = path.resolve(cleanPath);
+    const excludePids = new Set(
+      [process.pid, this.backendChild?.pid, this.cfAuthChild?.pid].filter((p) => Number.isFinite(p))
+    );
+    const pidsToKill = [];
+
+    if (process.platform === "win32") {
+      try {
+        const psBin = path.join(
+          process.env.SystemRoot || "C:\\Windows",
+          "System32",
+          "WindowsPowerShell",
+          "v1.0",
+          "powershell.exe"
+        );
+        const psScript = [
+          "$cfg = $env:__LMCP_REAP_CFG",
+          "if (-not $cfg) { exit 0 }",
+          "$cfgSlash = $cfg.Replace('\\', '/')",
+          "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {",
+          "  $_.CommandLine -and $_.Name -match '^(cloudflared|frpc|node|electron)(\\.exe)?$' -and (",
+          "    $_.CommandLine.IndexOf($cfg, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or",
+          "    $_.CommandLine.IndexOf($cfgSlash, [StringComparison]::OrdinalIgnoreCase) -ge 0",
+          "  )",
+          "} | ForEach-Object { Write-Output $_.ProcessId }",
+        ].join("\n");
+        const { stdout } = await execFileAsync(
+          psBin,
+          ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psScript],
+          {
+            env: { ...process.env, __LMCP_REAP_CFG: resolved },
+            timeout: 5000,
+            windowsHide: true,
+          }
+        );
+        for (const line of String(stdout || "").split(/\r?\n/)) {
+          const pid = Number.parseInt(line.trim(), 10);
+          if (Number.isFinite(pid) && pid > 0 && !excludePids.has(pid)) {
+            pidsToKill.push(pid);
+          }
+        }
+      } catch {}
+    } else {
+      try {
+        const { stdout } = await execFileAsync("ps", ["-A", "-o", "pid=,args="], {
+          timeout: 4000,
+        });
+        for (const rawLine of String(stdout || "").split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || !line.includes(resolved)) continue;
+          const m = line.match(/^(\d+)\s+(.+)$/);
+          if (!m) continue;
+          const pid = Number.parseInt(m[1], 10);
+          const cmd = m[2];
+          if (
+            Number.isFinite(pid) &&
+            pid > 0 &&
+            !excludePids.has(pid) &&
+            /\b(cloudflared|frpc|node|electron)\b/i.test(cmd)
+          ) {
+            pidsToKill.push(pid);
+          }
+        }
+      } catch {}
+    }
+
+    for (const pid of pidsToKill) {
+      this.writeAppLog("warn", `Reaping stale orphan tunnel process pid=${pid} matching ${path.basename(resolved)}`);
+      await this.killProcessTree(pid).catch(() => {});
+    }
+    return pidsToKill.length;
+  }
+
   async cleanupChildrenOnly() {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -2512,17 +2628,12 @@ class RuntimeManager extends EventEmitter {
     }
     this.reconnectAttempt = 0;
     this.stopBackendSse();
-    const children = [this.tunnelChild, this.backendChild].filter(child =>
-      child?.pid && child.exitCode == null && child.signalCode == null);
-    const stop = async child => {
-      const exited = new Promise(resolve => child.once("exit", resolve));
-      await this.killProcessTree(child.pid);
-      if (child.exitCode == null && child.signalCode == null) child.kill();
-      await exited;
-    };
-    this.tunnelChild = null;
+    const backend = this.backendChild;
     this.backendChild = null;
-    await Promise.all(children.map(stop));
+    await Promise.all([
+      this.killTunnelOnly(),
+      this._terminateChildInstance(backend),
+    ]);
   }
 
   async notifyBackendReload(port, secret) {
@@ -3108,10 +3219,13 @@ class RuntimeManager extends EventEmitter {
   }
 
   async killTunnelOnly() {
-    const tunnelPid = this.tunnelChild?.pid;
+    const targets = Array.from(
+      new Set([...(this.trackedTunnelChildren || []), this.tunnelChild].filter(Boolean))
+    );
     this.tunnelChild = null;
-    if (tunnelPid) {
-      await this.killProcessTree(tunnelPid);
+    this.trackedTunnelChildren?.clear();
+    if (targets.length > 0) {
+      await Promise.all(targets.map((child) => this._terminateChildInstance(child)));
     }
   }
 
@@ -3142,31 +3256,52 @@ class RuntimeManager extends EventEmitter {
   async connectAndVerifyTunnel(provider, gen, port, secret) {
     if (provider !== "auto") {
       this.activeProvider = provider;
-      const origin = await this.spawnTunnelByProvider(provider, gen, port);
-      if (this.generation !== gen) return "";
-      this.publicOrigin = origin;
-      this.phaseDetail = "正在验证公网端到端握手";
-      this.emitState();
-      await this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret);
-      return origin;
+      try {
+        const origin = await this.spawnTunnelByProvider(provider, gen, port);
+        if (this.generation !== gen) {
+          await this.killTunnelOnly();
+          return "";
+        }
+        this.publicOrigin = origin;
+        this.phaseDetail = "正在验证公网端到端握手";
+        this.emitState();
+        await this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret);
+        if (this.generation !== gen) {
+          await this.killTunnelOnly();
+          return "";
+        }
+        return origin;
+      } catch (err) {
+        await this.killTunnelOnly();
+        throw err;
+      }
     }
 
     const candidates = this.getAutoProviderOrder();
     let lastError = "";
     for (let idx = 0; idx < candidates.length; idx += 1) {
       const candidate = candidates[idx];
-      if (this.generation !== gen) return "";
+      if (this.generation !== gen) {
+        await this.killTunnelOnly();
+        return "";
+      }
       const label = this.getProviderLabel(candidate);
       this.phaseDetail = `智能路由 · 尝试 ${label} (${idx + 1}/${candidates.length})`;
       this.emitState();
       try {
         const origin = await this.spawnTunnelByProvider(candidate, gen, port);
-        if (this.generation !== gen) return "";
+        if (this.generation !== gen) {
+          await this.killTunnelOnly();
+          return "";
+        }
         this.publicOrigin = origin;
         this.phaseDetail = `智能路由 · 验证 ${label}`;
         this.emitState();
         await this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret);
-        if (this.generation !== gen) return "";
+        if (this.generation !== gen) {
+          await this.killTunnelOnly();
+          return "";
+        }
         this.activeProvider = candidate;
         this.writeAppLog("info", `Smart route selected ${candidate} -> ${origin}`);
         return origin;
@@ -3180,6 +3315,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   async spawnTunnelByProvider(provider, gen, port) {
+    await this.killTunnelOnly();
     if (provider === "tunnl_gg") {
       return await this.spawnTunnlGgTunnel(gen, port);
     }
@@ -3223,22 +3359,26 @@ class RuntimeManager extends EventEmitter {
 
     const cfgPath = path.join(this.artifactDir, "frpc-session.toml");
     fs.writeFileSync(cfgPath, toml, "utf8");
+    await this.reapStaleConfigProcesses(cfgPath);
+    if (this.generation !== gen) return "";
 
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let child = null;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          void this._terminateChildInstance(child);
           reject(new Error("自定义 FRP 隧道连接超时，请检查服务器地址、端口与 Token"));
         }
       }, 25000);
 
-      const child = spawn(frpcBin, ["-c", cfgPath], {
+      child = spawn(frpcBin, ["-c", cfgPath], {
         cwd: this.dataDir,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
-      this.tunnelChild = child;
+      this._registerTunnelChild(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
@@ -3261,8 +3401,12 @@ class RuntimeManager extends EventEmitter {
       });
 
       child.once("exit", (code) => {
+        const wasCurrent = this.tunnelChild === child;
+        this.trackedTunnelChildren?.delete(child);
+        if (wasCurrent) {
+          this.tunnelChild = null;
+        }
         if (this.generation !== gen) return;
-        this.tunnelChild = null;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -3277,7 +3421,7 @@ class RuntimeManager extends EventEmitter {
             reason = `FRP 连接失败: ${lastErrLine.slice(0, 80)}`;
           }
           reject(new Error(reason));
-        } else if (this.phase === "connected") {
+        } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "frp_custom", "自定义 FRP 隧道已断开");
         }
       });
@@ -3309,8 +3453,13 @@ class RuntimeManager extends EventEmitter {
       this.reconnectTimer = null;
       if (this.generation !== gen || !this.sessionPort) return;
       try {
+        await this.killTunnelOnly();
+        if (this.generation !== gen || !this.sessionPort) return;
         const origin = await this.connectAndVerifyTunnel(targetMode, gen, this.sessionPort, this.sessionSecret);
-        if (this.generation !== gen) return;
+        if (this.generation !== gen) {
+          await this.killTunnelOnly();
+          return;
+        }
         this.reconnectAttempt = 0;
         this.publicOrigin = origin;
         this.writeSessionEnvFile(this.sessionPort, this.sessionSecret, {
@@ -3324,6 +3473,7 @@ class RuntimeManager extends EventEmitter {
         this.writeAppLog("info", `Tunnel auto-reconnected on ${origin} (${this.activeProvider})`);
         this.emitState();
       } catch (err) {
+        await this.killTunnelOnly();
         if (this.generation !== gen) return;
         this.scheduleTunnelReconnect(gen, targetMode, err.message || reason);
       }
@@ -3334,14 +3484,16 @@ class RuntimeManager extends EventEmitter {
     const sshBin = this.resolveSshBinary();
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let child = null;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          void this._terminateChildInstance(child);
           reject(new Error("Tunnl.gg 隧道建立超时，请检查网络"));
         }
       }, 30000);
 
-      const child = spawn(
+      child = spawn(
         sshBin,
         [
           "-n",
@@ -3368,7 +3520,7 @@ class RuntimeManager extends EventEmitter {
           windowsHide: true,
         }
       );
-      this.tunnelChild = child;
+      this._registerTunnelChild(child);
 
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
         const match = line.match(/https:\/\/[a-zA-Z0-9.-]+\.tunnl\.gg\b/);
@@ -3388,13 +3540,17 @@ class RuntimeManager extends EventEmitter {
       });
 
       child.once("exit", (code) => {
+        const wasCurrent = this.tunnelChild === child;
+        this.trackedTunnelChildren?.delete(child);
+        if (wasCurrent) {
+          this.tunnelChild = null;
+        }
         if (this.generation !== gen) return;
-        this.tunnelChild = null;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           reject(new Error(`Tunnl.gg 通道退出 (code=${code ?? 1})`));
-        } else if (this.phase === "connected") {
+        } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "tunnl_gg", "Tunnl.gg 通道已断开");
         }
       });
@@ -3414,7 +3570,7 @@ class RuntimeManager extends EventEmitter {
     }
 
     const cfBin = this.resolveCloudflaredBinary();
-    const cfDir = path.join(os.homedir(), ".cloudflared");
+    const cfDir = this.cfConfigDir || path.join(os.homedir(), ".cloudflared");
     const isActiveTunnel = (t) => Boolean(t?.id) && (!t.deleted_at || String(t.deleted_at).startsWith("0001-01-01"));
     const hasLocalCred = (id) => Boolean(id) && fs.existsSync(path.join(cfDir, `${id}.json`));
     let tunnelName = String(this.settings.cfAuthTunnelName || "mcp-local-control").trim() || "mcp-local-control";
@@ -3518,22 +3674,26 @@ class RuntimeManager extends EventEmitter {
       "",
     ].join(os.EOL);
     fs.writeFileSync(cfgPath, yml, "utf8");
+    await this.reapStaleConfigProcesses(cfgPath);
+    if (this.generation !== gen) return "";
 
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let child = null;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          void this._terminateChildInstance(child);
           reject(new Error("Cloudflare 授权隧道注册超时"));
         }
-      }, 25000);
+      }, this.cfAuthRegisterTimeoutMs || 25000);
 
-      const child = spawn(cfBin, ["tunnel", "--config", cfgPath, "--protocol", "http2", "--no-autoupdate", "run"], {
+      child = spawn(cfBin, ["tunnel", "--config", cfgPath, "--protocol", "http2", "--no-autoupdate", "run"], {
         cwd: this.dataDir,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
-      this.tunnelChild = child;
+      this._registerTunnelChild(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
@@ -3556,14 +3716,18 @@ class RuntimeManager extends EventEmitter {
       });
 
       child.once("exit", (code) => {
+        const wasCurrent = this.tunnelChild === child;
+        this.trackedTunnelChildren?.delete(child);
+        if (wasCurrent) {
+          this.tunnelChild = null;
+        }
         if (this.generation !== gen) return;
-        this.tunnelChild = null;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           const detail = lastErrLine ? `: ${lastErrLine.slice(0, 90)}` : "";
           reject(new Error(`Cloudflare 授权隧道退出 (code=${code ?? 1})${detail}`));
-        } else if (this.phase === "connected") {
+        } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "cloudflare_auth", "Cloudflare 授权隧道已断开");
         }
       });
@@ -3575,14 +3739,16 @@ class RuntimeManager extends EventEmitter {
 
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let child = null;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          void this._terminateChildInstance(child);
           reject(new Error("localhost.run 连接超时, 请检查 22 端口或网络"));
         }
       }, 25000);
 
-      const child = spawn(
+      child = spawn(
         sshBin,
         [
           "-o",
@@ -3604,7 +3770,7 @@ class RuntimeManager extends EventEmitter {
           windowsHide: true,
         }
       );
-      this.tunnelChild = child;
+      this._registerTunnelChild(child);
 
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
         const match = line.match(/https:\/\/[a-zA-Z0-9.-]+\.lhr\.life\b/);
@@ -3624,13 +3790,17 @@ class RuntimeManager extends EventEmitter {
       });
 
       child.once("exit", (code) => {
+        const wasCurrent = this.tunnelChild === child;
+        this.trackedTunnelChildren?.delete(child);
+        if (wasCurrent) {
+          this.tunnelChild = null;
+        }
         if (this.generation !== gen) return;
-        this.tunnelChild = null;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
           reject(new Error(`localhost.run 通道退出 (code=${code ?? 1})`));
-        } else if (this.phase === "connected") {
+        } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "localhost_run", "localhost.run 临时隧道已断开");
         }
       });
@@ -3643,19 +3813,21 @@ class RuntimeManager extends EventEmitter {
 
     return await new Promise((resolve, reject) => {
       let settled = false;
+      let child = null;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
+          void this._terminateChildInstance(child);
           reject(new Error("申请 Cloudflare 临时隧道超时, 请检查网络或 DNS"));
         }
       }, 35000);
 
-      const child = spawn(cfBin, ["tunnel", "--url", localUrl, "--protocol", "http2", "--no-autoupdate"], {
+      child = spawn(cfBin, ["tunnel", "--url", localUrl, "--protocol", "http2", "--no-autoupdate"], {
         cwd: this.dataDir,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
-      this.tunnelChild = child;
+      this._registerTunnelChild(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
@@ -3679,8 +3851,12 @@ class RuntimeManager extends EventEmitter {
       });
 
       child.once("exit", (code) => {
+        const wasCurrent = this.tunnelChild === child;
+        this.trackedTunnelChildren?.delete(child);
+        if (wasCurrent) {
+          this.tunnelChild = null;
+        }
         if (this.generation !== gen) return;
-        this.tunnelChild = null;
         if (!settled) {
           settled = true;
           clearTimeout(timer);
@@ -3691,7 +3867,7 @@ class RuntimeManager extends EventEmitter {
             reason = lastErrLine.slice(0, 72);
           }
           reject(new Error(reason));
-        } else if (this.phase === "connected") {
+        } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "cloudflare_quick", "Cloudflare 临时隧道已断开");
         }
       });
