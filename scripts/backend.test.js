@@ -207,8 +207,38 @@ test("FRP configuration round trips with ephemeral credentials", () => {
   assert.ok(parsed.authToken === settings.frpAuthToken);
   assert.equal(parsed.protocol, "quic");
   assert.equal(parsed.tlsEnable, true);
+  assert.equal(parsed.proxyType, "tcp");
+  assert.equal(parsed.remotePort, "9000");
   assert.throws(() => frp.buildFrpcToml(settings, 65536));
   assert.equal(frp.isFrpConfigReady({ ...settings, frpRemotePort: -1 }), false);
+
+  const httpToml = [
+    'serverAddr = "1.2.3.4"',
+    "serverPort = 7000",
+    "[auth]",
+    'method = "token"',
+    'token = "tok123"',
+    "[[proxies]]",
+    'name = "mcp"',
+    'type = "http"',
+    'customDomains = ["mcp.example.com"]',
+  ].join("\n");
+  const parsedHttp = frp.parseSimpleFrpToml(httpToml);
+  assert.equal(parsedHttp.proxyType, "http");
+  assert.equal(parsedHttp.customDomain, "mcp.example.com");
+  assert.equal(parsedHttp.publicUrl, "https://mcp.example.com");
+
+  const commentOverrideToml = [
+    "# publicUrl = https://custom.example.com:8443/mcp",
+    'serverAddr = "1.2.3.4"',
+    "[[proxies]]",
+    'type = "tcp"',
+    "remotePort = 18787",
+  ].join("\n");
+  const parsedComment = frp.parseSimpleFrpToml(commentOverrideToml);
+  assert.equal(parsedComment.proxyType, "tcp");
+  assert.equal(parsedComment.remotePort, "18787");
+  assert.equal(parsedComment.publicUrl, "https://custom.example.com:8443");
 });
 
 test("CLI provider persists the parsed result of a real child process", async t => {
@@ -2183,6 +2213,62 @@ test("desktop settings atomic backup self-heals corrupted JSON and per-agent ses
     const snap = manager.resetSettingsToDefaults();
     assert.equal(snap.settings.deviceName, "");
     assert.deepEqual(manager.settings.disabledSessionEngines, []);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("RuntimeManager hot-syncs external desktop-settings.json writes without stale memory overwrite", async t => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  try {
+    manager.saveSettings({ deviceName: "AgentSyncBox", theme: "light" });
+    assert.equal(manager.getSnapshot().dataDir, dir);
+    assert.equal(manager.getSnapshot().settings.frpConfigured, false);
+
+    let emittedSnapshot = null;
+    manager.on("state", (snap) => {
+      emittedSnapshot = snap;
+    });
+
+    // Simulate malformed mid-write JSON on disk: should safely no-op without crashing
+    const current = JSON.parse(await readFile(manager.settingsPath, "utf8"));
+    await writeFile(manager.settingsPath, "{ invalid", "utf8");
+    assert.equal(manager.syncSettingsFromDiskIfChanged({ emit: true }), false);
+
+    // Simulate external Agent atomically writing FRP settings onto disk
+    const updated = {
+      ...current,
+      tunnelProvider: "frp_custom",
+      frpServerAddr: "frp.agent.example",
+      frpServerPort: 7443,
+      frpAuthToken: "agent-secret-token",
+      frpProxyType: "http",
+      frpCustomDomain: "mcp.agent.example",
+      frpPublicUrl: "https://mcp.agent.example/mcp",
+    };
+    const nextMtime = new Date(Date.now() + 2000);
+    await writeFile(manager.settingsPath, JSON.stringify(updated, null, 2), "utf8");
+    const fsSync = await import("node:fs");
+    fsSync.utimesSync(manager.settingsPath, nextMtime, nextMtime);
+
+    const changed = manager.syncSettingsFromDiskIfChanged({ emit: true });
+    assert.equal(changed, true);
+    assert.equal(manager.settings.tunnelProvider, "frp_custom");
+    assert.equal(manager.settings.frpServerAddr, "frp.agent.example");
+    assert.equal(manager.settings.frpServerPort, 7443);
+    assert.equal(manager.settings.frpPublicUrl, "https://mcp.agent.example");
+    assert.ok(emittedSnapshot);
+    assert.equal(emittedSnapshot.settings.frpConfigured, true);
+    assert.equal(emittedSnapshot.settings.tunnelProvider, "frp_custom");
+
+    // Subsequent unrelated saveSettings must preserve externally written FRP settings
+    manager.saveSettings({ theme: "dark" });
+    const persisted = JSON.parse(await readFile(manager.settingsPath, "utf8"));
+    assert.equal(persisted.theme, "dark");
+    assert.equal(persisted.tunnelProvider, "frp_custom");
+    assert.equal(persisted.frpServerAddr, "frp.agent.example");
+    assert.equal(persisted.frpPublicUrl, "https://mcp.agent.example");
   } finally {
     await manager.dispose();
   }

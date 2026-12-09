@@ -225,7 +225,12 @@ class RuntimeManager extends EventEmitter {
 
     this.disposed = false;
     this.nodeBinary = this.resolveNodeBinary();
+    this.settingsDiskMtimeMs = 0;
+    this.settingsDiskSize = 0;
     this.settings = this.loadSettings();
+    const diskStat = this.readSettingsDiskStat();
+    this.settingsDiskMtimeMs = diskStat.mtimeMs;
+    this.settingsDiskSize = diskStat.size;
     const historyCalls = this.countAuditToolCalls();
     if (historyCalls > (Number(this.settings.totalToolCalls) || 0)) {
       this.settings.totalToolCalls = historyCalls;
@@ -1473,7 +1478,176 @@ class RuntimeManager extends EventEmitter {
     return generateTunnelSubdomainPrefix(opts);
   }
 
+  readSettingsDiskStat() {
+    try {
+      if (!this.settingsPath || !fs.existsSync(this.settingsPath)) return { mtimeMs: 0, size: 0 };
+      const st = fs.statSync(this.settingsPath);
+      return { mtimeMs: st.mtimeMs || 0, size: st.size || 0 };
+    } catch {
+      return { mtimeMs: 0, size: 0 };
+    }
+  }
+
+  syncSettingsFromDiskIfChanged({ emit = true } = {}) {
+    const diskStat = this.readSettingsDiskStat();
+    if (
+      !diskStat.mtimeMs ||
+      (diskStat.mtimeMs === this.settingsDiskMtimeMs && diskStat.size === this.settingsDiskSize)
+    ) {
+      return false;
+    }
+    let diskObj = null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.settingsPath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return false;
+      }
+      diskObj = parsed;
+    } catch {
+      return false;
+    }
+
+    this.settingsDiskMtimeMs = diskStat.mtimeMs;
+    this.settingsDiskSize = diskStat.size;
+    const has = (k) => Object.prototype.hasOwnProperty.call(diskObj, k);
+    const next = { ...this.settings };
+
+    if (
+      has("connectionMode") &&
+      ["local", "tunnel"].includes(diskObj.connectionMode) &&
+      ["stopped", "idle", "error"].includes(this.phase)
+    ) {
+      next.connectionMode = diskObj.connectionMode;
+    }
+    for (const key of [
+      "tunnelProvider",
+      "deviceName",
+      "language",
+      "theme",
+      "primarySkillDir",
+      "cfAuthPrefix",
+      "cfAuthZoneName",
+      "cfAuthZoneId",
+      "cfAuthTunnelName",
+      "frpServerAddr",
+      "frpAuthToken",
+      "frpUser",
+      "frpCustomDomain",
+      "frpSubdomain",
+    ]) {
+      if (has(key) && diskObj[key] !== undefined && diskObj[key] !== null) {
+        next[key] = String(diskObj[key]).trim();
+      }
+    }
+    if (has("cfAuthHostname") && diskObj.cfAuthHostname !== undefined && diskObj.cfAuthHostname !== null) {
+      next.cfAuthHostname = String(diskObj.cfAuthHostname)
+        .trim()
+        .replace(/^https?:\/\//i, "")
+        .replace(/\/.*$/, "")
+        .toLowerCase();
+    }
+    if (has("frpServerPort")) {
+      const port = Number(diskObj.frpServerPort);
+      next.frpServerPort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 7000;
+    }
+    if (has("frpProtocol")) {
+      const proto = String(diskObj.frpProtocol || "").trim().toLowerCase();
+      if (["tcp", "kcp", "quic", "websocket"].includes(proto)) {
+        next.frpProtocol = proto;
+      }
+    }
+    if (has("frpTlsEnable")) {
+      next.frpTlsEnable = Boolean(diskObj.frpTlsEnable);
+    }
+    if (has("frpProxyType")) {
+      const pType = String(diskObj.frpProxyType || "").trim().toLowerCase();
+      if (["http", "https", "tcp"].includes(pType)) {
+        next.frpProxyType = pType;
+      }
+    }
+    if (has("frpRemotePort")) {
+      next.frpRemotePort =
+        diskObj.frpRemotePort === undefined || diskObj.frpRemotePort === null
+          ? ""
+          : String(diskObj.frpRemotePort).trim();
+    }
+    if (has("frpPublicUrl")) {
+      const rawUrl = String(diskObj.frpPublicUrl ?? "").trim();
+      if (!rawUrl) {
+        next.frpPublicUrl = "";
+      } else {
+        try {
+          next.frpPublicUrl = normalizePublicOrigin(rawUrl);
+        } catch {
+          next.frpPublicUrl = rawUrl;
+        }
+      }
+    }
+    for (const boolKey of [
+      "autoConnect",
+      "autoUpdate",
+      "autoScanDrives",
+      "autoInjectMesh",
+      "launchAtStartup",
+      "silentStartup",
+      "lightweightModeOnClose",
+      "rotateKeyEachSession",
+    ]) {
+      if (has(boolKey)) {
+        next[boolKey] = Boolean(diskObj[boolKey]);
+      }
+    }
+    if (has("persistedSecretKey")) {
+      const key = String(diskObj.persistedSecretKey || "").trim();
+      if (key.length >= 8 && !/\s/.test(key)) {
+        next.persistedSecretKey = key;
+      }
+    }
+    if (has("permissions") && diskObj.permissions && typeof diskObj.permissions === "object") {
+      next.permissions = {
+        ...next.permissions,
+        ...diskObj.permissions,
+      };
+    }
+    if (has("allowedRoots") && Array.isArray(diskObj.allowedRoots)) {
+      next.allowedRoots = Array.from(
+        new Set(diskObj.allowedRoots.map((p) => String(p || "").trim()).filter((p) => p && fs.existsSync(p)))
+      );
+    }
+    if (has("manualAllowedRoots") && Array.isArray(diskObj.manualAllowedRoots)) {
+      const validManual = Array.from(
+        new Set(diskObj.manualAllowedRoots.map((p) => String(p || "").trim()).filter((p) => p && fs.existsSync(p)))
+      );
+      if (validManual.length > 0) next.manualAllowedRoots = validManual;
+    }
+    if (has("disabledSkills") && Array.isArray(diskObj.disabledSkills)) {
+      next.disabledSkills = Array.from(
+        new Set(diskObj.disabledSkills.map((s) => String(s || "").trim()).filter(Boolean))
+      );
+    }
+    if (has("disabledSessionEngines") && Array.isArray(diskObj.disabledSessionEngines)) {
+      next.disabledSessionEngines = Array.from(
+        new Set(diskObj.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean))
+      );
+    }
+    if (has("enabledSkillPacks") && Array.isArray(diskObj.enabledSkillPacks)) {
+      next.enabledSkillPacks = Array.from(
+        new Set(diskObj.enabledSkillPacks.map((s) => String(s || "").trim()).filter(Boolean))
+      );
+    }
+
+    if (JSON.stringify(next) === JSON.stringify(this.settings)) {
+      return false;
+    }
+    this.settings = next;
+    if (emit) {
+      this.emitState();
+    }
+    return true;
+  }
+
   saveSettings(partial = {}) {
+    this.syncSettingsFromDiskIfChanged({ emit: false });
     if (partial.connectionMode !== undefined && (!["local", "tunnel"].includes(partial.connectionMode) || !["stopped", "idle", "error"].includes(this.phase))) throw new Error("请先停止服务");
     const nextPerms = partial.permissions
       ? { ...this.settings.permissions, ...partial.permissions }
@@ -1608,6 +1782,9 @@ class RuntimeManager extends EventEmitter {
     } catch {}
     fs.writeFileSync(tmpPath, serialized, "utf8");
     fs.renameSync(tmpPath, this.settingsPath);
+    const diskStat = this.readSettingsDiskStat();
+    this.settingsDiskMtimeMs = diskStat.mtimeMs;
+    this.settingsDiskSize = diskStat.size;
   }
 
   resetSettingsToDefaults() {
@@ -1984,6 +2161,7 @@ class RuntimeManager extends EventEmitter {
     return {
       platform: process.platform,
       mode: this.mode,
+      dataDir: this.dataDir,
       phase: this.phase,
       phaseDetail: this.phaseDetail,
       errorMessage: this.errorMessage,
@@ -2149,6 +2327,7 @@ class RuntimeManager extends EventEmitter {
     if (this.phase === "connecting" || this.phase === "connected") {
       return this.getSnapshot();
     }
+    this.syncSettingsFromDiskIfChanged({ emit: false });
 
     if (options.permissions || options.allowedRoots) {
       this.saveSettings({
@@ -2780,6 +2959,7 @@ class RuntimeManager extends EventEmitter {
   }
 
   async testFrpConnection({ serverAddr, serverPort } = {}) {
+    this.syncSettingsFromDiskIfChanged({ emit: true });
     const host = String(serverAddr ?? this.settings.frpServerAddr ?? "").trim();
     const port = Number(serverPort ?? this.settings.frpServerPort) || 7000;
     if (!host) {

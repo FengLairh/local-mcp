@@ -68,6 +68,12 @@ irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1
 curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
 ```
 
+#### 复制提示词交给 AI Agent 自动安装配置（粘贴到 Claude Code / Codex / Cursor / Antigravity）
+
+```text
+请阅读 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 并按规范在本机自动安装、启动与配置 LocalMCP（如我在下方补充了 VPS 或 FRP 信息，请一并配置自定义 FRP 固定公网通道）：
+```
+
 ### 命令行（CLI）
 
 Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx localmcp-cli ui` 输出手机 / 平板 / PC 自适应遥控工作台地址。

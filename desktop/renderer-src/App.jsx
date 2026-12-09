@@ -605,11 +605,11 @@ function LibraryPage({
             </h3>
           </div>
           <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
-            <div className="hg-hatch grid grid-cols-[152px_88px_minmax(0,1fr)_52px_118px_68px] items-center gap-2.5 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
+            <div className="hg-hatch grid grid-cols-[180px_88px_minmax(0,1fr)_52px_118px_68px] items-center gap-2.5 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
               <span>{libCopy.colName}</span>
               <span>{libCopy.colProgram || "程序"}</span>
               <span>{libCopy.colSkillDir || libCopy.colLocation}</span>
-              <span className="text-right">{libCopy.openDirBtn}</span>
+              <span className="text-center">{libCopy.openDirBtn}</span>
               <span className="text-right">{libCopy.colSkillStatus}</span>
               <span className="text-right">{libCopy.colSessionAccess || "接入会话"}</span>
             </div>
@@ -627,25 +627,27 @@ function LibraryPage({
                   <div
                     key={row.id}
                     onClick={() => onJumpToSkills?.(row.id)}
-                    className="grid min-h-11 cursor-pointer grid-cols-[152px_88px_minmax(0,1fr)_52px_118px_68px] items-center gap-2.5 px-4 py-2 text-[14px] transition-colors hover:bg-muted/30"
+                    className="grid min-h-11 cursor-pointer grid-cols-[180px_88px_minmax(0,1fr)_52px_118px_68px] items-center gap-2.5 px-4 py-2 text-[14px] transition-colors hover:bg-muted/30"
                   >
                     <div className="flex min-w-0 items-center gap-2">
+                      <div className="flex w-[66px] shrink-0 items-center">
+                        {row.isPrimary ? (
+                          <span className="inline-flex w-full justify-center rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[12px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                            {libCopy.badgePrimary}
+                          </span>
+                        ) : row.installedProgram && row.hasMesh ? (
+                          <span className="inline-flex w-full justify-center rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[12px] leading-tight text-muted-foreground">
+                            {libCopy.badgeMesh}
+                          </span>
+                        ) : null}
+                      </div>
                       <span
-                        className={`truncate font-medium ${
+                        className={`min-w-0 flex-1 truncate font-medium ${
                           isMissing ? "text-muted-foreground" : "text-foreground"
                         }`}
                       >
                         {row.label}
                       </span>
-                      {row.isPrimary ? (
-                        <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                          {libCopy.badgePrimary}
-                        </span>
-                      ) : row.installedProgram && row.hasMesh ? (
-                        <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                          {libCopy.badgeMesh}
-                        </span>
-                      ) : null}
                     </div>
 
                     <span
@@ -665,7 +667,7 @@ function LibraryPage({
                     </span>
 
                     <div
-                      className="flex justify-end"
+                      className="flex justify-center"
                       onClick={(e) => e.stopPropagation()}
                     >
                       {row.openTargetPath ? (
@@ -974,22 +976,22 @@ function LibraryPage({
                       key={skill.name}
                       className="flex min-h-11 items-center justify-between gap-3 py-2 text-[14px]"
                     >
-                      <div className="flex w-[220px] min-w-0 shrink-0 items-center gap-2">
+                      <div className="flex w-[252px] min-w-0 shrink-0 items-center gap-2.5">
+                        {activeScopeRow && (
+                          <span className="inline-flex w-[54px] shrink-0 justify-center rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[12px] leading-tight text-muted-foreground">
+                            {isShared
+                              ? libCopy.skillSourceShared || "主目录"
+                              : libCopy.skillSourceLocal || "独立"}
+                          </span>
+                        )}
                         <span
-                          className={`min-w-0 truncate font-mono text-[13.5px] font-medium ${
+                          className={`min-w-0 flex-1 truncate font-mono text-[13.5px] font-medium ${
                             isExposed ? "text-foreground" : "text-muted-foreground/70"
                           }`}
                           title={skill.name}
                         >
                           {skill.name}
                         </span>
-                        {activeScopeRow && (
-                          <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                            {isShared
-                              ? libCopy.skillSourceShared || "主目录"
-                              : libCopy.skillSourceLocal || "独立"}
-                          </span>
-                        )}
                       </div>
                       <span
                         className={`min-w-0 max-w-[460px] flex-1 truncate text-[13.5px] ${
@@ -1053,16 +1055,36 @@ export default function App() {
   const [cfPrefixDraft, setCfPrefixDraft] = useState("");
   const [secretDraft, setSecretDraft] = useState("");
   const [frpTesting, setFrpTesting] = useState(false);
-  const [frpDraft, setFrpDraft] = useState({
-    frpServerAddr: "",
-    frpServerPort: "7000",
-    frpAuthToken: "",
-    frpProxyType: "http",
-    frpRemotePort: "",
-    frpCustomDomain: "",
-    frpSubdomain: "",
-    frpPublicUrl: "",
+  const frpFromSettings = (s = {}) => ({
+    frpServerAddr: s.frpServerAddr || "",
+    frpServerPort: String(s.frpServerPort || 7000),
+    frpAuthToken: s.frpAuthToken || "",
+    frpProxyType: s.frpProxyType || "http",
+    frpRemotePort: s.frpRemotePort || "",
+    frpCustomDomain: s.frpCustomDomain || "",
+    frpSubdomain: s.frpSubdomain || "",
+    frpPublicUrl: s.frpPublicUrl || "",
   });
+  const [frpDraft, setFrpDraft] = useState(() => frpFromSettings());
+  const lastSyncedFrpRef = useRef(frpFromSettings());
+  const syncFrpDraftFromSettings = (settingsObj) => {
+    if (!settingsObj) return;
+    const nextFrp = frpFromSettings(settingsObj);
+    const prevFrp = lastSyncedFrpRef.current;
+    const keys = Object.keys(nextFrp);
+    if (keys.some((k) => nextFrp[k] !== prevFrp[k])) {
+      setFrpDraft((draft) => {
+        const merged = { ...draft };
+        for (const k of keys) {
+          if (nextFrp[k] !== prevFrp[k]) {
+            merged[k] = nextFrp[k];
+          }
+        }
+        return merged;
+      });
+      lastSyncedFrpRef.current = nextFrp;
+    }
+  };
   const [showFrpToken, setShowFrpToken] = useState(false);
   const [cfAuthorizing, setCfAuthorizing] = useState(false);
   const [copiedFlag, setCopiedFlag] = useState(false);
@@ -1439,16 +1461,9 @@ export default function App() {
         setCfHostDraft(initState.settings?.cfAuthHostname || "");
         setCfPrefixDraft(deriveCfPrefix(initState.settings));
         setSecretDraft(initState.settings?.customSecretKey || "");
-        setFrpDraft({
-          frpServerAddr: initState.settings?.frpServerAddr || "",
-          frpServerPort: String(initState.settings?.frpServerPort || 7000),
-          frpAuthToken: initState.settings?.frpAuthToken || "",
-          frpProxyType: initState.settings?.frpProxyType || "http",
-          frpRemotePort: initState.settings?.frpRemotePort || "",
-          frpCustomDomain: initState.settings?.frpCustomDomain || "",
-          frpSubdomain: initState.settings?.frpSubdomain || "",
-          frpPublicUrl: initState.settings?.frpPublicUrl || "",
-        });
+        const initFrp = frpFromSettings(initState.settings);
+        lastSyncedFrpRef.current = initFrp;
+        setFrpDraft(initFrp);
       })
       .catch(() => {});
 
@@ -1468,6 +1483,7 @@ export default function App() {
         lastPhaseRef.current !== "connected" && next.phase === "connected";
       lastPhaseRef.current = next.phase;
       setState(next);
+      syncFrpDraftFromSettings(next?.settings);
       if (next.phase !== "connected") setRemoteQrOpen(false);
       if (becameConnected) {
         const nextCopy = getUiCopy(next?.settings?.language || "auto");
@@ -1785,6 +1801,7 @@ export default function App() {
     try {
       const next = await api.invoke("updateDesktopSettings", patch);
       setState(next);
+      syncFrpDraftFromSettings(next?.settings);
       if (next?.settings?.customSecretKey !== undefined) {
         setSecretDraft(next.settings.customSecretKey);
       }
@@ -1889,14 +1906,46 @@ export default function App() {
       frpProtocol: found.protocol || "tcp",
       frpTlsEnable: Boolean(found.tlsEnable),
     };
+    const normalizedType = found.proxyType === "tcp" ? "tcp" : "http";
+    if (found.proxyType === "tcp" && found.remotePort) {
+      nextPatch.frpProxyType = "tcp";
+      nextPatch.frpRemotePort = String(found.remotePort);
+    } else if (found.customDomain || found.subdomain) {
+      nextPatch.frpProxyType = normalizedType;
+      nextPatch.frpCustomDomain = found.customDomain || "";
+      nextPatch.frpSubdomain = found.subdomain || "";
+    }
+    if (found.publicUrl) {
+      nextPatch.frpPublicUrl = found.publicUrl;
+    }
     setFrpDraft((prev) => ({
       ...prev,
       frpServerAddr: nextPatch.frpServerAddr,
       frpServerPort: String(nextPatch.frpServerPort),
       frpAuthToken: nextPatch.frpAuthToken,
+      ...(nextPatch.frpProxyType ? { frpProxyType: nextPatch.frpProxyType } : {}),
+      ...(nextPatch.frpRemotePort !== undefined ? { frpRemotePort: nextPatch.frpRemotePort } : {}),
+      ...(nextPatch.frpCustomDomain !== undefined ? { frpCustomDomain: nextPatch.frpCustomDomain } : {}),
+      ...(nextPatch.frpSubdomain !== undefined ? { frpSubdomain: nextPatch.frpSubdomain } : {}),
+      ...(nextPatch.frpPublicUrl !== undefined ? { frpPublicUrl: nextPatch.frpPublicUrl } : {}),
     }));
     await updateSetting(nextPatch);
     pushToast(label || dCopy.settings.frpImportedPrefix.replace("{name}", found.sourceName || "FRP"));
+  };
+
+  const copyFrpAgentPrompt = async () => {
+    const fallbackDir =
+      state?.platform === "darwin"
+        ? "~/Library/Application Support/local-mcp"
+        : "%APPDATA%\\local-mcp";
+    const dataDir = state?.dataDir || fallbackDir;
+    const prompt = dCopy.settings.frpAgentPrompt.replace("{dataDir}", dataDir);
+    try {
+      await api.invoke("copyText", { text: prompt });
+      pushToast(dCopy.settings.frpAgentPromptCopiedToast);
+    } catch (err) {
+      pushToast(err.message || String(err), true);
+    }
   };
 
   const coreFrameClass =
@@ -2650,14 +2699,23 @@ export default function App() {
                             <span className="truncate text-muted-foreground">
                               {dCopy.connect.frpUnconfigured}
                             </span>
-                            <Button
-                              type="button"
-                              size="xs"
-                              className="shrink-0"
-                              onClick={() => setView("settings")}
-                            >
-                              {dCopy.connect.goConfigBtn}
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                onClick={() => void copyFrpAgentPrompt()}
+                              >
+                                {dCopy.settings.frpCopyAgentPromptBtn}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                onClick={() => setView("settings")}
+                              >
+                                {dCopy.connect.goConfigBtn}
+                              </Button>
+                            </div>
                           </div>
                         )}
 
@@ -3713,6 +3771,14 @@ export default function App() {
                           type="button"
                           variant="outline"
                           size="xs"
+                          onClick={() => void copyFrpAgentPrompt()}
+                        >
+                          {dCopy.settings.frpCopyAgentPromptBtn}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
                           disabled={frpTesting}
                           onClick={async () => {
                             setFrpTesting(true);
@@ -4142,16 +4208,9 @@ export default function App() {
                                       setCfHostDraft(next.settings?.cfAuthHostname || "");
                                       setCfPrefixDraft(deriveCfPrefix(next.settings));
                                       setSecretDraft(next.settings?.customSecretKey || "");
-                                      setFrpDraft({
-                                        frpServerAddr: next.settings?.frpServerAddr || "",
-                                        frpServerPort: String(next.settings?.frpServerPort || 7000),
-                                        frpAuthToken: next.settings?.frpAuthToken || "",
-                                        frpProxyType: next.settings?.frpProxyType || "http",
-                                        frpRemotePort: next.settings?.frpRemotePort || "",
-                                        frpCustomDomain: next.settings?.frpCustomDomain || "",
-                                        frpSubdomain: next.settings?.frpSubdomain || "",
-                                        frpPublicUrl: next.settings?.frpPublicUrl || "",
-                                      });
+                                      const resetFrp = frpFromSettings(next.settings);
+                                      lastSyncedFrpRef.current = resetFrp;
+                                      setFrpDraft(resetFrp);
                                     }
                                     if (resetClearGuide) {
                                       setGuideText("");

@@ -1,35 +1,31 @@
 {
-  "version": "0.1.18",
+  "version": "0.1.19",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "建立统一 L1/L2/L3 多引擎阶梯路由：优先原生协议（agentapi / codex queue / OpenCode HTTP），缺失独立 CLI 时自动发现桌面应用内嵌运行时（WindowsApps Codex/Claude、ZCode .cjs、DeepSeek Harness CLI 等），无热推 IPC 的桌面窗口支持 CUA UI 前台注入并暴露 bundledBin 与 windowDetected 状态",
-    "强化桌面窗口 CUA 自动化推送与资源回收：支持 UIA 聊天输入框定位、background_unavailable 自动升级 foreground 激活与剪贴板中英文写入恢复，并优化 cua-driver 子进程句柄空闲释放与 LocalMCP 安装目录发现",
-    "升级 05 技能页默认主目录锁定与 MCP 技能暴露精细开关（仅隔离指令/状态暴露而不改动磁盘文件），同步在三语 localmcp-mesh 技能文档中补齐新引擎能力引导"
+    "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
+    "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
   ],
   "notesI18n": {
     "zh": [
-      "建立统一 L1/L2/L3 多引擎阶梯路由：优先原生协议（agentapi / codex queue / OpenCode HTTP），缺失独立 CLI 时自动发现桌面应用内嵌运行时（WindowsApps Codex/Claude、ZCode .cjs、DeepSeek Harness CLI 等），无热推 IPC 的桌面窗口支持 CUA UI 前台注入并暴露 bundledBin 与 windowDetected 状态",
-      "强化桌面窗口 CUA 自动化推送与资源回收：支持 UIA 聊天输入框定位、background_unavailable 自动升级 foreground 激活与剪贴板中英文写入恢复，并优化 cua-driver 子进程句柄空闲释放与 LocalMCP 安装目录发现",
-      "升级 05 技能页默认主目录锁定与 MCP 技能暴露精细开关（仅隔离指令/状态暴露而不改动磁盘文件），同步在三语 localmcp-mesh 技能文档中补齐新引擎能力引导"
+      "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
+      "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
     ],
     "en": [
-      "Added unified L1/L2/L3 multi-engine routing ladder: native local protocols first, automatic bundled desktop runtime discovery without PATH CLIs (WindowsApps Codex/Claude, ZCode .cjs, DeepSeek Harness CLI), CUA UI foreground injection for open desktop IDEs, plus bundledBin and windowDetected metadata",
-      "Hardened desktop CUA foreground push and lifecycle hygiene: UIA chat-box matching, automatic background_unavailable escalation to foreground input, Unicode clipboard injection with restore, and idle-unref lifecycle cleanup for bundled cua-driver",
-      "Upgraded Skills page primary directory lock and per-skill MCP exposure toggles (isolating instructions and computer_status without mutating disk files), while updating trilingual localmcp-mesh capability guidance"
+      "Fixed localmcp-mesh (mesh.mjs) loopback endpoint auto-discovery on Desktop installs: added .mcp-artifacts/quick-session.env and live .local-mcp/cli.pid.json discovery with quoted value unwrapping so list/send work out of the box",
+      "Includes all v0.1.18 capabilities: unified L1/L2/L3 multi-engine routing (native protocol -> bundled desktop runtime -> CUA UI foreground injection), bundledBin/windowDetected capability fields, and Skills MCP exposure controls"
     ],
     "ja": [
-      "L1/L2/L3 統合多エンジンルーティングを構築：ネイティブプロトコル優先に加え、独立 CLI 不在時はデスクトップアプリ内蔵ランタイム（WindowsApps Codex/Claude、ZCode .cjs、DeepSeek Harness CLI）を自動検出し、開いているデスクトップウィンドウへの CUA UI フォアグラウンド送信と bundledBin・windowDetected 表示に対応",
-      "デスクトップ CUA 自動送信とプロセス制御を強化：UIA チャット入力欄の特定、background_unavailable 時の自動フォアグラウンド昇格、クリップボード経由の多言語入力復元、および cua-driver アイドル解放を実装",
-      "05 スキルページの既定ディレクトリ固定と MCP スキル公開の個別制御（ディスクを変更せず instructions と computer_status のみ制御）を追加し、3 言語 localmcp-mesh ドキュメントを最新化"
+      "デスクトップ版環境における localmcp-mesh（mesh.mjs）のループバック接続先自動検出を修正：.mcp-artifacts/quick-session.env と稼働中 .local-mcp/cli.pid.json の探索およびクォート除去に対応",
+      "v0.1.18 の全機能を包含：L1/L2/L3 多エンジンルーティング、bundledBin/windowDetected メタデータ、および 05 スキルページの MCP 公開制御"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/patch-LocalMCP-0.1.18-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/patch-LocalMCP-0.1.19-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.dmg"
   }
 }

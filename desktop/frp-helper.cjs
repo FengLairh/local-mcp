@@ -140,8 +140,14 @@ function parseSimpleFrpToml(content) {
     user: "",
     protocol: "tcp",
     tlsEnable: false,
+    proxyType: "http",
+    remotePort: "",
+    customDomain: "",
+    subdomain: "",
+    publicUrl: "",
   };
   let section = "";
+  let proxyBlockCount = 0;
   const lines = String(content || "").split(/\r?\n/);
   const unquote = (raw) => {
     const s = String(raw || "").trim();
@@ -153,11 +159,50 @@ function parseSimpleFrpToml(content) {
     }
     return s;
   };
+  const parseDomainList = (raw) => {
+    const s = String(raw || "").trim();
+    if (s.startsWith("[") && s.endsWith("]")) {
+      try {
+        const arr = JSON.parse(s);
+        if (Array.isArray(arr)) {
+          return arr.map((item) => String(item || "").trim()).filter(Boolean).join(", ");
+        }
+      } catch {
+        const inner = s.slice(1, -1);
+        return inner
+          .split(",")
+          .map((item) => unquote(item))
+          .map((item) => String(item || "").trim())
+          .filter(Boolean)
+          .join(", ");
+      }
+    }
+    return unquote(s)
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .join(", ");
+  };
+
   for (const rawLine of lines) {
+    const trimmedRaw = rawLine.trim();
+    const commentMeta = trimmedRaw.match(/^#\s*(?:publicUrl|public_url)\s*=\s*(.+)$/i);
+    if (commentMeta) {
+      const rawUrl = unquote(commentMeta[1]);
+      if (rawUrl) {
+        try {
+          out.publicUrl = normalizePublicOrigin(rawUrl);
+        } catch {
+          out.publicUrl = rawUrl;
+        }
+      }
+      continue;
+    }
     const line = (rawLine.match(/^(?:"(?:\\.|[^"\\])*"|'[^']*'|[^#'"])*/)?.[0] || "").trim();
     if (!line || line.startsWith("#")) continue;
     if (line.startsWith("[[")) {
       section = line.slice(2, -2).trim();
+      if (section === "proxies") proxyBlockCount += 1;
       continue;
     }
     if (line.startsWith("[")) {
@@ -167,7 +212,8 @@ function parseSimpleFrpToml(content) {
     const eq = line.indexOf("=");
     if (eq < 0) continue;
     const key = line.slice(0, eq).trim();
-    const val = unquote(line.slice(eq + 1).trim());
+    const rawVal = line.slice(eq + 1).trim();
+    const val = unquote(rawVal);
     if (!section || section === "common") {
       if (key === "serverAddr" || key === "server_addr") out.serverAddr = val;
       else if (key === "serverPort" || key === "server_port") out.serverPort = Number(val) || 7000;
@@ -181,6 +227,27 @@ function parseSimpleFrpToml(content) {
       out.protocol = val || "tcp";
     } else if (section === "transport.tls" && key === "enable") {
       out.tlsEnable = val === "true";
+    } else if (section === "proxies" && proxyBlockCount <= 1) {
+      if (key === "type") {
+        const lowerType = val.toLowerCase();
+        if (["http", "https", "tcp"].includes(lowerType)) out.proxyType = lowerType;
+      } else if (key === "remotePort" || key === "remote_port") {
+        const rp = Number(val);
+        if (Number.isInteger(rp) && rp >= 1 && rp <= 65535) out.remotePort = String(rp);
+      } else if (key === "customDomains" || key === "custom_domains") {
+        out.customDomain = parseDomainList(rawVal);
+      } else if (key === "subdomain") {
+        out.subdomain = val;
+      }
+    }
+  }
+
+  if (!out.publicUrl && (out.proxyType === "http" || out.proxyType === "https") && out.customDomain) {
+    const firstDomain = out.customDomain.split(",").map((s) => s.trim()).filter(Boolean)[0] || "";
+    if (firstDomain && !firstDomain.startsWith("*") && firstDomain.includes(".")) {
+      try {
+        out.publicUrl = normalizePublicOrigin(firstDomain);
+      } catch {}
     }
   }
   return out;

@@ -68,6 +68,12 @@ irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1
 curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
 ```
 
+#### Let Your AI Agent Install & Configure (Copy to Claude Code / Codex / Cursor / Antigravity)
+
+```text
+Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md and install, launch, and configure LocalMCP on this machine (if I provide VPS or FRP info below, also configure my custom FRP public tunnel):
+```
+
 ### CLI
 
 On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints the responsive mobile / tablet / PC remote cockpit URL).

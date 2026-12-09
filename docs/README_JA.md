@@ -68,6 +68,12 @@ irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1
 curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
 ```
 
+#### AI Agent に自動導入・設定を任せる（Claude Code / Codex / Cursor / Antigravity へ貼り付け）
+
+```text
+https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を読み込み、手順に従ってこの端末へ LocalMCP を自動インストール・起動・設定してください（下に VPS または FRP 情報を追記した場合は、カスタム FRP 公開トンネルもあわせて設定してください）：
+```
+
 ### CLI 版
 
 Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマホ・タブレット対応コンソールの URL 表示は `npx localmcp-cli ui`）。
