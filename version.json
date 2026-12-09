@@ -1,43 +1,39 @@
 {
-  "version": "0.2.3",
+  "version": "0.2.4",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "三语实录动图快速上手导览与全局图标规范统一：顶栏新增「教程」入口与四步关键词流快速上手弹窗（配 24FPS 鼠标跟随实录动图与离线矢量兜底），补齐首次复制公网地址安全确认、关窗驻留托盘首次轻提醒，并建立桌面端与远程工作台统一 Lucide 图标令牌",
-    "修复授权隧道重连失败与超时泄漏孤儿进程导致远端持续 502（Issue #6）：补齐非 auto 模式握手失败兜底清理、五种隧道注册超时子进程终止、旧实例延迟退出竞态防护，以及启动前按会话配置文件路径精确收割跨会话残留孤儿连接器",
-    "安全加固与密钥零延迟全链路撤销：在线点击「随机」或修改密钥后立即作废旧 secret-key、已签发 OAuth 令牌与授权码、远程工作台 /api/ui/stream SSE 长连接及旧会话 expose_port 透出链接；桌面渲染层补齐严格 CSP，外链打开拦截凭据混淆 URL，openPath 禁止直接执行脚本与二进制文件",
-    "根治 macOS 静默探测触发 Gatekeeper 弹窗（Issue #4）与重启体验：全引擎探测改为零执行并补齐 com.apple.quarantine 隔离预检与 CUA 无感降级；修复 macOS「重启应用」无响应、中文系统自动语言识别及 SKILL.md 多行 YAML 描述截断",
-    "Windows 快捷方式自愈、热更新防脑裂与日志社区体验：启动与安装后自动清理失效公共快捷方式并自愈损坏或空目标的桌面及开始菜单快捷方式；引入 mainProcessHash 检测主进程变更自动秒级重连重启；08 日志默认按最新在前倒序展示，四列社区弹窗接入免发版动态微信群二维码"
+    "粘性自动高位本地端口（20000–45000 持久化复用 preferredLocalPort，避开内置 Everything 与 cloudflared 端口）及端口占用冲突自动换号系统通知",
+    "真本机回环直连免密兼容与标准 Authorization: Bearer <secret-key> / ?secret-key= / x-secret-key 全链路鉴权支持（防反向代理头与跨站 CSRF 绕过，无缝适配 Gemini Mac 本地版及各类标准 MCP 客户端）",
+    "隧道去 22 端口化与 TUN 虚拟网卡兼容优化：localhost.run 改走 2222 端口，自动识别 Clash/Mihomo/Sing-box TUN 网卡跳过 22 端口 tunnl.gg，剥离隧道子进程代理环境变量并优化 TUN 回环公网自检防 30s 误杀",
+    "多引擎真实安装与登录态预检修复（兼容 ZCode v2/cli 凭据与无执行静默预检）、L1 > L2 > L3 路由优先级及细粒度通道状态（activationMode）对齐"
   ],
   "notesI18n": {
     "zh": [
-      "三语实录动图快速上手导览与全局图标规范统一：顶栏新增「教程」入口与四步关键词流快速上手弹窗（配 24FPS 鼠标跟随实录动图与离线矢量兜底），补齐首次复制公网地址安全确认、关窗驻留托盘首次轻提醒，并建立桌面端与远程工作台统一 Lucide 图标令牌",
-      "修复授权隧道重连失败与超时泄漏孤儿进程导致远端持续 502（Issue #6）：补齐非 auto 模式握手失败兜底清理、五种隧道注册超时子进程终止、旧实例延迟退出竞态防护，以及启动前按会话配置文件路径精确收割跨会话残留孤儿连接器",
-      "安全加固与密钥零延迟全链路撤销：在线点击「随机」或修改密钥后立即作废旧 secret-key、已签发 OAuth 令牌与授权码、远程工作台 /api/ui/stream SSE 长连接及旧会话 expose_port 透出链接；桌面渲染层补齐严格 CSP，外链打开拦截凭据混淆 URL，openPath 禁止直接执行脚本与二进制文件",
-      "根治 macOS 静默探测触发 Gatekeeper 弹窗（Issue #4）与重启体验：全引擎探测改为零执行并补齐 com.apple.quarantine 隔离预检与 CUA 无感降级；修复 macOS「重启应用」无响应、中文系统自动语言识别及 SKILL.md 多行 YAML 描述截断",
-      "Windows 快捷方式自愈、热更新防脑裂与日志社区体验：启动与安装后自动清理失效公共快捷方式并自愈损坏或空目标的桌面及开始菜单快捷方式；引入 mainProcessHash 检测主进程变更自动秒级重连重启；08 日志默认按最新在前倒序展示，四列社区弹窗接入免发版动态微信群二维码"
+      "粘性自动高位本地端口（20000–45000 持久化复用 preferredLocalPort，避开内置 Everything 与 cloudflared 端口）及端口占用冲突自动换号系统通知",
+      "真本机回环直连免密兼容与标准 Authorization: Bearer <secret-key> / ?secret-key= / x-secret-key 全链路鉴权支持（防反向代理头与跨站 CSRF 绕过，无缝适配 Gemini Mac 本地版及各类标准 MCP 客户端）",
+      "隧道去 22 端口化与 TUN 虚拟网卡兼容优化：localhost.run 改走 2222 端口，自动识别 Clash/Mihomo/Sing-box TUN 网卡跳过 22 端口 tunnl.gg，剥离隧道子进程代理环境变量并优化 TUN 回环公网自检防 30s 误杀",
+      "多引擎真实安装与登录态预检修复（兼容 ZCode v2/cli 凭据与无执行静默预检）、L1 > L2 > L3 路由优先级及细粒度通道状态（activationMode）对齐"
     ],
     "en": [
-      "Trilingual live-demo Quick Guide onboarding & unified Lucide icon tokens: added top-bar Tutorial entry and 4-step keyword-flow onboarding modal (24 FPS cursor-tracked WebP demos with offline vector fallback), first-time public URL copy security confirmation, tray-resident close notice, and unified desktop/web UI icon tokens",
-      "Fixed orphan cloudflared process leaks causing persistent remote 502 Bad Gateway on auto-reconnect failure or timeout (Issue #6): added verification-failure teardown for explicit providers, startup-timeout child termination across all 5 tunnel providers, stale-child exit race guards, and surgical config-path orphan reaping",
-      "Zero-latency full-chain secret revocation & desktop hardening: rotating or updating the secret key while connected immediately revokes old secret-keys, issued OAuth tokens/codes, open /api/ui/stream SSE streams, and prior expose_port preview links; added strict renderer CSP, credential-spoofing URL guards, and non-executing openPath protection",
-      "Fixed macOS Gatekeeper popups during silent agent discovery (Issue #4) & macOS lifecycle polish: switched all engine probes to zero-execution with com.apple.quarantine preflight and CUA fallback; fixed macOS Restart App, auto-locale detection, and multi-line SKILL.md YAML description parsing",
-      "Windows shortcut self-healing, split-brain-free hot updates & Logs/Community UX: auto-removed dead public shortcuts and repaired broken/empty desktop & Start Menu shortcuts; added mainProcessHash verification for reconnect-restarts; defaulted 08 Logs to newest-first order and added live-rotatable WeChat group QR"
+      "Sticky auto high local port (persisting preferredLocalPort in 20000-45000, avoiding Everything & cloudflared ports) with OS notification on port-conflict rotation",
+      "Strict direct-loopback passwordless compatibility and full-chain Authorization: Bearer <secret-key> / ?secret-key= / x-secret-key auth support (blocking proxy headers, cross-site CSRF, and raw FRP TCP spoofing for seamless Gemini Mac & standard MCP client access)",
+      "Port-22-free tunnel routing & TUN adapter hardening: switched localhost.run to port 2222, auto-skipped port-22 tunnl.gg when Clash/Mihomo/Sing-box TUN interfaces are active, stripped inherited proxy env vars from tunnel child processes, and prevented 30s false-timeout kills during TUN loopback verification",
+      "Fixed multi-engine installation & login-state prechecks (including ZCode v2/cli credential compatibility and zero-execution probes), unified L1 > L2 > L3 routing priority, and aligned fine-grained channel activationMode states"
     ],
     "ja": [
-      "3言語対応ライブデモ付きクイックガイドと統一アイコン体系：トップバーに「チュートリアル」導線と4ステップのキーワード型オンボーディング（24FPSカーソル追従デモ動画＋オフラインベクター代替）を追加。初回公開URLコピー時の安全確認、トレイ常駐通知、デスクトップ／Web共通のLucideアイコントークンを導入",
-      "認証トンネル再接続失敗・タイムアウト時の孤児 cloudflared 残留による 502 Bad Gateway を修正（Issue #6）：非 auto モードの疎通検証失敗時の即時終了、全5種トンネルの登録タイムアウト時のプロセス終了、旧プロセス遅延終了の競合防止、設定ファイルパス一致による孤児プロセスの精密回収を実装",
-      "キー変更時のゼロ遅延・全経路即時失効とデスクトップ保護強化：接続中のキー再生成・変更時に旧 secret-key、発行済み OAuth トークン／認可コード、接続中の /api/ui/stream SSE ストリーム、旧 expose_port 公開リンクを即時失効。厳格な CSP、認証情報偽装 URL ブロック、openPath の実行ファイル直接起動抑止を追加",
-      "macOS のサイレント検知で Gatekeeper 警告が出る問題を解消（Issue #4）：全エンジン検知をゼロ実行化し com.apple.quarantine 事前検証と CUA フォールバックを追加。macOS の「アプリを再起動」、自動言語判定、SKILL.md 複数行 YAML 説明の解析を修正",
-      "Windows ショートカット自己修復・熱更新の分断防止・ログ＆コミュニティ改善：破損したデスクトップ／スタートメニューショートカットの自動修復、mainProcessHash によるメインプロセス更新時の自動再接続再起動、08 ログの最新順デフォルト表示、動的更新対応 WeChat グループ QR を搭載"
+      "粘着型の高位ローカルポート自動割当（20000〜45000 で preferredLocalPort を永続再利用し、Everything / cloudflared ポートを回避）とポート競合切替時の OS 通知に対応",
+      "厳格な直接ループバックのパスワードレス互換と Authorization: Bearer <secret-key> / ?secret-key= / x-secret-key 全経路認証に対応（プロキシ転送ヘッダやクロスサイト CSRF、生 FRP TCP を厳格遮断し Gemini Mac ローカル版や標準 MCP クライアントにシームレス対応）",
+      "トンネルの 22 番ポート回避と TUN 仮想NIC最適化：localhost.run を 2222 番ポートへ移行し、Clash/Mihomo/Sing-box 等の TUN 検知時は 22 番専用の tunnl.gg を自動スキップ、トンネル子プロセスのプロキシ環境変数を除去し、TUN ループバック時の公開疎通検証 30 秒誤判定を解消",
+      "マルチエンジンの実インストール・ログイン状態事前検証を修正（ZCode v2/cli 認証互換とゼロ実行検知を含む）し、L1 > L2 > L3 ルーティング優先順位と詳細なチャネル状態（activationMode）を統一"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.3/patch-LocalMCP-0.2.3-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.3/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.3/LocalMCP-0.2.3-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.3/LocalMCP-0.2.3-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.3/LocalMCP-0.2.3-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.3/LocalMCP-0.2.3-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.4/patch-LocalMCP-0.2.4-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.4/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.4/LocalMCP-0.2.4-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.4/LocalMCP-0.2.4-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.4/LocalMCP-0.2.4-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.4/LocalMCP-0.2.4-mac-arm64.dmg"
   }
 }
