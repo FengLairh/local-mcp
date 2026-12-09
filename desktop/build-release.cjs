@@ -66,12 +66,13 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
     );
   }
 
-  // 2. Speed up upgrades by avoiding full pre-uninstall file churn
-  if (/<MajorUpgrade\b[^>]*>/.test(next) && !/Schedule=/.test(next)) {
-    next = next.replace(
-      /<MajorUpgrade\b/,
-      '<MajorUpgrade Schedule="afterInstallExecute"'
-    );
+  // 2. Remove previous version files before installing new unversioned assets (prevents stale renderer-dist/index.html)
+  if (/<MajorUpgrade\b[^>]*>/.test(next)) {
+    if (/Schedule="[^"]*"/.test(next)) {
+      next = next.replace(/Schedule="[^"]*"/, 'Schedule="afterInstallInitialize"');
+    } else {
+      next = next.replace(/<MajorUpgrade\b/, '<MajorUpgrade Schedule="afterInstallInitialize"');
+    }
   }
 
   // 3. Inject uninstall cleanup & pre-validate process closer into InstallExecuteSequence / InstallUISequence

@@ -2812,6 +2812,7 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
   const sampleWithSeq = `<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Product Id="*" Name="本地智控" UpgradeCode="00000000-0000-0000-0000-000000000000" Version="0.1.10" Manufacturer="Test">
+    <MajorUpgrade AllowDowngrades="no"/>
     <CustomAction Id="runAfterFinish" FileKey="mainExecutable" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait"/>
     <InstallExecuteSequence>
       <Custom Action="runAfterFinish" After="InstallFinalize">NOT Installed AND UILevel >= 4</Custom>
@@ -2820,6 +2821,7 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
 </Wix>`;
 
   const patched = injectWixUninstallCleanup(sampleWithSeq);
+  assert.ok(patched.includes('Schedule="afterInstallInitialize"'));
   assert.ok(patched.includes('Id="cleanupOnUninstall"'));
   assert.ok(patched.includes("win-uninstall-cleanup.ps1"));
   assert.ok(patched.includes('<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>'));
