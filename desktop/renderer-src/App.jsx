@@ -1055,6 +1055,8 @@ export default function App() {
   const [guidePreview, setGuidePreview] = useState({ instructions: "", length: 0, guideSources: null });
   const [guidePreviewOpen, setGuidePreviewOpen] = useState(false);
   const [guideManualOpen, setGuideManualOpen] = useState(false);
+  const guideManualCardRef = useRef(null);
+  const guidePreviewCardRef = useRef(null);
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [cfHostDraft, setCfHostDraft] = useState("");
   const [cfPrefixDraft, setCfPrefixDraft] = useState("");
@@ -3153,44 +3155,64 @@ export default function App() {
                                   ? file.sharedLabels.join(" / ")
                                   : file.label;
                               return (
-                                <button
+                                <div
                                   key={file.canonicalPath || file.path}
-                                  type="button"
+                                  role="button"
+                                  tabIndex={0}
                                   onClick={() => void applySource("file", file.path)}
-                                  className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === " ") {
+                                      e.preventDefault();
+                                      void applySource("file", file.path);
+                                    }
+                                  }}
+                                  className={`grid w-full cursor-pointer grid-cols-[12px_104px_96px_minmax(0,1fr)_52px_68px] items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors ${
                                     isActive ? "bg-[#e0ac42]/10 dark:bg-[#dfb053]/12" : "hover:bg-muted/30"
                                   }`}
                                 >
-                                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                  <span
+                                    className={`size-2 shrink-0 rounded-full ${
+                                      isActive
+                                        ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                                        : "bg-border"
+                                    }`}
+                                  />
+                                  <span className="truncate text-[14px] font-medium text-foreground" title={labelText}>
+                                    {labelText}
+                                  </span>
+                                  <span className="inline-flex w-full justify-center truncate rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                                    {file.fileName}
+                                  </span>
+                                  <div className="flex min-w-0 items-center gap-2">
                                     <span
-                                      className={`size-2 shrink-0 rounded-full ${
-                                        isActive
-                                          ? "bg-[#e0ac42] dark:bg-[#dfb053]"
-                                          : "bg-border"
-                                      }`}
-                                    />
-                                    <span className="shrink-0 text-[14px] font-medium text-foreground">
-                                      {labelText}
-                                    </span>
-                                    <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                                      {file.fileName}
-                                    </span>
-                                    {idx === 0 && (
-                                      <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                                        {dCopy.guide.sourceAutoTag}
-                                      </span>
-                                    )}
-                                    <span
-                                      className="min-w-0 flex-1 truncate font-mono text-[13px] text-muted-foreground"
+                                      className="min-w-0 truncate font-mono text-[13px] text-muted-foreground"
                                       title={file.path}
                                     >
                                       {compactHomePath(file.path)}
                                     </span>
+                                    {idx === 0 && (
+                                      <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                                        {dCopy.guide.sourceAutoTag}
+                                      </span>
+                                    )}
                                   </div>
-                                  <span className="shrink-0 font-mono text-[13px] text-muted-foreground tabular-nums">
+                                  <div
+                                    className="flex justify-center"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => api.invoke("openPath", { path: file.path })}
+                                    >
+                                      {dCopy.guide.sourceOpenBtn}
+                                    </Button>
+                                  </div>
+                                  <span className="shrink-0 text-right font-mono text-[13px] text-muted-foreground tabular-nums">
                                     {dCopy.guide.charsMeta.replace("{n}", String(file.charCount || 0))}
                                   </span>
-                                </button>
+                                </div>
                               );
                             })}
                           </div>
@@ -3199,11 +3221,21 @@ export default function App() {
                     );
                   })()}
 
-                  <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
+                  <div ref={guideManualCardRef} className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
                     <button
                       type="button"
                       className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/30"
-                      onClick={() => setGuideManualOpen((v) => !v)}
+                      onClick={() => {
+                        setGuideManualOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            requestAnimationFrame(() => {
+                              guideManualCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                            });
+                          }
+                          return next;
+                        });
+                      }}
                     >
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">
@@ -3229,7 +3261,7 @@ export default function App() {
                     {guideManualOpen && (
                       <div className="flex flex-col gap-2.5 border-t border-border p-3.5">
                         <Textarea
-                          className="min-h-[120px] resize-y rounded-[3px] font-mono text-[13.5px] leading-relaxed"
+                          className="h-[36vh] min-h-[160px] resize-y rounded-[3px] font-mono text-[13.5px] leading-relaxed"
                           spellCheck={false}
                           value={guideText}
                           onChange={(e) => setGuideText(e.target.value)}
@@ -3259,11 +3291,21 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
+                  <div ref={guidePreviewCardRef} className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
                     <button
                       type="button"
                       className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2 text-left transition-colors hover:bg-muted/30"
-                      onClick={() => setGuidePreviewOpen((v) => !v)}
+                      onClick={() => {
+                        setGuidePreviewOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            requestAnimationFrame(() => {
+                              guidePreviewCardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                            });
+                          }
+                          return next;
+                        });
+                      }}
                     >
                       <div className="flex items-baseline gap-2">
                         <span className="font-mono text-[13px] text-muted-foreground">
@@ -3288,7 +3330,7 @@ export default function App() {
                       </div>
                     </button>
                     {guidePreviewOpen && (
-                      <pre className="max-h-56 overflow-y-auto border-t border-border bg-muted/25 px-3.5 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-foreground select-text">
+                      <pre className="h-[46vh] min-h-[200px] overflow-y-auto border-t border-border bg-muted/25 px-3.5 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-foreground select-text">
                         {guidePreview?.instructions || ""}
                       </pre>
                     )}
@@ -4318,22 +4360,40 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex items-center justify-between gap-4 py-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.reloadUiLabel}</span>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="xs"
-                          className="min-w-[104px]"
-                          disabled={cleaningCache || resettingFactory || uninstallingApp}
-                          onClick={async () => {
-                            if (api) {
-                              await api.invoke("reloadMainWindow");
-                            } else {
-                              window.location.reload();
-                            }
-                          }}
-                        >
-                          {dCopy.settings.reloadUiBtn}
-                        </Button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="min-w-[84px]"
+                            disabled={cleaningCache || resettingFactory || uninstallingApp}
+                            onClick={async () => {
+                              if (api) {
+                                await api.invoke("reloadMainWindow");
+                              } else {
+                                window.location.reload();
+                              }
+                            }}
+                          >
+                            {dCopy.settings.reloadUiBtn}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="min-w-[84px]"
+                            disabled={cleaningCache || resettingFactory || uninstallingApp}
+                            onClick={async () => {
+                              if (api) {
+                                await api.invoke("restartApp");
+                              } else {
+                                window.location.reload();
+                              }
+                            }}
+                          >
+                            {dCopy.settings.restartAppBtn}
+                          </Button>
+                        </div>
                       </div>
 
                       <div className="flex items-center justify-between gap-4 py-3">

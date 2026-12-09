@@ -343,7 +343,7 @@ export function discoverGlobalInstructionFiles({ homedir = os.homedir(), selecte
     const canonKey = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
     const existing = byCanonical.get(canonKey);
     if (existing) {
-      if (cand.label && !existing.sharedLabels.includes(cand.label)) {
+      if (cand.id !== "custom" && cand.label && !existing.sharedLabels.includes(cand.label)) {
         existing.sharedLabels.push(cand.label);
       }
       return;

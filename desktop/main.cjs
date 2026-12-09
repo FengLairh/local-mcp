@@ -1249,6 +1249,21 @@ async function doOpenDir(){
             void this.win.loadFile(this.resolveRendererIndex());
           }
           return { ok: true };
+        case "restartApp": {
+          const wasConnected = this.runtime.phase === "connected";
+          const relaunchArgs = process.argv.slice(1).filter((a) => a !== "--silent" && a !== "--reconnect-once");
+          if (wasConnected) {
+            relaunchArgs.push("--reconnect-once");
+            writeReconnectMarker(this.runtimePaths.dataDir);
+          }
+          this.quitting = true;
+          this.rendererWatcher?.close?.();
+          await this.runtime.dispose().catch(() => {});
+          try { app.releaseSingleInstanceLock(); } catch {}
+          app.relaunch({ args: relaunchArgs });
+          app.exit(0);
+          return { ok: true };
+        }
         case "resetSettingsToDefaults": {
           const snap = this.runtime.resetSettingsToDefaults();
           if (payload?.reload && this.win && !this.win.isDestroyed()) {
