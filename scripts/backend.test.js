@@ -103,7 +103,7 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
       return body.result;
     };
     assert.equal((await (await fetch(origin + "/health")).json()).ok, true);
-    assert.equal((await fetch(origin + "/mcp")).status, 401);
+    assert.equal((await fetch(origin + "/mcp", { headers: { "x-forwarded-for": "203.0.113.42" } })).status, 401);
     assert.equal((await fetch(origin + "/mcp", { headers })).status, 405);
     assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).protocolVersion, "2025-11-25");
     assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
@@ -1280,10 +1280,14 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     const asMeta = await asRes.json();
     assert.equal(asMeta.issuer, namedOrigin);
 
-    // 2. Unauthenticated POST /mcp (initialize / tools/list) is strictly blocked with 401 + WWW-Authenticate
+    // 2. Unauthenticated remote tunnel POST /mcp (initialize / tools/list) is strictly blocked with 401 + WWW-Authenticate
     const unauthPost = await fetch(origin + "/mcp", {
       method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      headers: {
+        "x-forwarded-for": "203.0.113.42",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -8008,4 +8012,428 @@ test("Channel semantics alignment: no phantom dataDir installs, L1 > L2 > L3 rou
   assert.ok(meshFiles["SKILL.md"].includes("activationMode"));
   assert.ok(meshFiles["SKILL.md"].includes("native_live"));
   assert.ok(meshFiles["SKILL.md"].includes("needs_desktop_open"));
+});
+
+test("sticky high local port persists in 20000-45000, reuses silently, and emits conflict event on EADDRINUSE", async (t) => {
+  const dir = await temporary(t);
+  const {
+    STICKY_PORT_MIN,
+    STICKY_PORT_MAX,
+    isExcludedStickyPort,
+    normalizePreferredLocalPort,
+  } = await import("../desktop/runtime-manager.cjs");
+  const { getUiCopy } = await import("../src/ui/copy.js");
+
+  // 1. Validate range & exclusion helpers
+  assert.equal(STICKY_PORT_MIN, 20000);
+  assert.equal(STICKY_PORT_MAX, 45000);
+  assert.equal(isExcludedStickyPort(22083), true);
+  assert.equal(isExcludedStickyPort(20241), true);
+  assert.equal(isExcludedStickyPort(20249), true);
+  assert.equal(isExcludedStickyPort(25000), false);
+  assert.equal(normalizePreferredLocalPort(null), null);
+  assert.equal(normalizePreferredLocalPort(0), null);
+  assert.equal(normalizePreferredLocalPort(8787), null);
+  assert.equal(normalizePreferredLocalPort(22083), null);
+  assert.equal(normalizePreferredLocalPort(20245), null);
+  assert.equal(normalizePreferredLocalPort(50000), null);
+  assert.equal(normalizePreferredLocalPort(28123), 28123);
+
+  // 2. Tri-lingual notification copy exists with placeholders
+  for (const loc of ["zh", "en", "ja"]) {
+    const notice = getUiCopy(loc).desktop.localPortChangedNotice;
+    assert.ok(notice?.title);
+    assert.ok(notice?.body?.includes("{previousPort}"));
+    assert.ok(notice?.body?.includes("{nextPort}"));
+  }
+
+  // 3. First launch silently initializes preferredLocalPort in 20000-45000 without event
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "local", preferredLocalPort: 8787 });
+  const events = [];
+  manager.on("local-port-changed", (ev) => events.push(ev));
+
+  try {
+    const s1 = await manager.startSession();
+    assert.equal(s1.phase, "connected", s1.errorMessage);
+    const firstPort = s1.sessionPort;
+    assert.ok(firstPort >= 20000 && firstPort <= 45000);
+    assert.equal(isExcludedStickyPort(firstPort), false);
+    assert.equal(manager.loadSettings().preferredLocalPort, firstPort);
+    assert.equal(events.length, 0);
+    await manager.stopSession();
+
+    // 4. Subsequent launch reuses exact same preferredLocalPort silently
+    const s2 = await manager.startSession();
+    assert.equal(s2.phase, "connected", s2.errorMessage);
+    assert.equal(s2.sessionPort, firstPort);
+    assert.equal(events.length, 0);
+    await manager.stopSession();
+
+    // 5. Conflict on persisted preferredLocalPort rotates port and emits local-port-changed
+    const blocker = createHttpServer((_req, res) => res.end("busy"));
+    await new Promise((resolve) => blocker.listen(firstPort, "127.0.0.1", resolve));
+    try {
+      const s3 = await manager.startSession();
+      assert.equal(s3.phase, "connected", s3.errorMessage);
+      assert.notEqual(s3.sessionPort, firstPort);
+      assert.ok(s3.sessionPort >= 20000 && s3.sessionPort <= 45000);
+      assert.equal(isExcludedStickyPort(s3.sessionPort), false);
+      assert.equal(manager.loadSettings().preferredLocalPort, s3.sessionPort);
+      assert.equal(events.length, 1);
+      assert.equal(events[0].previousPort, firstPort);
+      assert.equal(events[0].nextPort, s3.sessionPort);
+      assert.equal(events[0].reason, "EADDRINUSE");
+    } finally {
+      await new Promise((resolve) => blocker.close(resolve));
+    }
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("loopback auth allows Bearer secret-key and strict loopback in tunnel mode while blocking CSRF, forwarding headers, and raw FRP TCP", async (t) => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.allowedRoots = [dir];
+  manager.sessionSecret = "bearer-compat-secret-1234";
+  manager.activeProvider = "cloudflare_quick";
+  manager.publicOrigin = "https://loopback-compat.trycloudflare.com";
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret, {
+    tunnelMode: "cloudflare_quick",
+    publicMcpUrl: "https://loopback-compat.trycloudflare.com/mcp",
+  });
+
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const origin = `http://127.0.0.1:${port}`;
+    const rpcBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+    const callStatusBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "computer_status", arguments: {} },
+    });
+
+    // 1. Authorization: Bearer <secret-key> works globally including quickTunnel & admin
+    const bearerRemoteRes = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        "x-forwarded-for": "203.0.113.55",
+        authorization: `Bearer ${manager.sessionSecret}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: callStatusBody,
+    });
+    assert.equal(bearerRemoteRes.status, 200);
+    const bearerJson = await bearerRemoteRes.json();
+    assert.equal(bearerJson.result?.structuredContent?.platform, process.platform);
+
+    const adminBearerRes = await fetch(`${origin}/__local_admin/state`, {
+      headers: { authorization: `Bearer ${manager.sessionSecret}` },
+    });
+    assert.equal(adminBearerRes.status, 200);
+
+    // 2. Direct loopback without secret-key succeeds in quickTunnel mode (and custom non-web Origin allowed)
+    const loopbackNoKey = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        origin: "gemini://desktop-app",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: callStatusBody,
+    });
+    assert.equal(loopbackNoKey.status, 200);
+    const loopbackNoKeyJson = await loopbackNoKey.json();
+    assert.equal(loopbackNoKeyJson.result?.structuredContent?.platform, process.platform);
+
+    // 3. Direct loopback with ?secret-key, x-secret-key, or Bearer also works
+    const loopbackWithQuery = await fetch(`${origin}/mcp?secret-key=${encodeURIComponent(manager.sessionSecret)}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: rpcBody,
+    });
+    assert.equal(loopbackWithQuery.status, 200);
+
+    // 4. Reverse proxy headers, cross-site web Origin, sec-fetch-site: cross-site, and foreign Host are rejected
+    for (const badHeaders of [
+      { "x-forwarded-host": "tunnel.example.com" },
+      { "x-forwarded-proto": "https" },
+      { "cf-connecting-ip": "198.51.100.1" },
+      { "x-forwarded-for": "198.51.100.2" },
+    ]) {
+      const res = await fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: {
+          ...badHeaders,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: rpcBody,
+      });
+      assert.equal(res.status, 401);
+    }
+
+    const crossSiteOriginRes = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        origin: "https://evil.example",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: rpcBody,
+    });
+    assert.equal(crossSiteOriginRes.status, 403);
+
+    const secFetchCrossSiteRes = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        "sec-fetch-site": "cross-site",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: rpcBody,
+    });
+    assert.equal(secFetchCrossSiteRes.status, 403);
+
+    const foreignHostStatus = await new Promise((resolve, reject) => {
+      const req = httpGet(
+        `${origin}/mcp`,
+        {
+          headers: {
+            host: "evil.example",
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        }
+      );
+      req.on("error", reject);
+    });
+    assert.equal(foreignHostStatus, 401);
+
+    // 5. frp_custom TCP raw mode disables passwordless loopback while keeping HTTP mode passwordless
+    manager.activeProvider = "frp_custom";
+    manager.saveSettings({ frpProxyType: "tcp" });
+    manager.writeSessionEnvFile(port, manager.sessionSecret, {
+      tunnelMode: "frp_custom",
+      publicMcpUrl: "https://frp-tcp.example.invalid:18787/mcp",
+    });
+    await manager.notifyBackendReload(port, manager.sessionSecret);
+
+    const frpTcpNoKey = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: rpcBody,
+    });
+    assert.equal(frpTcpNoKey.status, 401);
+
+    const frpTcpBearer = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${manager.sessionSecret}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: rpcBody,
+    });
+    assert.equal(frpTcpBearer.status, 200);
+
+    manager.saveSettings({ frpProxyType: "http" });
+    manager.writeSessionEnvFile(port, manager.sessionSecret, {
+      tunnelMode: "frp_custom",
+      publicMcpUrl: "https://frp-http.example.invalid/mcp",
+    });
+    await manager.notifyBackendReload(port, manager.sessionSecret);
+
+    const frpHttpNoKey = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: rpcBody,
+    });
+    assert.equal(frpHttpNoKey.status, 200);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("TUN detection, auto-route port-22 avoidance, proxy env stripping, and verifyPublicEndpoint TUN loopback bypass", async (t) => {
+  const dir = await temporary(t);
+  const {
+    hasActiveTunInterface,
+    buildCleanTunnelEnv,
+    isTunnelTransportError,
+  } = await import("../desktop/runtime-manager.cjs");
+
+  // 1. Cross-platform TUN adapter detection
+  assert.equal(
+    hasActiveTunInterface({
+      Ethernet: [{ address: "192.168.1.10", family: "IPv4", internal: false }],
+      utun0: [{ address: "fe80::1", family: "IPv6", internal: false }],
+      lo0: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
+    }),
+    false
+  );
+  assert.equal(
+    hasActiveTunInterface({
+      Mihomo: [{ address: "198.18.0.1", family: "IPv4", internal: false }],
+    }),
+    true
+  );
+  assert.equal(
+    hasActiveTunInterface({
+      WinTun: [{ address: "10.0.0.2", family: "IPv4", internal: false }],
+    }),
+    true
+  );
+  assert.equal(
+    hasActiveTunInterface({
+      utun4: [{ address: "198.19.0.1", family: "IPv4", internal: false }],
+    }),
+    true
+  );
+
+  // 2. Proxy env stripping keeps NO_PROXY loopback safe
+  const cleanEnv = buildCleanTunnelEnv({
+    HTTP_PROXY: "http://127.0.0.1:7890",
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    ALL_PROXY: "socks5://127.0.0.1:7891",
+    http_proxy: "http://127.0.0.1:7890",
+    https_proxy: "http://127.0.0.1:7890",
+    all_proxy: "socks5://127.0.0.1:7891",
+    NO_PROXY: "example.com",
+    PATH: "/usr/bin",
+  });
+  for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) {
+    assert.equal(cleanEnv[k], undefined);
+  }
+  assert.ok(cleanEnv.NO_PROXY.includes("example.com"));
+  assert.ok(cleanEnv.NO_PROXY.includes("127.0.0.1"));
+  assert.ok(cleanEnv.NO_PROXY.includes("localhost"));
+  assert.ok(cleanEnv.NO_PROXY.includes("::1"));
+
+  // 3. Transport error vs HTTP status error classification
+  const resetErr = new TypeError("fetch failed");
+  resetErr.cause = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+  assert.equal(isTunnelTransportError(resetErr), true);
+  assert.equal(isTunnelTransportError(Object.assign(new Error("Timeout"), { name: "TimeoutError" })), true);
+  assert.equal(isTunnelTransportError(Object.assign(new Error("Error POSTing to endpoint (HTTP 502): Bad Gateway"), { code: 502 })), false);
+  assert.equal(isTunnelTransportError(Object.assign(new Error("HTTP 530"), { status: 530 })), false);
+
+  // 4. RuntimeManager auto order skips tunnl_gg under TUN and puts tunnl_gg last without TUN
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "tunnel" });
+  assert.deepEqual(manager.getAutoProviderOrder(true), ["localhost_run", "cloudflare_quick"]);
+  assert.deepEqual(manager.getAutoProviderOrder(false), ["localhost_run", "cloudflare_quick", "tunnl_gg"]);
+
+  // 5. verifyPublicEndpoint under TUN bypasses after 3 transport resets when local /health is 200 and tunnel registered
+  const healthServer = createHttpServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => healthServer.listen(0, "127.0.0.1", resolve));
+  const healthPort = healthServer.address().port;
+
+  try {
+    manager.sessionPort = healthPort;
+    const fakeTunnelChild = { exitCode: null, signalCode: null, _tunnelRegistered: true };
+    let attempts = 0;
+    const mockTransportMod = {
+      StreamableHTTPClientTransport: class {
+        constructor() {}
+      },
+    };
+    const mockResetClientMod = {
+      Client: class {
+        async connect() {
+          attempts += 1;
+          const e = new TypeError("fetch failed");
+          e.cause = Object.assign(new Error("socket disconnected"), { code: "UND_ERR_SOCKET" });
+          throw e;
+        }
+        async close() {}
+      },
+    };
+
+    const ok = await manager.verifyPublicEndpoint(
+      manager.generation,
+      "https://tun-bypass.trycloudflare.com/mcp",
+      "secret-123",
+      {
+        tunActive: true,
+        localPort: healthPort,
+        tunnelChild: fakeTunnelChild,
+        probeIntervalMs: 10,
+        maxDurationMs: 5000,
+        clientMod: mockResetClientMod,
+        transportMod: mockTransportMod,
+      }
+    );
+    assert.equal(ok, true);
+    assert.equal(attempts, 3);
+    const appLog = await readFile(manager.mainLogPath, "utf8");
+    assert.match(appLog, /TUN/);
+
+    // Real HTTP 502 must NOT bypass even with TUN active
+    const mockHttp502ClientMod = {
+      Client: class {
+        async connect() {
+          throw Object.assign(new Error("Error POSTing to endpoint (HTTP 502): Bad Gateway"), { code: 502 });
+        }
+        async close() {}
+      },
+    };
+    await assert.rejects(
+      manager.verifyPublicEndpoint(
+        manager.generation,
+        "https://tun-http502.trycloudflare.com/mcp",
+        "secret-123",
+        {
+          tunActive: true,
+          localPort: healthPort,
+          tunnelChild: fakeTunnelChild,
+          probeIntervalMs: 10,
+          maxDurationMs: 120,
+          clientMod: mockHttp502ClientMod,
+          transportMod: mockTransportMod,
+        }
+      ),
+      /HTTP 502/
+    );
+
+    // Non-TUN environment must NOT bypass on transport errors
+    await assert.rejects(
+      manager.verifyPublicEndpoint(
+        manager.generation,
+        "https://non-tun.trycloudflare.com/mcp",
+        "secret-123",
+        {
+          tunActive: false,
+          localPort: healthPort,
+          tunnelChild: fakeTunnelChild,
+          probeIntervalMs: 10,
+          maxDurationMs: 120,
+          clientMod: mockResetClientMod,
+          transportMod: mockTransportMod,
+        }
+      ),
+      /fetch failed/
+    );
+  } finally {
+    await new Promise((resolve) => healthServer.close(resolve));
+    await manager.dispose();
+  }
 });

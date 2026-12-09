@@ -671,6 +671,10 @@ const ZH_COPY = Object.freeze({
       title: "已转入托盘轻量运行",
       body: "界面内存已自动释放，连接保持在线；点击托盘图标可随时打开。",
     },
+    localPortChangedNotice: {
+      title: "本地端口已自动切换",
+      body: "原本地端口 {previousPort} 已被其他程序占用，已自动切换至 {nextPort}；若在本地 AI 客户端配置过固定本地地址，请同步更新。",
+    },
     toolNames: {
       computer_status: "本机状态",
       list_roots: "授权目录",
@@ -1374,6 +1378,10 @@ const EN_COPY = Object.freeze({
       title: "Running Lightweight in System Tray",
       body: "UI memory has been freed while your MCP connection stays active.",
     },
+    localPortChangedNotice: {
+      title: "Local Port Switched Automatically",
+      body: "Local port {previousPort} is occupied by another program and has been switched to {nextPort}. Update any fixed local URL configured in your local AI clients.",
+    },
     toolNames: {
       computer_status: "System Status",
       list_roots: "List Roots",
@@ -2076,6 +2084,10 @@ const JA_COPY = Object.freeze({
     trayLightweightNotice: {
       title: "トレイで軽量動作中",
       body: "UI メモリを解放し、バックグラウンドで接続を維持しています。",
+    },
+    localPortChangedNotice: {
+      title: "ローカルポートを自動切り替えしました",
+      body: "元のローカルポート {previousPort} が他のアプリに使用中のため {nextPort} に切り替えました。ローカル AI クライアントに固定 URL を設定している場合はあわせて更新してください。",
     },
     toolNames: {
       computer_status: "システム状態",

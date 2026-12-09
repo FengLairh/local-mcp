@@ -102,19 +102,26 @@ async function route(req, res) {
   const { mcpPath, port, quickTunnel } = config.state;
   const url = new URL(req.url, "http://localhost");
   if (config.state.connectionMode === "local") {
-    const hosts = ["localhost", "127.0.0.1"].map(host => port === 80 ? host : host + ":" + port);
-    const host = req.headers.host?.toLowerCase();
-    const origins = hosts.map(value => "http://" + value);
-    if (!auth.isDirectLoopback(req) || !hosts.includes(host) ||
-        (req.headers.origin !== undefined && !origins.includes(req.headers.origin)) ||
-        req.headers["sec-fetch-site"] === "cross-site") return res.writeHead(403).end();
+    if (!auth.isDirectLoopback(req) || !auth.isLoopbackHostHeader(req) || auth.hasCrossSiteWebOrigin(req)) {
+      return res.writeHead(403).end();
+    }
     if (url.pathname.startsWith("/oauth/") || url.pathname.startsWith("/.well-known/")) return res.writeHead(404).end();
-  } else if (req.headers.origin) {
-    const isUiRoute = url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/");
-    const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
-    const allowed = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
-    if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin);
-    if (!isUiRoute && !isPreviewRoute && !allowed.includes(req.headers.origin)) return sendJson(res, 403, { error: "Invalid origin" });
+  } else {
+    if (auth.isDirectLoopback(req) && String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site") {
+      return sendJson(res, 403, { error: "Invalid origin" });
+    }
+    if (req.headers.origin !== undefined) {
+      const isUiRoute = url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/");
+      const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
+      const originVal = String(req.headers.origin).trim().toLowerCase();
+      const allowed = ["127.0.0.1", "localhost", "[::1]"].map(
+        (h) => `http://${port === 80 ? h : `${h}:${port}`}`
+      );
+      if (config.state.publicMcpUrl) allowed.push(new URL(config.state.publicMcpUrl).origin.toLowerCase());
+      if (!isUiRoute && !isPreviewRoute && /^https?:\/\//i.test(originVal) && !allowed.includes(originVal)) {
+        return sendJson(res, 403, { error: "Invalid origin" });
+      }
+    }
   }
 
   if (url.pathname.startsWith("/__local_admin/")) {
@@ -138,7 +145,12 @@ async function route(req, res) {
     return;
   }
 
-  if (quickTunnel && url.pathname !== "/health" && !auth.hasValidSecretKey(req, url)) {
+  if (
+    quickTunnel &&
+    url.pathname !== "/health" &&
+    !auth.hasValidSecretKey(req, url) &&
+    !auth.isTrustedDirectLoopback(req)
+  ) {
     sendJson(res, 401, { error: "A valid secret key is required in quick tunnel mode." });
     return;
   }

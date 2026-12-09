@@ -206,6 +206,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     mcpPath: String(env.MCP_PATH ?? "/mcp").trim() || "/mcp",
     secretKey: resolveOrCreateSecretKey(),
     publicMcpUrl: String(env.PUBLIC_MCP_URL ?? "").trim(),
+    tunnelMode: String(env.TUNNEL_MODE || "").trim().toLowerCase(),
+    frpProxyType: String(env.FRP_PROXY_TYPE || "http").trim().toLowerCase() || "http",
     quickTunnel: env.CONNECTION_MODE !== "local" && isQuickTunnelMode(env.TUNNEL_MODE),
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     uiLanguage: String(env.UI_LANGUAGE || "auto").trim().toLowerCase() || "auto",
@@ -283,6 +285,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
         .map((s) => s.trim().toLowerCase())
         .filter(Boolean);
       state.secretKey = pick("SECRET_KEY") || state.secretKey;
+      state.tunnelMode = String(pick("TUNNEL_MODE") || "").trim().toLowerCase();
+      state.frpProxyType = String(pick("FRP_PROXY_TYPE") || "http").trim().toLowerCase() || "http";
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
       state.uiLanguage = String(pick("UI_LANGUAGE") || "auto").trim().toLowerCase() || "auto";

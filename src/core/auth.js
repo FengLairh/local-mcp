@@ -860,6 +860,8 @@ export function createAuthService({ config }) {
   function isDirectLoopback(req) {
     if (
       req.headers["x-forwarded-for"] ||
+      req.headers["x-forwarded-host"] ||
+      req.headers["x-forwarded-proto"] ||
       req.headers["cf-connecting-ip"] ||
       req.headers["x-real-ip"] ||
       req.headers["forwarded"]
@@ -870,18 +872,57 @@ export function createAuthService({ config }) {
     return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
   }
 
+  function getLoopbackHosts() {
+    const port = Number(config?.state?.port);
+    if (!Number.isInteger(port) || port <= 0) return [];
+    return ["127.0.0.1", "localhost", "[::1]"].map((host) => (port === 80 ? host : `${host}:${port}`));
+  }
+
+  function isLoopbackHostHeader(req) {
+    const host = String(req.headers.host || "").trim().toLowerCase();
+    if (!host) return false;
+    return getLoopbackHosts().includes(host);
+  }
+
+  function hasCrossSiteWebOrigin(req) {
+    if (String(req.headers["sec-fetch-site"] || "").trim().toLowerCase() === "cross-site") {
+      return true;
+    }
+    if (req.headers.origin !== undefined) {
+      const origin = String(req.headers.origin || "").trim().toLowerCase();
+      if (/^https?:\/\//i.test(origin)) {
+        const allowed = getLoopbackHosts().map((host) => `http://${host}`);
+        if (!allowed.includes(origin)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isRawTcpTunnelActive() {
+    return (
+      config.state.connectionMode !== "local" &&
+      String(config.state.tunnelMode || "").trim().toLowerCase() === "frp_custom" &&
+      String(config.state.frpProxyType || "").trim().toLowerCase() === "tcp"
+    );
+  }
+
+  function isTrustedDirectLoopback(req) {
+    return (
+      isDirectLoopback(req) &&
+      isLoopbackHostHeader(req) &&
+      !hasCrossSiteWebOrigin(req) &&
+      !isRawTcpTunnelActive()
+    );
+  }
+
   function extractSecretKey(req, url) {
     const headerKey = req.headers["x-secret-key"];
     if (typeof headerKey === "string" && headerKey.trim()) {
       return headerKey.trim();
     }
     return String(url.searchParams.get("secret-key") || "").trim();
-  }
-
-  function hasValidSecretKey(req, url) {
-    const provided = extractSecretKey(req, url);
-    if (!provided || !config.state.secretKey) return false;
-    return safeEqual(provided, config.state.secretKey);
   }
 
   function extractBearerToken(req) {
@@ -891,8 +932,15 @@ export function createAuthService({ config }) {
     return match ? match[1].trim() : "";
   }
 
+  function hasValidSecretKey(req, url) {
+    if (!config.state.secretKey) return false;
+    const provided = extractSecretKey(req, url);
+    if (provided && safeEqual(provided, config.state.secretKey)) return true;
+    const bearer = extractBearerToken(req);
+    return Boolean(bearer && safeEqual(bearer, config.state.secretKey));
+  }
+
   function authenticateRequest(req, url) {
-    if (config.state.connectionMode === "local" && isDirectLoopback(req)) return { kind: "local", scope: "local.control" };
     if (hasValidSecretKey(req, url)) {
       return { kind: "secret-key", scope: "local.control" };
     }
@@ -911,11 +959,17 @@ export function createAuthService({ config }) {
         }
       }
     }
+    if (isTrustedDirectLoopback(req)) {
+      return { kind: "local", scope: "local.control" };
+    }
     return { kind: "anonymous", scope: "" };
   }
 
   function requireReadAuth(authContext) {
-    if (authContext.kind === "anonymous" || (config.state.quickTunnel && authContext.kind !== "secret-key")) {
+    if (
+      authContext.kind === "anonymous" ||
+      (config.state.quickTunnel && authContext.kind !== "secret-key" && authContext.kind !== "local")
+    ) {
       throw new Error("Read authorization required.");
     }
   }
@@ -1213,6 +1267,9 @@ export function createAuthService({ config }) {
 
   return {
     isDirectLoopback,
+    isLoopbackHostHeader,
+    hasCrossSiteWebOrigin,
+    isTrustedDirectLoopback,
     extractSecretKey,
     hasValidSecretKey,
     authenticateRequest,

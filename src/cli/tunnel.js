@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
@@ -38,12 +39,63 @@ function resolveSshBinary() {
   return process.platform === "win32" ? "ssh.exe" : "ssh";
 }
 
-export function resolveAutoOrder(config = {}, sshAvailable = hasSshBinary()) {
+const EXPLICIT_TUN_ADAPTER_RE = /(?:^|[^a-z0-9])(mihomo|clash|meta|sing-?box|wintun)(?:$|[^a-z0-9])/i;
+const GENERIC_TUN_ADAPTER_RE = /(?:^|[^a-z0-9])(utun\d*|tun\d*)(?:$|[^a-z0-9])/i;
+
+export function hasActiveTunInterface(interfaces = os.networkInterfaces()) {
+  for (const [name, entries] of Object.entries(interfaces || {})) {
+    if (!Array.isArray(entries) || entries.length === 0) continue;
+    const nonInternal = entries.filter((item) => item && !item.internal && String(item.address || "").trim());
+    if (nonInternal.length === 0) continue;
+    if (EXPLICIT_TUN_ADAPTER_RE.test(name)) return true;
+    if (GENERIC_TUN_ADAPTER_RE.test(name)) {
+      const hasFakeIp = nonInternal.some((item) => {
+        const addr = String(item.address || "").trim();
+        return addr.startsWith("198.18.") || addr.startsWith("198.19.");
+      });
+      if (hasFakeIp) return true;
+    }
+  }
+  return false;
+}
+
+export function buildCleanTunnelEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+  ]) {
+    delete env[key];
+  }
+  const requiredNoProxy = ["127.0.0.1", "localhost", "::1"];
+  const existingRaw = String(env.NO_PROXY || env.no_proxy || "").trim();
+  const merged = Array.from(
+    new Set([
+      ...existingRaw
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+      ...requiredNoProxy,
+    ])
+  ).join(",");
+  env.NO_PROXY = merged;
+  if (Object.prototype.hasOwnProperty.call(env, "no_proxy")) {
+    env.no_proxy = merged;
+  }
+  return env;
+}
+
+export function resolveAutoOrder(config = {}, sshAvailable = hasSshBinary(), tunActive = hasActiveTunInterface()) {
   const order = [];
   if (config.cfToken && config.cfHostname) order.push("cloudflare_auth");
   if (config.frpServer && config.frpDomain) order.push("frp_custom");
-  if (sshAvailable) order.push("tunnl_gg", "localhost_run");
+  if (sshAvailable) order.push("localhost_run");
   order.push("cloudflare_quick");
+  if (sshAvailable && !tunActive) order.push("tunnl_gg");
   return order;
 }
 
@@ -136,18 +188,22 @@ function waitForUrl(child, regex, timeoutMs, providerName) {
 }
 
 async function startSingleProvider(provider, config, port, homeDir) {
+  const tunnelEnv = buildCleanTunnelEnv();
+  const knownHostsOpt =
+    process.platform === "win32" ? "UserKnownHostsFile=NUL" : "UserKnownHostsFile=/dev/null";
+
   if (provider === "tunnl_gg") {
     const child = spawn(
       resolveSshBinary(),
       [
         "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", knownHostsOpt,
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",
         "-R", `80:127.0.0.1:${port}`,
         "proxy.tunnl.gg",
       ],
-      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     const origin = await waitForUrl(child, /https:\/\/[a-z0-9.-]+\.tunnl\.gg/i, 20000, "tunnl_gg");
     return { origin, provider, stop: () => { try { child.kill(); } catch {} } };
@@ -157,16 +213,22 @@ async function startSingleProvider(provider, config, port, homeDir) {
     const child = spawn(
       resolveSshBinary(),
       [
+        "-p", "2222",
         "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", knownHostsOpt,
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=30",
         "-R", `80:127.0.0.1:${port}`,
         "nokey@localhost.run",
       ],
-      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
-    const origin = await waitForUrl(child, /https:\/\/[a-z0-9.-]+\.(?:lhr\.life|localhost\.run)/i, 20000, "localhost_run");
+    const origin = await waitForUrl(
+      child,
+      /https:\/\/(?!(?:admin|www|docs)\.)[a-z0-9-]+\.(?:lhr\.life|localhost\.run)\b/i,
+      20000,
+      "localhost_run",
+    );
     return { origin, provider, stop: () => { try { child.kill(); } catch {} } };
   }
 
@@ -175,7 +237,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
     const child = spawn(
       bin,
       ["tunnel", "--url", `http://127.0.0.1:${port}`, "--no-autoupdate"],
-      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     const origin = await waitForUrl(child, /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i, 30000, "cloudflare_quick");
     return { origin, provider, stop: () => { try { child.kill(); } catch {} } };
@@ -189,7 +251,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
     const child = spawn(
       bin,
       ["tunnel", "run", "--no-autoupdate", "--token", config.cfToken],
-      { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+      { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
     );
     await waitForUrl(child, /Registered tunnel connection/i, 25000, "cloudflare_auth");
     const host = String(config.cfHostname).replace(/^https?:\/\//i, "").replace(/\/+$/, "");
@@ -216,7 +278,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
       `customDomains = [${JSON.stringify(domain)}]`,
     ].filter(Boolean).join("\n") + "\n";
     fs.writeFileSync(cfgFile, toml, { mode: 0o600 });
-    const child = spawn(bin, ["-c", cfgFile], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(bin, ["-c", cfgFile], { env: tunnelEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     await waitForUrl(child, /start proxy success/i, 20000, "frp_custom");
     return { origin: `https://${domain}`, provider, stop: () => { try { child.kill(); } catch {} } };
   }

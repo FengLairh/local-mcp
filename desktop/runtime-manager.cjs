@@ -50,6 +50,123 @@ const UPDATE_SOURCES = [
 const COMMUNITY_QQ_GROUP = "801123215";
 const COMMUNITY_PROMPT_MILESTONES = [5, 50, 200, 1000];
 const COMMUNITY_PROMPT_SNOOZE_MS = 3 * 24 * 60 * 60 * 1000;
+const STICKY_PORT_MIN = 20000;
+const STICKY_PORT_MAX = 45000;
+
+function isExcludedStickyPort(port) {
+  return port === 22083 || (port >= 20241 && port <= 20249);
+}
+
+function normalizePreferredLocalPort(value) {
+  if (value === null || value === undefined || value === "" || value === 0) return null;
+  const num = Number(value);
+  if (!Number.isInteger(num)) return null;
+  if (num < STICKY_PORT_MIN || num > STICKY_PORT_MAX) return null;
+  if (isExcludedStickyPort(num)) return null;
+  return num;
+}
+
+const EXPLICIT_TUN_ADAPTER_RE = /(?:^|[^a-z0-9])(mihomo|clash|meta|sing-?box|wintun)(?:$|[^a-z0-9])/i;
+const GENERIC_TUN_ADAPTER_RE = /(?:^|[^a-z0-9])(utun\d*|tun\d*)(?:$|[^a-z0-9])/i;
+const TUNNEL_TRANSPORT_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+]);
+
+function hasActiveTunInterface(interfaces = os.networkInterfaces()) {
+  for (const [name, entries] of Object.entries(interfaces || {})) {
+    if (!Array.isArray(entries) || entries.length === 0) continue;
+    const nonInternal = entries.filter((item) => item && !item.internal && String(item.address || "").trim());
+    if (nonInternal.length === 0) continue;
+    if (EXPLICIT_TUN_ADAPTER_RE.test(name)) {
+      return true;
+    }
+    if (GENERIC_TUN_ADAPTER_RE.test(name)) {
+      const hasFakeIp = nonInternal.some((item) => {
+        const addr = String(item.address || "").trim();
+        return addr.startsWith("198.18.") || addr.startsWith("198.19.");
+      });
+      if (hasFakeIp) return true;
+    }
+  }
+  return false;
+}
+
+function buildCleanTunnelEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+  ]) {
+    delete env[key];
+  }
+  const requiredNoProxy = ["127.0.0.1", "localhost", "::1"];
+  const existingRaw = String(env.NO_PROXY || env.no_proxy || "").trim();
+  const merged = Array.from(
+    new Set([
+      ...existingRaw
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+      ...requiredNoProxy,
+    ])
+  ).join(",");
+  env.NO_PROXY = merged;
+  if (Object.prototype.hasOwnProperty.call(env, "no_proxy")) {
+    env.no_proxy = merged;
+  }
+  return env;
+}
+
+function isTunnelTransportError(err) {
+  if (!err) return false;
+  let cur = err;
+  let hasTransportSignal = false;
+  for (let depth = 0; depth < 5 && cur; depth += 1) {
+    const numCode = Number(cur.code);
+    if (Number.isInteger(numCode) && numCode >= 400 && numCode <= 599) {
+      return false;
+    }
+    const status = Number(cur.status || cur.statusCode);
+    if (Number.isInteger(status) && status >= 400 && status <= 599) {
+      return false;
+    }
+    const msg = String(cur.message || "");
+    if (/\bHTTP\s+[45]\d{2}\b/i.test(msg) || /\bstatus(?:\s+code)?\s*[:=]?\s*[45]\d{2}\b/i.test(msg)) {
+      return false;
+    }
+    const strCode = String(cur.code || "").toUpperCase();
+    if (TUNNEL_TRANSPORT_ERROR_CODES.has(strCode)) {
+      hasTransportSignal = true;
+    }
+    if (cur.name === "TimeoutError" || cur.name === "AbortError") {
+      hasTransportSignal = true;
+    }
+    if (
+      /fetch failed|ECONNRESET|ETIMEDOUT|ECONNREFUSED|UND_ERR_SOCKET|socket hang up|network error|aborted|timed out/i.test(
+        msg
+      )
+    ) {
+      hasTransportSignal = true;
+    }
+    cur = cur.cause;
+  }
+  return hasTransportSignal;
+}
 
 function compareSemver(a, b) {
   const pa = String(a || "0.0.0")
@@ -1342,6 +1459,7 @@ class RuntimeManager extends EventEmitter {
       theme: "auto",
       language: "auto",
       tunnelProvider: "auto",
+      preferredLocalPort: null,
       deviceName: String(seed.MCP_SERVER_NAME || "").trim(),
       cfAuthHostname: seedCfHost,
       cfAuthPrefix: suggestedCfPrefix,
@@ -1449,6 +1567,7 @@ class RuntimeManager extends EventEmitter {
         return {
           ...defaults,
           ...saved,
+          preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
           autoConnect: Boolean(saved.autoConnect),
           autoUpdate: saved.autoUpdate !== false,
           autoScanDrives,
@@ -1570,6 +1689,9 @@ class RuntimeManager extends EventEmitter {
     if (has("frpServerPort")) {
       const port = Number(diskObj.frpServerPort);
       next.frpServerPort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 7000;
+    }
+    if (has("preferredLocalPort")) {
+      next.preferredLocalPort = normalizePreferredLocalPort(diskObj.preferredLocalPort);
     }
     if (has("frpProtocol")) {
       const proto = String(diskObj.frpProtocol || "").trim().toLowerCase();
@@ -1789,6 +1911,10 @@ class RuntimeManager extends EventEmitter {
       rest.disabledSessionEngines = Array.isArray(rest.disabledSessionEngines)
         ? Array.from(new Set(rest.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
         : [];
+    }
+
+    if (rest.preferredLocalPort !== undefined) {
+      rest.preferredLocalPort = normalizePreferredLocalPort(rest.preferredLocalPort);
     }
 
     this.settings = {
@@ -2269,6 +2395,7 @@ class RuntimeManager extends EventEmitter {
         theme: this.settings.theme,
         language: this.settings.language || "auto",
         tunnelProvider: this.settings.tunnelProvider || "auto",
+        preferredLocalPort: normalizePreferredLocalPort(this.settings.preferredLocalPort),
         deviceName: this.settings.deviceName || "",
         defaultDeviceName: this.getDefaultDeviceName(),
         cfAuthAuthorized: this.hasCloudflareCert(),
@@ -2348,16 +2475,79 @@ class RuntimeManager extends EventEmitter {
     this.agentDiscoveryTimer.unref?.();
   }
 
-  async pickFreePort() {
+  async isPortBindable(port, host = "127.0.0.1") {
+    return await new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.unref?.();
+      srv.once("error", (err) => {
+        resolve({ ok: false, code: err?.code || "ERR" });
+      });
+      srv.listen(port, host, () => {
+        srv.close(() => resolve({ ok: true }));
+      });
+    });
+  }
+
+  async pickFreePort({ min = STICKY_PORT_MIN, max = STICKY_PORT_MAX, excludePort = null } = {}) {
+    const span = max - min + 1;
+    const seen = new Set();
+    for (let i = 0; i < 48; i += 1) {
+      const candidate = min + crypto.randomInt(0, span);
+      if (seen.has(candidate) || isExcludedStickyPort(candidate) || candidate === excludePort) {
+        continue;
+      }
+      seen.add(candidate);
+      const probe = await this.isPortBindable(candidate, "127.0.0.1");
+      if (probe.ok) {
+        return candidate;
+      }
+    }
+    for (let candidate = min; candidate <= max; candidate += 1) {
+      if (seen.has(candidate) || isExcludedStickyPort(candidate) || candidate === excludePort) {
+        continue;
+      }
+      const probe = await this.isPortBindable(candidate, "127.0.0.1");
+      if (probe.ok) {
+        return candidate;
+      }
+    }
     return await new Promise((resolve, reject) => {
       const srv = net.createServer();
       srv.once("error", reject);
       srv.listen(0, "127.0.0.1", () => {
         const addr = srv.address();
-        const port = typeof addr === "object" && addr ? addr.port : 18795;
+        const port = typeof addr === "object" && addr ? addr.port : 28795;
         srv.close(() => resolve(port));
       });
     });
+  }
+
+  async resolveStickyLocalPort() {
+    const previousPort = normalizePreferredLocalPort(this.settings.preferredLocalPort);
+    if (previousPort) {
+      const probe = await this.isPortBindable(previousPort, "127.0.0.1");
+      if (probe.ok) {
+        return previousPort;
+      }
+      const nextPort = await this.pickFreePort({ excludePort: previousPort });
+      this.saveSettings({ preferredLocalPort: nextPort });
+      if (probe.code === "EADDRINUSE" || probe.code === "EACCES") {
+        this.writeAppLog(
+          "warn",
+          `Preferred local port ${previousPort} unavailable (${probe.code}); switched to ${nextPort}`
+        );
+        this.emit("local-port-changed", {
+          previousPort,
+          nextPort,
+          reason: probe.code,
+        });
+      }
+      return nextPort;
+    }
+
+    const initialPort = await this.pickFreePort();
+    this.saveSettings({ preferredLocalPort: initialPort });
+    return initialPort;
   }
 
   writeSessionEnvFile(port, secret, options = {}) {
@@ -2366,10 +2556,12 @@ class RuntimeManager extends EventEmitter {
       options.tunnelMode ||
         (this.settings.connectionMode === "local"
           ? "local"
-          : this.publicOrigin && this.activeProvider
-          ? this.activeProvider
-          : "cloudflare_quick")
+          : this.activeProvider ||
+            (this.settings.tunnelProvider && this.settings.tunnelProvider !== "auto"
+              ? this.settings.tunnelProvider
+              : "cloudflare_quick"))
     ).trim();
+    const frpProxyType = String(this.settings.frpProxyType || "http").trim().toLowerCase() || "http";
     const publicMcpUrl = String(
       options.publicMcpUrl ??
         (this.settings.connectionMode !== "local" && this.publicOrigin ? `${this.publicOrigin}/mcp` : "")
@@ -2384,6 +2576,7 @@ class RuntimeManager extends EventEmitter {
       `PINNED_SKILLS=${JSON.stringify((this.settings.pinnedSkills || []).join(","))}`,
       `DISABLED_SESSION_ENGINES=${JSON.stringify((this.settings.disabledSessionEngines || []).join(","))}`,
       `TUNNEL_MODE=${tunnelMode}`,
+      `FRP_PROXY_TYPE=${frpProxyType}`,
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
       `SECRET_KEY=${secret}`,
       `MCP_SERVER_NAME=${String(this.settings.deviceName || "").trim()}`,
@@ -2434,7 +2627,7 @@ class RuntimeManager extends EventEmitter {
     this.emitState();
 
     try {
-      const port = await this.pickFreePort();
+      const port = await this.resolveStickyLocalPort();
       const secret = this.settings.rotateKeyEachSession
         ? this.generateShortSecret()
         : this.settings.persistedSecretKey && this.settings.persistedSecretKey.length >= 8
@@ -2710,6 +2903,7 @@ class RuntimeManager extends EventEmitter {
       HOST: "127.0.0.1",
       MCP_PATH: "/mcp",
       CONNECTION_MODE: this.settings.connectionMode,
+      FRP_PROXY_TYPE: String(this.settings.frpProxyType || "http").trim().toLowerCase() || "http",
       PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
       DISABLED_SKILLS: (this.settings.disabledSkills || []).join(","),
       PINNED_SKILLS: (this.settings.pinnedSkills || []).join(","),
@@ -3121,6 +3315,7 @@ class RuntimeManager extends EventEmitter {
       let settled = false;
       const child = spawn(cfBin, ["tunnel", "login"], {
         cwd: this.dataDir,
+        env: buildCleanTunnelEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -3239,7 +3434,7 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  getAutoProviderOrder() {
+  getAutoProviderOrder(tunActive = hasActiveTunInterface()) {
     const order = [];
     if (this.hasCloudflareCert() && String(this.settings.cfAuthHostname || "").trim()) {
       order.push("cloudflare_auth");
@@ -3247,7 +3442,10 @@ class RuntimeManager extends EventEmitter {
     if (isFrpConfigReady(this.settings)) {
       order.push("frp_custom");
     }
-    order.push("tunnl_gg", "localhost_run", "cloudflare_quick");
+    order.push("localhost_run", "cloudflare_quick");
+    if (!tunActive) {
+      order.push("tunnl_gg");
+    }
     return order;
   }
 
@@ -3385,6 +3583,7 @@ class RuntimeManager extends EventEmitter {
 
       child = spawn(frpcBin, ["-c", cfgPath], {
         cwd: this.dataDir,
+        env: buildCleanTunnelEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -3396,6 +3595,7 @@ class RuntimeManager extends EventEmitter {
           lastErrLine = line.trim();
         }
         if (/start proxy success/i.test(line) && !settled) {
+          child._tunnelRegistered = true;
           settled = true;
           clearTimeout(timer);
           resolve(publicOrigin);
@@ -3526,6 +3726,7 @@ class RuntimeManager extends EventEmitter {
         ],
         {
           cwd: this.dataDir,
+          env: buildCleanTunnelEnv(),
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         }
@@ -3535,6 +3736,7 @@ class RuntimeManager extends EventEmitter {
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
         const match = line.match(/https:\/\/[a-zA-Z0-9.-]+\.tunnl\.gg\b/);
         if (match && !settled) {
+          child._tunnelRegistered = true;
           settled = true;
           clearTimeout(timer);
           resolve(match[0]);
@@ -3589,8 +3791,10 @@ class RuntimeManager extends EventEmitter {
     this.emitState();
 
     let activeTunnels = [];
+    const cfEnv = buildCleanTunnelEnv();
     try {
       const { stdout } = await execFileAsync(cfBin, ["tunnel", "list", "--output", "json"], {
+        env: cfEnv,
         timeout: 12000,
         windowsHide: true,
       });
@@ -3641,6 +3845,7 @@ class RuntimeManager extends EventEmitter {
       }
 
       const { stdout, stderr } = await execFileAsync(cfBin, ["tunnel", "create", tunnelName], {
+        env: cfEnv,
         timeout: 15000,
         windowsHide: true,
       });
@@ -3657,6 +3862,7 @@ class RuntimeManager extends EventEmitter {
 
     try {
       await execFileAsync(cfBin, ["tunnel", "route", "dns", "--overwrite-dns", tunnelId, hostname], {
+        env: cfEnv,
         timeout: 15000,
         windowsHide: true,
       });
@@ -3700,6 +3906,7 @@ class RuntimeManager extends EventEmitter {
 
       child = spawn(cfBin, ["tunnel", "--config", cfgPath, "--protocol", "http2", "--no-autoupdate", "run"], {
         cwd: this.dataDir,
+        env: cfEnv,
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -3711,6 +3918,7 @@ class RuntimeManager extends EventEmitter {
           lastErrLine = line.trim();
         }
         if (line.includes("Registered tunnel connection") && !settled) {
+          child._tunnelRegistered = true;
           settled = true;
           clearTimeout(timer);
           resolve(`https://${hostname}`);
@@ -3754,17 +3962,19 @@ class RuntimeManager extends EventEmitter {
         if (!settled) {
           settled = true;
           void this._terminateChildInstance(child);
-          reject(new Error("localhost.run 连接超时, 请检查 22 端口或网络"));
+          reject(new Error("localhost.run 连接超时, 请检查 2222 端口或网络"));
         }
       }, 25000);
 
       child = spawn(
         sshBin,
         [
+          "-p",
+          "2222",
           "-o",
           "StrictHostKeyChecking=no",
           "-o",
-          "UserKnownHostsFile=/dev/null",
+          process.platform === "win32" ? "UserKnownHostsFile=NUL" : "UserKnownHostsFile=/dev/null",
           "-o",
           "ServerAliveInterval=30",
           "-o",
@@ -3776,6 +3986,7 @@ class RuntimeManager extends EventEmitter {
         ],
         {
           cwd: this.dataDir,
+          env: buildCleanTunnelEnv(),
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
         }
@@ -3783,8 +3994,9 @@ class RuntimeManager extends EventEmitter {
       this._registerTunnelChild(child);
 
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
-        const match = line.match(/https:\/\/[a-zA-Z0-9.-]+\.lhr\.life\b/);
+        const match = line.match(/https:\/\/(?!(?:admin|www|docs)\.)[a-zA-Z0-9.-]+\.(?:lhr\.life|localhost\.run)\b/i);
         if (match && !settled) {
+          child._tunnelRegistered = true;
           settled = true;
           clearTimeout(timer);
           resolve(match[0]);
@@ -3834,6 +4046,7 @@ class RuntimeManager extends EventEmitter {
 
       child = spawn(cfBin, ["tunnel", "--url", localUrl, "--protocol", "http2", "--no-autoupdate"], {
         cwd: this.dataDir,
+        env: buildCleanTunnelEnv(),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -3843,6 +4056,9 @@ class RuntimeManager extends EventEmitter {
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
         if (/429|failed|error|ERR|FTL|no such host|timeout/i.test(line)) {
           lastErrLine = line.trim();
+        }
+        if (line.includes("Registered tunnel connection")) {
+          child._tunnelRegistered = true;
         }
         const match = line.match(/https:\/\/[a-zA-Z0-9-]+\.trycloudflare\.com/);
         if (match && !settled) {
@@ -3884,40 +4100,69 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
-  async verifyPublicEndpoint(gen, endpointUrl, secret) {
-    const sdkRoot = fs.existsSync(path.join(this.rootDir, "node_modules", "@modelcontextprotocol"))
-      ? this.rootDir
-      : this.getBundledAppDir();
-    const clientMod = await import(
-      pathToFileURL(
-        path.join(
-          sdkRoot,
-          "node_modules",
-          "@modelcontextprotocol",
-          "sdk",
-          "dist",
-          "esm",
-          "client",
-          "index.js"
-        )
-      ).href
-    );
-    const transportMod = await import(
-      pathToFileURL(
-        path.join(
-          sdkRoot,
-          "node_modules",
-          "@modelcontextprotocol",
-          "sdk",
-          "dist",
-          "esm",
-          "client",
-          "streamableHttp.js"
-        )
-      ).href
-    );
+  async verifyPublicEndpoint(gen, endpointUrl, secret, options = {}) {
+    let clientMod = options.clientMod;
+    let transportMod = options.transportMod;
+    if (!clientMod || !transportMod) {
+      const sdkRoot = fs.existsSync(path.join(this.rootDir, "node_modules", "@modelcontextprotocol"))
+        ? this.rootDir
+        : this.getBundledAppDir();
+      if (!clientMod) {
+        clientMod = await import(
+          pathToFileURL(
+            path.join(
+              sdkRoot,
+              "node_modules",
+              "@modelcontextprotocol",
+              "sdk",
+              "dist",
+              "esm",
+              "client",
+              "index.js"
+            )
+          ).href
+        );
+      }
+      if (!transportMod) {
+        transportMod = await import(
+          pathToFileURL(
+            path.join(
+              sdkRoot,
+              "node_modules",
+              "@modelcontextprotocol",
+              "sdk",
+              "dist",
+              "esm",
+              "client",
+              "streamableHttp.js"
+            )
+          ).href
+        );
+      }
+    }
 
-    const deadline = Date.now() + 30000;
+    const tunActive = options.tunActive !== undefined ? Boolean(options.tunActive) : hasActiveTunInterface();
+    const localPort = options.localPort ?? this.sessionPort;
+    const probeTimeoutMs = options.probeTimeoutMs || 5000;
+    const probeIntervalMs = options.probeIntervalMs ?? 1500;
+    const maxDurationMs = options.maxDurationMs || 30000;
+
+    const checkLocalHealth = async () => {
+      if (!localPort) return false;
+      try {
+        const res = await fetch(`http://127.0.0.1:${localPort}/health`, {
+          signal: AbortSignal.timeout(2000),
+        });
+        return res.status === 200;
+      } catch {
+        return false;
+      }
+    };
+
+    let localHealthOk = await checkLocalHealth();
+    let consecutiveTunTransportErrors = 0;
+
+    const deadline = Date.now() + maxDurationMs;
     let lastErr = null;
     while (Date.now() < deadline && this.generation === gen) {
       const client = new clientMod.Client({ name: "quick-mcp-verify", version: "1.0.0" });
@@ -3931,7 +4176,7 @@ class RuntimeManager extends EventEmitter {
               ...init,
               signal: AbortSignal.any([
                 ...(init?.signal ? [init.signal] : []),
-                AbortSignal.timeout(5000),
+                AbortSignal.timeout(probeTimeoutMs),
               ]),
             }),
         });
@@ -3943,7 +4188,27 @@ class RuntimeManager extends EventEmitter {
         return true;
       } catch (err) {
         lastErr = err;
-        await new Promise((r) => setTimeout(r, 1500));
+        if (tunActive && isTunnelTransportError(err)) {
+          consecutiveTunTransportErrors += 1;
+          const child = options.tunnelChild !== undefined ? options.tunnelChild : this.tunnelChild;
+          const childAlive = Boolean(child && child.exitCode === null && child.signalCode === null);
+          const childRegistered = Boolean(child?._tunnelRegistered);
+          if (consecutiveTunTransportErrors >= 3 && childAlive && childRegistered) {
+            if (!localHealthOk) {
+              localHealthOk = await checkLocalHealth();
+            }
+            if (localHealthOk) {
+              this.writeAppLog(
+                "warn",
+                `检测到本地 TUN 虚拟网卡回环限制，本地服务 /health 正常且隧道进程已注册，跳过公网回连自检并放行连接 (${endpointUrl})`
+              );
+              return true;
+            }
+          }
+        } else {
+          consecutiveTunTransportErrors = 0;
+        }
+        await new Promise((r) => setTimeout(r, probeIntervalMs));
       } finally {
         await client.close().catch(() => {});
       }
@@ -4706,6 +4971,13 @@ class RuntimeManager extends EventEmitter {
 module.exports = {
   RuntimeManager,
   adoptDownloadedCloudflareCert,
+  STICKY_PORT_MIN,
+  STICKY_PORT_MAX,
+  isExcludedStickyPort,
+  normalizePreferredLocalPort,
+  hasActiveTunInterface,
+  buildCleanTunnelEnv,
+  isTunnelTransportError,
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
   sanitizeDnsLabel,

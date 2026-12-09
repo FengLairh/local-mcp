@@ -1107,6 +1107,29 @@ async function doOpenDir(){
         this.runtime.writeAppLog("error", `MCP self_update hot-apply failed: ${err?.message || err}`);
       });
     });
+    this.runtime.on("local-port-changed", ({ previousPort, nextPort } = {}) => {
+      if (IS_SMOKE_TEST || this.quitting || !previousPort || !nextPort) return;
+      try {
+        const copy = this.getTrayCopy(this.runtime.getSnapshot());
+        const tpl = copy?.desktop?.localPortChangedNotice || {
+          title: "本地端口已自动切换",
+          body: "原本地端口 {previousPort} 已被其他程序占用，已自动切换至 {nextPort}；若在本地 AI 客户端配置过固定本地地址，请同步更新。",
+        };
+        const title = String(tpl.title || "");
+        const body = String(tpl.body || "")
+          .replace(/\{previousPort\}/g, String(previousPort))
+          .replace(/\{nextPort\}/g, String(nextPort));
+        if (Notification?.isSupported?.()) {
+          new Notification({ title, body }).show();
+        } else if (process.platform === "win32" && typeof this.tray?.displayBalloon === "function") {
+          this.tray.displayBalloon({
+            iconType: "warning",
+            title,
+            content: body,
+          });
+        }
+      } catch {}
+    });
   }
 
   applyAutoLaunchSetting(launchAtStartup, silentStartup) {
