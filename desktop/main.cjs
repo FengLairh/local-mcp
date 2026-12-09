@@ -17,7 +17,30 @@ const {
 } = require("electron");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+
+function isSafeExternalUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return false;
+    if (parsed.protocol === "https:") {
+      return Boolean(parsed.hostname);
+    }
+    if (parsed.protocol === "http:") {
+      return (
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "[::1]"
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 const { pathToFileURL } = require("node:url");
 const {
   activateStagedHotPatch,
@@ -651,7 +674,7 @@ class McpDesktopApplication {
     });
 
     win.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith("https://") || url.startsWith("http://")) {
+      if (isSafeExternalUrl(url)) {
         void shell.openExternal(url);
       }
       return { action: "deny" };
@@ -932,6 +955,49 @@ async function doOpenDir(){
     this.rebuildTrayMenu(snapshot, copy);
   }
 
+  async confirmSecretCopyIfNeeded() {
+    if (
+      IS_SMOKE_TEST ||
+      this.runtime.settings.connectionMode === "local" ||
+      this.runtime.settings.copySecurityAcked
+    ) {
+      return true;
+    }
+    const snap = this.runtime.getSnapshot();
+    const copy = this.getTrayCopy(snap);
+    const cs = copy?.desktop?.copySecurity || {
+      title: "连接地址等同本机钥匙",
+      descTemp:
+        "当前为随机临时加密地址（断开即失效），仅可粘贴到你本人的 AI 客户端，请勿发给他人或群聊。若不慎外泄，点击「随机」换新密钥即可使旧地址作废。",
+      descFixed:
+        "当前为专属固定地址，仅可粘贴到你本人的 AI 客户端，请勿发给他人或群聊。若不慎外泄，点击「随机」换新密钥即可使旧地址作废。",
+      confirmBtn: "知晓并复制",
+      close: "关闭",
+    };
+    const curProv = snap.activeProvider || snap.settings?.tunnelProvider || "";
+    const isFixed = curProv === "cloudflare_auth" || curProv === "frp_custom";
+    const opts = {
+      type: "warning",
+      buttons: [cs.confirmBtn, cs.close],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+      title: cs.title,
+      message: cs.title,
+      detail: isFixed ? cs.descFixed : cs.descTemp,
+    };
+    const res =
+      this.win && !this.win.isDestroyed()
+        ? await dialog.showMessageBox(this.win, opts)
+        : await dialog.showMessageBox(opts);
+    if (res.response !== 0) {
+      return false;
+    }
+    this.runtime.saveSettings({ copySecurityAcked: true });
+    this.runtime.emitState();
+    return true;
+  }
+
   rebuildTrayMenu(snapshot, copy = this.getTrayCopy(snapshot)) {
     if (!this.tray) return;
     const isConnected = snapshot.phase === "connected";
@@ -953,9 +1019,11 @@ async function doOpenDir(){
       {
         label: t.copyUrl,
         enabled: snapshot.hasConnectorUrl,
-        click: () => {
+        click: async () => {
           const full = this.runtime.getConnectorUrl({ masked: false });
-          if (full) clipboard.writeText(full);
+          if (!full) return;
+          if (!(await this.confirmSecretCopyIfNeeded())) return;
+          clipboard.writeText(full);
         },
       },
       {
@@ -1184,7 +1252,7 @@ async function doOpenDir(){
           return this.runtime.cancelCloudflareAuth();
         case "continueCloudflareAuth": {
           const cfUrl = String(this.runtime.cfAuthLoginUrl || "").trim();
-          if (cfUrl && /^https:\/\/[a-zA-Z0-9.-]+/.test(cfUrl)) {
+          if (isSafeExternalUrl(cfUrl)) {
             await shell.openExternal(cfUrl);
             return { ok: true };
           }
@@ -1193,12 +1261,28 @@ async function doOpenDir(){
         case "copyConnectorUrl": {
           const full = this.runtime.getConnectorUrl({ masked: false });
           if (!full) throw new Error("当前尚未建立连接");
+          if (!(await this.confirmSecretCopyIfNeeded())) {
+            return { ok: false, canceled: true };
+          }
           clipboard.writeText(full);
           return { ok: true };
         }
-        case "copyText":
-          clipboard.writeText(String(payload.text ?? ""));
+        case "copyText": {
+          const text = String(payload?.text ?? "");
+          const activeSecret = String(this.runtime.sessionSecret || "");
+          if (
+            activeSecret &&
+            this.runtime.phase === "connected" &&
+            this.runtime.settings.connectionMode !== "local" &&
+            (text.includes(activeSecret) || text.includes(encodeURIComponent(activeSecret)))
+          ) {
+            if (!(await this.confirmSecretCopyIfNeeded())) {
+              return { ok: false, canceled: true };
+            }
+          }
+          clipboard.writeText(text);
           return { ok: true };
+        }
         case "updatePermission":
           return await this.runtime.updatePermission(payload.key, Boolean(payload.enabled));
         case "updatePermissionsBatch":
@@ -1221,6 +1305,7 @@ async function doOpenDir(){
           return await this.runtime.rescanDrives();
         case "updateDesktopSettings": {
           const updated = this.runtime.saveSettings(payload);
+          await this.runtime.waitForPendingReload();
           if (payload.launchAtStartup !== undefined || payload.silentStartup !== undefined) {
             this.applyAutoLaunchSetting(updated.launchAtStartup, updated.silentStartup);
           }
@@ -1578,11 +1663,8 @@ async function doOpenDir(){
         }
         case "openExternalUrl": {
           const rawUrl = String(payload?.url || "").trim();
-          const isAllowed =
-            /^https:\/\/[a-zA-Z0-9.-]+/.test(rawUrl) ||
-            /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/.test(rawUrl);
-          if (!isAllowed) {
-            throw new Error("仅允许打开 HTTPS 或本机回环链接");
+          if (!isSafeExternalUrl(rawUrl)) {
+            throw new Error("仅允许打开无内嵌凭据的 HTTPS 或本机回环链接");
           }
           await shell.openExternal(rawUrl);
           return { ok: true };
@@ -1592,16 +1674,37 @@ async function doOpenDir(){
         case "clearLogs":
           return await this.runtime.clearLog(payload.source || "audit");
         case "openPath": {
-          const target =
+          const rawTarget =
             payload.which === "logs"
               ? this.runtime.logDir
               : payload.which === "audit"
               ? this.runtime.auditDir
               : payload.path || this.runtimePaths.dataDir;
-          if (payload?.reveal && target) {
-            shell.showItemInFolder(target);
+          const targetStr = String(rawTarget || "").trim();
+          if (!targetStr) return { ok: false };
+          const expanded =
+            targetStr === "~"
+              ? os.homedir()
+              : /^~[\\/]/.test(targetStr)
+              ? path.join(os.homedir(), targetStr.slice(2))
+              : targetStr;
+          const resolved = path.resolve(expanded);
+          if (payload?.reveal) {
+            shell.showItemInFolder(resolved);
+            return { ok: true };
+          }
+          let st = null;
+          try {
+            st = fs.statSync(resolved);
+          } catch {
+            return { ok: false };
+          }
+          if (st.isDirectory()) {
+            await shell.openPath(resolved);
+          } else if (st.isFile() && /\.(md|txt|json|log|jsonl)$/i.test(resolved)) {
+            await shell.openPath(resolved);
           } else {
-            await shell.openPath(target);
+            shell.showItemInFolder(resolved);
           }
           return { ok: true };
         }

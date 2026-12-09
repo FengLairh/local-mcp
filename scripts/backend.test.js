@@ -6724,3 +6724,284 @@ test("onboarding, copy-security ack, and tray-lightweight flags persist, hot-syn
   assert.equal(afterReset.settings.copySecurityAcked, false);
   assert.equal(afterReset.settings.trayLightweightNotified, false);
 });
+
+test("rotating secret key immediately revokes old secret, OAuth tokens/codes, UI cookies/SSE streams, and expose_port tunnels even with rotateKeyEachSession enabled", async (t) => {
+  const dir = await realpath(await temporary(t));
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.connectionMode = "tunnel";
+  manager.settings.rotateKeyEachSession = true;
+  manager.settings.allowedRoots = [dir];
+  manager.settings.permissions.ALLOW_OPEN = true;
+
+  const oldSecret = "initial-secret-key-123456";
+  manager.settings.persistedSecretKey = oldSecret;
+  manager.sessionSecret = oldSecret;
+  const port = await manager.pickFreePort();
+  const origin = `http://127.0.0.1:${port}`;
+  manager.sessionPort = port;
+  manager.publicOrigin = origin;
+  manager.activeProvider = "cloudflare_auth";
+  manager.writeSessionEnvFile(port, oldSecret, {
+    tunnelMode: "cloudflare_auth",
+    publicMcpUrl: `${origin}/mcp`,
+  });
+
+  const upstreamServer = createHttpServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+    res.end("upstream-alive");
+  });
+  await new Promise((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
+  const upstreamAddr = upstreamServer.address();
+  const upstreamPort = typeof upstreamAddr === "object" && upstreamAddr ? upstreamAddr.port : 0;
+
+  let sseReq = null;
+  try {
+    await manager.spawnBackend(manager.generation, port);
+  manager.phase = "connected";
+  await manager.notifyBackendReload(port, oldSecret);
+
+  const remoteHeaders = { "x-forwarded-for": "203.0.113.42" };
+  const mcpRpc = async (authHeaders, method, params = {}) =>
+    fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        ...remoteHeaders,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...authHeaders,
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+
+  // 0. Remote callers via tunnel cannot hit /__local_admin/reload
+  const remoteAdminAttempt = await fetch(`${origin}/__local_admin/reload`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "x-secret-key": oldSecret },
+  });
+  assert.equal(remoteAdminAttempt.status, 404);
+
+  // 1. Old secret-key works for MCP RPC and opens an expose_port tunnel
+  const initRpcRes = await mcpRpc({ "x-secret-key": oldSecret }, "tools/list");
+  assert.equal(initRpcRes.status, 200);
+
+  const exposeOpenRes = await mcpRpc({ "x-secret-key": oldSecret }, "tools/call", {
+    name: "expose_port",
+    arguments: { action: "open", port: upstreamPort, label: "revoke-test" },
+  });
+  assert.equal(exposeOpenRes.status, 200);
+  const exposeOpenJson = await exposeOpenRes.json();
+  const exposeToken = exposeOpenJson?.result?.structuredContent?.token;
+  assert.ok(exposeToken, "expose_port should return a tunnel token");
+
+  const previewBefore = await fetch(`${origin}/p/${exposeToken}/hello`, { headers: remoteHeaders });
+  assert.equal(previewBefore.status, 200);
+  assert.equal(await previewBefore.text(), "upstream-alive");
+
+  // 2. Complete OAuth 2.1 PKCE grant + mint a second pending authorization code
+  const regRes = await fetch(`${origin}/oauth/register`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "RevokeAuditClient",
+      redirect_uris: ["https://client.example.com/callback"],
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const { client_id: clientId } = await regRes.json();
+
+  const verifier = "v".repeat(52);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const issueAuthCode = async () => {
+    const authRes = await fetch(`${origin}/oauth/authorize`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: "https://client.example.com/callback",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        scope: "local.read local.control",
+        approve: "1",
+        pin: oldSecret,
+      }).toString(),
+    });
+    assert.equal(authRes.status, 302);
+    const loc = new URL(authRes.headers.get("location"));
+    return loc.searchParams.get("code");
+  };
+
+  const code1 = await issueAuthCode();
+  const pendingCode = await issueAuthCode();
+  assert.ok(code1 && pendingCode);
+
+  const tokenRes = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: clientId,
+      redirect_uri: "https://client.example.com/callback",
+      code: code1,
+      code_verifier: verifier,
+    }).toString(),
+  });
+  assert.equal(tokenRes.status, 200);
+  const { access_token: oldAccessToken, refresh_token: oldRefreshToken } = await tokenRes.json();
+  assert.ok(oldAccessToken && oldRefreshToken);
+
+  const oauthRpcBefore = await mcpRpc({ authorization: `Bearer ${oldAccessToken}` }, "tools/list");
+  assert.equal(oauthRpcBefore.status, 200);
+
+  // 3. Login to Web UI (/api/ui/login) and open live SSE stream (/api/ui/stream)
+  const uiLoginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: {
+      ...remoteHeaders,
+      origin,
+      host: `127.0.0.1:${port}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ key: oldSecret }),
+  });
+  assert.equal(uiLoginRes.status, 200);
+  const setCookie = uiLoginRes.headers.get("set-cookie") || "";
+  const cookiePair = setCookie.split(";")[0];
+  assert.ok(cookiePair.startsWith("lmcp_ui_sess="));
+
+  let sseConnectedResolve;
+  const sseConnectedPromise = new Promise((r) => {
+    sseConnectedResolve = r;
+  });
+  const sseClosedPromise = new Promise((resolve, reject) => {
+    sseReq = httpGet(
+      `${origin}/api/ui/stream`,
+      { headers: { ...remoteHeaders, cookie: cookiePair } },
+      (res) => {
+        let chunks = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => {
+          chunks += chunk;
+          if (chunks.includes('"type":"connected"')) {
+            sseConnectedResolve();
+          }
+        });
+        res.on("end", () => resolve(chunks));
+        res.on("error", reject);
+      }
+    );
+    sseReq.on("error", reject);
+  });
+  await sseConnectedPromise;
+
+  // 4. Immediately rotate secret key while rotateKeyEachSession=true (0ms sleep after requests)
+  manager.saveSettings({ randomizeSecretKey: true });
+  await manager.waitForPendingReload();
+
+  const newSecret = manager.sessionSecret;
+  assert.notEqual(newSecret, oldSecret);
+  assert.ok(manager.getConnectorUrl().includes(`secret-key=${newSecret}`));
+
+  // 5. Assert ZERO-LATENCY full-chain revocation
+  // (a) Old secret-key rejected immediately
+  const oldSecretAfter = await mcpRpc({ "x-secret-key": oldSecret }, "tools/list");
+  assert.equal(oldSecretAfter.status, 401);
+
+  // (b) Old OAuth access_token, refresh_token, and pending authorization_code rejected immediately
+  const oldOauthAfter = await mcpRpc({ authorization: `Bearer ${oldAccessToken}` }, "tools/list");
+  assert.equal(oldOauthAfter.status, 401);
+
+  const oldRefreshAfter = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      client_id: clientId,
+      refresh_token: oldRefreshToken,
+    }).toString(),
+  });
+  assert.equal(oldRefreshAfter.status, 400);
+
+  const pendingCodeAfter = await fetch(`${origin}/oauth/token`, {
+    method: "POST",
+    headers: { ...remoteHeaders, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: clientId,
+      redirect_uri: "https://client.example.com/callback",
+      code: pendingCode,
+      code_verifier: verifier,
+    }).toString(),
+  });
+  assert.equal(pendingCodeAfter.status, 400);
+
+  // (c) Old Web UI Cookie rejected AND open /api/ui/stream SSE socket closed immediately
+  const uiBootstrapAfter = await fetch(`${origin}/api/ui/bootstrap`, {
+    headers: { ...remoteHeaders, cookie: cookiePair },
+  });
+  assert.equal(uiBootstrapAfter.status, 401);
+
+  const sseTranscript = await Promise.race([
+    sseClosedPromise,
+    delay(2000).then(() => {
+      throw new Error("Expected /api/ui/stream SSE connection to close immediately on secret rotation");
+    }),
+  ]);
+  assert.ok(sseTranscript.includes('"type":"auth_revoked"'));
+
+  // (d) Old expose_port preview URL revoked immediately
+  const previewAfter = await fetch(`${origin}/p/${exposeToken}/hello`, { headers: remoteHeaders });
+  assert.equal(previewAfter.status, 404);
+
+  // (e) New secret-key works immediately
+  const newSecretAfter = await mcpRpc({ "x-secret-key": newSecret }, "tools/list");
+  assert.equal(newSecretAfter.status, 200);
+  } finally {
+    try { sseReq?.destroy(); } catch {}
+    try { upstreamServer.closeAllConnections?.(); } catch {}
+    await new Promise((r) => upstreamServer.close(r));
+    manager.stopBackendSse();
+    await manager.dispose();
+  }
+});
+
+test("renderer CSP locks script-src to self and commitSingleSnapshotOnAssets excludes stray files outside allowlisted asset directories", async (t) => {
+  const indexHtml = await readFile(path.join(root, "desktop", "renderer-dist", "index.html"), "utf8");
+  assert.match(indexHtml, /http-equiv="Content-Security-Policy"/);
+  assert.match(indexHtml, /script-src 'self'/);
+  assert.match(indexHtml, /object-src 'none'/);
+  assert.match(indexHtml, /base-uri 'self'/);
+
+  const mainCjsSource = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  assert.match(mainCjsSource, /function isSafeExternalUrl\(/);
+  assert.match(mainCjsSource, /parsed\.username \|\| parsed\.password/);
+
+  const { commitSingleSnapshotOnAssets } = await import("./update-wechat-group-qr.mjs");
+  const repoDir = await realpath(await temporary(t));
+  execFileSync("git", ["init", "-q", repoDir]);
+  execFileSync("git", ["-C", repoDir, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", repoDir, "config", "user.name", "Test"]);
+
+  await mkdir(path.join(repoDir, "community"), { recursive: true });
+  await mkdir(path.join(repoDir, "tutorials"), { recursive: true });
+  await writeFile(path.join(repoDir, "community", "wechat-group-meta.json"), '{"ok":true}\n');
+  await writeFile(path.join(repoDir, "tutorials", "manifest.json"), '{"rev":"1"}\n');
+  await writeFile(path.join(repoDir, "stray-secret.env"), "SECRET=do-not-commit\n");
+  execFileSync("git", ["-C", repoDir, "add", "stray-secret.env"]);
+  execFileSync("git", ["-C", repoDir, "commit", "-q", "-m", "seed with tracked stray file"]);
+
+  commitSingleSnapshotOnAssets(repoDir, "chore(assets): allowlist snapshot", false);
+  const trackedFiles = execFileSync("git", ["-C", repoDir, "ls-tree", "-r", "--name-only", "assets"], {
+    encoding: "utf8",
+  })
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .sort();
+  assert.deepEqual(trackedFiles, ["community/wechat-group-meta.json", "tutorials/manifest.json"]);
+  const commitCount = execFileSync("git", ["-C", repoDir, "rev-list", "--count", "assets"], {
+    encoding: "utf8",
+  }).trim();
+  assert.equal(commitCount, "1");
+});

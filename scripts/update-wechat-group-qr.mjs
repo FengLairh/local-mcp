@@ -103,10 +103,17 @@ function findExistingAssetsWorktree() {
   return "";
 }
 
+const ALLOWED_ASSET_DIRS = ["demos", "tutorials", "community"];
+
 export function commitSingleSnapshotOnAssets(wtDir, message, push = false) {
   const tmpBranch = `assets-snap-${process.pid}`;
   execFileSync("git", ["-C", wtDir, "checkout", "--orphan", tmpBranch], { stdio: "inherit" });
-  execFileSync("git", ["-C", wtDir, "add", "-A"], { stdio: "inherit" });
+  execFileSync("git", ["-C", wtDir, "rm", "-rf", "--cached", "--ignore-unmatch", "."], { stdio: "ignore" });
+  const stageDirs = ALLOWED_ASSET_DIRS.filter((dir) => existsSync(path.join(wtDir, dir)));
+  if (stageDirs.length === 0) {
+    throw new Error("No allowlisted asset directories (demos/tutorials/community) found to stage.");
+  }
+  execFileSync("git", ["-C", wtDir, "add", "--", ...stageDirs], { stdio: "inherit" });
   execFileSync("git", ["-C", wtDir, "commit", "-m", message], { stdio: "inherit" });
   execFileSync("git", ["-C", wtDir, "branch", "-M", tmpBranch, "assets"], { stdio: "inherit" });
   if (push) {

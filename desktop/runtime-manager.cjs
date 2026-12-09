@@ -1628,10 +1628,21 @@ class RuntimeManager extends EventEmitter {
       }
     }
     if (has("permissions") && diskObj.permissions && typeof diskObj.permissions === "object") {
-      next.permissions = {
-        ...next.permissions,
-        ...diskObj.permissions,
-      };
+      const sanitizedPerms = { ...next.permissions };
+      for (const permKey of [
+        "ALLOW_WRITES",
+        "ALLOW_SHELL",
+        "ALLOW_SCREENSHOT",
+        "ALLOW_OPEN",
+        "ALLOW_GUI",
+        "ALLOW_APPLESCRIPT",
+        "ALLOW_AGENTS",
+      ]) {
+        if (Object.prototype.hasOwnProperty.call(diskObj.permissions, permKey)) {
+          sanitizedPerms[permKey] = Boolean(diskObj.permissions[permKey]);
+        }
+      }
+      next.permissions = sanitizedPerms;
     }
     if (has("allowedRoots") && Array.isArray(diskObj.allowedRoots)) {
       next.allowedRoots = Array.from(
@@ -1665,10 +1676,20 @@ class RuntimeManager extends EventEmitter {
       );
     }
 
+    const prevSecret = this.settings.persistedSecretKey;
     if (JSON.stringify(next) === JSON.stringify(this.settings)) {
       return false;
     }
     this.settings = next;
+    if (
+      prevSecret !== next.persistedSecretKey &&
+      this.phase === "connected" &&
+      this.sessionPort &&
+      !next.rotateKeyEachSession
+    ) {
+      this.sessionSecret = next.persistedSecretKey;
+      void this._triggerActiveBackendReload();
+    }
     if (emit) {
       this.emitState();
     }
@@ -1781,12 +1802,10 @@ class RuntimeManager extends EventEmitter {
     if (
       (partial.customSecretKey !== undefined || partial.randomizeSecretKey) &&
       this.phase === "connected" &&
-      this.sessionPort &&
-      !this.settings.rotateKeyEachSession
+      this.sessionPort
     ) {
       this.sessionSecret = this.settings.persistedSecretKey;
-      this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
-      this.ensureBackendSse(this.sessionPort, this.sessionSecret);
+      void this._triggerActiveBackendReload();
     } else if (
       (partial.deviceName !== undefined ||
         partial.language !== undefined ||
@@ -1797,8 +1816,7 @@ class RuntimeManager extends EventEmitter {
       this.sessionPort &&
       this.sessionSecret
     ) {
-      this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
-      void this.notifyBackendReload(this.sessionPort, this.sessionSecret);
+      void this._triggerActiveBackendReload();
     }
 
     if (languageChanged) {
@@ -2518,14 +2536,46 @@ class RuntimeManager extends EventEmitter {
   }
 
   async notifyBackendReload(port, secret) {
-    if (!port || !secret) return;
+    if (!port || !secret) return false;
     try {
-      await fetch(`http://127.0.0.1:${port}/__local_admin/reload`, {
+      const res = await fetch(`http://127.0.0.1:${port}/__local_admin/reload`, {
         method: "POST",
         headers: { "x-secret-key": secret },
         signal: AbortSignal.timeout(2000),
       });
-    } catch {}
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  _triggerActiveBackendReload() {
+    if (this.phase !== "connected" || !this.sessionPort || !this.sessionSecret) {
+      return Promise.resolve(false);
+    }
+    const port = this.sessionPort;
+    const secret = this.sessionSecret;
+    this.writeSessionEnvFile(port, secret);
+    const p = this.notifyBackendReload(port, secret)
+      .then((ok) => {
+        if (!this.disposed && this.phase === "connected" && this.sessionPort === port && this.sessionSecret === secret) {
+          this.ensureBackendSse(port, secret);
+        }
+        return ok;
+      })
+      .finally(() => {
+        if (this._pendingReloadPromise === p) {
+          this._pendingReloadPromise = null;
+        }
+      });
+    this._pendingReloadPromise = p;
+    return p;
+  }
+
+  async waitForPendingReload() {
+    if (this._pendingReloadPromise) {
+      await this._pendingReloadPromise.catch(() => {});
+    }
   }
 
   async spawnBackend(gen, port) {

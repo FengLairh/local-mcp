@@ -69,9 +69,28 @@ const SECURITY_HEADERS = {
 export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
   const bootSalt = randomBytes(24).toString("hex");
   const loginFailures = new Map();
-  const sseClients = new Set();
+  const sseClients = new Map();
   const sessionCtl = createSessionController({ config, agentHub, homeDir });
   const copyModuleSource = readFileSync(path.join(UI_DIR, "copy.js"));
+
+  function revokeStaleSseClients() {
+    if (sseClients.size === 0) return;
+    if (config.state.connectionMode === "local") return;
+    const activeSecret = String(config.state.secretKey || "");
+    for (const [clientRes, meta] of sseClients.entries()) {
+      if (meta.secretKey !== activeSecret) {
+        sseClients.delete(clientRes);
+        try {
+          clientRes.write(`data: ${JSON.stringify({ type: "auth_revoked", time: new Date().toISOString() })}\n\n`);
+        } catch {}
+        try {
+          clientRes.end();
+        } catch {}
+      }
+    }
+  }
+
+  config?.onSecretRotated?.(() => revokeStaleSseClients());
 
   function requestCopy(req) {
     const acceptLang = String(req.headers["accept-language"] || "").split(",")[0].trim();
@@ -120,9 +139,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
   }
 
   function broadcastSse(event) {
+    revokeStaleSseClients();
     if (sseClients.size === 0) return;
     const data = `data: ${JSON.stringify(event)}\n\n`;
-    for (const res of sseClients) {
+    for (const [res] of sseClients) {
       try { res.write(data); } catch { sseClients.delete(res); }
     }
   }
@@ -377,7 +397,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         Connection: "keep-alive",
       });
       res.write(`data: ${JSON.stringify({ type: "connected", time: new Date().toISOString() })}\n\n`);
-      sseClients.add(res);
+      sseClients.set(res, {
+        secretKey: String(config.state.secretKey || ""),
+        connectionMode: config.state.connectionMode,
+      });
       req.on("close", () => sseClients.delete(res));
       return true;
     }
@@ -389,7 +412,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
   function close() {
     clearInterval(pulseTimer);
     sessionCtl.close();
-    for (const res of sseClients) {
+    for (const [res] of sseClients) {
       try { res.end(); } catch {}
     }
     sseClients.clear();

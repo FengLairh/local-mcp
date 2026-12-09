@@ -33,6 +33,9 @@ function handleLocalAdmin(req, res, url) {
     return true;
   }
   if (!auth.hasValidSecretKey(req, url)) {
+    config.reload({ force: true });
+  }
+  if (!auth.hasValidSecretKey(req, url)) {
     sendJson(res, 401, { error: "Local admin requires a valid secret key." });
     return true;
   }
