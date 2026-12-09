@@ -130,15 +130,25 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 由 **Tong Li（QuietPhoenix）** 独立设计与维护。工具本体持续开源；如需 MCP / Agent 工具链定制开发、企业私有化接入、桌面与浏览器自动化方案，或有技术交流与团队机会，欢迎联系：
 
 - **QQ 交流群**：`801123215`
-- **微信**：`Quiet_Phoenix`（请备注 `LocalMCP`）
+- **微信**：`Quiet_Phoenix`（请备注 `LocalMCP` 拉群）
+- **X (Twitter)**：[@sses_alain](https://x.com/sses_alain)
 - **邮箱**：`tongfeng5861#foxmail.com`（请将 `#` 替换为 `@`）
 - **个人博客**：[www.quietphoenix.top](https://www.quietphoenix.top)
 - **GitHub**：[@ssesweb](https://github.com/ssesweb)
 - **友链社区**：[LINUX DO](https://linux.do) — 新的理想型开发者社区
 
-<p>
-  <img src="qq-group-qr.webp" width="168" alt="本地智控 QQ 交流群二维码 (801123215)" />
-</p>
+<table>
+  <tr>
+    <td align="center">
+      <img src="qq-group-qr.webp" width="168" alt="本地智控 QQ 交流群二维码 (801123215)" /><br />
+      <sub>QQ 交流群（801123215）</sub>
+    </td>
+    <td align="center">
+      <img src="wechat-qr.webp" width="168" alt="作者微信二维码 (Quiet_Phoenix，备注 LocalMCP 拉群)" /><br />
+      <sub>微信扫码（备注 LocalMCP 拉群）</sub>
+    </td>
+  </tr>
+</table>
 
 <br>
 
