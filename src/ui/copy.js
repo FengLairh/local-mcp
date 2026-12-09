@@ -519,7 +519,7 @@ const ZH_COPY = Object.freeze({
       wechatGroupLabel: "微信交流群",
       qqGroupLabel: "QQ 交流群",
       scanJoinBtn: "扫码进群",
-      scanWechatBtn: "个人二维码",
+      scanWechatBtn: "扫码添加",
       wechatLabel: "作者微信",
       emailLabel: "联系邮箱",
       copyBtn: "复制",

@@ -4545,11 +4545,12 @@ export default function App() {
                         <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                           {AUTHOR_QQ_GROUP}
                         </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="grid shrink-0 grid-cols-[76px_56px] items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="w-full px-0"
                             onClick={() => {
                               setCommunityQrTab("qq");
                               setManualCommunityOpen(true);
@@ -4561,6 +4562,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="w-full px-0"
                             onClick={async () => {
                               await api.invoke("copyText", { text: AUTHOR_QQ_GROUP });
                               pushToast(dCopy.settings.copiedQqToast.replace("{val}", AUTHOR_QQ_GROUP));
@@ -4575,11 +4577,12 @@ export default function App() {
                         <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                           {AUTHOR_WECHAT}
                         </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="grid shrink-0 grid-cols-[76px_56px] items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="w-full px-0"
                             onClick={() => {
                               setCommunityQrTab("wechatAuthor");
                               setManualCommunityOpen(true);
@@ -4591,6 +4594,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="w-full px-0"
                             onClick={async () => {
                               await api.invoke("copyText", { text: AUTHOR_WECHAT });
                               pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
@@ -4605,11 +4609,12 @@ export default function App() {
                         <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                           {WECHAT_GROUP_NAME}
                         </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="grid shrink-0 grid-cols-[76px_56px] items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="w-full px-0"
                             onClick={() => {
                               setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
                               setCommunityQrTab("wechat");
@@ -4618,6 +4623,7 @@ export default function App() {
                           >
                             {dCopy.settings.scanJoinBtn}
                           </Button>
+                          <span aria-hidden="true" />
                         </div>
                       </div>
                       <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
@@ -4625,11 +4631,13 @@ export default function App() {
                         <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                           {getAuthorEmail()}
                         </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="grid shrink-0 grid-cols-[76px_56px] items-center gap-1.5">
+                          <span aria-hidden="true" />
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
+                            className="w-full px-0"
                             onClick={async () => {
                               await api.invoke("copyText", { text: getAuthorEmail() });
                               pushToast(dCopy.settings.copiedEmailToast);
