@@ -4057,12 +4057,12 @@ export default function App() {
                       <p className="py-3 text-[13.5px] leading-relaxed text-muted-foreground">
                         {dCopy.settings.aboutDesc}
                       </p>
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.qqGroupLabel}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[13.5px] text-muted-foreground">
-                            {AUTHOR_QQ_GROUP}
-                          </span>
+                      <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
+                        <span className="truncate text-[14px] text-foreground">{dCopy.settings.qqGroupLabel}</span>
+                        <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                          {AUTHOR_QQ_GROUP}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
@@ -4087,12 +4087,12 @@ export default function App() {
                           </Button>
                         </div>
                       </div>
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.wechatLabel}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[13.5px] text-muted-foreground">
-                            {AUTHOR_WECHAT}
-                          </span>
+                      <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
+                        <span className="truncate text-[14px] text-foreground">{dCopy.settings.wechatLabel}</span>
+                        <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                          {AUTHOR_WECHAT}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
@@ -4117,12 +4117,12 @@ export default function App() {
                           </Button>
                         </div>
                       </div>
-                      <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">{dCopy.settings.emailLabel}</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[13.5px] text-muted-foreground">
-                            {getAuthorEmail()}
-                          </span>
+                      <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
+                        <span className="truncate text-[14px] text-foreground">{dCopy.settings.emailLabel}</span>
+                        <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                          {getAuthorEmail()}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
                           <Button
                             type="button"
                             variant="outline"
