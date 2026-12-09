@@ -1,39 +1,35 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "v0.2.0 大版本升级，建议下载全量安装包覆盖升级：彻底修复 Windows 热更新重启回退旧版、NTFS Junction 触发 EPERM 以及缓存清理误删活跃热更目录等底层问题（含社区 PR #3）",
-    "多引擎实时协同与无头路由升级：打通 DSH 原生 HTTP RPC、ZCode zcode_inbox 与 Claude Code claude_inbox 活会话唤醒，支持无头守护进程按需拉起及可用性问题引导",
-    "05 引导、06 技能与 07 扩展技能全面重构：支持自动发现并直连多工具全局 .md（Codex / Claude Code / OpenCode / Antigravity / Gemini）、常用技能置顶（上限 10 个优先传入 MCP）及独立扩展技能页",
-    "新增 AI Agent 一键安装与 FRP 自动配置指南（docs/AGENT_SETUP.md）、桌面端一键复制提示词、外部修改 desktop-settings.json 热同步、重启应用按钮及微信/X 社区入口"
+    "修复 Windows 静默全量更新与卸载脚本随主进程退出被终止的问题：改用系统内置 wscript.exe 无黑框脱离拉起 PowerShell，并在子进程环境中清除热更标记，确保 MSI 静默升级与重启稳定执行",
+    "优化 GitHub Release 页面多语言排版：顶部下载表与一行安装改为语言中性展示，英/中/日三语更新说明平等折叠",
+    "包含 v0.2.0 全部升级：多引擎实时会话唤醒（DSH / ZCode / Claude Code）、05 引导多工具全局 .md 自动发现、06 技能最多 10 个常用置顶、07 扩展技能独立页、FRP Agent 一键提示词与热更重启修复"
   ],
   "notesI18n": {
     "zh": [
-      "v0.2.0 大版本升级，建议下载全量安装包覆盖升级：彻底修复 Windows 热更新重启回退旧版、NTFS Junction 触发 EPERM 以及缓存清理误删活跃热更目录等底层问题（含社区 PR #3）",
-      "多引擎实时协同与无头路由升级：打通 DSH 原生 HTTP RPC、ZCode zcode_inbox 与 Claude Code claude_inbox 活会话唤醒，支持无头守护进程按需拉起及可用性问题引导",
-      "05 引导、06 技能与 07 扩展技能全面重构：支持自动发现并直连多工具全局 .md（Codex / Claude Code / OpenCode / Antigravity / Gemini）、常用技能置顶（上限 10 个优先传入 MCP）及独立扩展技能页",
-      "新增 AI Agent 一键安装与 FRP 自动配置指南（docs/AGENT_SETUP.md）、桌面端一键复制提示词、外部修改 desktop-settings.json 热同步、重启应用按钮及微信/X 社区入口"
+      "修复 Windows 静默全量更新与卸载脚本随主进程退出被终止的问题：改用系统内置 wscript.exe 无黑框脱离拉起 PowerShell，并在子进程环境中清除热更标记，确保 MSI 静默升级与重启稳定执行",
+      "优化 GitHub Release 页面多语言排版：顶部下载表与一行安装改为语言中性展示，英/中/日三语更新说明平等折叠",
+      "包含 v0.2.0 全部升级：多引擎实时会话唤醒（DSH / ZCode / Claude Code）、05 引导多工具全局 .md 自动发现、06 技能最多 10 个常用置顶、07 扩展技能独立页、FRP Agent 一键提示词与热更重启修复"
     ],
     "en": [
-      "v0.2.0 major release — full installer upgrade recommended: fixes Windows hot-update relaunch fallback to old versions, NTFS Junction EPERM errors, and active hot-dir protection during cache cleanup (includes PR #3)",
-      "Upgraded multi-engine live wakeup & headless routing: native DSH HTTP RPC, ZCode zcode_inbox, and Claude Code claude_inbox live session push, on-demand headless daemon startup, and structured availability hints",
-      "Revamped 05 Guide, 06 Local Skills, and 07 Extension Skills: auto-discovers global .md rules (Codex / Claude Code / OpenCode / Antigravity / Gemini), supports pinning up to 10 skills for priority MCP injection, and splits built-in packs into a dedicated page",
-      "Added AI Agent one-click setup & FRP automation spec (docs/AGENT_SETUP.md), Copy Prompt for Agent button, external desktop-settings.json hot-sync, Restart App action, and WeChat/X community links"
+      "Fixed Windows silent MSI updater and uninstall scripts terminating prematurely when the parent Electron process exits: now launched cleanly via built-in wscript.exe with zero console flash and stripped hot-override env vars",
+      "Unified GitHub Release page multi-language layout with a language-neutral download header and uniformly collapsed EN/ZH/JA release notes",
+      "Includes all v0.2.0 upgrades: multi-engine live wakeup (DSH / ZCode / Claude Code), multi-tool global .md discovery in 05 Guide, pinning up to 10 skills in 06 Local Skills, dedicated 07 Extension Skills page, and FRP Agent setup prompt"
     ],
     "ja": [
-      "v0.2.0 メジャーアップデート（フルインストーラーでの上書き更新を推奨）：Windows 熱更新の再起動時ロールバック、NTFS Junction の EPERM エラー、キャッシュ削除時の稼働中ディレクトリ保護を修正（PR #3 を統合）",
-      "マルチエンジン即時起動とヘッドレス経路を強化：DSH ネイティブ HTTP RPC、ZCode zcode_inbox、Claude Code claude_inbox のライブセッション通知および可用性ヒントに対応",
-      "05 ガイド・06 ローカルスキル・07 拡張スキルを刷新：複数ツールのグローバル .md 自動検出、最大 10 件のスキル固定（MCP 優先注入）、および拡張スキルの独立ページ化を実装",
-      "AI Agent 向け自動セットアップ/FRP 構成ガイド（docs/AGENT_SETUP.md）、設定指示コピーボタン、desktop-settings.json 外部変更のホット同期、アプリ再起動ボタンを追加"
+      "Windows サイレント MSI 更新・アンインストールスクリプトが親プロセス終了時に中断される問題を修正：wscript.exe による非表示分離起動と熱更新環境変数のクリアに対応",
+      "GitHub Release ページの多言語レイアウトを統一：上部ダウンロード表を言語中立化し、英・中・日の更新内容を均等に折りたたみ表示",
+      "v0.2.0 の全機能を包含：マルチエンジン即時起動（DSH / ZCode / Claude Code）、05 ガイドの複数ツール .md 自動検出、最大 10 件のスキル固定、07 拡張スキル独立ページ、FRP Agent 設定指示コピー"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/patch-LocalMCP-0.2.0-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/patch-LocalMCP-0.2.1-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-mac-arm64.dmg"
   }
 }
