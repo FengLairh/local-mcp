@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 
 import { isPidAlive, isUuid, killProcessTree } from "../agents/providers.js";
 import { sanitizeSensitiveText } from "../agents/store.js";
-import { readArmedZCodeSession } from "../agents/zcode-inbox.js";
+import { readArmedEngineSession, readArmedZCodeSession } from "../agents/zcode-inbox.js";
 
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
 const MAX_SESSIONS_PER_ENGINE = 24;
@@ -1011,11 +1011,13 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
   }
 
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const claudeInboxRoot = path.join(homeDir, ".local-mcp", "mesh-inbox", "claude");
   return candidates.slice(0, MAX_SESSIONS_PER_ENGINE).map((f) => {
     const sessionId = f.name.replace(/\.jsonl$/i, "");
     const fullId = `claude:${sessionId}`;
     const needFull = detailTargetId === fullId;
-    return withSummaryCache(`claude:${f.full}`, f.mtimeMs, needFull, () => {
+    const armed = readArmedEngineSession("claude", sessionId, { inboxRoot: claudeInboxRoot });
+    const base = withSummaryCache(`claude:${f.full}`, f.mtimeMs, needFull, () => {
       const win = readJsonLinesWindow(f.full, {
         headBytes: 32768,
         tailBytes: needFull ? 229376 : 49152,
@@ -1149,6 +1151,11 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
         timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
       };
     });
+    return {
+      ...base,
+      inboxArmed: Boolean(armed),
+      ...(armed?.pid ? { watcherPid: armed.pid } : {}),
+    };
   });
 }
 
@@ -1684,6 +1691,18 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
           item.foregroundPush = Boolean(p.windowDetected);
           item.queueSupported = false;
           item.transport = p.windowDetected ? "cua_ui" : p.bundledBin ? "zcode_cli" : "inbox";
+        }
+      } else if (item.engine === "claude") {
+        if (item.inboxArmed) {
+          item.canReply = true;
+          item.foregroundPush = true;
+          item.queueSupported = true;
+          item.transport = "claude_inbox";
+        } else if (p?.available && p?.supportsPush) {
+          item.canReply = true;
+          item.foregroundPush = Boolean(p.windowDetected);
+          item.queueSupported = false;
+          item.transport = p.windowDetected ? "cua_ui" : p.bundledBin ? "claude_cli" : "inbox";
         }
       } else if (p?.available && p?.supportsPush) {
         item.canReply = true;

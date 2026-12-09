@@ -21,7 +21,17 @@ function renderZCodeWatchCommandPrefix(skillDir = "") {
   return `node "${scriptPath}"`;
 }
 
-function renderMeshSkillDocs(cmd, watchCmd = "node zcode-inbox-watch.mjs") {
+function renderMeshWatchCommandPrefix(skillDir = "") {
+  if (!skillDir) return "node mesh-inbox-watch.mjs";
+  const scriptPath = path.join(path.resolve(skillDir), "mesh-inbox-watch.mjs");
+  return `node "${scriptPath}"`;
+}
+
+function renderMeshSkillDocs(
+  cmd,
+  watchCmd = "node zcode-inbox-watch.mjs",
+  meshWatchCmd = "node mesh-inbox-watch.mjs"
+) {
   return {
     zh: `---
 name: localmcp-mesh
@@ -58,10 +68,11 @@ ${MESH_MANAGED_MARKER}
    - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--title "<标题>"] [--task-id <id>]\`
    - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`
 
-## ZCode 活会话前台唤醒（\`zcode_inbox\`）
-- ZCode 桌面端不暴露外部控制端口；如需让外部智能体实时唤醒并连续排队到某条运行中的 ZCode 会话，**目标 ZCode 会话需先用 Shell 后台模式（\`run_in_background\`）挂起监听**：
-  \`${watchCmd} --session <ZCODE_SESSION_ID>\`
-- 收到一批消息后监听进程会打印 JSON 并退出，触发 ZCode 后台任务完成通知自动开启新一轮；处理完后请重新挂起监听。未挂监听时将自动回退到 CUA / CLI 续跑。
+## ZCode / Claude Code 活会话前台唤醒（\`zcode_inbox\` / \`claude_inbox\`）
+- ZCode 桌面端与 Claude Code CLI 均不暴露外部控制端口；如需让外部智能体实时唤醒并连续排队到某条运行中的会话，**目标会话需先用后台 Shell（\`run_in_background\`）挂起监听**：
+  - ZCode：\`${watchCmd} --session <ZCODE_SESSION_ID>\`
+  - Claude Code：\`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
+- 收到一批消息后监听进程会打印 JSON 并退出，触发宿主后台任务完成通知自动开启新一轮；处理完后请重新挂起监听。未挂监听时将自动回退到 CUA / CLI 续跑。
 - 注意：通过独立 \`zcode_cli\` 新建的会话**不会实时出现在已打开的 ZCode 桌面端侧边栏**，且独立命令行需先完成 \`zcode login bigmodel\` 登录。
 `,
     en: `---
@@ -99,10 +110,11 @@ ${MESH_MANAGED_MARKER}
    - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--title "<title>"] [--task-id <id>]\`
    - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`
 
-## ZCode Live Session Wakeup (\`zcode_inbox\`)
-- ZCode Desktop exposes no external local control port. To allow external agents to wake and queue messages into an active ZCode session, **the target ZCode session must first arm the watcher with Shell \`run_in_background\`**:
-  \`${watchCmd} --session <ZCODE_SESSION_ID>\`
-- When messages arrive, the watcher prints them as JSON lines and exits to trigger ZCode's native background-task completion wakeup. Re-arm the watcher after handling each batch; unarmed sessions fall back to CUA / CLI resume.
+## ZCode / Claude Code Live Session Wakeup (\`zcode_inbox\` / \`claude_inbox\`)
+- Neither ZCode Desktop nor Claude Code CLI exposes an external local control port. To allow external agents to wake and queue messages into an active session, **the target session must first arm the watcher with background Shell (\`run_in_background\`)**:
+  - ZCode: \`${watchCmd} --session <ZCODE_SESSION_ID>\`
+  - Claude Code: \`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
+- When messages arrive, the watcher prints them as JSON lines and exits to trigger the host's native background-task completion wakeup. Re-arm the watcher after handling each batch; unarmed sessions fall back to CUA / CLI resume.
 - Note: Sessions created via standalone \`zcode_cli\` **do not appear live in an already-open ZCode Desktop sidebar**, and the standalone CLI requires \`zcode login bigmodel\` first.
 `,
     ja: `---
@@ -140,10 +152,11 @@ ${MESH_MANAGED_MARKER}
    - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--title "<タイトル>"] [--task-id <id>]\`
    - 受信箱確認：\`${cmd} inbox <AGENT_ID> [--all]\`
 
-## ZCode ライブセッション起動（\`zcode_inbox\`）
-- ZCode デスクトップは外部制御ポートを公開していません。稼働中の ZCode セッションを外部からリアルタイム起動・キュー投入するには、**対象 ZCode セッション内で Shell の \`run_in_background\` を使って監視プロセスを待機させてください**：
-  \`${watchCmd} --session <ZCODE_SESSION_ID>\`
-- メッセージ到着時に監視プロセスが JSON を出力して終了し、ZCode のバックグラウンド完了通知で自動的に次ターンが起動されます。処理後は再度監視を待機させてください。未待機時は CUA / CLI 再開へフォールバックします。
+## ZCode / Claude Code ライブセッション起動（\`zcode_inbox\` / \`claude_inbox\`）
+- ZCode デスクトップおよび Claude Code CLI は外部制御ポートを公開していません。稼働中のセッションを外部からリアルタイム起動・キュー投入するには、**対象セッション内でバックグラウンド Shell（\`run_in_background\`）を使って監視プロセスを待機させてください**：
+  - ZCode：\`${watchCmd} --session <ZCODE_SESSION_ID>\`
+  - Claude Code：\`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
+- メッセージ到着時に監視プロセスが JSON を出力して終了し、ホストのバックグラウンド完了通知で自動的に次ターンが起動されます。処理後は再度監視を待機させてください。未待機時は CUA / CLI 再開へフォールバックします。
 - 注意：独立 \`zcode_cli\` で作成したセッションは**既に開いている ZCode デスクトップのサイドバーにはリアルタイム表示されません**。また独立 CLI の利用には事前の \`zcode login bigmodel\` が必要です。
 `,
   };
@@ -398,11 +411,26 @@ function tryDirectZCodeInboxFallback(toolName, toolArgs) {
   const rawTo = String(toolArgs.to_agent || "").trim();
   const explicitEngine = String(toolArgs.engine || "").trim().toLowerCase();
   const isZCode = /^zcode:/i.test(rawTo) || explicitEngine === "zcode";
-  if (!isZCode) return null;
-  const sendScript = path.join(path.dirname(fileURLToPath(import.meta.url)), "zcode-inbox-send.mjs");
-  if (!fs.existsSync(sendScript)) return null;
+  const isClaude = /^claude:/i.test(rawTo) || explicitEngine === "claude";
+  if (!isZCode && !isClaude) return null;
+  const engine = isClaude ? "claude" : "zcode";
+  const baseDir = path.dirname(fileURLToPath(import.meta.url));
+  const meshSendScript = path.join(baseDir, "mesh-inbox-send.mjs");
+  const legacySendScript = path.join(baseDir, "zcode-inbox-send.mjs");
+  const sendScript =
+    engine === "claude"
+      ? fs.existsSync(meshSendScript)
+        ? meshSendScript
+        : ""
+      : fs.existsSync(legacySendScript)
+      ? legacySendScript
+      : fs.existsSync(meshSendScript)
+      ? meshSendScript
+      : "";
+  if (!sendScript) return null;
   const args = [
     sendScript,
+    ...(sendScript === meshSendScript ? ["--engine", engine] : []),
     "--to",
     rawTo,
     "--from",
@@ -423,7 +451,7 @@ function tryDirectZCodeInboxFallback(toolName, toolArgs) {
       action: "send",
       toAgent: rawTo,
       delivery: "push",
-      transport: "zcode_inbox",
+      transport: engine + "_inbox",
       foregroundVisible: true,
       directFallback: true,
       ...receipt,
@@ -431,7 +459,7 @@ function tryDirectZCodeInboxFallback(toolName, toolArgs) {
   }
   return {
     ok: false,
-    directFallbackError: String(res.stderr || res.stdout || "").trim() || ("zcode-inbox-send exited with " + res.status),
+    directFallbackError: String(res.stderr || res.stdout || "").trim() || (path.basename(sendScript) + " exited with " + res.status),
   };
 }
 
@@ -627,23 +655,41 @@ const ZCODE_INBOX_SEND_SCRIPT = fs.readFileSync(
   new URL("../agents/zcode-inbox-send.mjs", import.meta.url),
   "utf8"
 );
+const MESH_INBOX_WATCH_SCRIPT = fs.readFileSync(
+  new URL("../agents/mesh-inbox-watch.mjs", import.meta.url),
+  "utf8"
+);
+const MESH_INBOX_SEND_SCRIPT = fs.readFileSync(
+  new URL("../agents/mesh-inbox-send.mjs", import.meta.url),
+  "utf8"
+);
 
 export function buildMeshSkillFiles(localePref = "auto", { skillDir = "" } = {}) {
   const code = resolveRuntimeLocale(localePref);
   const docs = renderMeshSkillDocs(
     renderMeshCommandPrefix(skillDir),
-    renderZCodeWatchCommandPrefix(skillDir)
+    renderZCodeWatchCommandPrefix(skillDir),
+    renderMeshWatchCommandPrefix(skillDir)
   );
   return {
     "SKILL.md": docs[code] || docs.zh,
     "mesh.mjs": MESH_SCRIPT,
     "zcode-inbox-watch.mjs": ZCODE_INBOX_WATCH_SCRIPT,
     "zcode-inbox-send.mjs": ZCODE_INBOX_SEND_SCRIPT,
+    "mesh-inbox-watch.mjs": MESH_INBOX_WATCH_SCRIPT,
+    "mesh-inbox-send.mjs": MESH_INBOX_SEND_SCRIPT,
   };
 }
 
 const REQUIRED_MANAGED_FILENAMES = ["SKILL.md", "mesh.mjs"];
-const MANAGED_FILENAMES = ["SKILL.md", "mesh.mjs", "zcode-inbox-watch.mjs", "zcode-inbox-send.mjs"];
+const MANAGED_FILENAMES = [
+  "SKILL.md",
+  "mesh.mjs",
+  "zcode-inbox-watch.mjs",
+  "zcode-inbox-send.mjs",
+  "mesh-inbox-watch.mjs",
+  "mesh-inbox-send.mjs",
+];
 const LEGACY_EN_HEADER = "description: Discover local agents, dispatch a requested task and read its receipt through LocalMCP.";
 
 const stat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });

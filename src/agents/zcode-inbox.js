@@ -24,26 +24,43 @@ function readJsonSafe(filePath) {
   }
 }
 
-export function resolveZCodeInboxRoot(inboxRootOverride, homeDir = os.homedir()) {
+export function resolveEngineInboxRoot(engine = "zcode", inboxRootOverride, homeDir = os.homedir()) {
+  const cleanEngine = String(engine || "zcode").trim().toLowerCase();
   if (inboxRootOverride !== undefined) {
     const clean = String(inboxRootOverride || "").trim();
     return clean ? path.resolve(clean) : "";
   }
-  const envRoot = String(process.env.ZCODE_INBOX_ROOT || "").trim();
-  if (envRoot) return path.resolve(envRoot);
-  return path.join(homeDir || os.homedir(), ".zcode", "mesh-inbox");
+  if (cleanEngine === "zcode") {
+    const envRoot = String(process.env.ZCODE_INBOX_ROOT || "").trim();
+    if (envRoot) return path.resolve(envRoot);
+    return path.join(homeDir || os.homedir(), ".zcode", "mesh-inbox");
+  }
+  const envGeneric = String(process.env.LOCALMCP_MESH_INBOX_ROOT || "").trim();
+  if (envGeneric) return path.join(path.resolve(envGeneric), cleanEngine);
+  return path.join(homeDir || os.homedir(), ".local-mcp", "mesh-inbox", cleanEngine);
+}
+
+export function resolveZCodeInboxRoot(inboxRootOverride, homeDir = os.homedir()) {
+  return resolveEngineInboxRoot("zcode", inboxRootOverride, homeDir);
+}
+
+export function normalizeEngineSessionId(engine, raw) {
+  const cleanEngine = String(engine || "zcode").trim().toLowerCase();
+  const re = new RegExp(`^${cleanEngine}:`, "i");
+  return String(raw || "").trim().replace(re, "").trim();
 }
 
 export function normalizeZCodeSessionId(raw) {
-  return String(raw || "").trim().replace(/^zcode:/i, "").trim();
+  return normalizeEngineSessionId("zcode", raw);
 }
 
-export function readArmedZCodeSession(
+export function readArmedEngineSession(
+  engine,
   sessionId,
   { inboxRoot, homeDir = os.homedir(), staleMs = DEFAULT_ZCODE_INBOX_STALE_MS, nowMs = Date.now(), isAliveFn = isPidAliveDefault } = {}
 ) {
-  const cleanId = normalizeZCodeSessionId(sessionId);
-  const root = resolveZCodeInboxRoot(inboxRoot, homeDir);
+  const cleanId = normalizeEngineSessionId(engine, sessionId);
+  const root = resolveEngineInboxRoot(engine, inboxRoot, homeDir);
   if (!cleanId || !root) return null;
   const armedPath = path.join(root, cleanId, "armed.json");
   if (!existsSync(armedPath)) return null;
@@ -52,6 +69,7 @@ export function readArmedZCodeSession(
   const heartbeatAt = Number(armed.heartbeatAt || 0);
   if (!heartbeatAt || nowMs - heartbeatAt > staleMs) return null;
   return {
+    engine: String(engine || "zcode").trim().toLowerCase(),
     session: cleanId,
     pid: Number(armed.pid),
     heartbeatAt,
@@ -61,20 +79,27 @@ export function readArmedZCodeSession(
   };
 }
 
-export function listArmedZCodeSessions({
-  inboxRoot,
-  homeDir = os.homedir(),
-  staleMs = DEFAULT_ZCODE_INBOX_STALE_MS,
-  nowMs = Date.now(),
-  isAliveFn = isPidAliveDefault,
-} = {}) {
-  const root = resolveZCodeInboxRoot(inboxRoot, homeDir);
+export function readArmedZCodeSession(sessionId, opts = {}) {
+  return readArmedEngineSession("zcode", sessionId, opts);
+}
+
+export function listArmedEngineSessions(
+  engine,
+  {
+    inboxRoot,
+    homeDir = os.homedir(),
+    staleMs = DEFAULT_ZCODE_INBOX_STALE_MS,
+    nowMs = Date.now(),
+    isAliveFn = isPidAliveDefault,
+  } = {}
+) {
+  const root = resolveEngineInboxRoot(engine, inboxRoot, homeDir);
   if (!root || !existsSync(root)) return [];
   const results = [];
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      const armed = readArmedZCodeSession(entry.name, { inboxRoot: root, staleMs, nowMs, isAliveFn });
+      const armed = readArmedEngineSession(engine, entry.name, { inboxRoot: root, staleMs, nowMs, isAliveFn });
       if (armed) results.push(armed);
     }
   } catch {
@@ -84,24 +109,31 @@ export function listArmedZCodeSessions({
   return results;
 }
 
-export async function deliverZCodeInboxMessage({
-  sessionId,
-  from = "localmcp",
-  title = "Agent Notification",
-  body = "",
-  inboxRoot,
-  homeDir = os.homedir(),
-  staleMs = DEFAULT_ZCODE_INBOX_STALE_MS,
-  waitMs = DEFAULT_ZCODE_INBOX_WAIT_MS,
-  isAliveFn = isPidAliveDefault,
-} = {}) {
-  const cleanId = normalizeZCodeSessionId(sessionId);
-  const root = resolveZCodeInboxRoot(inboxRoot, homeDir);
+export function listArmedZCodeSessions(opts = {}) {
+  return listArmedEngineSessions("zcode", opts);
+}
+
+export async function deliverEngineInboxMessage(
+  engine,
+  {
+    sessionId,
+    from = "localmcp",
+    title = "Agent Notification",
+    body = "",
+    inboxRoot,
+    homeDir = os.homedir(),
+    staleMs = DEFAULT_ZCODE_INBOX_STALE_MS,
+    waitMs = DEFAULT_ZCODE_INBOX_WAIT_MS,
+    isAliveFn = isPidAliveDefault,
+  } = {}
+) {
+  const cleanId = normalizeEngineSessionId(engine, sessionId);
+  const root = resolveEngineInboxRoot(engine, inboxRoot, homeDir);
   const cleanBody = String(body || "");
   if (!cleanId || !root || !cleanBody.trim()) {
     return { ok: false, reason: "invalid_arguments" };
   }
-  const armed = readArmedZCodeSession(cleanId, { inboxRoot: root, staleMs, isAliveFn });
+  const armed = readArmedEngineSession(engine, cleanId, { inboxRoot: root, staleMs, isAliveFn });
   if (!armed) {
     return { ok: false, reason: "not_armed" };
   }
@@ -114,6 +146,7 @@ export async function deliverZCodeInboxMessage({
   const id = `msg_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
   const envelope = {
     v: 1,
+    engine: String(engine || "zcode").trim().toLowerCase(),
     id,
     from: String(from || "localmcp").trim(),
     to: cleanId,
@@ -163,4 +196,8 @@ export async function deliverZCodeInboxMessage({
     sessionId: cleanId,
     watcherPid: armed.pid,
   };
+}
+
+export async function deliverZCodeInboxMessage(opts = {}) {
+  return deliverEngineInboxMessage("zcode", opts);
 }

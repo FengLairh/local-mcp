@@ -138,21 +138,21 @@ export class AgentHub {
       const mapScannedSession = (s) => {
         const meta = pushMetaFor(s.engine);
         const p = probeMap.get(s.engine);
-        const zcodeOverride =
-          s.engine === "zcode"
+        const inboxEngineOverride =
+          s.engine === "zcode" || s.engine === "claude"
             ? s.inboxArmed
               ? {
                   inboxArmed: true,
                   supportsPush: true,
                   foregroundPush: true,
                   queueSupported: true,
-                  transport: "zcode_inbox",
+                  transport: `${s.engine}_inbox`,
                 }
               : {
                   inboxArmed: false,
                   foregroundPush: Boolean(p?.windowDetected),
                   queueSupported: false,
-                  transport: p?.windowDetected ? "cua_ui" : p?.bundledBin ? "zcode_cli" : "inbox",
+                  transport: p?.windowDetected ? "cua_ui" : p?.bundledBin ? `${s.engine}_cli` : "inbox",
                 }
             : {};
         return {
@@ -164,7 +164,7 @@ export class AgentHub {
           ...(s.cwd ? { cwd: s.cwd } : {}),
           status: mapUiStatus(s.status),
           ...meta,
-          ...zcodeOverride,
+          ...inboxEngineOverride,
           updatedAt: s.updatedAt || new Date(s.mtimeMs || 0).toISOString(),
           preview: String(s.preview || "").slice(0, 140),
         };
