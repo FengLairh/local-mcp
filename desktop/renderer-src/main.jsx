@@ -1,6 +1,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
+import { Minus, Terminal, X } from "lucide-react";
 import App from "./App.jsx";
+import { ICON_CLS, ICON_SIZE, ICON_STROKE, ICON_STROKE_BRAND } from "./lib/icons.js";
 import "./styles.css";
 
 const desktopApi = typeof window !== "undefined" ? window.mcpDesktop : null;
@@ -139,8 +141,11 @@ class DesktopErrorBoundary extends React.Component {
     return (
       <div className="flex h-full flex-col bg-background text-foreground">
         <header className={`win-dragbar ${isMac ? "is-mac" : ""}`}>
-          <div className="flex h-full items-center gap-2">
+          <div className="flex h-full items-center gap-2.5">
             {isMac && <span className="mac-divider" aria-hidden="true" />}
+            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
+              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
+            </span>
             <span className="text-[14px] font-semibold">本地智控</span>
             <span className="font-mono text-[13px] text-muted-foreground">// LocalMCP</span>
           </div>
@@ -152,7 +157,7 @@ class DesktopErrorBoundary extends React.Component {
                 aria-label="最小化"
                 onClick={() => desktopApi?.invoke?.("winMinimize")}
               >
-                -
+                <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
               <button
                 type="button"
@@ -160,7 +165,7 @@ class DesktopErrorBoundary extends React.Component {
                 aria-label="关闭"
                 onClick={() => desktopApi?.invoke?.("winClose")}
               >
-                ×
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
             </div>
           )}

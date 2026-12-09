@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUpRight, ChevronRight, Shield, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
 
 const TUTORIAL_STEP_IDS = ["connect", "domain", "context"];
 const TUTORIAL_ASSET_REV = "20261209v4";
@@ -207,7 +208,7 @@ export function QuickGuideModal({
                     className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     onClick={() => onCloseOnly?.()}
                   >
-                    <X size={15} strokeWidth={1.8} />
+                    <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                   </button>
                 </div>
 
@@ -260,7 +261,7 @@ export function QuickGuideModal({
                                 }}
                               >
                                 <span>{item.actionLabel}</span>
-                                <ArrowUpRight size={13} strokeWidth={1.9} />
+                                <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                               </button>
                               {item.secondActionLabel && (
                                 <button
@@ -272,7 +273,7 @@ export function QuickGuideModal({
                                   }}
                                 >
                                   <span>{item.secondActionLabel}</span>
-                                  <ArrowUpRight size={13} strokeWidth={1.9} />
+                                  <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                                 </button>
                               )}
                             </div>
@@ -285,9 +286,9 @@ export function QuickGuideModal({
                                 <React.Fragment key={kIdx}>
                                   {kIdx > 0 && (
                                     <ChevronRight
-                                      size={13}
-                                      strokeWidth={1.9}
-                                      className="shrink-0 text-[#b8821e]/80 dark:text-[#dfb053]/75"
+                                      size={ICON_SIZE.xs}
+                                      strokeWidth={ICON_STROKE}
+                                      className={`${ICON_CLS.xs} text-[#b8821e]/80 dark:text-[#dfb053]/75`}
                                       aria-hidden="true"
                                     />
                                   )}
@@ -406,7 +407,11 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
             <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
             <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-2">
               <div className="flex items-center gap-2">
-                <Shield size={16} strokeWidth={1.9} className="shrink-0 text-[#b8821e] dark:text-[#dfb053]" />
+                <Shield
+                  size={ICON_SIZE.md}
+                  strokeWidth={ICON_STROKE}
+                  className={`${ICON_CLS.md} text-[#b8821e] dark:text-[#dfb053]`}
+                />
                 <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
                   {copy.title}
                 </h3>
@@ -418,7 +423,7 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
                 className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 onClick={() => onCloseOnly?.()}
               >
-                <X size={15} strokeWidth={1.8} />
+                <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
               </button>
             </div>
 

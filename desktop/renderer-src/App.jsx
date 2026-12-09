@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motio
 import {
   ArrowDownUp,
   ArrowUpRight,
+  BookOpen,
   Bot,
   Check,
   ChevronDown,
@@ -38,6 +39,13 @@ import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
+import {
+  ICON_CLS,
+  ICON_SIZE,
+  ICON_STROKE,
+  ICON_STROKE_BRAND,
+  ICON_STROKE_CHECK,
+} from "@/lib/icons";
 import { getUiCopy, pickLocalizedNotes, resolveUiLocale } from "../../src/ui/copy.js";
 import { renderQrSvg } from "../../src/ui/qr.js";
 
@@ -766,9 +774,9 @@ function LibraryPage({
                     : libCopy.showMissingBtn.replace("{n}", String(missingAgentRows.length))}
                 </span>
                 <ChevronDown
-                  size={14}
-                  strokeWidth={1.8}
-                  className={`transition-transform ${showMissing ? "rotate-180" : ""}`}
+                  size={ICON_SIZE.sm}
+                  strokeWidth={ICON_STROKE}
+                  className={`${ICON_CLS.sm} transition-transform ${showMissing ? "rotate-180" : ""}`}
                 />
               </button>
             )}
@@ -816,7 +824,7 @@ function LibraryPage({
                   aria-label={libCopy.openDirBtn}
                   onClick={() => api.invoke("openPath", { path: library.activeDirectory.path })}
                 >
-                  <FolderOpen size={14} strokeWidth={1.8} />
+                  <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                   <span>{libCopy.openDirBtn}</span>
                 </Button>
                 {discoveredDirs.length > 0 && (
@@ -829,7 +837,7 @@ function LibraryPage({
                             String(discoveredDirs.length)
                           )}
                         </span>
-                        <ChevronDown size={13} strokeWidth={1.8} />
+                        <ChevronDown size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                       </Button>
                     </PopoverTrigger>
                     <PopoverContent align="end" className="w-96 p-1.5">
@@ -860,9 +868,9 @@ function LibraryPage({
                               </div>
                               {isCurrent && (
                                 <Check
-                                  size={15}
-                                  strokeWidth={2.2}
-                                  className="shrink-0 text-[#b8821e] dark:text-[#dfb053]"
+                                  size={ICON_SIZE.sm}
+                                  strokeWidth={ICON_STROKE_CHECK}
+                                  className={`${ICON_CLS.sm} text-[#b8821e] dark:text-[#dfb053]`}
                                 />
                               )}
                             </button>
@@ -1016,7 +1024,7 @@ function LibraryPage({
                           aria-pressed={Boolean(skill.pinned)}
                           onClick={() => handleToggleSkillPinned(skill, !skill.pinned)}
                         >
-                          <Pin size={14} strokeWidth={1.9} />
+                          <Pin size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </Button>
                         <Button
                           type="button"
@@ -1035,7 +1043,7 @@ function LibraryPage({
                             )
                           }
                         >
-                          <FolderOpen size={15} strokeWidth={1.8} />
+                          <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </Button>
                         <Switch
                           className="before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-['']"
@@ -1889,7 +1897,7 @@ export default function App() {
         <header className={`win-dragbar ${isMacBoot ? "is-mac" : ""}`}>
           <div className="flex h-full items-center gap-2.5">
             <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
-              <Terminal size={12} strokeWidth={2.4} />
+              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
             </span>
             <span className="text-[14px] font-semibold tracking-tight text-foreground">
               {UI_COPY.brand.name}
@@ -1906,7 +1914,7 @@ export default function App() {
                 aria-label={dCopy.win.minimize}
                 onClick={() => api.invoke("winMinimize")}
               >
-                <Minus size={14} strokeWidth={1.7} />
+                <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
               <button
                 type="button"
@@ -1914,7 +1922,7 @@ export default function App() {
                 aria-label={dCopy.win.maximize}
                 onClick={() => api.invoke("winToggleMaximize")}
               >
-                <Square size={11} strokeWidth={1.7} />
+                <Square size={11} strokeWidth={ICON_STROKE} className={ICON_CLS.winSquare} />
               </button>
               <button
                 type="button"
@@ -1922,7 +1930,7 @@ export default function App() {
                 aria-label={dCopy.win.closeToTray}
                 onClick={() => api.invoke("winClose")}
               >
-                <X size={14} strokeWidth={1.7} />
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
             </div>
           )}
@@ -2191,7 +2199,7 @@ export default function App() {
           {state.platform === "darwin" && <span className="mac-divider" aria-hidden="true" />}
           <div className="flex items-center gap-2.5">
             <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
-              <Terminal size={12} strokeWidth={2.4} />
+              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
             </span>
             <span className="text-[14px] font-semibold tracking-tight text-foreground">
               {UI_COPY.brand.name}
@@ -2211,9 +2219,11 @@ export default function App() {
               onClick={() => setManualGuideOpen(true)}
               className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
             >
-              <span className="font-semibold text-[#b8821e]/85 dark:text-[#dfb053]/85" aria-hidden="true">
-                ?
-              </span>
+              <BookOpen
+                size={ICON_SIZE.xs}
+                strokeWidth={ICON_STROKE}
+                className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
+              />
               <span>{dCopy.quickGuide.triggerLabel}</span>
             </button>
 
@@ -2249,7 +2259,7 @@ export default function App() {
                 aria-label={dCopy.win.minimize}
                 onClick={() => api.invoke("winMinimize")}
               >
-                <Minus size={14} strokeWidth={1.7} />
+                <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
               <button
                 type="button"
@@ -2257,7 +2267,7 @@ export default function App() {
                 aria-label={dCopy.win.maximize}
                 onClick={() => api.invoke("winToggleMaximize")}
               >
-                <Square size={11} strokeWidth={1.7} />
+                <Square size={11} strokeWidth={ICON_STROKE} className={ICON_CLS.winSquare} />
               </button>
               <button
                 type="button"
@@ -2268,7 +2278,7 @@ export default function App() {
                   api.invoke("winClose");
                 }}
               >
-                <X size={14} strokeWidth={1.7} />
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
               </button>
             </div>
           )}
@@ -2315,7 +2325,11 @@ export default function App() {
                   >
                     {item.code}
                   </span>
-                  <Icon size={15} strokeWidth={1.8} className="relative z-10 shrink-0" />
+                  <Icon
+                    size={ICON_SIZE.md}
+                    strokeWidth={ICON_STROKE}
+                    className={`relative z-10 ${ICON_CLS.md}`}
+                  />
                   <span className="relative z-10 truncate">{item.label}</span>
                 </button>
               );
@@ -2340,11 +2354,11 @@ export default function App() {
                   onClick={() => updateSetting({ theme: nextTheme })}
                 >
                   {curTheme === "auto" ? (
-                    <Monitor size={15} strokeWidth={1.7} className="shrink-0" />
+                    <Monitor size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                   ) : curTheme === "light" ? (
-                    <Sun size={15} strokeWidth={1.7} className="shrink-0" />
+                    <Sun size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                   ) : (
-                    <Moon size={15} strokeWidth={1.7} className="shrink-0" />
+                    <Moon size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                   )}
                   <span className="truncate">{themeLabel}</span>
                   <span className="ml-auto flex shrink-0 items-center gap-1" aria-hidden="true">
@@ -2380,7 +2394,11 @@ export default function App() {
                   <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
                 </motion.span>
               )}
-              <SlidersHorizontal size={15} strokeWidth={1.7} className="relative z-10" />
+              <SlidersHorizontal
+                size={ICON_SIZE.md}
+                strokeWidth={ICON_STROKE}
+                className={`relative z-10 ${ICON_CLS.md}`}
+              />
               <span className="relative z-10 truncate">{dCopy.nav.settings}</span>
               {state.updateInfo?.hasUpdate && (
                 <span
@@ -2515,8 +2533,8 @@ export default function App() {
                         <span className="hg-core-sheen" aria-hidden="true" />
                         <span className="relative z-10">
                           <Power
-                            size={24}
-                            strokeWidth={1.7}
+                            size={ICON_SIZE.hero}
+                            strokeWidth={ICON_STROKE}
                             className={
                               state.phase === "connected"
                                 ? "text-[#e0ac42] dark:text-[#dfb053]"
@@ -2665,9 +2683,9 @@ export default function App() {
                                 onClick={() => setShowUrlSecret((v) => !v)}
                               >
                                 {showUrlSecret ? (
-                                  <Eye size={14} strokeWidth={1.8} />
+                                  <Eye size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                                 ) : (
-                                  <EyeOff size={14} strokeWidth={1.8} />
+                                  <EyeOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                                 )}
                               </button>
                             )}
@@ -2697,7 +2715,7 @@ export default function App() {
                               className="shrink-0 gap-1.5 font-medium"
                               onClick={() => setRemoteQrOpen(true)}
                             >
-                              <QrCode size={14} strokeWidth={1.9} />
+                              <QrCode size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               <span>{UI_COPY.remoteModal.button}</span>
                             </Button>
                           </div>
@@ -2724,8 +2742,9 @@ export default function App() {
                                   </span>
                                 </span>
                                 <ChevronDown
-                                  size={14}
-                                  className={`shrink-0 text-muted-foreground transition-transform duration-120 ${
+                                  size={ICON_SIZE.sm}
+                                  strokeWidth={ICON_STROKE}
+                                  className={`${ICON_CLS.sm} text-muted-foreground transition-transform duration-120 ${
                                     providerOpen ? "rotate-180" : ""
                                   }`}
                                 />
@@ -2765,8 +2784,9 @@ export default function App() {
                                         </span>
                                         {selected && (
                                           <Check
-                                            size={14}
-                                            className="shrink-0 text-[#e0ac42] dark:text-[#dfb053]"
+                                            size={ICON_SIZE.sm}
+                                            strokeWidth={ICON_STROKE_CHECK}
+                                            className={`${ICON_CLS.sm} text-[#e0ac42] dark:text-[#dfb053]`}
                                           />
                                         )}
                                       </div>
@@ -2851,7 +2871,12 @@ export default function App() {
                                       })
                                     }
                                   >
-                                    {dCopy.connect.cfContinuePickBtn}
+                                      <span>{dCopy.connect.cfContinuePickBtn}</span>
+                                      <ArrowUpRight
+                                        size={ICON_SIZE.xs}
+                                        strokeWidth={ICON_STROKE}
+                                        className={ICON_CLS.xs}
+                                      />
                                   </Button>
                                 )}
                                 {cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl) ? (
@@ -2980,9 +3005,9 @@ export default function App() {
                               onClick={() => setShowKeyInput((v) => !v)}
                             >
                               {showKeyInput ? (
-                                <Eye size={14} strokeWidth={1.8} />
+                                <Eye size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               ) : (
-                                <EyeOff size={14} strokeWidth={1.8} />
+                                <EyeOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               )}
                             </button>
                           </div>
@@ -3010,7 +3035,7 @@ export default function App() {
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.dirsLabel}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
                           {dCopy.connect.dirsCount.replace("{n}", String(state.allowedRoots.length))}
-                          <ChevronRight size={14} strokeWidth={1.7} />
+                          <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </span>
                       </button>
                       <Separator />
@@ -3025,7 +3050,7 @@ export default function App() {
                           {guideRuleCount > 0
                             ? dCopy.connect.guideCount.replace("{n}", String(guideRuleCount))
                             : guidePreview?.guideSources?.activeFile?.fileName || dCopy.connect.guideFill}
-                          <ChevronRight size={14} strokeWidth={1.7} />
+                          <ChevronRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                         </span>
                       </button>
                     </div>
@@ -3325,7 +3350,7 @@ export default function App() {
                                 activeSrc?.path && api.invoke("openPath", { path: activeSrc.path })
                               }
                             >
-                              <FolderOpen size={14} strokeWidth={1.8} />
+                              <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               <span>{dCopy.guide.sourceOpenBtn}</span>
                             </Button>
 
@@ -3342,7 +3367,7 @@ export default function App() {
                                         String(srcFiles.length)
                                       )}
                                     </span>
-                                    <ChevronDown size={13} strokeWidth={1.8} />
+                                    <ChevronDown size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                                   </Button>
                                 </PopoverTrigger>
                                 <PopoverContent
@@ -3412,9 +3437,9 @@ export default function App() {
                                                 <div className="flex items-center gap-1.5">
                                                   {isCurrent && (
                                                     <Check
-                                                      size={14}
-                                                      strokeWidth={2.4}
-                                                      className="shrink-0 text-[#b8821e] dark:text-[#dfb053]"
+                                                      size={ICON_SIZE.sm}
+                                                      strokeWidth={ICON_STROKE_CHECK}
+                                                      className={`${ICON_CLS.sm} text-[#b8821e] dark:text-[#dfb053]`}
                                                     />
                                                   )}
                                                   <span className="truncate font-medium text-foreground">
@@ -3454,7 +3479,7 @@ export default function App() {
                                                   api.invoke("openPath", { path: file.path });
                                                 }}
                                               >
-                                                <FolderOpen size={14} strokeWidth={1.8} />
+                                                <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                                               </Button>
                                             </div>
                                           );
@@ -3492,8 +3517,9 @@ export default function App() {
                                             )}
                                           </span>
                                           <ChevronRight
-                                            size={14}
-                                            className={`transition-transform ${
+                                            size={ICON_SIZE.sm}
+                                            strokeWidth={ICON_STROKE}
+                                            className={`${ICON_CLS.sm} transition-transform ${
                                               guideShowMissing ? "rotate-90" : ""
                                             }`}
                                           />
@@ -3596,9 +3622,9 @@ export default function App() {
                             : dCopy.guide.manualEmptyMeta}
                         </span>
                         <ChevronDown
-                          size={14}
-                          strokeWidth={1.8}
-                          className={`transition-transform ${guideManualOpen ? "rotate-180" : ""}`}
+                          size={ICON_SIZE.sm}
+                          strokeWidth={ICON_STROKE}
+                          className={`${ICON_CLS.sm} transition-transform ${guideManualOpen ? "rotate-180" : ""}`}
                         />
                       </div>
                     </button>
@@ -3667,9 +3693,9 @@ export default function App() {
                           )}
                         </span>
                         <ChevronDown
-                          size={14}
-                          strokeWidth={1.8}
-                          className={`transition-transform ${guidePreviewOpen ? "rotate-180" : ""}`}
+                          size={ICON_SIZE.sm}
+                          strokeWidth={ICON_STROKE}
+                          className={`${ICON_CLS.sm} transition-transform ${guidePreviewOpen ? "rotate-180" : ""}`}
                         />
                       </div>
                     </button>
@@ -3752,7 +3778,7 @@ export default function App() {
                           });
                         }}
                       >
-                        <ArrowDownUp size={13} strokeWidth={1.8} />
+                        <ArrowDownUp size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                         <span>{logNewestFirst ? dCopy.logs.sortNewest : dCopy.logs.sortOldest}</span>
                       </Button>
                       <Button
@@ -3980,7 +4006,7 @@ export default function App() {
                               }
                             >
                               <span>GitHub</span>
-                              <ArrowUpRight size={13} strokeWidth={2} />
+                              <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                             </Button>
                             {(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
                               <Button
@@ -4209,9 +4235,9 @@ export default function App() {
                               onClick={() => setShowKeyInput((v) => !v)}
                             >
                               {showKeyInput ? (
-                                <Eye size={14} strokeWidth={1.8} />
+                                <Eye size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               ) : (
-                                <EyeOff size={14} strokeWidth={1.8} />
+                                <EyeOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                               )}
                             </button>
                           </div>
@@ -4265,7 +4291,12 @@ export default function App() {
                               })
                             }
                           >
-                            {dCopy.settings.cfOpenAuthPage}
+                            <span>{dCopy.settings.cfOpenAuthPage}</span>
+                            <ArrowUpRight
+                              size={ICON_SIZE.xs}
+                              strokeWidth={ICON_STROKE}
+                              className={ICON_CLS.xs}
+                            />
                           </Button>
                         )}
                         {cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl) ? (
@@ -4488,9 +4519,9 @@ export default function App() {
                             onClick={() => setShowFrpToken((v) => !v)}
                           >
                             {showFrpToken ? (
-                              <Eye size={14} strokeWidth={1.8} />
+                              <Eye size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                             ) : (
-                              <EyeOff size={14} strokeWidth={1.8} />
+                              <EyeOff size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                             )}
                           </button>
                         </div>
@@ -4602,7 +4633,7 @@ export default function App() {
                           }
                         >
                           <span>{dCopy.settings.blogBtn}</span>
-                          <ArrowUpRight size={13} strokeWidth={2} />
+                          <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                         </Button>
                         <Button
                           type="button"
@@ -4616,7 +4647,7 @@ export default function App() {
                           }
                         >
                           <span>X</span>
-                          <ArrowUpRight size={13} strokeWidth={2} />
+                          <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                         </Button>
                         <Button
                           type="button"
@@ -4629,9 +4660,9 @@ export default function App() {
                             })
                           }
                         >
-                          <Star size={13} strokeWidth={2} />
+                          <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                           <span>Star</span>
-                          <ArrowUpRight size={13} strokeWidth={2} />
+                          <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                         </Button>
                       </div>
                     </div>
@@ -5157,7 +5188,7 @@ export default function App() {
                   className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   onClick={() => setRemoteQrOpen(false)}
                 >
-                  <X size={15} strokeWidth={1.9} />
+                  <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                 </button>
               </div>
 
@@ -5266,7 +5297,7 @@ export default function App() {
                     }
                   }}
                 >
-                  <X size={15} strokeWidth={1.9} />
+                  <X size={ICON_SIZE.md} strokeWidth={ICON_STROKE} className={ICON_CLS.md} />
                 </button>
               </div>
 
@@ -5411,7 +5442,7 @@ export default function App() {
                                 onClick={() => api.invoke("openExternalUrl", { url: AUTHOR_X_URL })}
                               >
                                 <span>{dCopy.community.openLinkBtn}</span>
-                                <ArrowUpRight size={13} strokeWidth={2} />
+                                <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
                               </button>
                             </div>
                           </div>
@@ -5506,7 +5537,7 @@ export default function App() {
                         ? dCopy.community.copyWechatBtn
                         : dCopy.community.copyQqBtn}
                     </span>
-                    {communityQrTab === "x" && <ArrowUpRight size={13} strokeWidth={2} />}
+                    {communityQrTab === "x" && <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />}
                   </Button>
                   <Button
                     type="button"
@@ -5519,7 +5550,11 @@ export default function App() {
                       })
                     }
                   >
-                    <Star size={13} strokeWidth={2} className="text-[#b8821e] dark:text-[#dfb053]" />
+                    <Star
+                      size={ICON_SIZE.xs}
+                      strokeWidth={ICON_STROKE}
+                      className={`${ICON_CLS.xs} text-[#b8821e] dark:text-[#dfb053]`}
+                    />
                     <span>{dCopy.community.starBtn}</span>
                   </Button>
                 </div>
