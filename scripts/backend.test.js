@@ -1479,14 +1479,14 @@ test("unified tool catalog auto-injects mesh skill, cleans up on disable, and pi
     assert.ok((await readFile(path.join(userSkillDir, "SKILL.md"), "utf8")).includes("keep me"));
 
     manager.saveGuideContent("- 默认中文直答\n- 删除先移回收站");
-    const preview = await manager.buildInstructionPreview();
+    const preview = await manager.buildInstructionPreview(undefined, { homedir: home });
     const guideIdx = preview.instructions.indexOf("Priority user guide");
     const defaultIdx = preview.instructions.indexOf("Default working practices:");
     assert.ok(guideIdx > 0 && guideIdx < 220, `expected GUIDE at top (<220), got ${guideIdx}`);
     assert.ok(guideIdx < defaultIdx);
     assert.ok(preview.instructions.includes("- 默认中文直答"));
 
-    const liveOverride = await manager.buildInstructionPreview("- 临时预览规则");
+    const liveOverride = await manager.buildInstructionPreview("- 临时预览规则", { homedir: home });
     assert.ok(liveOverride.instructions.includes("- 临时预览规则"));
   } finally {
     cleanupOwnedMeshEverywhere("", home);
@@ -5804,4 +5804,84 @@ test("MCP availability hints (issue + nextStep) cover all issue categories for z
   assert.equal(meshErrObj.ok, false);
   assert.equal(meshErrObj.issue, "not_running");
   assert.match(meshErrObj.nextStep, /localmcp|@local-mcp\/cli/i);
+});
+
+
+test("discoverGlobalInstructionFiles deduplicates links, picks latest mtime in auto mode, and appends GUIDE.md", async t => {
+  const {
+    discoverGlobalInstructionFiles,
+    resolveGlobalInstructionSource,
+    buildServerInstructions,
+  } = await import("../src/core/context-discovery.js");
+  const home = await temporary(t);
+  const codexDir = path.join(home, ".codex");
+  const claudeDir = path.join(home, ".claude");
+  const geminiDir = path.join(home, ".gemini");
+  await mkdir(codexDir, { recursive: true });
+  await mkdir(claudeDir, { recursive: true });
+  await mkdir(geminiDir, { recursive: true });
+
+  const codexMd = path.join(codexDir, "AGENTS.md");
+  const claudeMd = path.join(claudeDir, "CLAUDE.md");
+  const geminiMd = path.join(geminiDir, "GEMINI.md");
+  const guideMd = path.join(home, "GUIDE.md");
+
+  await writeFile(codexMd, "# Codex Global\nAlways use UTF-8.", "utf8");
+  await writeFile(geminiMd, "# Gemini Global\nPrefer concise replies.", "utf8");
+  await writeFile(guideMd, "- Extra appended rule from GUIDE", "utf8");
+
+  // Make GEMINI.md newer than AGENTS.md
+  const older = new Date(Date.now() - 60_000);
+  const newer = new Date(Date.now() + 5_000);
+  await utimes(codexMd, older, older);
+  await utimes(geminiMd, newer, newer);
+
+  // Symlink CLAUDE.md -> AGENTS.md when OS permits; fallback to distinct file check
+  let linked = false;
+  try {
+    await symlink(codexMd, claudeMd);
+    linked = true;
+  } catch {}
+
+  const discovered = discoverGlobalInstructionFiles({ homedir: home });
+  assert.equal(discovered.files[0].fileName, "GEMINI.md");
+  if (linked) {
+    assert.equal(discovered.files.length, 2);
+    const codexItem = discovered.files.find((f) => f.fileName === "AGENTS.md");
+    assert.ok(codexItem.sharedLabels.includes("Codex"));
+    assert.ok(codexItem.sharedLabels.includes("Claude Code"));
+  }
+
+  const autoRes = resolveGlobalInstructionSource({ mode: "auto", homedir: home });
+  assert.equal(autoRes.activeFile?.fileName, "GEMINI.md");
+  assert.match(autoRes.raw, /Prefer concise replies/);
+
+  const fileRes = resolveGlobalInstructionSource({ mode: "file", filePath: codexMd, homedir: home });
+  assert.equal(fileRes.activeFile?.fileName, "AGENTS.md");
+
+  const noneRes = resolveGlobalInstructionSource({ mode: "none", homedir: home });
+  assert.equal(noneRes.activeFile, null);
+  assert.equal(noneRes.raw, "");
+
+  const merged = buildServerInstructions({
+    config: {
+      state: {
+        platform: process.platform,
+        serverName: "TestBox",
+        version: "0.1.19",
+        allowedRoots: [home],
+        guideFilePath: guideMd,
+        guideSourceMode: "auto",
+        guideSourceFile: "",
+        homedir: home,
+        primarySkillDir: "",
+        disabledSkills: [],
+        uiLanguage: "zh",
+      },
+    },
+  });
+  const globalIdx = merged.indexOf("Prefer concise replies.");
+  const appendIdx = merged.indexOf("Extra appended rule from GUIDE");
+  assert.ok(globalIdx > 0, "global .md should be injected");
+  assert.ok(appendIdx > globalIdx, "GUIDE.md should be appended after global .md");
 });

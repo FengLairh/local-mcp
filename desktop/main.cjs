@@ -1143,6 +1143,41 @@ async function doOpenDir(){
             preview: await this.runtime.buildInstructionPreview(),
           };
         }
+        case "setGuideSource": {
+          const mode = ["auto", "file", "none"].includes(String(payload?.mode || "").trim().toLowerCase())
+            ? String(payload.mode).trim().toLowerCase()
+            : "auto";
+          const filePath = mode === "file" ? String(payload?.filePath || "").trim() : "";
+          this.runtime.saveSettings({ guideSourceMode: mode, guideSourceFile: filePath });
+          await this.runtime.notifyActiveBackendReload();
+          this.runtime.emitState();
+          return {
+            ok: true,
+            state: this.runtime.getSnapshot(),
+            preview: await this.runtime.buildInstructionPreview(),
+          };
+        }
+        case "pickGuideSourceFile": {
+          const picked = await dialog.showOpenDialog(this.win, {
+            title: "Select Instruction File (.md)",
+            properties: ["openFile"],
+            filters: [
+              { name: "Markdown", extensions: ["md", "txt"] },
+              { name: "All Files", extensions: ["*"] },
+            ],
+          });
+          if (picked.canceled || !picked.filePaths?.[0]) return { canceled: true };
+          const filePath = picked.filePaths[0];
+          this.runtime.saveSettings({ guideSourceMode: "file", guideSourceFile: filePath });
+          await this.runtime.notifyActiveBackendReload();
+          this.runtime.emitState();
+          return {
+            canceled: false,
+            filePath,
+            state: this.runtime.getSnapshot(),
+            preview: await this.runtime.buildInstructionPreview(),
+          };
+        }
         case "previewGuide":
           return await this.runtime.buildInstructionPreview(payload?.content);
         case "setAutoInjectMesh":

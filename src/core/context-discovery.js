@@ -311,6 +311,124 @@ export function buildDefaultHints(platform = process.platform, localePref = "aut
   ];
 }
 
+const MAX_GLOBAL_INSTRUCTION_CHARS = 6000;
+
+export function getStandardInstructionCandidates(homedir = os.homedir()) {
+  return [
+    { id: "codex", label: "Codex", fileName: "AGENTS.md", path: path.join(homedir, ".codex", "AGENTS.md") },
+    { id: "claude", label: "Claude Code", fileName: "CLAUDE.md", path: path.join(homedir, ".claude", "CLAUDE.md") },
+    { id: "gemini", label: "Gemini", fileName: "GEMINI.md", path: path.join(homedir, ".gemini", "GEMINI.md") },
+    { id: "agents", label: "Agents", fileName: "AGENTS.md", path: path.join(homedir, ".agents", "AGENTS.md") },
+    { id: "opencode", label: "OpenCode", fileName: "AGENTS.md", path: path.join(homedir, ".config", "opencode", "AGENTS.md") },
+  ];
+}
+
+export function discoverGlobalInstructionFiles({ homedir = os.homedir(), selectedPath = "" } = {}) {
+  const candidates = getStandardInstructionCandidates(homedir);
+  const byCanonical = new Map();
+
+  const register = (cand) => {
+    if (!cand?.path || !existsSync(cand.path)) return;
+    let st;
+    try {
+      st = statSync(cand.path);
+      if (!st.isFile()) return;
+    } catch {
+      return;
+    }
+    let canonicalPath = cand.path;
+    try {
+      canonicalPath = realpathSync(cand.path);
+    } catch {}
+    const canonKey = process.platform === "win32" ? canonicalPath.toLowerCase() : canonicalPath;
+    const existing = byCanonical.get(canonKey);
+    if (existing) {
+      if (cand.label && !existing.sharedLabels.includes(cand.label)) {
+        existing.sharedLabels.push(cand.label);
+      }
+      return;
+    }
+    let charCount = 0;
+    try {
+      charCount = readFileSync(cand.path, "utf8").trim().length;
+    } catch {
+      return;
+    }
+    if (charCount === 0) return;
+    byCanonical.set(canonKey, {
+      id: cand.id,
+      label: cand.label,
+      sharedLabels: [cand.label],
+      fileName: cand.fileName || path.basename(cand.path),
+      path: cand.path,
+      canonicalPath,
+      mtimeMs: st.mtimeMs || 0,
+      size: st.size || 0,
+      charCount,
+    });
+  };
+
+  for (const cand of candidates) register(cand);
+
+  const customPath = String(selectedPath || "").trim();
+  if (customPath) {
+    register({
+      id: "custom",
+      label: path.basename(customPath),
+      fileName: path.basename(customPath),
+      path: customPath,
+    });
+  }
+
+  const files = Array.from(byCanonical.values()).sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  return {
+    files,
+    latest: files[0] || null,
+  };
+}
+
+export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", homedir = os.homedir() } = {}) {
+  const cleanMode = ["auto", "file", "none"].includes(String(mode || "").trim().toLowerCase())
+    ? String(mode).trim().toLowerCase()
+    : "auto";
+  const cleanFile = String(filePath || "").trim();
+  const discovered = discoverGlobalInstructionFiles({
+    homedir,
+    selectedPath: cleanMode === "file" ? cleanFile : "",
+  });
+
+  if (cleanMode === "none") {
+    return { mode: "none", filePath: cleanFile, files: discovered.files, activeFile: null, raw: "" };
+  }
+
+  let activeFile = null;
+  if (cleanMode === "file" && cleanFile) {
+    const targetKey = process.platform === "win32" ? path.resolve(cleanFile).toLowerCase() : path.resolve(cleanFile);
+    activeFile =
+      discovered.files.find((f) => {
+        const fp = process.platform === "win32" ? path.resolve(f.path).toLowerCase() : path.resolve(f.path);
+        const cp = process.platform === "win32" ? path.resolve(f.canonicalPath).toLowerCase() : path.resolve(f.canonicalPath);
+        return fp === targetKey || cp === targetKey;
+      }) || null;
+  } else if (cleanMode === "auto") {
+    activeFile = discovered.latest;
+  }
+
+  if (!activeFile || !existsSync(activeFile.path)) {
+    return { mode: cleanMode, filePath: cleanFile, files: discovered.files, activeFile: null, raw: "" };
+  }
+
+  try {
+    let raw = readFileSync(activeFile.path, "utf8").trim();
+    if (raw.length > MAX_GLOBAL_INSTRUCTION_CHARS) {
+      raw = `${raw.slice(0, MAX_GLOBAL_INSTRUCTION_CHARS).trimEnd()}\n... [truncated ${raw.length - MAX_GLOBAL_INSTRUCTION_CHARS} chars; full file: ${activeFile.path}]`;
+    }
+    return { mode: cleanMode, filePath: cleanFile, files: discovered.files, activeFile, raw };
+  } catch {
+    return { mode: cleanMode, filePath: cleanFile, files: discovered.files, activeFile: null, raw: "" };
+  }
+}
+
 export function buildServerInstructions({ config, guideRawOverride } = {}) {
   const osName = platformLabel(config.state.platform);
   const roots = config.state.allowedRoots.join(", ");
@@ -318,6 +436,15 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
     guideRawOverride !== undefined
       ? parseGuideRaw(guideRawOverride, config.state.guideFilePath)
       : loadGuideState(config.state.guideFilePath);
+  const guideSourceMode = String(config.state.guideSourceMode || "").trim().toLowerCase();
+  const globalSource =
+    guideSourceMode === "auto" || guideSourceMode === "file"
+      ? resolveGlobalInstructionSource({
+          mode: guideSourceMode,
+          filePath: config.state.guideSourceFile || "",
+          homedir: config.state.homedir || os.homedir(),
+        })
+      : { mode: "none", activeFile: null, raw: "", files: [] };
   const skills = discoverLocalSkills({
     primarySkillDir: config.state.primarySkillDir,
     disabledSkills: config.state.disabledSkills || [],
@@ -330,9 +457,17 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
     `Connected to ${config.state.serverName} (${osName}, v${config.state.version}). Roots: ${roots}.`,
   ];
 
+  if (globalSource.activeFile && globalSource.raw) {
+    lines.push("", `Priority global instruction (${globalSource.activeFile.path}):`, globalSource.raw);
+  }
+
   if (guide.rules.length > 0) {
-    lines.push("", `Priority user guide (${guide.path}):`, ...guide.rules.map((r) => `- ${r}`));
-  } else if (guide.path) {
+    const header =
+      globalSource.activeFile && globalSource.raw
+        ? `Appended user guide (${guide.path}):`
+        : `Priority user guide (${guide.path}):`;
+    lines.push("", header, ...guide.rules.map((r) => `- ${r}`));
+  } else if (guide.path && !globalSource.raw) {
     lines.push("", `User guide (${guide.path}): empty.`);
   }
 

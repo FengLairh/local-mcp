@@ -578,7 +578,7 @@ function LibraryPage({
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
         <div className="flex items-baseline gap-2.5">
           <span className="font-mono text-[13px] text-muted-foreground">
-            {isAgentsPage ? "[ 04 // AGENTS ]" : "[ 05 // SKILLS ]"}
+            {isAgentsPage ? "[ 04 // AGENTS ]" : "[ 06 // SKILLS ]"}
           </span>
           <h2 className="text-[16px] font-semibold">
             {isAgentsPage ? libCopy.agentsHeading : libCopy.skillsPageHeading || libCopy.skillsHeading}
@@ -1052,8 +1052,9 @@ export default function App() {
   const [isDark, setIsDark] = useState(false);
   const [clockText, setClockText] = useState("00:00");
   const [guideText, setGuideText] = useState("");
-  const [guidePreview, setGuidePreview] = useState({ instructions: "", length: 0 });
+  const [guidePreview, setGuidePreview] = useState({ instructions: "", length: 0, guideSources: null });
   const [guidePreviewOpen, setGuidePreviewOpen] = useState(false);
+  const [guideManualOpen, setGuideManualOpen] = useState(false);
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
   const [cfHostDraft, setCfHostDraft] = useState("");
   const [cfPrefixDraft, setCfPrefixDraft] = useState("");
@@ -2015,9 +2016,9 @@ export default function App() {
     { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
     { id: "agents", code: "04", label: dCopy.nav.agents, icon: Bot },
-    { id: "skills", code: "05", label: dCopy.nav.skills, icon: Package },
-    { id: "logs", code: "06", label: dCopy.nav.logs, icon: Terminal },
-    { id: "guide", code: "07", label: dCopy.nav.guide, icon: FileText },
+    { id: "guide", code: "05", label: dCopy.nav.guide, icon: FileText },
+    { id: "skills", code: "06", label: dCopy.nav.skills, icon: Package },
+    { id: "logs", code: "07", label: dCopy.nav.logs, icon: Terminal },
   ];
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
@@ -2843,7 +2844,9 @@ export default function App() {
                       >
                         <span className="text-[14px] text-muted-foreground">{dCopy.connect.guideLabel}</span>
                         <span className="inline-flex items-center gap-1 font-mono text-[13.5px] text-foreground">
-                          {guideRuleCount > 0 ? dCopy.connect.guideCount.replace("{n}", String(guideRuleCount)) : dCopy.connect.guideFill}
+                          {guideRuleCount > 0
+                            ? dCopy.connect.guideCount.replace("{n}", String(guideRuleCount))
+                            : guidePreview?.guideSources?.activeFile?.fileName || dCopy.connect.guideFill}
                           <ChevronRight size={14} strokeWidth={1.7} />
                         </span>
                       </button>
@@ -3010,16 +3013,16 @@ export default function App() {
               {view === "guide" && (
                 <motion.section
                   key="guide"
-                  className="flex h-full flex-col gap-3 p-6"
+                  className="flex h-full min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto p-6"
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.14 }}
                 >
-                  <div className="flex items-center justify-between border-b border-border pb-2.5">
+                  <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
                       <span className="font-mono text-[13px] text-muted-foreground">
-                        [ 07 // GUIDE.MD ]
+                        [ 05 // GUIDE ]
                       </span>
                       <h2 className="text-[16px] font-semibold">{dCopy.guide.heading}</h2>
                     </div>
@@ -3064,33 +3067,196 @@ export default function App() {
                     />
                   </div>
 
-                  <Textarea
-                    className="hg-panel min-h-0 flex-1 resize-none rounded-[3px] font-mono text-[13.5px] leading-relaxed"
-                    spellCheck={false}
-                    value={guideText}
-                    onChange={(e) => setGuideText(e.target.value)}
-                    placeholder={dCopy.guide.guidePlaceholder}
-                  />
+                  {(() => {
+                    const gSources = guidePreview?.guideSources;
+                    const srcMode = state.settings.guideSourceMode || gSources?.mode || "auto";
+                    const srcFiles = Array.isArray(gSources?.files) ? gSources.files : [];
+                    const activeSrc = gSources?.activeFile || null;
+                    const applySource = async (mode, filePath = "") => {
+                      const res = await api.invoke("setGuideSource", { mode, filePath });
+                      if (res?.state) setState(res.state);
+                      if (res?.preview) setGuidePreview(res.preview);
+                      pushToast(dCopy.guide.sourceUpdatedToast);
+                    };
+                    return (
+                      <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
+                        <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-3.5 py-2">
+                          <div className="flex min-w-0 items-baseline gap-2">
+                            <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                              [ MD // SOURCE ]
+                            </span>
+                            <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">
+                              {dCopy.guide.sourceLabel}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                              <Button
+                                type="button"
+                                size="xs"
+                                className="h-full"
+                                variant={srcMode === "auto" ? "default" : "ghost"}
+                                onClick={() => void applySource("auto")}
+                              >
+                                {dCopy.guide.sourceAutoBtn}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                className="h-full"
+                                variant={srcMode === "none" ? "default" : "ghost"}
+                                onClick={() => void applySource("none")}
+                              >
+                                {dCopy.guide.sourceNoneBtn}
+                              </Button>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="h-8"
+                              onClick={async () => {
+                                const res = await api.invoke("pickGuideSourceFile");
+                                if (res?.canceled) return;
+                                if (res?.state) setState(res.state);
+                                if (res?.preview) setGuidePreview(res.preview);
+                                pushToast(dCopy.guide.sourceUpdatedToast);
+                              }}
+                            >
+                              {dCopy.guide.sourcePickBtn}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="h-8"
+                              disabled={!activeSrc?.path}
+                              onClick={() => activeSrc?.path && api.invoke("openPath", { path: activeSrc.path })}
+                            >
+                              {dCopy.guide.sourceOpenBtn}
+                            </Button>
+                          </div>
+                        </div>
+                        {srcFiles.length === 0 ? (
+                          <div className="px-3.5 py-3 text-[13px] text-muted-foreground">
+                            {dCopy.guide.sourceEmpty}
+                          </div>
+                        ) : (
+                          <div className="divide-y divide-border">
+                            {srcFiles.map((file, idx) => {
+                              const isActive =
+                                srcMode !== "none" &&
+                                activeSrc &&
+                                (activeSrc.path === file.path || activeSrc.canonicalPath === file.canonicalPath);
+                              const labelText =
+                                Array.isArray(file.sharedLabels) && file.sharedLabels.length > 1
+                                  ? file.sharedLabels.join(" / ")
+                                  : file.label;
+                              return (
+                                <button
+                                  key={file.canonicalPath || file.path}
+                                  type="button"
+                                  onClick={() => void applySource("file", file.path)}
+                                  className={`flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors ${
+                                    isActive ? "bg-[#e0ac42]/10 dark:bg-[#dfb053]/12" : "hover:bg-muted/30"
+                                  }`}
+                                >
+                                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                    <span
+                                      className={`size-2 shrink-0 rounded-full ${
+                                        isActive
+                                          ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                                          : "bg-border"
+                                      }`}
+                                    />
+                                    <span className="shrink-0 text-[14px] font-medium text-foreground">
+                                      {labelText}
+                                    </span>
+                                    <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                                      {file.fileName}
+                                    </span>
+                                    {idx === 0 && (
+                                      <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                                        {dCopy.guide.sourceAutoTag}
+                                      </span>
+                                    )}
+                                    <span
+                                      className="min-w-0 flex-1 truncate font-mono text-[13px] text-muted-foreground"
+                                      title={file.path}
+                                    >
+                                      {compactHomePath(file.path)}
+                                    </span>
+                                  </div>
+                                  <span className="shrink-0 font-mono text-[13px] text-muted-foreground tabular-nums">
+                                    {dCopy.guide.charsMeta.replace("{n}", String(file.charCount || 0))}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {dCopy.guide.chips.map((chip) => (
-                      <Button
-                        key={chip.label}
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        className="text-muted-foreground hover:text-foreground"
-                        onClick={() => {
-                          setGuideText((prev) => {
-                            const trimmed = prev.trim();
-                            if (trimmed.includes(chip.text)) return prev;
-                            return trimmed ? `${trimmed}\n${chip.text}` : chip.text;
-                          });
-                        }}
-                      >
-                        {chip.label}
-                      </Button>
-                    ))}
+                  <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
+                    <button
+                      type="button"
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/30"
+                      onClick={() => setGuideManualOpen((v) => !v)}
+                    >
+                      <div className="flex items-baseline gap-2">
+                        <span className="font-mono text-[13px] text-muted-foreground">
+                          [ APPEND // GUIDE.MD ]
+                        </span>
+                        <span className="text-[14px] font-medium text-foreground">
+                          {dCopy.guide.manualHeading}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 font-mono text-[13px] text-muted-foreground tabular-nums">
+                        <span>
+                          {guideRuleCount > 0
+                            ? dCopy.guide.manualCountMeta.replace("{n}", String(guideRuleCount))
+                            : dCopy.guide.manualEmptyMeta}
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          strokeWidth={1.8}
+                          className={`transition-transform ${guideManualOpen ? "rotate-180" : ""}`}
+                        />
+                      </div>
+                    </button>
+                    {guideManualOpen && (
+                      <div className="flex flex-col gap-2.5 border-t border-border p-3.5">
+                        <Textarea
+                          className="min-h-[120px] resize-y rounded-[3px] font-mono text-[13.5px] leading-relaxed"
+                          spellCheck={false}
+                          value={guideText}
+                          onChange={(e) => setGuideText(e.target.value)}
+                          placeholder={dCopy.guide.guidePlaceholder}
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {dCopy.guide.chips.map((chip) => (
+                            <Button
+                              key={chip.label}
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="text-muted-foreground hover:text-foreground"
+                              onClick={() => {
+                                setGuideText((prev) => {
+                                  const trimmed = prev.trim();
+                                  if (trimmed.includes(chip.text)) return prev;
+                                  return trimmed ? `${trimmed}\n${chip.text}` : chip.text;
+                                });
+                              }}
+                            >
+                              {chip.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
@@ -3122,7 +3288,7 @@ export default function App() {
                       </div>
                     </button>
                     {guidePreviewOpen && (
-                      <pre className="max-h-44 overflow-y-auto border-t border-border bg-muted/25 px-3.5 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-foreground select-text">
+                      <pre className="max-h-56 overflow-y-auto border-t border-border bg-muted/25 px-3.5 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-foreground select-text">
                         {guidePreview?.instructions || ""}
                       </pre>
                     )}
@@ -3141,7 +3307,7 @@ export default function App() {
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
-                      [ 06 // LOGS ]
+                      [ 07 // LOGS ]
                     </span>
                     <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-card p-0.5">
                       {[

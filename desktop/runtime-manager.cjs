@@ -1335,6 +1335,8 @@ class RuntimeManager extends EventEmitter {
     const defaults = {
       connectionMode: seed.CONNECTION_MODE === "local" ? "local" : "tunnel",
       primarySkillDir: seed.PRIMARY_SKILL_DIR || "",
+      guideSourceMode: "auto",
+      guideSourceFile: "",
       theme: "auto",
       language: "auto",
       tunnelProvider: "auto",
@@ -1533,6 +1535,8 @@ class RuntimeManager extends EventEmitter {
       "language",
       "theme",
       "primarySkillDir",
+      "guideSourceMode",
+      "guideSourceFile",
       "cfAuthPrefix",
       "cfAuthZoneName",
       "cfAuthZoneId",
@@ -1761,7 +1765,11 @@ class RuntimeManager extends EventEmitter {
       this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
       this.ensureBackendSse(this.sessionPort, this.sessionSecret);
     } else if (
-      (partial.deviceName !== undefined || partial.language !== undefined || partial.disabledSessionEngines !== undefined) &&
+      (partial.deviceName !== undefined ||
+        partial.language !== undefined ||
+        partial.disabledSessionEngines !== undefined ||
+        partial.guideSourceMode !== undefined ||
+        partial.guideSourceFile !== undefined) &&
       this.phase === "connected" &&
       this.sessionPort &&
       this.sessionSecret
@@ -2199,6 +2207,8 @@ class RuntimeManager extends EventEmitter {
       settings: {
         connectionMode: this.settings.connectionMode,
         primarySkillDir: this.settings.primarySkillDir,
+        guideSourceMode: this.settings.guideSourceMode || "auto",
+        guideSourceFile: this.settings.guideSourceFile || "",
         theme: this.settings.theme,
         language: this.settings.language || "auto",
         tunnelProvider: this.settings.tunnelProvider || "auto",
@@ -2316,6 +2326,8 @@ class RuntimeManager extends EventEmitter {
       `SECRET_KEY=${secret}`,
       `MCP_SERVER_NAME=${String(this.settings.deviceName || "").trim()}`,
       `UI_LANGUAGE=${String(this.settings.language || "auto").trim()}`,
+      `GUIDE_SOURCE_MODE=${String(this.settings.guideSourceMode || "auto").trim()}`,
+      `GUIDE_SOURCE_FILE=${JSON.stringify(this.settings.guideSourceFile || "")}`,
       `LOCAL_CONTROL_ROOTS=${this.settings.allowedRoots.join(path.delimiter)}`,
       `ALLOW_WRITES=${p.ALLOW_WRITES ? "1" : "0"}`,
       `ALLOW_SHELL=${p.ALLOW_SHELL ? "1" : "0"}`,
@@ -3899,9 +3911,20 @@ class RuntimeManager extends EventEmitter {
     return { ok: true };
   }
 
-  async buildInstructionPreview(guideRawOverride) {
-    const { buildServerInstructions } = await this.importAppModule("src", "core", "context-discovery.js");
+  async buildInstructionPreview(guideRawOverride, { homedir = os.homedir() } = {}) {
+    const { buildServerInstructions, resolveGlobalInstructionSource } = await this.importAppModule(
+      "src",
+      "core",
+      "context-discovery.js"
+    );
     const serverName = String(this.settings.deviceName || "").trim() || this.getDefaultDeviceName();
+    const guideSourceMode = this.settings.guideSourceMode || "auto";
+    const guideSourceFile = this.settings.guideSourceFile || "";
+    const guideSources = resolveGlobalInstructionSource({
+      mode: guideSourceMode,
+      filePath: guideSourceFile,
+      homedir,
+    });
     const instructions = buildServerInstructions({
       config: {
         state: {
@@ -3910,6 +3933,9 @@ class RuntimeManager extends EventEmitter {
           version: this.appVersion,
           allowedRoots: this.settings.allowedRoots,
           guideFilePath: this.guidePath,
+          guideSourceMode,
+          guideSourceFile,
+          homedir,
           primarySkillDir: this.settings.primarySkillDir || "",
           disabledSkills: this.settings.disabledSkills || [],
           uiLanguage: this.settings.language || "auto",
@@ -3921,6 +3947,12 @@ class RuntimeManager extends EventEmitter {
       instructions,
       length: instructions.length,
       firstWindowChars: 512,
+      guideSources: {
+        mode: guideSources.mode,
+        filePath: guideSources.filePath,
+        activeFile: guideSources.activeFile,
+        files: guideSources.files,
+      },
     };
   }
 

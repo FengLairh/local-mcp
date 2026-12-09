@@ -169,6 +169,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     quickTunnel: env.CONNECTION_MODE !== "local" && isQuickTunnelMode(env.TUNNEL_MODE),
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     uiLanguage: String(env.UI_LANGUAGE || "auto").trim().toLowerCase() || "auto",
+    guideSourceMode: String(env.GUIDE_SOURCE_MODE || "").trim().toLowerCase(),
+    guideSourceFile: expandHome(String(env.GUIDE_SOURCE_FILE || "").trim()),
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
     allowWrites: env.ALLOW_WRITES === "1",
     allowShell: env.ALLOW_SHELL === "1",
@@ -228,6 +230,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
       state.uiLanguage = String(pick("UI_LANGUAGE") || "auto").trim().toLowerCase() || "auto";
+      state.guideSourceMode = String(pick("GUIDE_SOURCE_MODE") || "").trim().toLowerCase();
+      state.guideSourceFile = expandHome(String(pick("GUIDE_SOURCE_FILE") || "").trim());
 
       if (pick("LOCAL_CONTROL_ROOTS") !== undefined) {
         state.allowedRoots = parseRoots(pick("LOCAL_CONTROL_ROOTS"));
