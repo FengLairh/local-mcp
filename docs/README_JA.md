@@ -137,4 +137,4 @@ OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優
 
 本プロジェクトは [Apache License 2.0](../LICENSE) の下で公開されています（Copyright © 2026 Tong Li / [@ssesweb](https://github.com/ssesweb)）。ライセンス第 4(d) 項に従い、再配布および派生物には [NOTICE](../NOTICE) 帰属ファイルを保持してください。同梱バイナリおよび依存ライブラリの表記は [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) を参照してください。
 
-**Tong Li（QuietPhoenix）** による個人設計・メンテナンスです。**AI / Agent エンジニアリング関連の採用・チーム参画**や技術相談は、`tongfeng5861#foxmail.com`（`#` を `@` に置換）または [www.quietphoenix.top](https://www.quietphoenix.top) までお気軽にご連絡ください。
+**Tong Li（QuietPhoenix）** による個人設計・メンテナンスです。**AI / Agent エンジニアリング関連の採用・チーム参画**や技術相談は、X [@sses_alain](https://x.com/sses_alain)、`tongfeng5861#foxmail.com`（`#` を `@` に置換）、または [www.quietphoenix.top](https://www.quietphoenix.top) までお気軽にご連絡ください。
