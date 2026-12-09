@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
@@ -5359,4 +5359,208 @@ test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, fall
   assert.match(r2.task.statusMessage, /429/);
   assert.match(r2.task.statusMessage, /zcode login bigmodel/i);
   await delay(250);
+});
+
+test("Claude Code live inbox wakeup (claude_inbox), per-session inboxArmed, mesh direct fallback, and stream-json fast-fail", async t => {
+  const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
+  const dir = await realpath(await temporary(t));
+  const fakeHome = path.join(dir, "home");
+  const skillDir = path.join(dir, "skill");
+  const inboxRoot = path.join(fakeHome, ".local-mcp", "mesh-inbox", "claude");
+  await mkdir(skillDir, { recursive: true });
+  await mkdir(inboxRoot, { recursive: true });
+
+  const skillFiles = buildMeshSkillFiles("zh", { skillDir });
+  assert.ok(skillFiles["mesh-inbox-watch.mjs"]);
+  assert.ok(skillFiles["mesh-inbox-send.mjs"]);
+  assert.match(skillFiles["SKILL.md"], /claude_inbox/);
+  for (const [name, content] of Object.entries(skillFiles)) {
+    await writeFile(path.join(skillDir, name), content, "utf8");
+  }
+
+  const watchScript = path.join(skillDir, "mesh-inbox-watch.mjs");
+  const meshScript = path.join(skillDir, "mesh.mjs");
+  const noCuaClient = { listWindows: async () => [], sendToWindow: async () => { throw new Error("no cua"); } };
+
+  // Create a fake Claude session jsonl under fakeHome/.claude/projects/demo/
+  const sidArmed = "11111111-2222-3333-4444-555555555555";
+  const sidIdle = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const projDir = path.join(fakeHome, ".claude", "projects", "demo-proj");
+  await mkdir(projDir, { recursive: true });
+  await writeFile(
+    path.join(projDir, `${sidArmed}.jsonl`),
+    `${JSON.stringify({ type: "user", cwd: dir, timestamp: new Date().toISOString(), message: { content: "armed session" } })}\n`,
+    "utf8"
+  );
+  await writeFile(
+    path.join(projDir, `${sidIdle}.jsonl`),
+    `${JSON.stringify({ type: "user", cwd: dir, timestamp: new Date().toISOString(), message: { content: "idle session" } })}\n`,
+    "utf8"
+  );
+
+  // 1. Arm real mesh-inbox-watch.mjs --engine claude
+  const watcher = spawn(
+    process.execPath,
+    [watchScript, "--engine", "claude", "--session", sidArmed, "--root", inboxRoot, "--cwd", dir, "--poll-ms", "60", "--batch-ms", "80"],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
+  );
+  let watcherOut = "";
+  watcher.stdout.on("data", (d) => { watcherOut += d.toString("utf8"); });
+  const watcherDone = new Promise((resolve) => watcher.once("exit", (code) => resolve(code)));
+  t.after(() => { try { watcher.kill(); } catch {} });
+
+  const armedFile = path.join(inboxRoot, sidArmed, "armed.json");
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      if (JSON.parse(await readFile(armedFile, "utf8")).pid === watcher.pid) break;
+    } catch {}
+    await delay(50);
+  }
+
+  const claudeLive = createClaudeAdapter({
+    findBin: () => "/fake/claude",
+    cuaClient: noCuaClient,
+    inboxRoot,
+    inboxWaitMs: 5000,
+  });
+  const probe = claudeLive.probe();
+  assert.equal(probe.available, true);
+  assert.equal(probe.running, true);
+  assert.equal(probe.foregroundPush, true);
+  assert.equal(probe.queueSupported, true);
+  assert.equal(probe.transport, "claude_inbox");
+  assert.deepEqual(probe.armedSessions, [sidArmed]);
+
+  // Verify per-session inboxArmed in AgentHub.listAgents
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub-live"),
+    defaultCwd: dir,
+    homeDir: fakeHome,
+    providers: new Map([["claude", claudeLive]]),
+  });
+  const listed = await hub.listAgents({ engine: "claude" });
+  const armedSession = listed.discoveredSessions.find((s) => s.sessionId === sidArmed);
+  const idleSession = listed.discoveredSessions.find((s) => s.sessionId === sidIdle);
+  assert.ok(armedSession);
+  assert.equal(armedSession.inboxArmed, true);
+  assert.equal(armedSession.transport, "claude_inbox");
+  assert.equal(armedSession.foregroundPush, true);
+  assert.equal(armedSession.queueSupported, true);
+  assert.ok(idleSession);
+  assert.equal(idleSession.inboxArmed, false);
+  assert.equal(idleSession.transport, "claude_cli");
+  assert.equal(idleSession.foregroundPush, false);
+
+  // Deliver live message through claude_inbox
+  const pushed = await claudeLive.pushMessage({
+    targetId: sidArmed,
+    message: "wake up claude live",
+    title: "Test Ping",
+    fromAgent: "tester",
+  });
+  assert.equal(pushed.delivered, true);
+  assert.equal(pushed.transport, "claude_inbox");
+  assert.equal(pushed.foregroundVisible, true);
+  assert.equal(pushed.queueSupported, true);
+  assert.equal(await watcherDone, 0);
+  assert.match(watcherOut, /MESH_INBOX_DELIVERY/);
+  assert.match(watcherOut, /wake up claude live/);
+
+  // 2. Extreme mesh.mjs direct fallback for claude:<sid>
+  const watcher2 = spawn(
+    process.execPath,
+    [watchScript, "--engine", "claude", "--session", sidArmed, "--root", inboxRoot, "--poll-ms", "60", "--batch-ms", "80"],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
+  );
+  const watcher2Done = new Promise((resolve) => watcher2.once("exit", (code) => resolve(code)));
+  t.after(() => { try { watcher2.kill(); } catch {} });
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      if (JSON.parse(await readFile(armedFile, "utf8")).pid === watcher2.pid) break;
+    } catch {}
+    await delay(50);
+  }
+  const directEnv = {
+    ...process.env,
+    USERPROFILE: fakeHome,
+    HOME: fakeHome,
+    APPDATA: path.join(fakeHome, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(fakeHome, "AppData", "Local"),
+    LOCALMCP_NO_AUTOSTART: "1",
+    LOCALMCP_MESH_INBOX_ROOT: path.join(fakeHome, ".local-mcp", "mesh-inbox"),
+  };
+  delete directEnv.LOCALMCP_URL;
+  const directSend = await execFileAsync(
+    process.execPath,
+    [meshScript, "send", `claude:${sidArmed}`, "hello claude direct", "--from", "test"],
+    { env: directEnv, timeout: 15_000, windowsHide: true }
+  );
+  const directJson = JSON.parse(directSend.stdout);
+  assert.equal(directJson.ok, true);
+  assert.equal(directJson.transport, "claude_inbox");
+  assert.equal(directJson.directFallback, true);
+  assert.equal(await watcher2Done, 0);
+
+  // 3. Helper to create cross-platform mock claude CLI binary
+  const makeMockBin = async (name, jsBody) => {
+    const jsPath = path.join(dir, `${name}.mjs`);
+    await writeFile(jsPath, jsBody, "utf8");
+    if (process.platform === "win32") {
+      const cmdPath = path.join(dir, `${name}.cmd`);
+      await writeFile(cmdPath, `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\n`, "utf8");
+      return cmdPath;
+    }
+    const shPath = path.join(dir, `${name}.sh`);
+    await writeFile(shPath, `#!/bin/sh\nexec "${process.execPath}" "${jsPath}" "$@"\n`, "utf8");
+    await chmod(shPath, 0o755);
+    return shPath;
+  };
+
+  // 3a. Harmless connectors warning on stderr must NOT abort a valid stream-json run
+  const okBin = await makeMockBin(
+    "claude-ok",
+    [
+      "console.error('Warning: claude.ai connectors are disabled because ANTHROPIC_API_KEY takes precedence.');",
+      "console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-ok-1' }));",
+      "console.log(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'claude ok' }] } }));",
+      "console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'claude ok' }));",
+    ].join("\n")
+  );
+  const claudeOk = createClaudeAdapter({ findBin: () => okBin, cuaClient: noCuaClient });
+  const hubOk = createAgentHub({ baseDir: path.join(dir, "hub-ok"), defaultCwd: process.cwd(), providers: new Map([["claude", claudeOk]]) });
+  const okRes = await hubOk.dispatchTask({ engine: "claude", prompt: "hi", wait_seconds: 5 });
+  assert.equal(okRes.task.status, "completed");
+  assert.equal(okRes.task.result?.summary, "claude ok");
+
+  // 3b. Real auth error triggers fast-fail
+  const unauthBin = await makeMockBin(
+    "claude-unauth",
+    [
+      "console.error('Not logged in · Please run claude login');",
+      "setTimeout(() => {}, 1500);",
+    ].join("\n")
+  );
+  const claudeUnauth = createClaudeAdapter({ findBin: () => unauthBin, cuaClient: noCuaClient });
+  const hubUnauth = createAgentHub({ baseDir: path.join(dir, "hub-unauth"), defaultCwd: process.cwd(), providers: new Map([["claude", claudeUnauth]]) });
+  const unauthRes = await hubUnauth.dispatchTask({ engine: "claude", prompt: "hi", wait_seconds: 5 });
+  assert.equal(unauthRes.task.status, "failed");
+  assert.match(unauthRes.task.statusMessage, /claude login/i);
+
+  // 3c. Repeated 429 triggers fast-fail
+  const rlBin = await makeMockBin(
+    "claude-429",
+    [
+      "console.log(JSON.stringify({ type: 'error', error: { message: '429 rate_limit_error 1' } }));",
+      "console.log(JSON.stringify({ type: 'error', error: { message: '429 rate_limit_error 2' } }));",
+      "console.log(JSON.stringify({ type: 'error', error: { message: '429 rate_limit_error 3' } }));",
+      "setTimeout(() => {}, 1500);",
+    ].join("\n")
+  );
+  const claude429 = createClaudeAdapter({ findBin: () => rlBin, cuaClient: noCuaClient });
+  const hub429 = createAgentHub({ baseDir: path.join(dir, "hub-429"), defaultCwd: process.cwd(), providers: new Map([["claude", claude429]]) });
+  const rlRes = await hub429.dispatchTask({ engine: "claude", prompt: "hi", wait_seconds: 5 });
+  assert.equal(rlRes.task.status, "failed");
+  assert.match(rlRes.task.statusMessage, /429/);
+
+  await delay(450);
 });

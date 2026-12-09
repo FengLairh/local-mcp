@@ -9,9 +9,13 @@ import { childEnvironment } from "../core/config.js";
 import { listAllDesktopWindows, matchDesktopWindow, pushViaCua } from "./cua-push.js";
 import { sanitizeSensitiveText } from "./store.js";
 import {
+  deliverEngineInboxMessage,
   deliverZCodeInboxMessage,
+  listArmedEngineSessions,
   listArmedZCodeSessions,
+  readArmedEngineSession,
   readArmedZCodeSession,
+  resolveEngineInboxRoot,
   resolveZCodeInboxRoot,
 } from "./zcode-inbox.js";
 
@@ -1439,21 +1443,79 @@ export function createCodexAdapter({
   };
 }
 
-export function createClaudeAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient } = {}) {
+export function createClaudeAdapter({
+  findBin: findBinOverride,
+  spawnCli: spawnCliOverride,
+  cuaClient,
+  inboxRoot,
+  inboxWaitMs,
+} = {}) {
   const winState = createWindowProbeState("claude", { cuaClient });
   const findBin = () =>
     typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["claude"], findBundledClaudeCandidates());
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
-  const parseClaudeLine = (line, state) => {
-    try {
-      const obj = JSON.parse(line);
-      if (obj.session_id) state.sessionId = String(obj.session_id);
-      if (obj.type === "result" && typeof obj.result === "string") {
-        state.finalMessage = obj.result;
-      }
-    } catch {
-      // Non-JSON line.
+  const skipImplicitInboxScan =
+    !inboxRoot &&
+    !process.env.LOCALMCP_MESH_INBOX_ROOT &&
+    (typeof findBinOverride === "function" || typeof spawnCliOverride === "function");
+  const getArmedSessions = () => (skipImplicitInboxScan ? [] : listArmedEngineSessions("claude", { inboxRoot }));
+  const getArmedSession = (sid) => (skipImplicitInboxScan ? null : readArmedEngineSession("claude", sid, { inboxRoot }));
+
+  const checkClaudeErrorText = (rawText, state) => {
+    const text = String(rawText || "").trim();
+    if (!text) return;
+    if (/connectors are disabled because\s+anthropic_api_key/i.test(text)) return;
+    if (
+      /not logged in|please run\s+[`'"]?claude login[`'"]?|invalid api key|invalid x-api-key|authentication_error|oauth token.*expired|unauthorized/i.test(
+        text
+      )
+    ) {
+      state.abortError = "Claude Code CLI 未登录或凭据无效，请先执行 claude login 或检查 ANTHROPIC_API_KEY。";
+      return;
     }
+    if (/\b429\b|rate[ _-]?limit|too many requests|overloaded_error/i.test(text)) {
+      state.rateLimitCount = (state.rateLimitCount || 0) + 1;
+      if (state.rateLimitCount >= 3) {
+        state.abortError = "Claude Code CLI 触发上游限流（429），已快速中止。";
+      }
+    }
+  };
+
+  const parseClaudeLine = (line, state) => {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith("{")) {
+      try {
+        const obj = JSON.parse(trimmed);
+        if (obj.session_id) state.sessionId = String(obj.session_id);
+        if (obj.type === "assistant" && Array.isArray(obj.message?.content)) {
+          const textParts = obj.message.content
+            .filter((b) => b?.type === "text" && typeof b.text === "string" && b.text.trim())
+            .map((b) => b.text);
+          if (textParts.length) {
+            state.finalMessage = textParts.join("\n");
+          }
+        }
+        if (obj.type === "result") {
+          if (typeof obj.result === "string") {
+            state.finalMessage = obj.result;
+          }
+          if (obj.is_error === true) {
+            checkClaudeErrorText(obj.result || obj.error || obj.message || "", state);
+          }
+        } else if (obj.type === "error" || obj.error) {
+          const errMsg =
+            typeof obj.error === "string"
+              ? obj.error
+              : obj.error?.message || obj.message || JSON.stringify(obj.error || obj);
+          checkClaudeErrorText(errMsg, state);
+        }
+        return;
+      } catch {
+        // Non-JSON line.
+      }
+    }
+    checkClaudeErrorText(trimmed, state);
   };
 
   return {
@@ -1468,26 +1530,41 @@ export function createClaudeAdapter({ findBin: findBinOverride, spawnCli: spawnC
       const dataDir = path.join(os.homedir(), ".claude");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
-      const available = Boolean(bin || windowDetected);
+      const armed = getArmedSessions();
+      const inboxArmed = armed.length > 0;
+      const available = Boolean(inboxArmed || bin || windowDetected);
+      const transport = inboxArmed
+        ? "claude_inbox"
+        : windowDetected
+        ? "cua_ui"
+        : bin
+        ? "claude_cli"
+        : "none";
       return {
         engine: "claude",
         available,
-        installed: Boolean(bin || desktopExe || existsSync(dataDir) || windowDetected),
-        running: windowDetected,
+        installed: Boolean(inboxArmed || bin || desktopExe || existsSync(dataDir) || windowDetected),
+        running: inboxArmed || windowDetected,
         supportsPush: available,
-        foregroundPush: windowDetected,
-        queueSupported: false,
+        foregroundPush: inboxArmed || windowDetected,
+        queueSupported: inboxArmed,
         bundledBin: Boolean(bin || desktopExe),
         windowDetected,
-        transport: bin ? "claude_cli" : windowDetected ? "cua_ui" : "none",
-        foregroundHint: windowDetected
+        transport,
+        armedSessions: armed.map((s) => s.session),
+        inboxRoot: resolveEngineInboxRoot("claude", inboxRoot),
+        foregroundHint: inboxArmed
+          ? `Claude Code live inbox armed (${armed.length} session${armed.length > 1 ? "s" : ""}, native wakeup & queue ready)`
+          : windowDetected
           ? "Claude Desktop window open (CUA foreground push ready)"
           : bin
-          ? "Background resume via claude --resume"
+          ? "Background resume via claude --resume (or arm mesh-inbox-watch.mjs --engine claude for live wakeup)"
           : "Claude Code CLI not installed",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
-        detail: bin
+        detail: inboxArmed
+          ? `Claude Code live inbox active (${armed.length} armed session${armed.length > 1 ? "s" : ""})`
+          : bin
           ? `Claude Code CLI detected (${path.basename(bin)})`
           : windowDetected
           ? "Claude Desktop window ready (CUA UI)"
@@ -1515,7 +1592,7 @@ export function createClaudeAdapter({ findBin: findBinOverride, spawnCli: spawnC
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
       if (model) args.push("--model", model);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         pid: child.pid || null,
         status: "working",
@@ -1525,7 +1602,45 @@ export function createClaudeAdapter({ findBin: findBinOverride, spawnCli: spawnC
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, fromAgent = "local-mcp", foreground = false, taskId, store }) {
+      // L1: Claude Code live inbox wakeup (when target session has armed mesh-inbox-watch.mjs --engine claude)
+      let armedTarget = targetId ? getArmedSession(targetId) : null;
+      if (!armedTarget && !targetId) {
+        const armedList = getArmedSessions();
+        if (armedList.length > 0) {
+          const normCwd = cwd ? path.resolve(cwd).toLowerCase() : "";
+          armedTarget =
+            (normCwd && armedList.find((s) => s.workspace && path.resolve(s.workspace).toLowerCase() === normCwd)) ||
+            armedList[0];
+        }
+      }
+      if (armedTarget) {
+        const res = await deliverEngineInboxMessage("claude", {
+          sessionId: armedTarget.session,
+          from: fromAgent || "local-mcp",
+          title: title || "Agent Notification",
+          body: message,
+          inboxRoot,
+          waitMs: Number.isFinite(Number(inboxWaitMs)) ? Number(inboxWaitMs) : 12_000,
+        });
+        if (res.ok) {
+          return {
+            delivered: true,
+            transport: "claude_inbox",
+            foregroundVisible: true,
+            queueSupported: true,
+            sessionId: res.sessionId,
+            messageId: res.id,
+            deliveryStatus: res.status,
+            watcherPid: res.watcherPid,
+            output:
+              res.status === "delivered"
+                ? `Delivered to live Claude Code session ${res.sessionId} via claude_inbox (watcher PID ${res.watcherPid} woken).`
+                : `Queued for live Claude Code session ${res.sessionId} via claude_inbox (watcher PID ${res.watcherPid}).`,
+          };
+        }
+      }
+
       const bin = findBin();
       if (foreground || !bin || !targetId) {
         await winState.refresh();
@@ -1535,7 +1650,7 @@ export function createClaudeAdapter({ findBin: findBinOverride, spawnCli: spawnC
       }
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
       const args = ["-p", message, "--resume", targetId, "--output-format", "stream-json", "--verbose"];
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         delivered: true,
         transport: "claude_cli",
