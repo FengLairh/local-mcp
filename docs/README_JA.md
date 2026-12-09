@@ -127,7 +127,30 @@ OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優
 
 ## コミュニティ
 
-- [LINUX DO](https://linux.do) — 開発者・AI ビルダー向けのコミュニティ
+- **X (Twitter)**: [@sses_alain](https://x.com/sses_alain) — 最新アップデート・フィードバック
+- **GitHub Issues**: [github.com/ssesweb/local-mcp/issues](https://github.com/ssesweb/local-mcp/issues) — 不具合報告・機能要望
+- **LINUX DO**: [linux.do](https://linux.do) — 開発者・AI ビルダー向けのコミュニティ
+
+<details>
+<summary>WeChat グループ（LocalMCP）＆ QQ グループ（<code>801123215</code>）QR コード</summary>
+<br>
+<table>
+  <tr>
+    <td align="center">
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-qr.webp" width="156" alt="LocalMCP WeChat Group QR" /><br />
+      <sub>WeChat グループ (LocalMCP)</sub>
+    </td>
+    <td align="center">
+      <img src="qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
+      <sub>QQ グループ (801123215)</sub>
+    </td>
+    <td align="center">
+      <img src="wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
+      <sub>開発者 WeChat (Quiet_Phoenix)</sub>
+    </td>
+  </tr>
+</table>
+</details>
 
 <br>
 

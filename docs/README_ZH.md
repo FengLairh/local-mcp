@@ -129,8 +129,9 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 
 由 **Tong Li（QuietPhoenix）** 独立设计与维护。工具本体持续开源；如需 MCP / Agent 工具链定制开发、企业私有化接入、桌面与浏览器自动化方案，或有技术交流与团队机会，欢迎联系：
 
+- **微信交流群**：下方扫码直接进群（如遇群满或二维码过期，请加微信 `Quiet_Phoenix` 备注 `LocalMCP` 拉群）
 - **QQ 交流群**：`801123215`
-- **微信**：`Quiet_Phoenix`（请备注 `LocalMCP` 拉群）
+- **作者微信**：`Quiet_Phoenix`（备注 `LocalMCP` 拉群 / 合作交流）
 - **X (Twitter)**：[@sses_alain](https://x.com/sses_alain)
 - **邮箱**：`tongfeng5861#foxmail.com`（请将 `#` 替换为 `@`）
 - **个人博客**：[www.quietphoenix.top](https://www.quietphoenix.top)
@@ -140,12 +141,16 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 <table>
   <tr>
     <td align="center">
-      <img src="qq-group-qr.webp" width="168" alt="本地智控 QQ 交流群二维码 (801123215)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-qr.webp" width="160" alt="LocalMCP 微信交流群二维码" /><br />
+      <sub>微信交流群（LocalMCP）</sub>
+    </td>
+    <td align="center">
+      <img src="qq-group-qr.webp" width="160" alt="本地智控 QQ 交流群二维码 (801123215)" /><br />
       <sub>QQ 交流群（801123215）</sub>
     </td>
     <td align="center">
-      <img src="wechat-qr.webp" width="168" alt="作者微信二维码 (Quiet_Phoenix，备注 LocalMCP 拉群)" /><br />
-      <sub>微信扫码（备注 LocalMCP 拉群）</sub>
+      <img src="wechat-qr.webp" width="160" alt="作者微信二维码 (Quiet_Phoenix，备注 LocalMCP 拉群)" /><br />
+      <sub>作者微信（满员/过期兜底）</sub>
     </td>
   </tr>
 </table>

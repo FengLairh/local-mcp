@@ -127,7 +127,30 @@ On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the
 
 ## Community
 
-- [LINUX DO](https://linux.do) — A new ideal tech community for developers and AI builders.
+- **X (Twitter)**: [@sses_alain](https://x.com/sses_alain) — Release updates, workflows, and direct feedback.
+- **GitHub Issues**: [github.com/ssesweb/local-mcp/issues](https://github.com/ssesweb/local-mcp/issues) — Bug reports and feature requests.
+- **LINUX DO**: [linux.do](https://linux.do) — A new ideal tech community for developers and AI builders.
+
+<details>
+<summary>WeChat Community Group (微信交流群) &amp; QQ Group (<code>801123215</code>) QR Codes</summary>
+<br>
+<table>
+  <tr>
+    <td align="center">
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-qr.webp" width="156" alt="LocalMCP WeChat Community Group QR" /><br />
+      <sub>WeChat Group (LocalMCP)</sub>
+    </td>
+    <td align="center">
+      <img src="docs/qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
+      <sub>QQ Group (801123215)</sub>
+    </td>
+    <td align="center">
+      <img src="docs/wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
+      <sub>Author WeChat (Quiet_Phoenix)</sub>
+    </td>
+  </tr>
+</table>
+</details>
 
 <br>
 

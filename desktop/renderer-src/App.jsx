@@ -44,6 +44,15 @@ const AUTHOR_WECHAT = "Quiet_Phoenix";
 const AUTHOR_QQ_GROUP = "801123215";
 const AUTHOR_X_HANDLE = "@sses_alain";
 const AUTHOR_X_URL = "https://x.com/sses_alain";
+const WECHAT_GROUP_NAME = "LocalMCP";
+const WECHAT_GROUP_META_URLS = [
+  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@assets/community/wechat-group-meta.json",
+  "https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-meta.json",
+];
+const WECHAT_GROUP_QR_URLS = [
+  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@assets/community/wechat-group-qr.webp",
+  "https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-group-qr.webp",
+];
 const getAuthorEmail = () => ["tongfeng5861", String.fromCharCode(64), "foxmail.com"].join("");
 
 const api = typeof window !== "undefined" ? window.mcpDesktop : null;
@@ -1148,6 +1157,9 @@ export default function App() {
   const [providerOpen, setProviderOpen] = useState(false);
   const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
   const [communityQrTab, setCommunityQrTab] = useState("wechat");
+  const [wechatQrSourceIdx, setWechatQrSourceIdx] = useState(0);
+  const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
+  const [wechatGroupExpired, setWechatGroupExpired] = useState(false);
   const [remoteQrOpen, setRemoteQrOpen] = useState(false);
   const [agentsOnly, setAgentsOnly] = useState(false);
 
@@ -1755,11 +1767,56 @@ export default function App() {
     }
   }, []);
 
+  const communityModalOpen = Boolean(manualCommunityOpen || state?.communityPrompt?.shouldShow);
+  const useLiveWechatGroupQr =
+    communityQrTab === "wechat" && !wechatGroupExpired && wechatQrSourceIdx < WECHAT_GROUP_QR_URLS.length;
+  const activeWechatGroupQrUrl = useLiveWechatGroupQr
+    ? `${WECHAT_GROUP_QR_URLS[wechatQrSourceIdx]}?v=${encodeURIComponent(wechatGroupVersion)}`
+    : wechatQr;
+
   useEffect(() => {
     if (!manualCommunityOpen && state?.communityPrompt?.shouldShow) {
       setCommunityQrTab(resolvedLang === "zh" ? "wechat" : "x");
     }
   }, [manualCommunityOpen, state?.communityPrompt?.shouldShow, resolvedLang]);
+
+  useEffect(() => {
+    if (!communityModalOpen) return undefined;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    (async () => {
+      const hourBucket = Math.floor(Date.now() / 3600000);
+      for (const baseUrl of WECHAT_GROUP_META_URLS) {
+        try {
+          const res = await fetch(`${baseUrl}?t=${hourBucket}`, {
+            signal: ctrl.signal,
+            cache: "no-store",
+          });
+          if (!res.ok) continue;
+          const meta = await res.json();
+          if (cancelled || !meta || typeof meta !== "object") return;
+          const expMs = meta.expiresAt ? Date.parse(meta.expiresAt) : NaN;
+          if (Number.isFinite(expMs) && Date.now() > expMs) {
+            setWechatGroupExpired(true);
+          } else {
+            setWechatGroupExpired(false);
+            if (meta.updatedAt) {
+              setWechatGroupVersion(String(meta.updatedAt));
+            }
+          }
+          return;
+        } catch {
+          // Try next mirror silently; image fallback handles full offline mode.
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [communityModalOpen]);
 
   if (!api) {
     return (
@@ -4484,6 +4541,26 @@ export default function App() {
                         {dCopy.settings.aboutDesc}
                       </p>
                       <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
+                        <span className="truncate text-[14px] text-foreground">{dCopy.settings.wechatGroupLabel}</span>
+                        <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                          {WECHAT_GROUP_NAME}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
+                              setCommunityQrTab("wechat");
+                              setManualCommunityOpen(true);
+                            }}
+                          >
+                            {dCopy.settings.scanJoinBtn}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
                         <span className="truncate text-[14px] text-foreground">{dCopy.settings.qqGroupLabel}</span>
                         <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                           {AUTHOR_QQ_GROUP}
@@ -4524,7 +4601,7 @@ export default function App() {
                             variant="outline"
                             size="xs"
                             onClick={() => {
-                              setCommunityQrTab("wechat");
+                              setCommunityQrTab("wechatAuthor");
                               setManualCommunityOpen(true);
                             }}
                           >
@@ -5031,18 +5108,29 @@ export default function App() {
                           { id: "wechat", label: dCopy.community.tabWechat },
                           { id: "qq", label: dCopy.community.tabQq },
                         ]
-                    ).map((tab) => (
-                      <Button
-                        key={tab.id}
-                        type="button"
-                        size="xs"
-                        className="h-full flex-1 px-1.5"
-                        variant={communityQrTab === tab.id ? "default" : "ghost"}
-                        onClick={() => setCommunityQrTab(tab.id)}
-                      >
-                        {tab.label}
-                      </Button>
-                    ))}
+                    ).map((tab) => {
+                      const isTabActive =
+                        tab.id === "wechat"
+                          ? communityQrTab === "wechat" || communityQrTab === "wechatAuthor"
+                          : communityQrTab === tab.id;
+                      return (
+                        <Button
+                          key={tab.id}
+                          type="button"
+                          size="xs"
+                          className="h-full flex-1 px-1.5"
+                          variant={isTabActive ? "default" : "ghost"}
+                          onClick={() => {
+                            if (tab.id === "wechat") {
+                              setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
+                            }
+                            setCommunityQrTab(tab.id);
+                          }}
+                        >
+                          {tab.label}
+                        </Button>
+                      );
+                    })}
                   </div>
                   <div
                     className={`overflow-hidden rounded-[3px] border border-border p-1.5 shadow-sm ${
@@ -5052,24 +5140,35 @@ export default function App() {
                     <img
                       src={
                         communityQrTab === "wechat"
+                          ? activeWechatGroupQrUrl
+                          : communityQrTab === "wechatAuthor"
                           ? wechatQr
                           : communityQrTab === "x"
                           ? xQrDataUri
                           : qqGroupQr
                       }
                       alt={
-                        communityQrTab === "wechat"
+                        communityQrTab === "wechat" || communityQrTab === "wechatAuthor"
                           ? dCopy.community.tabWechat
                           : communityQrTab === "x"
                           ? dCopy.community.tabX
                           : dCopy.community.ariaLabel
                       }
+                      onError={() => {
+                        if (communityQrTab === "wechat" && wechatQrSourceIdx < WECHAT_GROUP_QR_URLS.length) {
+                          setWechatQrSourceIdx((idx) => idx + 1);
+                        }
+                      }}
                       className="block size-[152px] select-none object-cover"
                       draggable={false}
                     />
                   </div>
                   <span className="flex h-5 w-full items-center justify-center truncate whitespace-nowrap text-center text-[13px] leading-5 text-muted-foreground">
                     {communityQrTab === "wechat"
+                      ? useLiveWechatGroupQr
+                        ? dCopy.community.scanWechatGroupHint
+                        : dCopy.community.scanWechatHint
+                      : communityQrTab === "wechatAuthor"
                       ? dCopy.community.scanWechatHint
                       : communityQrTab === "x"
                       ? dCopy.community.scanXHint
@@ -5130,6 +5229,13 @@ export default function App() {
                               <button
                                 type="button"
                                 className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
+                                onClick={() => setCommunityQrTab("wechatAuthor")}
+                              >
+                                {dCopy.community.personalQrBtn}
+                              </button>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
                                 onClick={async () => {
                                   await api.invoke("copyText", { text: AUTHOR_WECHAT });
                                   pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
@@ -5176,7 +5282,7 @@ export default function App() {
                     onClick={async () => {
                       if (communityQrTab === "x") {
                         await api.invoke("openExternalUrl", { url: AUTHOR_X_URL });
-                      } else if (communityQrTab === "wechat") {
+                      } else if (communityQrTab === "wechat" || communityQrTab === "wechatAuthor") {
                         await api.invoke("copyText", { text: AUTHOR_WECHAT });
                         pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
                       } else {
@@ -5197,7 +5303,7 @@ export default function App() {
                     <span>
                       {communityQrTab === "x"
                         ? dCopy.community.openXBtn
-                        : communityQrTab === "wechat"
+                        : communityQrTab === "wechat" || communityQrTab === "wechatAuthor"
                         ? dCopy.community.copyWechatBtn
                         : dCopy.community.copyQqBtn}
                     </span>
