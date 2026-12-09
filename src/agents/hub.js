@@ -345,8 +345,16 @@ export class AgentHub {
         }
       }
       return pushRes;
-    } catch {
-      this.store.updateTask(task.taskId, { status: "failed", statusMessage: "Provider delivery failed", pid: null });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || "");
+      this.store.updateTask(task.taskId, {
+        status: "failed",
+        statusMessage: msg || "Provider delivery failed",
+        pid: null,
+      });
+      if (err && typeof err === "object" && (err.issue || err.nextStep)) {
+        throw err;
+      }
       throw new Error(`Provider delivery failed for task ${task.taskId}.`);
     }
   }

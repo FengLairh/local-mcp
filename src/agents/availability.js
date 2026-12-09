@@ -13,6 +13,7 @@ export const ISSUE_CODES = Object.freeze({
   NOT_LOGGED_IN: "not_logged_in",
   NOT_CONFIGURED: "not_configured",
   NOT_RUNNING: "not_running",
+  QUARANTINED: "quarantined",
 });
 
 const OFFICIAL_INSTALL_HINTS = Object.freeze({

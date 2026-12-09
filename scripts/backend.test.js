@@ -43,13 +43,16 @@ import {
   createDesktopIdeAdapter,
   createDshAdapter,
   createGeminiCliAdapter,
+  createMacQuarantineError,
   createOpenCodeAdapter,
   createWorkBuddyAdapter,
   createZCodeAdapter,
+  extractMacAppBundlePath,
   findBundledClaudeCandidates,
   findBundledCodexCandidates,
   findBundledDshCandidates,
   findBundledZCodeCandidates,
+  inspectMacAppQuarantine,
   mintDshAuthCookie,
   readDshBrowserSessionSecret,
 } from "../src/agents/providers.js";
@@ -6275,4 +6278,393 @@ test("YAML skill description parser, macOS AppleLanguages auto-locale, and macOS
   assert.equal(capturedSpawn.opts.env.__MCP_REL_SILENT, "0");
   const relScript = await readFile(rel.scriptPath, "utf8");
   assert.ok(relScript.includes('/usr/bin/open -n -a "$__MCP_REL_APP" --args --hot-relaunch --show-window --reconnect-once'));
+});
+
+test("macOS safe probe: candidate paths avoid Contents/MacOS and probe() executes zero third-party binaries", async t => {
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  await mkdir(home, { recursive: true });
+
+  // 1. Darwin bundled candidate lists never expose GUI Contents/MacOS entries.
+  const darwinCodex = findBundledCodexCandidates({ platform: "darwin", home, env: {} });
+  assert.ok(darwinCodex.includes("/Applications/Codex.app/Contents/Resources/codex"));
+  assert.ok(!darwinCodex.some((p) => /Contents\/MacOS/i.test(p)));
+  for (const list of [
+    findBundledClaudeCandidates({ platform: "darwin", home, env: {} }),
+    findBundledZCodeCandidates({ platform: "darwin", home, env: {} }),
+    findBundledDshCandidates({ platform: "darwin", home, env: {} }),
+  ]) {
+    assert.ok(!list.some((p) => /Contents\/MacOS/i.test(p)));
+  }
+
+  // 2. Codex probe() never executes detectQueueSupport/probeQueue; only lazy-probes on pushMessage().
+  let probeQueueCalls = 0;
+  let spawnedCodex = 0;
+  const codex = createCodexAdapter({
+    findBin: () => "/Applications/Codex.app/Contents/Resources/codex",
+    probeQueue: () => {
+      probeQueueCalls += 1;
+      return false;
+    },
+    spawnCli: () => {
+      spawnedCodex += 1;
+      return { pid: process.pid };
+    },
+    checkQuarantine: () => ({ quarantined: false }),
+  });
+
+  const initialProbe = codex.probe();
+  assert.equal(probeQueueCalls, 0);
+  assert.equal(initialProbe.available, true);
+  assert.equal(initialProbe.queueSupported, true);
+  assert.equal(initialProbe.foregroundPush, true);
+  assert.equal(initialProbe.transport, "codex_queue");
+
+  const pushed = await codex.pushMessage({ targetId: "019c0000-1111-2222-3333-444455556666", message: "ping" });
+  assert.equal(probeQueueCalls, 1);
+  assert.equal(spawnedCodex, 1);
+  assert.equal(pushed.transport, "codex_exec_resume");
+
+  const cachedProbe = codex.probe();
+  assert.equal(probeQueueCalls, 1);
+  assert.equal(cachedProbe.queueSupported, false);
+  assert.equal(cachedProbe.transport, "codex_exec_resume");
+
+  // 3. Claude probe() skips live `claude auth status` execution even without findBinOverride.
+  const claudeProbeDir = path.join(dir, "claude-probe-bin");
+  await mkdir(claudeProbeDir, { recursive: true });
+  const markerFile = path.join(dir, "claude-executed.marker");
+  const fakeClaudeScript = path.join(claudeProbeDir, "claude.js");
+  await writeFile(
+    fakeClaudeScript,
+    `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "ran"); console.log(JSON.stringify({ loggedIn: true }));\n`,
+    "utf8"
+  );
+  if (process.platform === "win32") {
+    await writeFile(
+      path.join(claudeProbeDir, "claude.cmd"),
+      `@echo off\r\n"${process.execPath}" "${fakeClaudeScript}" %*\r\n`,
+      "utf8"
+    );
+  } else {
+    const shBin = path.join(claudeProbeDir, "claude");
+    await writeFile(shBin, `#!/bin/sh\n"${process.execPath}" "${fakeClaudeScript}" "$@"\n`, "utf8");
+    await chmod(shBin, 0o755);
+  }
+  const claude = createClaudeAdapter({
+    env: { PATH: claudeProbeDir },
+    homeDir: home,
+  });
+  const claudeProbe = claude.probe();
+  assert.equal(claudeProbe.installed, true);
+  await assert.rejects(() => stat(markerFile));
+});
+
+test("macOS quarantine helper and multi-engine dispatch/pushMessage gracefully degrade to CUA or surface structured remediation", async t => {
+  const dir = await temporary(t);
+
+  // 1. Generic helpers: extractMacAppBundlePath, inspectMacAppQuarantine, createMacQuarantineError
+  assert.equal(extractMacAppBundlePath("/Applications/Codex.app/Contents/Resources/codex"), "/Applications/Codex.app");
+  assert.equal(
+    extractMacAppBundlePath("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"),
+    "/Applications/DeepSeek Harness.app"
+  );
+  assert.equal(extractMacAppBundlePath("/opt/homebrew/bin/codex"), "");
+
+  let xattrCalls = [];
+  assert.deepEqual(
+    inspectMacAppQuarantine("/Applications/Codex.app/Contents/Resources/codex", {
+      platform: "win32",
+      execFileSyncFn: () => {
+        xattrCalls.push("called");
+        return "0181;test";
+      },
+    }),
+    { quarantined: false, appBundlePath: "", matchedPath: "", attrValue: "" }
+  );
+  assert.deepEqual(
+    inspectMacAppQuarantine("/opt/homebrew/bin/codex", {
+      platform: "darwin",
+      execFileSyncFn: () => {
+        xattrCalls.push("called");
+        return "0181;test";
+      },
+    }),
+    { quarantined: false, appBundlePath: "", matchedPath: "", attrValue: "" }
+  );
+  assert.equal(xattrCalls.length, 0);
+
+  const rootQuarantined = inspectMacAppQuarantine("/Applications/Codex.app/Contents/Resources/codex", {
+    platform: "darwin",
+    execFileSyncFn: (cmd, args) => {
+      xattrCalls.push({ cmd, args });
+      if (args[2] === "/Applications/Codex.app") return "0181;65f00000;Chrome;uuid\n";
+      throw new Error("No such xattr");
+    },
+  });
+  assert.equal(rootQuarantined.quarantined, true);
+  assert.equal(rootQuarantined.appBundlePath, "/Applications/Codex.app");
+  assert.equal(rootQuarantined.matchedPath, "/Applications/Codex.app");
+  assert.equal(xattrCalls[0].cmd, "/usr/bin/xattr");
+  assert.deepEqual(xattrCalls[0].args, ["-p", "com.apple.quarantine", "/Applications/Codex.app"]);
+
+  const binQuarantined = inspectMacAppQuarantine("/Applications/Codex.app/Contents/Resources/codex", {
+    platform: "darwin",
+    execFileSyncFn: (_cmd, args) => {
+      if (args[2] === "/Applications/Codex.app/Contents/Resources/codex") return "0181;65f00000;Safari;uuid\n";
+      throw new Error("No such xattr");
+    },
+  });
+  assert.equal(binQuarantined.quarantined, true);
+  assert.equal(binQuarantined.matchedPath, "/Applications/Codex.app/Contents/Resources/codex");
+
+  const cleanBundle = inspectMacAppQuarantine("/Applications/Codex.app/Contents/Resources/codex", {
+    platform: "darwin",
+    execFileSyncFn: () => {
+      throw new Error("No such xattr: com.apple.quarantine");
+    },
+  });
+  assert.equal(cleanBundle.quarantined, false);
+
+  const codexErr = createMacQuarantineError({
+    engine: "codex",
+    bin: "/Applications/Codex.app/Contents/Resources/codex",
+  });
+  assert.equal(codexErr.engine, "codex");
+  assert.equal(codexErr.issue, "quarantined");
+  assert.match(codexErr.nextStep, /xattr -r -d com\.apple\.quarantine \/Applications\/Codex\.app/);
+  assert.match(codexErr.nextStep, /npm i -g @openai\/codex/);
+
+  // 2. Codex pushMessage() with open Codex desktop window gracefully falls back to CUA without executing bin.
+  let codexBinExecutions = 0;
+  let cuaTyped = "";
+  const openCodexCua = {
+    async callTool(name, args) {
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [
+              { window_id: 301, pid: 5001, app_name: "Codex", title: "Codex", bounds: { x: 0, y: 0, width: 1100, height: 760 }, is_on_screen: true, minimized: false, z_index: 5 },
+            ],
+          },
+        };
+      }
+      if (name === "get_window_state") {
+        return {
+          structuredContent: {
+            ui_tree_revision: 3,
+            elements: [
+              { element_token: "c1:1", role: "TextArea", name: "Ask Codex anything", frame: { x: 100, y: 650, width: 600, height: 60 } },
+            ],
+          },
+        };
+      }
+      if (name === "type_text") cuaTyped = args.text;
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const codexOpenWin = createCodexAdapter({
+    findBin: () => "/Applications/Codex.app/Contents/Resources/codex",
+    probeQueue: () => {
+      codexBinExecutions += 1;
+      return true;
+    },
+    execCli: async () => {
+      codexBinExecutions += 1;
+      return { stdout: "", stderr: "" };
+    },
+    spawnCli: () => {
+      codexBinExecutions += 1;
+      return { pid: process.pid };
+    },
+    cuaClient: openCodexCua,
+    checkQuarantine: (bin) => ({
+      quarantined: true,
+      appBundlePath: extractMacAppBundlePath(bin),
+    }),
+  });
+  const cuaFallbackRes = await codexOpenWin.pushMessage({
+    targetId: "019c0000-1111-2222-3333-444455556666",
+    message: "continue via cua",
+  });
+  assert.equal(cuaFallbackRes.transport, "cua_ui");
+  assert.equal(cuaFallbackRes.foregroundVisible, true);
+  assert.equal(cuaTyped, "continue via cua");
+  assert.equal(codexBinExecutions, 0);
+
+  // 3. Codex dispatch() and closed-window pushMessage() block execution and surface structured remediation via MCP tools.
+  const closedCua = {
+    async callTool(name) {
+      if (name === "list_windows") return { structuredContent: { windows: [] } };
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const quarantineChecker = (bin) => ({
+    quarantined: true,
+    appBundlePath: extractMacAppBundlePath(bin),
+  });
+  const codexClosed = createCodexAdapter({
+    findBin: () => "/Applications/Codex.app/Contents/Resources/codex",
+    probeQueue: () => {
+      codexBinExecutions += 1;
+      return true;
+    },
+    execCli: async () => {
+      codexBinExecutions += 1;
+      return { stdout: "", stderr: "" };
+    },
+    spawnCli: () => {
+      codexBinExecutions += 1;
+      return { pid: process.pid };
+    },
+    cuaClient: closedCua,
+    checkQuarantine: quarantineChecker,
+  });
+
+  await assert.rejects(
+    () => codexClosed.pushMessage({ targetId: "019c0000-1111-2222-3333-444455556666", message: "blocked" }),
+    (err) =>
+      err.issue === "quarantined" &&
+      err.engine === "codex" &&
+      /xattr -r -d com\.apple\.quarantine \/Applications\/Codex\.app/.test(err.nextStep) &&
+      /npm i -g @openai\/codex/.test(err.nextStep)
+  );
+  await assert.rejects(
+    () => codexClosed.dispatch({ prompt: "run headless", cwd: dir }),
+    (err) =>
+      err.issue === "quarantined" &&
+      err.engine === "codex" &&
+      /xattr -r -d com\.apple\.quarantine \/Applications\/Codex\.app/.test(err.nextStep)
+  );
+  assert.equal(codexBinExecutions, 0);
+
+  // 4. Multi-engine coverage: DSH (with space in .app path + CUA fallback), Claude, OpenCode
+  let otherExecCount = 0;
+  const dshOpenWin = createDshAdapter({
+    findBin: () => "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+    probeServer: async () => null,
+    spawnCli: () => {
+      otherExecCount += 1;
+      return { pid: process.pid };
+    },
+    cuaClient: {
+      async callTool(name) {
+        if (name === "list_windows") {
+          return {
+            structuredContent: {
+              windows: [
+                { window_id: 302, pid: 5002, app_name: "DeepSeek Harness", title: "DeepSeek Harness", bounds: { x: 0, y: 0, width: 1100, height: 760 }, is_on_screen: true, minimized: false, z_index: 5 },
+              ],
+            },
+          };
+        }
+        if (name === "get_window_state") {
+          return {
+            structuredContent: {
+              ui_tree_revision: 1,
+              elements: [{ element_token: "d1:1", role: "TextArea", name: "Prompt", frame: { x: 100, y: 650, width: 500, height: 60 } }],
+            },
+          };
+        }
+        return { structuredContent: { ok: true } };
+      },
+    },
+    checkQuarantine: quarantineChecker,
+  });
+  const dshCua = await dshOpenWin.pushMessage({ targetId: "sess-dsh-1", message: "hello dsh" });
+  assert.equal(dshCua.transport, "cua_ui");
+
+  const dshClosed = createDshAdapter({
+    findBin: () => "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+    probeServer: async () => null,
+    spawnCli: () => {
+      otherExecCount += 1;
+      return { pid: process.pid };
+    },
+    cuaClient: closedCua,
+    checkQuarantine: quarantineChecker,
+  });
+  const claudeClosed = createClaudeAdapter({
+    findBin: () => "/Applications/Claude.app/Contents/Resources/claude",
+    spawnCli: () => {
+      otherExecCount += 1;
+      return { pid: process.pid };
+    },
+    cuaClient: closedCua,
+    homeDir: dir,
+    env: { ANTHROPIC_API_KEY: "sk-test" },
+    checkQuarantine: quarantineChecker,
+  });
+  const opencodeClosed = createOpenCodeAdapter({
+    findBin: () => "/Applications/OpenCode.app/Contents/Resources/bin/opencode",
+    probeServer: async () => "",
+    spawnCli: () => {
+      otherExecCount += 1;
+      return { pid: process.pid };
+    },
+    cuaClient: closedCua,
+    checkQuarantine: quarantineChecker,
+  });
+
+  await assert.rejects(
+    () => dshClosed.dispatch({ prompt: "hi", cwd: dir }),
+    (err) =>
+      err.issue === "quarantined" &&
+      err.engine === "dsh" &&
+      err.nextStep.includes('xattr -r -d com.apple.quarantine "/Applications/DeepSeek Harness.app"')
+  );
+  await assert.rejects(
+    () => claudeClosed.dispatch({ prompt: "hi", cwd: dir }),
+    (err) =>
+      err.issue === "quarantined" &&
+      err.engine === "claude" &&
+      /xattr -r -d com\.apple\.quarantine \/Applications\/Claude\.app/.test(err.nextStep) &&
+      /npm i -g @anthropic-ai\/claude-code/.test(err.nextStep)
+  );
+  await assert.rejects(
+    () => opencodeClosed.pushMessage({ targetId: "ses_1", message: "hi", cwd: dir }),
+    (err) =>
+      err.issue === "quarantined" &&
+      err.engine === "opencode" &&
+      /xattr -r -d com\.apple\.quarantine \/Applications\/OpenCode\.app/.test(err.nextStep) &&
+      /npm i -g opencode-ai/.test(err.nextStep)
+  );
+  assert.equal(otherExecCount, 0);
+
+  // 5. MCP tool response and hub.dispatchTask(target: "codex:sid") preserve structured quarantine error.
+  const stateDir = path.join(dir, "state");
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_AGENTS: "1" },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(stateDir, "tasks"),
+    defaultCwd: dir,
+    homeDir: dir,
+    providers: new Map([["codex", codexClosed]]),
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: path.join(stateDir, "audit") }),
+    agentHub: hub,
+  });
+
+  const dispatchToolErr = await registry.callTool(
+    { params: { name: "agent_dispatch", arguments: { engine: "codex", prompt: "hello" } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(dispatchToolErr.isError, true);
+  assert.equal(dispatchToolErr.structuredContent?.issue, "quarantined");
+  assert.equal(dispatchToolErr.structuredContent?.engine, "codex");
+  assert.match(dispatchToolErr.structuredContent?.nextStep || "", /xattr -r -d com\.apple\.quarantine \/Applications\/Codex\.app/);
+
+  const sessionPushErr = await registry.callTool(
+    { params: { name: "agent_dispatch", arguments: { target: "codex:019c0000-1111-2222-3333-444455556666", prompt: "follow-up" } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(sessionPushErr.isError, true);
+  assert.equal(sessionPushErr.structuredContent?.issue, "quarantined");
+  assert.equal(sessionPushErr.structuredContent?.engine, "codex");
+  assert.match(sessionPushErr.structuredContent?.nextStep || "", /npm i -g @openai\/codex/);
 });

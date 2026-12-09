@@ -19,6 +19,7 @@ import {
   resolveZCodeInboxRoot,
 } from "./zcode-inbox.js";
 import {
+  ISSUE_CODES,
   createStructuredError,
   evaluateEngineAvailability,
   findExecutableOnPath,
@@ -177,7 +178,7 @@ export function findBundledCodexCandidates({
       path.join(localAppData, "Microsoft", "WindowsApps", "codex.exe")
     );
   } else if (platform === "darwin") {
-    list.push("/Applications/Codex.app/Contents/Resources/codex", "/Applications/Codex.app/Contents/MacOS/codex");
+    list.push("/Applications/Codex.app/Contents/Resources/codex");
   }
   return list.filter(Boolean);
 }
@@ -248,38 +249,145 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
     claude: platform === "win32"
       ? [findNewestGlobFile(path.join(progFiles, "WindowsApps"), "Claude_", ["app", "claude.exe"]), path.join(localAppData, "AnthropicClaude", "claude.exe")]
       : platform === "darwin"
-      ? ["/Applications/Claude.app/Contents/MacOS/Claude"]
+      ? ["/Applications/Claude.app"]
       : [],
     workbuddy: platform === "win32"
       ? [path.join(progFiles, "WorkBuddy", "WorkBuddy.exe"), path.join(localAppData, "Programs", "WorkBuddy", "WorkBuddy.exe")]
       : platform === "darwin"
-      ? ["/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy"]
+      ? ["/Applications/WorkBuddy.app"]
       : [],
     zcode: platform === "win32"
       ? [path.join(progFiles, "ZCode", "ZCode.exe"), path.join(localAppData, "Programs", "ZCode", "ZCode.exe")]
       : platform === "darwin"
-      ? ["/Applications/ZCode.app/Contents/MacOS/ZCode"]
+      ? ["/Applications/ZCode.app"]
       : [],
     cursor: platform === "win32"
       ? [path.join(localAppData, "Programs", "cursor", "resources", "app", "bin", "cursor.cmd"), path.join(localAppData, "Programs", "cursor", "Cursor.exe"), path.join(progFiles, "Cursor", "Cursor.exe")]
       : platform === "darwin"
-      ? ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", "/Applications/Cursor.app/Contents/MacOS/Cursor"]
+      ? ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", "/Applications/Cursor.app"]
       : [],
     windsurf: platform === "win32"
       ? [path.join(localAppData, "Programs", "Windsurf", "resources", "app", "bin", "windsurf.cmd"), path.join(localAppData, "Programs", "Windsurf", "Windsurf.exe"), path.join(progFiles, "Windsurf", "Windsurf.exe")]
       : platform === "darwin"
-      ? ["/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf", "/Applications/Windsurf.app/Contents/MacOS/Windsurf"]
+      ? ["/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf", "/Applications/Windsurf.app"]
       : [],
     opencode: platform === "win32"
       ? [path.join(localAppData, "Programs", "OpenCode", "OpenCode.exe")]
       : platform === "darwin"
-      ? ["/Applications/OpenCode.app/Contents/Resources/bin/opencode", "/Applications/OpenCode.app/Contents/MacOS/OpenCode"]
+      ? ["/Applications/OpenCode.app/Contents/Resources/bin/opencode"]
       : [],
   };
   for (const p of map[engine] || []) {
     if (p && existsSync(p)) return p;
   }
   return "";
+}
+
+const MAC_STANDALONE_CLI_HINTS = Object.freeze({
+  codex: "npm i -g @openai/codex",
+  claude: "npm i -g @anthropic-ai/claude-code",
+  gemini: "npm i -g @google/gemini-cli",
+  opencode: "npm i -g opencode-ai",
+  antigravity: "安装独立 agy CLI 或先手动打开 Antigravity.app",
+  dsh: "先手动打开 DeepSeek Harness.app 或将独立 dsh CLI 加入 PATH",
+  workbuddy: "先手动打开 WorkBuddy.app 或安装独立 codebuddy CLI",
+  zcode: "先手动打开 ZCode.app 或使用 zcode_inbox 通道",
+});
+
+export function extractMacAppBundlePath(targetPath) {
+  const raw = String(targetPath || "").trim();
+  if (!raw) return "";
+  const normalized = raw.replace(/\\/g, "/");
+  const idx = normalized.toLowerCase().indexOf(".app/");
+  if (idx > 0) {
+    return normalized.slice(0, idx + 4);
+  }
+  if (/\.app$/i.test(normalized)) {
+    return normalized;
+  }
+  return "";
+}
+
+export function inspectMacAppQuarantine(
+  binPath,
+  { platform = PLATFORM, execFileSyncFn = execFileSync } = {}
+) {
+  if (platform !== "darwin" || !binPath) {
+    return { quarantined: false, appBundlePath: "", matchedPath: "", attrValue: "" };
+  }
+  const appBundlePath = extractMacAppBundlePath(binPath);
+  if (!appBundlePath) {
+    return { quarantined: false, appBundlePath: "", matchedPath: "", attrValue: "" };
+  }
+  const targets = Array.from(new Set([appBundlePath, String(binPath).trim()].filter(Boolean)));
+  for (const target of targets) {
+    try {
+      const out = execFileSyncFn("/usr/bin/xattr", ["-p", "com.apple.quarantine", target], {
+        encoding: "utf8",
+        timeout: 1500,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const attrValue = String(out ?? "").trim();
+      if (attrValue) {
+        return {
+          quarantined: true,
+          appBundlePath,
+          matchedPath: target,
+          attrValue,
+        };
+      }
+    } catch {
+      // No com.apple.quarantine xattr on this path; check next target.
+    }
+  }
+  return { quarantined: false, appBundlePath, matchedPath: "", attrValue: "" };
+}
+
+export function createMacQuarantineError({ engine = "", bin = "", appBundlePath = "" } = {}) {
+  const resolvedBundle = appBundlePath || extractMacAppBundlePath(bin) || "/Applications";
+  const quotedBundle = /\s/.test(resolvedBundle) ? `"${resolvedBundle}"` : resolvedBundle;
+  const xattrCmd = `xattr -r -d com.apple.quarantine ${quotedBundle}`;
+  const cliHint = MAC_STANDALONE_CLI_HINTS[String(engine || "").toLowerCase()] || "";
+  const cliAction = cliHint
+    ? /^npm\s/i.test(cliHint)
+      ? `或安装独立 CLI（${cliHint}）`
+      : `或${cliHint}`
+    : "";
+  const nextStep = `请先在终端运行 \`${xattrCmd}\` 解除 macOS 隔离标记${cliAction}后重试。`;
+  const engineLabel = engine || "agent";
+  const message = `macOS Gatekeeper quarantine (com.apple.quarantine) blocked executing ${engineLabel} bundled binary inside ${resolvedBundle}. ${nextStep}`;
+  return createStructuredError(message, {
+    engine: engineLabel,
+    issue: ISSUE_CODES.QUARANTINED,
+    nextStep,
+  });
+}
+
+async function guardMacAppQuarantine({
+  engine,
+  bin,
+  checkQuarantine,
+  winState = null,
+  cuaClient = undefined,
+  message = "",
+  title = "",
+  allowCuaFallback = false,
+}) {
+  if (!bin) return { blocked: false, cuaResult: null };
+  const checker = typeof checkQuarantine === "function" ? checkQuarantine : inspectMacAppQuarantine;
+  const res = checker(bin);
+  if (!res?.quarantined) {
+    return { blocked: false, cuaResult: null };
+  }
+  const appBundlePath = res.appBundlePath || extractMacAppBundlePath(bin);
+  if (allowCuaFallback && winState && message) {
+    await winState.refresh();
+    if (winState.get().detected) {
+      const cuaResult = await pushViaCua({ engine, message, title, cuaClient });
+      return { blocked: true, cuaResult };
+    }
+  }
+  throw createMacQuarantineError({ engine, bin, appBundlePath });
 }
 
 function createWindowProbeState(engine, { cuaClient } = {}) {
@@ -602,6 +710,7 @@ export function createAntigravityAdapter({
   now: nowOverride,
   staleReplyWaitWindowMs = DEFAULT_STALE_REPLY_WAIT_WINDOW_MS,
   cuaClient,
+  checkQuarantine,
 } = {}) {
   const winState = createWindowProbeState("antigravity", { cuaClient });
   const getNow = typeof nowOverride === "function" ? nowOverride : () => Date.now();
@@ -702,6 +811,7 @@ export function createAntigravityAdapter({
     if (!hub) {
       throw new Error("Antigravity is not running (no active daemon hub found).");
     }
+    await guardMacAppQuarantine({ engine: "antigravity", bin: lsExe, checkQuarantine, allowCuaFallback: false });
     const env = buildAgentApiEnv(hub);
     const runner = execAgentApiOverride || ((file, execArgs, opts) => execFileAsync(file, execArgs, opts));
     const { stdout, stderr } = await runner(lsExe, ["agentapi", ...args], {
@@ -844,6 +954,7 @@ export function createAntigravityAdapter({
       }
 
       if (agyCli && taskId && store) {
+        await guardMacAppQuarantine({ engine: "antigravity", bin: agyCli, checkQuarantine, allowCuaFallback: false });
         const args = buildAgyArgs({ prompt, model, profile, mode });
         const child = runSpawnCli({
           bin: agyCli,
@@ -1000,11 +1111,29 @@ export function createAntigravityAdapter({
         try {
           return await sendViaAgentApi();
         } catch (err) {
+          if (err?.issue === ISSUE_CODES.QUARANTINED && !agyCli) {
+            await winState.refresh();
+            if (winState.get().detected) {
+              return await pushViaCua({ engine: "antigravity", message, title, cuaClient });
+            }
+            throw err;
+          }
           if (!agyCli) throw err;
         }
       }
 
       if (agyCli && targetId) {
+        const guard = await guardMacAppQuarantine({
+          engine: "antigravity",
+          bin: agyCli,
+          checkQuarantine,
+          winState,
+          cuaClient,
+          message,
+          title,
+          allowCuaFallback: true,
+        });
+        if (guard.cuaResult) return guard.cuaResult;
         const payload = title ? `[${title}]\n${message}` : message;
         const args = buildAgyArgs({ prompt: payload, model, conversationId: targetId });
         const child = runSpawnCli({
@@ -1270,6 +1399,7 @@ export function createCodexAdapter({
   spawnCli: spawnCliOverride,
   probeQueue: probeQueueOverride,
   cuaClient,
+  checkQuarantine,
 } = {}) {
   const winState = createWindowProbeState("codex", { cuaClient });
   const findBin = () =>
@@ -1281,21 +1411,24 @@ export function createCodexAdapter({
   let cachedQueueSupport = false;
   const detectQueueSupport = (bin) => {
     if (!bin) return false;
-    if (typeof probeQueueOverride === "function") return Boolean(probeQueueOverride(bin));
     if (cachedQueueBin === bin) return cachedQueueSupport;
     let supported = false;
-    try {
-      const resolved = resolveCliInvocation(bin, ["queue", "--help"]);
-      const out = execFileSync(resolved.bin, resolved.args, {
-        encoding: "utf8",
-        timeout: 2500,
-        windowsHide: true,
-        env: resolved.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      supported = /--thread/i.test(String(out || "")) && /--message/i.test(String(out || ""));
-    } catch {
-      supported = false;
+    if (typeof probeQueueOverride === "function") {
+      supported = Boolean(probeQueueOverride(bin));
+    } else {
+      try {
+        const resolved = resolveCliInvocation(bin, ["queue", "--help"]);
+        const out = execFileSync(resolved.bin, resolved.args, {
+          encoding: "utf8",
+          timeout: 2500,
+          windowsHide: true,
+          env: resolved.env,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        supported = /--thread/i.test(String(out || "")) && /--message/i.test(String(out || ""));
+      } catch {
+        supported = false;
+      }
     }
     cachedQueueBin = bin;
     cachedQueueSupport = supported;
@@ -1325,7 +1458,8 @@ export function createCodexAdapter({
     probe() {
       const bin = findBin();
       const dataDir = path.join(os.homedir(), ".codex");
-      const queueReady = detectQueueSupport(bin);
+      const cachedQueue = bin && cachedQueueBin === bin ? cachedQueueSupport : null;
+      const queueReady = cachedQueue === null ? Boolean(bin) : cachedQueue;
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const available = Boolean(bin || windowDetected);
@@ -1376,6 +1510,7 @@ export function createCodexAdapter({
         }
       }
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
+      await guardMacAppQuarantine({ engine: "codex", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["exec", "--json", "--skip-git-repo-check"];
       if (model) args.push("-m", model);
       if (cwd) args.push("-C", cwd);
@@ -1399,6 +1534,17 @@ export function createCodexAdapter({
         }
       }
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
+      const guard = await guardMacAppQuarantine({
+        engine: "codex",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        title,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
 
       if (detectQueueSupport(bin)) {
         const queueArgs = ["queue", "--thread", targetId, "--message", message, "--resume"];
@@ -1460,6 +1606,7 @@ export function createClaudeAdapter({
   env: envOverride,
   homeDir: homeDirOverride,
   authStatusFn,
+  checkQuarantine,
 } = {}) {
   const winState = createWindowProbeState("claude", { cuaClient });
   const effectiveEnv = envOverride || process.env;
@@ -1603,7 +1750,7 @@ export function createClaudeAdapter({
             home: effectiveHome,
             env: effectiveEnv,
             authStatusFn,
-            skipLiveAuthCommand: typeof findBinOverride === "function" && typeof authStatusFn !== "function",
+            skipLiveAuthCommand: typeof authStatusFn !== "function",
           })
         : undefined;
       const availability = evaluateEngineAvailability(baseProbe, {
@@ -1632,6 +1779,7 @@ export function createClaudeAdapter({
         }
       }
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
+      await guardMacAppQuarantine({ engine: "claude", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
       if (model) args.push("--model", model);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
@@ -1691,6 +1839,17 @@ export function createClaudeAdapter({
         }
       }
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
+      const guard = await guardMacAppQuarantine({
+        engine: "claude",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        title,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
       const args = ["-p", message, "--resume", targetId, "--output-format", "stream-json", "--verbose"];
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
@@ -1717,7 +1876,7 @@ export function createClaudeAdapter({
   };
 }
 
-export function createGeminiCliAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient } = {}) {
+export function createGeminiCliAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient, checkQuarantine } = {}) {
   const winState = createWindowProbeState("gemini", { cuaClient });
   const findBin = () => (typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["gemini"]));
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
@@ -1767,6 +1926,7 @@ export function createGeminiCliAdapter({ findBin: findBinOverride, spawnCli: spa
     async dispatch({ prompt, cwd, model, taskId, store }) {
       const bin = findBin();
       if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
+      await guardMacAppQuarantine({ engine: "gemini", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["-p", prompt, "--output-format", "json"];
       if (model) args.push("-m", model);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
@@ -1782,6 +1942,16 @@ export function createGeminiCliAdapter({ findBin: findBinOverride, spawnCli: spa
     async pushMessage({ targetId, message, cwd, model, taskId, store }) {
       const bin = findBin();
       if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
+      const guard = await guardMacAppQuarantine({
+        engine: "gemini",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
       const args = ["--resume", targetId, "-p", message, "--output-format", "json"];
       if (model) args.push("-m", model);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
@@ -1816,6 +1986,7 @@ export function createOpenCodeAdapter({
   serverUrls: serverUrlsOverride,
   probeServer: probeServerOverride,
   cuaClient,
+  checkQuarantine,
 } = {}) {
   const winState = createWindowProbeState("opencode", { cuaClient });
   const findBin = () => {
@@ -1906,7 +2077,9 @@ export function createOpenCodeAdapter({
       return {
         engine: "opencode",
         available,
-        installed: Boolean(bin || activeUrl || existsSync(dataDir) || windowDetected),
+        installed: Boolean(
+          bin || activeUrl || existsSync(dataDir) || windowDetected || (PLATFORM === "darwin" && existsSync("/Applications/OpenCode.app"))
+        ),
         running: Boolean(activeUrl || windowDetected),
         supportsPush: available,
         foregroundPush: Boolean(activeUrl || windowDetected),
@@ -1979,6 +2152,7 @@ export function createOpenCodeAdapter({
         }
         throw new Error("OpenCode server is offline and opencode CLI is not installed.");
       }
+      await guardMacAppQuarantine({ engine: "opencode", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["run", "--format", "json", prompt];
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseOpenCodeLine });
       return {
@@ -2028,6 +2202,16 @@ export function createOpenCodeAdapter({
         }
         if (!bin) throw new Error("OpenCode server is offline and opencode CLI is not installed.");
       }
+      const guard = await guardMacAppQuarantine({
+        engine: "opencode",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
       const args = ["run", "--session", targetId, "--format", "json", message];
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseOpenCodeLine });
       return {
@@ -2248,6 +2432,7 @@ export function createDshAdapter({
   serverUrls: serverUrlsOverride,
   dshHome: dshHomeOverride,
   cuaClient,
+  checkQuarantine,
 } = {}) {
   const winState = createWindowProbeState("dsh", { cuaClient });
   const findBin = () => {
@@ -2487,6 +2672,7 @@ export function createDshAdapter({
         }
       }
       if (!bin) throw new Error("DSH CLI is not installed on this machine.");
+      await guardMacAppQuarantine({ engine: "dsh", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["--profile", "headless", "--json", prompt];
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
       return {
@@ -2573,6 +2759,17 @@ export function createDshAdapter({
         }
       }
       if (!bin) throw new Error("DSH CLI is not installed on this machine.");
+      const guard = await guardMacAppQuarantine({
+        engine: "dsh",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        title,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
       const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
       const args = ["--profile", "headless", "--session-id", canonicalId, "--json", message];
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
@@ -2664,7 +2861,7 @@ export function createDshAdapter({
   };
 }
 
-export function createWorkBuddyAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient } = {}) {
+export function createWorkBuddyAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient, checkQuarantine } = {}) {
   const winState = createWindowProbeState("workbuddy", { cuaClient });
   const findBin = () =>
     typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["codebuddy", "cbc", "workbuddy"]);
@@ -2746,6 +2943,7 @@ export function createWorkBuddyAdapter({ findBin: findBinOverride, spawnCli: spa
         }
       }
       if (!bin) throw new Error("CodeBuddy CLI is not installed on this machine.");
+      await guardMacAppQuarantine({ engine: "workbuddy", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["-p", "--output-format", "stream-json"];
       if (model) args.push("--model", model);
       args.push(prompt);
@@ -2768,6 +2966,17 @@ export function createWorkBuddyAdapter({ findBin: findBinOverride, spawnCli: spa
         }
       }
       if (!bin) throw new Error("CodeBuddy CLI is not installed on this machine.");
+      const guard = await guardMacAppQuarantine({
+        engine: "workbuddy",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        title,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
       const args = ["-p", "--resume", targetId, "--output-format", "stream-json"];
       if (model) args.push("--model", model);
       args.push(message);
@@ -2804,6 +3013,7 @@ export function createZCodeAdapter({
   inboxWaitMs,
   env: envOverride,
   homeDir: homeDirOverride,
+  checkQuarantine,
 } = {}) {
   const winState = createWindowProbeState("zcode", { cuaClient });
   const effectiveEnv = envOverride || process.env;
@@ -2953,6 +3163,7 @@ export function createZCodeAdapter({
         }
       }
       if (!bin) throw new Error("ZCode runtime is not installed and no ZCode window is open.");
+      await guardMacAppQuarantine({ engine: "zcode", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["--output-format", "stream-json"];
       if (cwd) args.push("--cwd", cwd);
       if (model) args.push("--model", model);
@@ -3020,6 +3231,17 @@ export function createZCodeAdapter({
         }
       }
       if (!bin) throw new Error("ZCode runtime is not installed on this machine.");
+      const guard = await guardMacAppQuarantine({
+        engine: "zcode",
+        bin,
+        checkQuarantine,
+        winState,
+        cuaClient,
+        message,
+        title,
+        allowCuaFallback: true,
+      });
+      if (guard.cuaResult) return guard.cuaResult;
       const args = ["--output-format", "stream-json", "--resume", targetId];
       if (cwd) args.push("--cwd", cwd);
       args.push("-p", message);
@@ -3057,6 +3279,7 @@ export function createDesktopIdeAdapter({
   findBundled: findBundledOverride,
   spawnCli: spawnCliOverride,
   cuaClient,
+  checkQuarantine,
 }) {
   const winState = createWindowProbeState(engine, { cuaClient });
   const findHeadlessCli = () =>
@@ -3120,6 +3343,7 @@ export function createDesktopIdeAdapter({
       }
       const cli = findHeadlessCli();
       if (cli && taskId && store) {
+        await guardMacAppQuarantine({ engine, bin: cli, checkQuarantine, allowCuaFallback: false });
         const args = ["-p", prompt, "--output-format", "stream-json"];
         const child = runSpawnCli({ bin: cli, args, cwd, taskId, store });
         return {
@@ -3140,6 +3364,17 @@ export function createDesktopIdeAdapter({
       }
       const cli = findHeadlessCli();
       if (cli && targetId) {
+        const guard = await guardMacAppQuarantine({
+          engine,
+          bin: cli,
+          checkQuarantine,
+          winState,
+          cuaClient,
+          message,
+          title,
+          allowCuaFallback: true,
+        });
+        if (guard.cuaResult) return guard.cuaResult;
         const args = ["-p", message, "--resume", targetId, "--output-format", "stream-json"];
         const child = runSpawnCli({ bin: cli, args, cwd, taskId, store });
         return {
@@ -3202,6 +3437,7 @@ export function createDefaultProviders(options = {}) {
       dataDir: path.join(home, ".cursor"),
       cliNames: ["cursor-agent"],
       cuaClient: options.cuaClient,
+      checkQuarantine: options.checkQuarantine,
     }),
     createDesktopIdeAdapter({
       engine: "windsurf",
@@ -3209,6 +3445,7 @@ export function createDefaultProviders(options = {}) {
       dataDir: path.join(home, ".codeium", "windsurf"),
       cliNames: [],
       cuaClient: options.cuaClient,
+      checkQuarantine: options.checkQuarantine,
     }),
   ];
   return new Map(list.map((p) => [p.name, p]));
