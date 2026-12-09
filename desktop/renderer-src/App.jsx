@@ -4564,11 +4564,18 @@ export default function App() {
               <div className="flex items-start gap-5 p-5">
                 <div className="flex w-[172px] shrink-0 flex-col items-center gap-2">
                   <div className="flex h-8 w-full items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
-                    {[
-                      { id: "wechat", label: dCopy.community.tabWechat },
-                      { id: "qq", label: dCopy.community.tabQq },
-                      { id: "x", label: dCopy.community.tabX },
-                    ].map((tab) => (
+                    {(resolvedLang === "zh"
+                      ? [
+                          { id: "wechat", label: dCopy.community.tabWechat },
+                          { id: "qq", label: dCopy.community.tabQq },
+                          { id: "x", label: dCopy.community.tabX },
+                        ]
+                      : [
+                          { id: "x", label: dCopy.community.tabX },
+                          { id: "wechat", label: dCopy.community.tabWechat },
+                          { id: "qq", label: dCopy.community.tabQq },
+                        ]
+                    ).map((tab) => (
                       <Button
                         key={tab.id}
                         type="button"
@@ -4605,7 +4612,7 @@ export default function App() {
                       draggable={false}
                     />
                   </div>
-                  <span className="text-center text-[13px] leading-snug text-muted-foreground">
+                  <span className="flex h-5 w-full items-center justify-center truncate whitespace-nowrap text-center text-[13px] leading-5 text-muted-foreground">
                     {communityQrTab === "wechat"
                       ? dCopy.community.scanWechatHint
                       : communityQrTab === "x"
@@ -4635,59 +4642,71 @@ export default function App() {
                   </div>
 
                   <div className="divide-y divide-border rounded-[3px] border border-border bg-muted/25 px-3 text-[13.5px]">
-                    <div className="flex h-9 items-center justify-between gap-2">
-                      <span className="text-muted-foreground">{dCopy.community.wechatLabel}</span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-medium text-foreground">
-                          {AUTHOR_WECHAT}
-                        </span>
-                        <button
-                          type="button"
-                          className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
-                          onClick={async () => {
-                            await api.invoke("copyText", { text: AUTHOR_WECHAT });
-                            pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
-                          }}
-                        >
-                          {dCopy.settings.copyBtn}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex h-9 items-center justify-between gap-2">
-                      <span className="text-muted-foreground">{dCopy.community.qqLabel}</span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-medium text-foreground">
-                          {state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP}
-                        </span>
-                        <button
-                          type="button"
-                          className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
-                          onClick={async () => {
-                            const grp = state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP;
-                            await api.invoke("copyText", { text: grp });
-                            pushToast(dCopy.settings.copiedQqToast.replace("{val}", grp));
-                          }}
-                        >
-                          {dCopy.settings.copyBtn}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex h-9 items-center justify-between gap-2">
-                      <span className="text-muted-foreground">{dCopy.community.xLabel}</span>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-medium text-foreground">
-                          {AUTHOR_X_HANDLE}
-                        </span>
-                        <button
-                          type="button"
-                          className="inline-flex cursor-pointer items-center gap-0.5 text-[13px] text-muted-foreground hover:text-foreground"
-                          onClick={() => api.invoke("openExternalUrl", { url: AUTHOR_X_URL })}
-                        >
-                          <span>{dCopy.community.openLinkBtn}</span>
-                          <ArrowUpRight size={13} strokeWidth={2} />
-                        </button>
-                      </div>
-                    </div>
+                    {(resolvedLang === "zh" ? ["wechat", "qq", "x"] : ["x", "wechat", "qq"]).map((rowKey) => {
+                      if (rowKey === "x") {
+                        return (
+                          <div key="x" className="flex h-9 items-center justify-between gap-2">
+                            <span className="text-muted-foreground">{dCopy.community.xLabel}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-medium text-foreground">
+                                {AUTHOR_X_HANDLE}
+                              </span>
+                              <button
+                                type="button"
+                                className="inline-flex cursor-pointer items-center gap-0.5 text-[13px] text-muted-foreground hover:text-foreground"
+                                onClick={() => api.invoke("openExternalUrl", { url: AUTHOR_X_URL })}
+                              >
+                                <span>{dCopy.community.openLinkBtn}</span>
+                                <ArrowUpRight size={13} strokeWidth={2} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+                      if (rowKey === "wechat") {
+                        return (
+                          <div key="wechat" className="flex h-9 items-center justify-between gap-2">
+                            <span className="text-muted-foreground">{dCopy.community.wechatLabel}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-medium text-foreground">
+                                {AUTHOR_WECHAT}
+                              </span>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
+                                onClick={async () => {
+                                  await api.invoke("copyText", { text: AUTHOR_WECHAT });
+                                  pushToast(dCopy.settings.copiedWechatToast.replace("{val}", AUTHOR_WECHAT));
+                                }}
+                              >
+                                {dCopy.settings.copyBtn}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key="qq" className="flex h-9 items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{dCopy.community.qqLabel}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-medium text-foreground">
+                              {state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP}
+                            </span>
+                            <button
+                              type="button"
+                              className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
+                              onClick={async () => {
+                                const grp = state.communityPrompt?.qqGroup || AUTHOR_QQ_GROUP;
+                                await api.invoke("copyText", { text: grp });
+                                pushToast(dCopy.settings.copiedQqToast.replace("{val}", grp));
+                              }}
+                            >
+                              {dCopy.settings.copyBtn}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -4697,7 +4716,7 @@ export default function App() {
                   <Button
                     type="button"
                     size="sm"
-                    className={communityQrTab === "x" ? "gap-1" : ""}
+                    className={`min-w-[116px] ${communityQrTab === "x" ? "gap-1" : ""}`}
                     onClick={async () => {
                       if (communityQrTab === "x") {
                         await api.invoke("openExternalUrl", { url: AUTHOR_X_URL });
