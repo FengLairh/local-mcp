@@ -1112,7 +1112,7 @@ async function execCliCommand(bin, args, { cwd, timeoutMs = 20_000 } = {}) {
   };
 }
 
-function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument = false, onDone }) {
+function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, parseStderr = false, wholeDocument = false, onDone }) {
   const resolved = resolveCliInvocation(bin, args);
   const child = spawn(resolved.bin, resolved.args, {
     cwd: cwd || process.cwd(),
@@ -1132,15 +1132,40 @@ function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument
   store.updateTask(taskId, { pid: child.pid || null, status: "working" });
 
   let stdoutBuf = "";
-  const state = { sessionId: "", finalMessage: "" };
+  let stderrBuf = "";
+  const state = { sessionId: "", finalMessage: "", abortError: "" };
+  let aborted = false;
 
-  const handleChunk = text => {
+  const checkAbort = () => {
+    if (aborted || !state.abortError) return false;
+    aborted = true;
+    const msg = sanitizeSensitiveText(state.abortError).trim();
+    const cur = store.getTask(taskId);
+    if (cur && cur.status !== "cancelled") {
+      store.updateTask(taskId, {
+        status: "failed",
+        statusMessage: msg,
+        sessionId: state.sessionId || cur.sessionId,
+        pid: null,
+        error: { code: -32000, message: msg },
+      });
+    }
+    try { child.kill(); } catch {}
+    if (child.pid) {
+      void killProcessTree(child.pid).catch(() => {});
+    }
+    return true;
+  };
+
+  const handleStdout = (text) => {
+    if (aborted) return;
     stdoutBuf += text;
     if (wholeDocument) return;
     const lines = stdoutBuf.split(/\r?\n/);
     stdoutBuf = lines.pop() ?? "";
     for (const line of lines) {
-      if (parseLine) parseLine(line, state);
+      if (parseLine) parseLine(line, state, "stdout");
+      if (checkAbort()) return;
     }
     if (state.sessionId) {
       const cur = store.getTask(taskId);
@@ -1150,11 +1175,28 @@ function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument
     }
   };
 
+  const handleStderr = (text) => {
+    if (aborted || !parseStderr || !parseLine) return;
+    stderrBuf += text;
+    const lines = stderrBuf.split(/\r?\n/);
+    stderrBuf = lines.pop() ?? "";
+    for (const line of lines) {
+      parseLine(line, state, "stderr");
+      if (checkAbort()) return;
+    }
+  };
+
   child.stdout?.setEncoding("utf8");
-  child.stdout?.on("data", handleChunk);
-  child.stderr?.resume();
+  child.stdout?.on("data", handleStdout);
+  if (parseStderr && parseLine) {
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", handleStderr);
+  } else {
+    child.stderr?.resume();
+  }
 
   child.once("error", (err) => {
+    if (aborted) return;
     store.updateTask(taskId, {
       status: "failed",
       statusMessage: err.message,
@@ -1164,11 +1206,19 @@ function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, wholeDocument
   });
 
   child.once("close", (code) => {
-    if (stdoutBuf.trim() && parseLine) {
-      parseLine(stdoutBuf.trim(), state);
+    if (!aborted && stdoutBuf.trim() && parseLine) {
+      parseLine(stdoutBuf.trim(), state, "stdout");
+    }
+    if (!aborted && parseStderr && stderrBuf.trim() && parseLine) {
+      parseLine(stderrBuf.trim(), state, "stderr");
+    }
+    if (checkAbort()) {
+      if (onDone) onDone(code);
+      return;
     }
     const latest = store.getTask(taskId);
-    if (!latest || latest.status === "cancelled") {
+    if (!latest || latest.status === "cancelled" || latest.status === "failed") {
+      if (onDone) onDone(code);
       return;
     }
     if (code === 0) {
@@ -2606,17 +2656,53 @@ export function createZCodeAdapter({
     (typeof findBinOverride === "function" || typeof spawnCliOverride === "function");
   const effectiveInboxRoot = skipImplicitInboxScan ? "" : resolveZCodeInboxRoot(inboxRootOverride);
 
-  const parseZCodeLine = (line, state) => {
+  const parseZCodeLine = (line, state, stream = "stdout") => {
+    const raw = String(line || "").trim();
+    if (!raw) return;
+    let textForCheck = raw;
     try {
-      const obj = JSON.parse(line);
-      const sid = obj.sessionId || obj.session_id;
+      const obj = JSON.parse(raw);
+      const sid = obj.sessionId || obj.session_id || obj.session?.id;
       if (typeof sid === "string" && sid.trim()) state.sessionId = sid.trim();
       if (typeof obj.result === "string" && obj.result) state.finalMessage = obj.result;
       else if (typeof obj.text === "string" && obj.text) state.finalMessage = obj.text;
-      else if (typeof obj.message === "string" && obj.message) state.finalMessage = obj.message;
+      else if (typeof obj.delta?.text === "string" && obj.delta.text) {
+        state.finalMessage = `${state.finalMessage || ""}${obj.delta.text}`;
+      } else if (typeof obj.part?.text === "string" && obj.part.text) {
+        state.finalMessage = obj.part.text;
+      } else if (typeof obj.message === "string" && obj.message) {
+        state.finalMessage = obj.message;
+      }
+      const errText =
+        typeof obj.error === "string"
+          ? obj.error
+          : typeof obj.error?.message === "string"
+          ? obj.error.message
+          : obj.type === "error" && typeof obj.message === "string"
+          ? obj.message
+          : "";
+      if (errText) textForCheck = `${textForCheck} ${errText}`;
     } catch {
-      const trimmed = String(line || "").trim();
-      if (trimmed) state.finalMessage = state.finalMessage ? `${state.finalMessage}\n${trimmed}` : trimmed;
+      if (stream === "stdout") {
+        state.finalMessage = state.finalMessage ? `${state.finalMessage}\n${raw}` : raw;
+      }
+    }
+
+    if (
+      /select a model before sending a message|no default model|not logged in|authentication required|zcode login/i.test(
+        textForCheck
+      )
+    ) {
+      state.abortError =
+        "ZCode CLI is not logged in or has no default model configured. Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
+      return;
+    }
+    if (/\b429\b|rate.?limit|too many requests|quota exceeded/i.test(textForCheck)) {
+      state.rateLimitCount = (state.rateLimitCount || 0) + 1;
+      if (state.rateLimitCount >= 3) {
+        state.abortError =
+          "ZCode CLI hit repeated 429 rate-limit retries (likely using an unauthenticated/fallback model). Run 'zcode login bigmodel' first, or message an armed zcode_inbox session.";
+      }
     }
   };
 
@@ -2655,7 +2741,7 @@ export function createZCodeAdapter({
             ? "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup, or CLI resume via entry.cjs --resume)"
             : "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup)"
           : bin
-          ? "Bundled ZCode CLI resume ready via entry.cjs --resume (arm zcode-inbox-watch in a ZCode session for live foreground wakeup)"
+          ? "Bundled ZCode CLI resume ready via entry.cjs --resume (arm zcode-inbox-watch in a ZCode session for live foreground wakeup; standalone CLI requires 'zcode login bigmodel' and new CLI sessions do not appear live in Desktop sidebar)"
           : "Open ZCode window, arm zcode-inbox-watch, or use registered inbox",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
@@ -2687,11 +2773,11 @@ export function createZCodeAdapter({
         }
       }
       if (!bin) throw new Error("ZCode runtime is not installed and no ZCode window is open.");
-      const args = ["--json"];
+      const args = ["--output-format", "stream-json"];
       if (cwd) args.push("--cwd", cwd);
       if (model) args.push("--model", model);
       args.push("-p", prompt);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseZCodeLine });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseZCodeLine, parseStderr: true });
       return {
         pid: child.pid || null,
         status: "working",
@@ -2754,10 +2840,10 @@ export function createZCodeAdapter({
         }
       }
       if (!bin) throw new Error("ZCode runtime is not installed on this machine.");
-      const args = ["--json", "--resume", targetId];
+      const args = ["--output-format", "stream-json", "--resume", targetId];
       if (cwd) args.push("--cwd", cwd);
       args.push("-p", message);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseZCodeLine });
+      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseZCodeLine, parseStderr: true });
       return {
         delivered: true,
         transport: "zcode_cli",

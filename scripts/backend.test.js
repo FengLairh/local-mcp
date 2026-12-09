@@ -4981,7 +4981,7 @@ test("ZCode adapter routes accurately between L2 CLI and L3 CUA and scanZCodeSes
   const cliPush = await zcode.pushMessage({ targetId: "sess_test_1", message: "resume zcode cli", cwd: dir });
   assert.equal(cliPush.transport, "zcode_cli");
   assert.equal(cliPush.foregroundVisible, false);
-  assert.deepEqual(spawnCalls[0].args, ["--json", "--resume", "sess_test_1", "--cwd", dir, "-p", "resume zcode cli"]);
+  assert.deepEqual(spawnCalls[0].args, ["--output-format", "stream-json", "--resume", "sess_test_1", "--cwd", dir, "-p", "resume zcode cli"]);
 
   zcodeWindowOpen = false;
   await zcode.refreshProbe({ force: true });
@@ -5205,4 +5205,158 @@ test("ZCode zcode_inbox live wakeup arms watcher, delivers atomically, marks per
   assert.match(skillMd, /zcode-inbox-watch\.mjs/);
   assert.ok((await readFile(path.join(meshDir, "zcode-inbox-watch.mjs"), "utf8")).includes("ZCODE_INBOX_DELIVERY"));
   assert.ok((await readFile(path.join(meshDir, "zcode-inbox-send.mjs"), "utf8")).includes("NOT_ARMED"));
+});
+
+test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, falls back to direct zcode_inbox, and zcode_cli fast-fails on auth/429", async t => {
+  const dir = await temporary(t);
+  const fakeHome = path.join(dir, "home");
+  const skillRoot = path.join(dir, "skills");
+  await mkdir(path.join(fakeHome, ".local-mcp"), { recursive: true });
+  await mkdir(path.join(fakeHome, "AppData", "Roaming", "local-mcp", ".mcp-artifacts"), { recursive: true });
+
+  // Write a stale quick-session.env pointing to a guaranteed-dead port
+  await writeFile(
+    path.join(fakeHome, "AppData", "Roaming", "local-mcp", ".mcp-artifacts", "quick-session.env"),
+    "PORT=59991\nCONNECTION_MODE=local\nMCP_PATH=/mcp\n",
+    "utf8"
+  );
+
+  installMesh(skillRoot, [], fakeHome, "zh");
+  const meshScript = path.join(skillRoot, "localmcp-mesh", "mesh.mjs");
+  const watchScript = path.join(skillRoot, "localmcp-mesh", "zcode-inbox-watch.mjs");
+
+  // 1. Auto-start headless CLI when dead quick-session.env is skipped
+  const mcpServer = createHttpServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { structuredContent: { ok: true, engines: [{ engine: "zcode", transport: "zcode_inbox" }], discoveredSessions: [] } },
+      })
+    );
+  });
+  await new Promise((resolve) => mcpServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    mcpServer.closeAllConnections?.();
+    return new Promise((resolve) => mcpServer.close(resolve));
+  });
+  const mcpPort = mcpServer.address().port;
+
+  const fakeCliJs = path.join(dir, "fake-localmcp-cli.mjs");
+  await writeFile(
+    fakeCliJs,
+    [
+      "import fs from 'node:fs';",
+      "import path from 'node:path';",
+      "import os from 'node:os';",
+      "const args = process.argv.slice(2);",
+      "if (!args.includes('--daemon') || !args.includes('--tunnel')) process.exit(2);",
+      `const pidFile = path.join(os.homedir(), '.local-mcp', 'cli.pid.json');`,
+      "fs.mkdirSync(path.dirname(pidFile), { recursive: true });",
+      `const url = 'http://127.0.0.1:${mcpPort}/mcp';`,
+      `fs.writeFileSync(pidFile, JSON.stringify({ pid: ${process.pid}, port: ${mcpPort}, key: '', url, provider: 'local' }), 'utf8');`,
+      "console.log(url);",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const autoStartEnv = {
+    ...process.env,
+    USERPROFILE: fakeHome,
+    HOME: fakeHome,
+    APPDATA: path.join(fakeHome, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(fakeHome, "AppData", "Local"),
+    LOCALMCP_CLI_BIN: fakeCliJs,
+  };
+  delete autoStartEnv.LOCALMCP_URL;
+  delete autoStartEnv.LOCALMCP_NO_AUTOSTART;
+
+  const listRes = await execFileAsync(process.execPath, [meshScript, "list", "--engine", "zcode"], {
+    env: autoStartEnv,
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  const listJson = JSON.parse(listRes.stdout);
+  assert.equal(listJson.ok, true);
+  assert.equal(listJson.engines[0].engine, "zcode");
+
+  // 2. Extreme fallback: no server + no CLI -> direct zcode-inbox-send.mjs delivery
+  const inboxRoot = path.join(fakeHome, ".zcode", "mesh-inbox");
+  const sid = "sess_direct_fallback";
+  const watcher = spawn(
+    process.execPath,
+    [watchScript, "--session", sid, "--root", inboxRoot, "--poll-ms", "60", "--batch-ms", "80"],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
+  );
+  const watcherDone = new Promise((resolve) => watcher.once("exit", (code) => resolve(code)));
+  t.after(() => { try { watcher.kill(); } catch {} });
+
+  const armedFile = path.join(inboxRoot, sid, "armed.json");
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      if (JSON.parse(await readFile(armedFile, "utf8")).pid === watcher.pid) break;
+    } catch {}
+    await delay(50);
+  }
+
+  const directEnv = {
+    ...autoStartEnv,
+    LOCALMCP_NO_AUTOSTART: "1",
+    ZCODE_INBOX_ROOT: inboxRoot,
+  };
+  // Point cli.pid.json to dead port so all MCP servers are unreachable
+  await writeFile(
+    path.join(fakeHome, ".local-mcp", "cli.pid.json"),
+    JSON.stringify({ pid: 999999, port: 59992, key: "", url: "http://127.0.0.1:59992/mcp", provider: "local" }),
+    "utf8"
+  );
+  const directSend = await execFileAsync(
+    process.execPath,
+    [meshScript, "send", `zcode:${sid}`, "hello direct fallback", "--from", "test"],
+    { env: directEnv, timeout: 15_000, windowsHide: true }
+  );
+  const directJson = JSON.parse(directSend.stdout);
+  assert.equal(directJson.ok, true);
+  assert.equal(directJson.transport, "zcode_inbox");
+  assert.equal(directJson.directFallback, true);
+  assert.equal(await watcherDone, 0);
+
+  // 3. zcode_cli fast-fail on missing model / auth error and repeated 429 retries
+  const unauthShim = path.join(dir, "zcode-unauth.cjs");
+  await writeFile(
+    unauthShim,
+    [
+      "console.error('Error: Select a model before sending a message');",
+      "setTimeout(() => {}, 30000);",
+    ].join("\n"),
+    "utf8"
+  );
+  const zcodeUnauth = createZCodeAdapter({ findBin: () => unauthShim, inboxRoot: "" });
+  const hubUnauth = createAgentHub({ baseDir: path.join(dir, "hub1"), defaultCwd: dir, providers: new Map([["zcode", zcodeUnauth]]) });
+  const r1 = await hubUnauth.dispatchTask({ engine: "zcode", prompt: "hi", wait_seconds: 5 });
+  assert.equal(r1.task.status, "failed");
+  assert.match(r1.task.statusMessage, /zcode login bigmodel/i);
+
+  const rateLimitShim = path.join(dir, "zcode-429.cjs");
+  await writeFile(
+    rateLimitShim,
+    [
+      "console.log(JSON.stringify({ type: 'error', message: 'HTTP 429 Too Many Requests retry 1' }));",
+      "console.log(JSON.stringify({ type: 'error', message: 'HTTP 429 Too Many Requests retry 2' }));",
+      "console.log(JSON.stringify({ type: 'error', message: 'HTTP 429 Too Many Requests retry 3' }));",
+      "setTimeout(() => {}, 30000);",
+    ].join("\n"),
+    "utf8"
+  );
+  const zcode429 = createZCodeAdapter({ findBin: () => rateLimitShim, inboxRoot: "" });
+  const hub429 = createAgentHub({ baseDir: path.join(dir, "hub2"), defaultCwd: dir, providers: new Map([["zcode", zcode429]]) });
+  const r2 = await hub429.dispatchTask({ engine: "zcode", prompt: "hi", wait_seconds: 5 });
+  assert.equal(r2.task.status, "failed");
+  assert.match(r2.task.statusMessage, /429/);
+  assert.match(r2.task.statusMessage, /zcode login bigmodel/i);
+  await delay(250);
 });

@@ -62,6 +62,7 @@ ${MESH_MANAGED_MARKER}
 - ZCode 桌面端不暴露外部控制端口；如需让外部智能体实时唤醒并连续排队到某条运行中的 ZCode 会话，**目标 ZCode 会话需先用 Shell 后台模式（\`run_in_background\`）挂起监听**：
   \`${watchCmd} --session <ZCODE_SESSION_ID>\`
 - 收到一批消息后监听进程会打印 JSON 并退出，触发 ZCode 后台任务完成通知自动开启新一轮；处理完后请重新挂起监听。未挂监听时将自动回退到 CUA / CLI 续跑。
+- 注意：通过独立 \`zcode_cli\` 新建的会话**不会实时出现在已打开的 ZCode 桌面端侧边栏**，且独立命令行需先完成 \`zcode login bigmodel\` 登录。
 `,
     en: `---
 name: localmcp-mesh
@@ -102,6 +103,7 @@ ${MESH_MANAGED_MARKER}
 - ZCode Desktop exposes no external local control port. To allow external agents to wake and queue messages into an active ZCode session, **the target ZCode session must first arm the watcher with Shell \`run_in_background\`**:
   \`${watchCmd} --session <ZCODE_SESSION_ID>\`
 - When messages arrive, the watcher prints them as JSON lines and exits to trigger ZCode's native background-task completion wakeup. Re-arm the watcher after handling each batch; unarmed sessions fall back to CUA / CLI resume.
+- Note: Sessions created via standalone \`zcode_cli\` **do not appear live in an already-open ZCode Desktop sidebar**, and the standalone CLI requires \`zcode login bigmodel\` first.
 `,
     ja: `---
 name: localmcp-mesh
@@ -142,13 +144,17 @@ ${MESH_MANAGED_MARKER}
 - ZCode デスクトップは外部制御ポートを公開していません。稼働中の ZCode セッションを外部からリアルタイム起動・キュー投入するには、**対象 ZCode セッション内で Shell の \`run_in_background\` を使って監視プロセスを待機させてください**：
   \`${watchCmd} --session <ZCODE_SESSION_ID>\`
 - メッセージ到着時に監視プロセスが JSON を出力して終了し、ZCode のバックグラウンド完了通知で自動的に次ターンが起動されます。処理後は再度監視を待機させてください。未待機時は CUA / CLI 再開へフォールバックします。
+- 注意：独立 \`zcode_cli\` で作成したセッションは**既に開いている ZCode デスクトップのサイドバーにはリアルタイム表示されません**。また独立 CLI の利用には事前の \`zcode login bigmodel\` が必要です。
 `,
   };
 }
 
-const MESH_SCRIPT = `import fs from "node:fs";
+const MESH_SCRIPT = `import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 function parseEnvMap(filePath) {
   const map = new Map();
@@ -192,51 +198,42 @@ function isPidAliveLocal(pid) {
   }
 }
 
-function discoverLocalMcpTarget() {
-  if (process.env.LOCALMCP_URL) {
-    const raw = process.env.LOCALMCP_URL.trim();
-    const parsed = new URL(raw);
-    const key = parsed.searchParams.get("secret-key") || process.env.LOCALMCP_SECRET_KEY || "";
-    parsed.searchParams.delete("secret-key");
-    return { url: parsed.toString(), secretKey: key };
-  }
-  const home = os.homedir();
-  const candidates = [];
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
-    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
-    candidates.push(
-      path.join(appData, "local-mcp", ".mcp-artifacts", "quick-session.env"),
-      path.join(appData, "local-mcp", "session.env"),
-      path.join(appData, "LocalMCP", ".mcp-artifacts", "quick-session.env"),
-      path.join(localAppData, "local-mcp", ".mcp-artifacts", "quick-session.env")
-    );
-  } else if (process.platform === "darwin") {
-    const macDir = path.join(home, "Library", "Application Support", "local-mcp");
-    candidates.push(
-      path.join(macDir, ".mcp-artifacts", "quick-session.env"),
-      path.join(macDir, "session.env")
-    );
-  } else {
-    const linuxDir = path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "local-mcp");
-    candidates.push(
-      path.join(linuxDir, ".mcp-artifacts", "quick-session.env"),
-      path.join(linuxDir, "session.env")
-    );
-  }
-  candidates.push(path.join(home, ".local-mcp", ".env"), path.resolve(".env"));
+function probeTcpReachable(urlStr, timeoutMs = 450) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      resolve(false);
+      return;
+    }
+    const host = parsed.hostname;
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+    if (!isLoopback) {
+      resolve(true);
+      return;
+    }
+    const port = Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      try { sock.destroy(); } catch {}
+      resolve(ok);
+    };
+    const sock = net.createConnection({ host: host === "localhost" ? "127.0.0.1" : host, port });
+    sock.setTimeout(timeoutMs);
+    sock.once("connect", () => done(true));
+    sock.once("timeout", () => done(false));
+    sock.once("error", () => done(false));
+  });
+}
 
-  for (const envFile of candidates) {
-    const envMap = parseEnvMap(envFile);
-    const port = Number(envMap.get("PORT"));
-    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-    const mcpPath = envMap.get("MCP_PATH") || "/mcp";
-    const mode = (envMap.get("CONNECTION_MODE") || "tunnel").toLowerCase();
-    const key = mode === "local" ? "" : envMap.get("SECRET_KEY") || "";
-    const base = \`http://127.0.0.1:\${port}\${mcpPath.startsWith("/") ? mcpPath : "/" + mcpPath}\`;
-    return { url: base, secretKey: key };
-  }
-
+function readCliPidTarget(home) {
   try {
     const pidFile = path.join(home, ".local-mcp", "cli.pid.json");
     if (fs.existsSync(pidFile)) {
@@ -246,8 +243,196 @@ function discoverLocalMcpTarget() {
       }
     }
   } catch {}
+  return null;
+}
 
-  throw new Error("LOCALMCP_URL is not set and no active local-mcp session.env or quick-session.env was found.");
+function collectLocalMcpCandidates() {
+  if (process.env.LOCALMCP_URL) {
+    const raw = process.env.LOCALMCP_URL.trim();
+    const parsed = new URL(raw);
+    const key = parsed.searchParams.get("secret-key") || process.env.LOCALMCP_SECRET_KEY || "";
+    parsed.searchParams.delete("secret-key");
+    return [{ url: parsed.toString(), secretKey: key, explicit: true }];
+  }
+  const home = os.homedir();
+  const targets = [];
+  const seen = new Set();
+  const pushTarget = (t) => {
+    if (!t || !t.url || seen.has(t.url)) return;
+    seen.add(t.url);
+    targets.push(t);
+  };
+
+  const envFiles = [];
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    envFiles.push(
+      path.join(appData, "local-mcp", ".mcp-artifacts", "quick-session.env"),
+      path.join(appData, "local-mcp", "session.env"),
+      path.join(appData, "LocalMCP", ".mcp-artifacts", "quick-session.env"),
+      path.join(localAppData, "local-mcp", ".mcp-artifacts", "quick-session.env")
+    );
+  } else if (process.platform === "darwin") {
+    const macDir = path.join(home, "Library", "Application Support", "local-mcp");
+    envFiles.push(
+      path.join(macDir, ".mcp-artifacts", "quick-session.env"),
+      path.join(macDir, "session.env")
+    );
+  } else {
+    const linuxDir = path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "local-mcp");
+    envFiles.push(
+      path.join(linuxDir, ".mcp-artifacts", "quick-session.env"),
+      path.join(linuxDir, "session.env")
+    );
+  }
+  envFiles.push(path.join(home, ".local-mcp", ".env"), path.resolve(".env"));
+
+  for (const envFile of envFiles) {
+    const envMap = parseEnvMap(envFile);
+    const port = Number(envMap.get("PORT"));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const mcpPath = envMap.get("MCP_PATH") || "/mcp";
+    const mode = (envMap.get("CONNECTION_MODE") || "tunnel").toLowerCase();
+    const key = mode === "local" ? "" : envMap.get("SECRET_KEY") || "";
+    const base = \`http://127.0.0.1:\${port}\${mcpPath.startsWith("/") ? mcpPath : "/" + mcpPath}\`;
+    pushTarget({ url: base, secretKey: key });
+  }
+
+  pushTarget(readCliPidTarget(home));
+  return targets;
+}
+
+function findHeadlessCliEntry(home) {
+  const envBin = String(process.env.LOCALMCP_CLI_BIN || "").trim();
+  if (envBin) {
+    if (fs.existsSync(envBin)) {
+      return /\\.(?:c|m)?js$/i.test(envBin)
+        ? { cmd: process.execPath, prefixArgs: [envBin] }
+        : { cmd: envBin, prefixArgs: [] };
+    }
+    return null;
+  }
+
+  const jsCandidates = [];
+  if (process.platform === "win32") {
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
+    const hotActive = path.join(appData, "local-mcp", ".mcp-artifacts", "hot-update", "active.json");
+    try {
+      if (fs.existsSync(hotActive)) {
+        const meta = JSON.parse(fs.readFileSync(hotActive, "utf8"));
+        if (meta?.dir) jsCandidates.push(path.join(meta.dir, "bin", "cli.js"));
+      }
+    } catch {}
+    jsCandidates.push(
+      path.join(localAppData, "Programs", "LocalMCP", "resources", "app", "bin", "cli.js"),
+      path.join(localAppData, "Programs", "LocalMCP", "resources", "app.asar", "bin", "cli.js")
+    );
+  } else if (process.platform === "darwin") {
+    jsCandidates.push("/Applications/LocalMCP.app/Contents/Resources/app/bin/cli.js");
+  }
+  for (const candidate of jsCandidates) {
+    if (candidate && fs.existsSync(candidate)) {
+      return { cmd: process.execPath, prefixArgs: [candidate] };
+    }
+  }
+
+  const binNames = process.platform === "win32"
+    ? ["localmcp.cmd", "localmcp-cli.cmd", "localmcp.exe", "localmcp"]
+    : ["localmcp", "localmcp-cli"];
+  const pathDirs = String(process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  for (const dir of pathDirs) {
+    for (const name of binNames) {
+      const full = path.join(dir, name);
+      if (fs.existsSync(full)) {
+        return { cmd: full, prefixArgs: [] };
+      }
+    }
+  }
+  return null;
+}
+
+async function tryStartHeadlessDaemon(home, cwdArg) {
+  if (process.env.LOCALMCP_NO_AUTOSTART === "1") return null;
+  const cli = findHeadlessCliEntry(home);
+  if (!cli) return null;
+  const rootDir = path.resolve(cwdArg || home || process.cwd());
+  const args = [...cli.prefixArgs, "start", "--full-control", "--tunnel", "local", "--daemon", "--root", rootDir];
+  const res = spawnSync(cli.cmd, args, {
+    encoding: "utf8",
+    timeout: 15_000,
+    windowsHide: true,
+    shell: process.platform === "win32" && /\\.(?:cmd|bat)$/i.test(cli.cmd),
+    env: { ...process.env },
+  });
+  if (res.status !== 0) {
+    const existing = readCliPidTarget(home);
+    if (existing && await probeTcpReachable(existing.url)) return existing;
+    return null;
+  }
+  const pidTarget = readCliPidTarget(home);
+  if (pidTarget && await probeTcpReachable(pidTarget.url)) return pidTarget;
+  const urlMatch = String(res.stdout || "").match(/http:\\/\\/127\\.0\\.0\\.1:\\d+\\/mcp/);
+  if (urlMatch && await probeTcpReachable(urlMatch[0])) {
+    return { url: urlMatch[0], secretKey: "" };
+  }
+  return null;
+}
+
+async function discoverLocalMcpTarget(cwdArg = "") {
+  const candidates = collectLocalMcpCandidates();
+  for (const candidate of candidates) {
+    if (candidate.explicit) return candidate;
+    if (await probeTcpReachable(candidate.url)) return candidate;
+  }
+  if (!process.env.LOCALMCP_URL) {
+    const started = await tryStartHeadlessDaemon(os.homedir(), cwdArg);
+    if (started) return started;
+  }
+  return null;
+}
+
+function tryDirectZCodeInboxFallback(toolName, toolArgs) {
+  if (toolName !== "agent_notify" || toolArgs?.action !== "send") return null;
+  const rawTo = String(toolArgs.to_agent || "").trim();
+  const explicitEngine = String(toolArgs.engine || "").trim().toLowerCase();
+  const isZCode = /^zcode:/i.test(rawTo) || explicitEngine === "zcode";
+  if (!isZCode) return null;
+  const sendScript = path.join(path.dirname(fileURLToPath(import.meta.url)), "zcode-inbox-send.mjs");
+  if (!fs.existsSync(sendScript)) return null;
+  const args = [
+    sendScript,
+    "--to",
+    rawTo,
+    "--from",
+    String(toolArgs.from_agent || "mesh-direct"),
+    "--title",
+    String(toolArgs.title || "Agent Notification"),
+    "--body",
+    String(toolArgs.message || ""),
+    "--wait",
+    "10",
+  ];
+  const res = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 15_000, windowsHide: true });
+  if (res.status === 0) {
+    let receipt = {};
+    try { receipt = JSON.parse(String(res.stdout || "").trim()); } catch {}
+    return {
+      ok: true,
+      action: "send",
+      toAgent: rawTo,
+      delivery: "push",
+      transport: "zcode_inbox",
+      foregroundVisible: true,
+      directFallback: true,
+      ...receipt,
+    };
+  }
+  return {
+    ok: false,
+    directFallbackError: String(res.stderr || res.stdout || "").trim() || ("zcode-inbox-send exited with " + res.status),
+  };
 }
 
 function parseArgs(argv) {
@@ -390,7 +575,16 @@ function buildToolRequest(argv) {
 let activeSecret = "";
 try {
   const [toolName, toolArgs] = buildToolRequest(process.argv.slice(2));
-  const target = discoverLocalMcpTarget();
+  const target = await discoverLocalMcpTarget(toolArgs?.cwd || "");
+  if (!target) {
+    const direct = tryDirectZCodeInboxFallback(toolName, toolArgs);
+    if (direct?.ok) {
+      console.log(JSON.stringify(direct, null, 2));
+      process.exit(0);
+    }
+    const extra = direct?.directFallbackError ? " Direct zcode_inbox fallback failed: " + direct.directFallbackError : "";
+    throw new Error("No running LocalMCP Desktop or headless CLI daemon found and auto-start was unavailable." + extra);
+  }
   activeSecret = target.secretKey;
   const headers = {
     "content-type": "application/json",
