@@ -658,6 +658,14 @@ class McpDesktopApplication {
       }
     });
 
+    win.on("focus", () => {
+      this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
+    });
+
+    win.on("show", () => {
+      this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
+    });
+
     win.on("closed", () => {
       if (this.win === win) {
         this.win = null;
@@ -1054,6 +1062,7 @@ async function doOpenDir(){
     ipcMain.handle("mcp-desktop:invoke", async (_event, action, payload = {}) => {
       switch (action) {
         case "getState":
+          this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
           return this.runtime.getSnapshot();
         case "winMinimize":
           this.win?.minimize();
