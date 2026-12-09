@@ -623,8 +623,8 @@ const ZH_COPY = Object.freeze({
       dismissedToast: "已关闭提示，随时可在「系统设置」扫码进群",
     },
     quickGuide: {
-      triggerLabel: "引导",
-      triggerAria: "打开快速上手引导",
+      triggerLabel: "教程",
+      triggerAria: "打开快速上手教程",
       title: "快速上手",
       close: "关闭",
       prevBtn: "上一步",
@@ -1322,8 +1322,8 @@ const EN_COPY = Object.freeze({
       dismissedToast: "Dismissed; find the community QR anytime in Settings",
     },
     quickGuide: {
-      triggerLabel: "Guide",
-      triggerAria: "Open quick guide",
+      triggerLabel: "TUTORIAL",
+      triggerAria: "Open quick start tutorial",
       title: "Quick Start",
       close: "Close",
       prevBtn: "Back",
@@ -2021,7 +2021,7 @@ const JA_COPY = Object.freeze({
       dismissedToast: "非表示にしました。「設定」からいつでも再表示できます",
     },
     quickGuide: {
-      triggerLabel: "ガイド",
+      triggerLabel: "使い方",
       triggerAria: "クイックガイドを開く",
       title: "クイックガイド",
       close: "閉じる",

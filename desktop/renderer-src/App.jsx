@@ -7,7 +7,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CircleHelp,
   Eye,
   EyeOff,
   FileText,
@@ -2203,38 +2202,44 @@ export default function App() {
           </div>
         </div>
 
-        <div className={`flex h-full items-center gap-2.5 ${state.platform === "darwin" ? "pr-1" : ""}`}>
-          <button
-            type="button"
-            aria-label={dCopy.quickGuide.triggerAria}
-            title={dCopy.quickGuide.triggerAria}
-            onClick={() => setManualGuideOpen(true)}
-            className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-[13px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
-          >
-            <CircleHelp size={14} strokeWidth={1.8} className="shrink-0" />
-            <span>{dCopy.quickGuide.triggerLabel}</span>
-          </button>
+        <div className={`flex h-full items-center ${state.platform === "darwin" ? "pr-1" : ""}`}>
+          <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
+            <button
+              type="button"
+              aria-label={dCopy.quickGuide.triggerAria}
+              title={dCopy.quickGuide.triggerAria}
+              onClick={() => setManualGuideOpen(true)}
+              className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
+            >
+              <span className="font-semibold text-[#b8821e]/85 dark:text-[#dfb053]/85" aria-hidden="true">
+                ?
+              </span>
+              <span>{dCopy.quickGuide.triggerLabel}</span>
+            </button>
 
-          <span
-            className={`inline-flex items-center gap-1.5 font-mono text-[13px] font-semibold tracking-wide ${
-              state.phase === "connected"
-                ? "text-[#b8821e] dark:text-[#dfb053]"
-                : state.phase === "error"
-                ? "text-destructive"
-                : "text-muted-foreground"
-            }`}
-          >
+            <span className="h-3.5 w-px shrink-0 bg-border" aria-hidden="true" />
+
             <span
-              className={`size-1.5 rounded-full ${
+              className={`inline-flex h-6 items-center gap-1.5 font-mono text-[13px] leading-none font-semibold tracking-wide ${
                 state.phase === "connected"
-                  ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                  ? "text-[#b8821e] dark:text-[#dfb053]"
                   : state.phase === "error"
-                  ? "bg-destructive"
-                  : "bg-muted-foreground/60"
+                  ? "text-destructive"
+                  : "text-muted-foreground"
               }`}
-            />
-            <span>[ {statusTag} ]</span>
-          </span>
+            >
+              <span
+                className={`size-1.5 shrink-0 rounded-full ${
+                  state.phase === "connected"
+                    ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                    : state.phase === "error"
+                    ? "bg-destructive"
+                    : "bg-muted-foreground/60"
+                }`}
+              />
+              <span>[ {statusTag} ]</span>
+            </span>
+          </div>
 
           {state.platform !== "darwin" && (
             <div className="win-controls">
