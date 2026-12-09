@@ -58,6 +58,7 @@
 }
 
 :root {
+  color-scheme: light;
   --background: #f5f4f1;
   --rail-bg: #ffffff;
   --stage-bg: #f5f4f1;
@@ -99,6 +100,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --background: #111110;
   --rail-bg: #151412;
   --stage-bg: #121110;
@@ -153,6 +155,27 @@
   }
   .font-mono {
     font-variant-numeric: tabular-nums;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 2px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--muted-foreground);
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
   }
 }
 

@@ -632,11 +632,11 @@ function LibraryPage({
                     <div className="flex min-w-0 items-center gap-2">
                       <div className="flex w-[66px] shrink-0 items-center">
                         {row.isPrimary ? (
-                          <span className="inline-flex w-full justify-center rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[12px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                          <span className="inline-flex w-full justify-center rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
                             {libCopy.badgePrimary}
                           </span>
                         ) : row.installedProgram && row.hasMesh ? (
-                          <span className="inline-flex w-full justify-center rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[12px] leading-tight text-muted-foreground">
+                          <span className="inline-flex w-full justify-center rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-muted-foreground">
                             {libCopy.badgeMesh}
                           </span>
                         ) : null}
@@ -978,7 +978,7 @@ function LibraryPage({
                     >
                       <div className="flex w-[252px] min-w-0 shrink-0 items-center gap-2.5">
                         {activeScopeRow && (
-                          <span className="inline-flex w-[54px] shrink-0 justify-center rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[12px] leading-tight text-muted-foreground">
+                          <span className="inline-flex w-[56px] shrink-0 justify-center rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-muted-foreground">
                             {isShared
                               ? libCopy.skillSourceShared || "主目录"
                               : libCopy.skillSourceLocal || "独立"}
@@ -2432,7 +2432,7 @@ export default function App() {
                       <div
                         role="group"
                         aria-label={dCopy.connect.modeAria}
-                        className="mb-2 flex shrink-0 rounded-[2px] border border-border bg-muted/40 p-0.5"
+                        className="mb-2 flex h-8 shrink-0 items-center rounded-[2px] border border-border bg-muted/40 p-0.5"
                       >
                         {[
                           ["local", UI_COPY.connection.localMode],
@@ -2441,7 +2441,7 @@ export default function App() {
                           <Button
                             key={mode}
                             size="xs"
-                            className="flex-1"
+                            className="h-full flex-1"
                             variant={state.settings.connectionMode === mode ? "default" : "ghost"}
                             aria-pressed={state.settings.connectionMode === mode}
                             disabled={["connecting", "connected", "disconnecting"].includes(
@@ -2453,11 +2453,6 @@ export default function App() {
                           </Button>
                         ))}
                       </div>
-                      {local && (
-                        <p className="mb-1.5 text-[13px] text-muted-foreground">
-                          {dCopy.connect.localOnlyHint}
-                        </p>
-                      )}
                       {state.phase === "connected" ? (
                         <div className="flex flex-col gap-2">
                           <div className="flex items-start gap-1.5 rounded-[3px] border border-border bg-muted/60 px-2.5 py-2">
@@ -2600,7 +2595,7 @@ export default function App() {
                             <div className="flex items-center gap-1.5">
                               <Input
                                 type="text"
-                                className="h-7.5 w-[144px] px-2 font-mono text-[13.5px]"
+                                className="h-8 w-[144px] px-2 font-mono text-[13.5px]"
                                 placeholder={state.settings.defaultCfAuthPrefix || "mcp-device"}
                                 title={dCopy.connect.cfPrefixTitle}
                                 value={cfPrefixDraft}
@@ -2629,7 +2624,7 @@ export default function App() {
                                 type="button"
                                 variant="outline"
                                 size="xs"
-                                className="shrink-0"
+                                className="h-8 shrink-0"
                                 onClick={() => void randomizeCfPrefix()}
                               >
                                 {dCopy.connect.randomBtn}
@@ -2930,7 +2925,7 @@ export default function App() {
                             </span>
                             {isAutoDrive && (
                               <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-2 py-0.5 font-mono text-[13px] text-muted-foreground">
-                                AUTO DRIVE
+                                {dCopy.dirs.autoDriveBadge}
                               </span>
                             )}
                           </div>
@@ -3128,7 +3123,7 @@ export default function App() {
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
                       [ 06 // LOGS ]
                     </span>
-                    <div className="inline-flex rounded-[2px] border border-border bg-card p-0.5">
+                    <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-card p-0.5">
                       {[
                         { id: "audit", label: dCopy.logs.audit },
                         { id: "tunnel", label: dCopy.logs.tunnel },
@@ -3139,6 +3134,7 @@ export default function App() {
                           type="button"
                           variant={logSource === s.id ? "default" : "ghost"}
                           size="xs"
+                          className="h-full"
                           onClick={() => setLogSource(s.id)}
                         >
                           {s.label}
@@ -3148,6 +3144,7 @@ export default function App() {
                     {logSource === "audit" && (
                       <Button
                         size="xs"
+                        className="h-8"
                         variant={agentsOnly ? "default" : "outline"}
                         aria-pressed={agentsOnly}
                         onClick={() => setAgentsOnly((active) => !active)}
@@ -3167,6 +3164,7 @@ export default function App() {
                         type="button"
                         variant="ghost"
                         size="xs"
+                        className="h-8"
                         onClick={async () => {
                           await api.invoke("copyText", {
                             text: filteredLogs.map((r) => r.raw || r.message).join("\n"),
@@ -3180,6 +3178,7 @@ export default function App() {
                         type="button"
                         variant="ghost"
                         size="xs"
+                        className="h-8"
                         onClick={async () => {
                           await api.invoke("clearLogs", { source: logSource });
                           await loadLogs(logSource);
@@ -3192,6 +3191,7 @@ export default function App() {
                         type="button"
                         variant="ghost"
                         size="xs"
+                        className="h-8"
                         onClick={() =>
                           api.invoke("openPath", {
                             which: logSource === "audit" ? "audit" : "logs",
@@ -3486,7 +3486,7 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.languageLabel}</span>
-                        <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.lang.auto },
                             { id: "zh", label: UI_COPY.lang.zh },
@@ -3498,6 +3498,7 @@ export default function App() {
                               type="button"
                               variant={(state.settings.language || "auto") === l.id ? "default" : "ghost"}
                               size="xs"
+                              className="h-full"
                               onClick={() => updateSetting({ language: l.id })}
                             >
                               {l.label}
@@ -3507,7 +3508,7 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.appearanceLabel}</span>
-                        <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.theme.auto },
                             { id: "light", label: UI_COPY.theme.light },
@@ -3518,6 +3519,7 @@ export default function App() {
                               type="button"
                               variant={state.settings.theme === t.id ? "default" : "ghost"}
                               size="xs"
+                              className="h-full"
                               onClick={() => updateSetting({ theme: t.id })}
                             >
                               {t.label}
@@ -3821,10 +3823,10 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpAddrPortLabel}</span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex w-[256px] items-center gap-1.5">
                           <Input
                             type="text"
-                            className="h-8 w-[172px] font-mono text-[13.5px]"
+                            className="h-8 min-w-0 flex-1 font-mono text-[13.5px]"
                             placeholder="frp.example.com"
                             value={frpDraft.frpServerAddr}
                             onChange={(e) =>
@@ -3840,7 +3842,7 @@ export default function App() {
                           />
                           <Input
                             type="text"
-                            className="h-8 w-[72px] font-mono text-[13.5px]"
+                            className="h-8 w-[72px] shrink-0 font-mono text-[13.5px]"
                             placeholder="7000"
                             value={frpDraft.frpServerPort}
                             onChange={(e) =>
@@ -3858,10 +3860,10 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpTokenLabel}</span>
-                        <div className="relative flex items-center">
+                        <div className="relative flex w-[256px] items-center">
                           <Input
                             type={showFrpToken ? "text" : "password"}
-                            className={`h-8 w-[248px] pr-8 text-[13.5px] ${
+                            className={`h-8 w-full pr-8 text-[13.5px] ${
                               showFrpToken ? "font-mono" : "font-sans tracking-wider"
                             }`}
                             placeholder={dCopy.settings.frpTokenPlaceholder}
@@ -3893,8 +3895,8 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpProtoPortLabel}</span>
-                        <div className="flex items-center gap-1.5">
-                          <div className="inline-flex rounded-[3px] border border-border bg-muted/40 p-0.5">
+                        <div className="flex w-[256px] items-center gap-1.5">
+                          <div className="inline-flex h-8 shrink-0 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                             {[
                               { id: "http", label: "HTTP" },
                               { id: "tcp", label: "TCP" },
@@ -3904,6 +3906,7 @@ export default function App() {
                                 type="button"
                                 variant={frpDraft.frpProxyType === m.id ? "default" : "ghost"}
                                 size="xs"
+                                className="h-full"
                                 onClick={() => {
                                   setFrpDraft((p) => ({ ...p, frpProxyType: m.id }));
                                   void updateSetting({ frpProxyType: m.id });
@@ -3916,7 +3919,7 @@ export default function App() {
                           {frpDraft.frpProxyType === "tcp" ? (
                             <Input
                               type="text"
-                              className="h-8 w-[148px] font-mono text-[13.5px]"
+                              className="h-8 min-w-0 flex-1 font-mono text-[13.5px]"
                               placeholder={dCopy.settings.frpRemotePortPlaceholder}
                               value={frpDraft.frpRemotePort}
                               onChange={(e) =>
@@ -3933,7 +3936,7 @@ export default function App() {
                           ) : (
                             <Input
                               type="text"
-                              className="h-8 w-[148px] font-mono text-[13.5px]"
+                              className="h-8 min-w-0 flex-1 font-mono text-[13.5px]"
                               placeholder={dCopy.settings.frpDomainPlaceholder}
                               value={frpDraft.frpCustomDomain}
                               onChange={(e) =>
@@ -3954,7 +3957,7 @@ export default function App() {
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpPublicUrlLabel}</span>
                         <Input
                           type="text"
-                          className="h-8 w-[248px] font-mono text-[13.5px]"
+                          className="h-8 w-[256px] font-mono text-[13.5px]"
                           placeholder="mcp.example.com"
                           value={frpDraft.frpPublicUrl}
                           onChange={(e) =>
