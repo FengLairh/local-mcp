@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motion";
 import {
+  ArrowDownUp,
   ArrowUpRight,
   Bot,
   Check,
@@ -1175,8 +1176,23 @@ export default function App() {
   const [logSource, setLogSource] = useState("audit");
   const [logRecords, setLogRecords] = useState([]);
   const [logKeyword, setLogKeyword] = useState("");
+  const [logNewestFirst, setLogNewestFirst] = useState(true);
   const [followTail, setFollowTail] = useState(true);
   const logBodyRef = useRef(null);
+  const logScrollHeightRef = useRef(0);
+  const followTailRef = useRef(true);
+  const logNewestFirstRef = useRef(true);
+  followTailRef.current = followTail;
+  logNewestFirstRef.current = logNewestFirst;
+
+  const attachLogBodyRef = useCallback((node) => {
+    logBodyRef.current = node;
+    if (!node) return;
+    if (followTailRef.current) {
+      node.scrollTop = logNewestFirstRef.current ? 0 : node.scrollHeight;
+    }
+    logScrollHeightRef.current = node.scrollHeight;
+  }, []);
 
   const [toasts, setToasts] = useState([]);
   const lastPhaseRef = useRef("idle");
@@ -1646,10 +1662,17 @@ export default function App() {
     try {
       const { records } = await api.invoke("getLogs", { source: src, limit: 300 });
       const list = Array.isArray(records) ? records : [];
+      const seenCounts = new Map();
+      const withStableIds = list.map((r) => {
+        const sig = `${r?.time || ""}|${r?.raw || r?.message || ""}`;
+        const occ = (seenCounts.get(sig) || 0) + 1;
+        seenCounts.set(sig, occ);
+        return { ...r, id: `${sig}#${occ}` };
+      });
       setLogRecords(
         src === "audit"
-          ? list.map((r, i) => formatAuditEntry(r, i, dCopy.logs, dCopy.toolNames))
-          : list
+          ? withStableIds.map((r, i) => formatAuditEntry(r, i, dCopy.logs, dCopy.toolNames))
+          : withStableIds
       );
     } catch (err) {
       pushToast(err.message || String(err), true);
@@ -1658,6 +1681,7 @@ export default function App() {
 
   useEffect(() => {
     if (view === "logs") {
+      followTailRef.current = true;
       setFollowTail(true);
       void loadLogs(logSource);
     }
@@ -1708,12 +1732,6 @@ export default function App() {
     }
   }, [view]);
 
-  useEffect(() => {
-    if (followTail && logBodyRef.current) {
-      logBodyRef.current.scrollTop = logBodyRef.current.scrollHeight;
-    }
-  }, [logRecords, logKeyword, followTail]);
-
   const permDefs = useMemo(
     () => getPermDefs(state?.platform || "win32", dCopy.perms),
     [state?.platform, dCopy.perms]
@@ -1747,6 +1765,25 @@ export default function App() {
         String(r.level || "").toLowerCase().includes(kw)
     );
   }, [logRecords, logKeyword, logSource, agentsOnly]);
+
+  const displayedLogs = useMemo(
+    () => (logNewestFirst ? [...filteredLogs].reverse() : filteredLogs),
+    [filteredLogs, logNewestFirst]
+  );
+
+  useLayoutEffect(() => {
+    const el = logBodyRef.current;
+    if (!el || view !== "logs") return;
+    if (followTail) {
+      el.scrollTop = logNewestFirst ? 0 : el.scrollHeight;
+    } else if (logNewestFirst) {
+      const delta = el.scrollHeight - logScrollHeightRef.current;
+      if (delta > 0) {
+        el.scrollTop += delta;
+      }
+    }
+    logScrollHeightRef.current = el.scrollHeight;
+  }, [displayedLogs, followTail, logNewestFirst, view]);
 
   const remoteQrDataUri = useMemo(() => {
     if (!remoteQrOpen || !state?.webUiUrl) return "";
@@ -3667,10 +3704,33 @@ export default function App() {
                         type="button"
                         variant="ghost"
                         size="xs"
+                        className="h-8 gap-1"
+                        onClick={() => {
+                          const nextNewest = !logNewestFirst;
+                          logNewestFirstRef.current = nextNewest;
+                          followTailRef.current = true;
+                          setLogNewestFirst(nextNewest);
+                          setFollowTail(true);
+                          requestAnimationFrame(() => {
+                            if (logBodyRef.current) {
+                              logBodyRef.current.scrollTop = nextNewest
+                                ? 0
+                                : logBodyRef.current.scrollHeight;
+                            }
+                          });
+                        }}
+                      >
+                        <ArrowDownUp size={13} strokeWidth={1.8} />
+                        <span>{logNewestFirst ? dCopy.logs.sortNewest : dCopy.logs.sortOldest}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
                         className="h-8"
                         onClick={async () => {
                           await api.invoke("copyText", {
-                            text: filteredLogs.map((r) => r.raw || r.message).join("\n"),
+                            text: displayedLogs.map((r) => r.raw || r.message).join("\n"),
                           });
                           pushToast(dCopy.logs.copiedToast);
                         }}
@@ -3716,9 +3776,12 @@ export default function App() {
                           size="xs"
                           className="h-auto p-0"
                           onClick={() => {
+                            followTailRef.current = true;
                             setFollowTail(true);
                             if (logBodyRef.current) {
-                              logBodyRef.current.scrollTop = logBodyRef.current.scrollHeight;
+                              logBodyRef.current.scrollTop = logNewestFirst
+                                ? 0
+                                : logBodyRef.current.scrollHeight;
                             }
                           }}
                         >
@@ -3727,17 +3790,21 @@ export default function App() {
                       </div>
                     )}
                     <div
-                      ref={logBodyRef}
+                      ref={attachLogBodyRef}
                       className="flex-1 overflow-y-auto p-3.5 font-mono text-[13px] leading-relaxed select-text"
                       onScroll={(e) => {
                         const el = e.currentTarget;
-                        setFollowTail(el.scrollHeight - el.scrollTop - el.clientHeight <= 24);
+                        logScrollHeightRef.current = el.scrollHeight;
+                        const atLatest = logNewestFirst
+                          ? el.scrollTop <= 24
+                          : el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+                        setFollowTail(atLatest);
                       }}
                     >
-                      {filteredLogs.length === 0 ? (
+                      {displayedLogs.length === 0 ? (
                         <div className="text-muted-foreground">{dCopy.logs.empty}</div>
                       ) : (
-                        filteredLogs.map((r) =>
+                        displayedLogs.map((r) =>
                           r.auditMeta ? (
                             <div
                               key={r.id}
