@@ -223,12 +223,12 @@ ${MESH_MANAGED_MARKER}
    \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
 
 ## 多智能体协同快捷命令（无需 cd，完整兼容）
-1. **动态探测引擎、会话与实时能力**：
-   \`${cmd} list [--engine <name>] [--limit <n>]\`
+1. **动态探测引擎、项目、会话与实时能力**：
+   \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` 或 \`${cmd} projects\`
 2. **向已有会话直接连发/追问消息**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
    \`${cmd} send <SESSION_OR_TARGET> "<消息>" [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
-3. **派发新任务或追踪式子任务**：
-   \`${cmd} dispatch <TARGET> "<任务指令>" [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+3. **派发新任务或绑定项目创建新会话**：
+   \`${cmd} dispatch <TARGET> "<任务指令>" [--project <name|path>] [--new-session] [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 4. **查询 / 取消异步任务**：
    - 查状态与输出：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - 取消执行：\`${cmd} cancel <TASK_ID> ["<原因>"]\`
@@ -284,12 +284,12 @@ ${MESH_MANAGED_MARKER}
    \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
 
 ## Multi-Agent Shortcut Commands (no \`cd\` required)
-1. **Introspect engines, sessions, and capabilities**:
-   \`${cmd} list [--engine <name>] [--limit <n>]\`
+1. **Introspect engines, projects, sessions, and capabilities**:
+   \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` or \`${cmd} projects\`
 2. **Send a follow-up to an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
    \`${cmd} send <SESSION_OR_TARGET> "<message>" [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
-3. **Dispatch a new or tracked async task**:
-   \`${cmd} dispatch <TARGET> "<prompt>" [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+3. **Dispatch a task or create a new project-bound session**:
+   \`${cmd} dispatch <TARGET> "<prompt>" [--project <name|path>] [--new-session] [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 4. **Check or cancel an async task**:
    - Read receipt: \`${cmd} result <TASK_ID> [--cursor <n>]\`
    - Cancel task: \`${cmd} cancel <TASK_ID> ["<reason>"]\`
@@ -345,12 +345,12 @@ ${MESH_MANAGED_MARKER}
    \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
 
 ## マルチエージェント連携ショートカット（\`cd\` 不要・完全互換）
-1. **エンジン・セッション・能力を動的検出**：
-   \`${cmd} list [--engine <name>] [--limit <n>]\`
+1. **エンジン・プロジェクト・セッション・能力を動的検出**：
+   \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` または \`${cmd} projects\`
 2. **既存セッションへ直接送信・連続追問**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
    \`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
-3. **非同期タスクを委譲**：
-   \`${cmd} dispatch <TARGET> "<タスク内容>" [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+3. **非同期タスク委譲・指定プロジェクト配下での新規セッション作成**：
+   \`${cmd} dispatch <TARGET> "<タスク内容>" [--project <name|path>] [--new-session] [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 4. **タスクの確認・キャンセル**：
    - 状態確認：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - キャンセル：\`${cmd} cancel <TASK_ID> ["<理由>"]\`
@@ -675,7 +675,7 @@ function tryDirectZCodeInboxFallback(toolName, toolArgs) {
 function parseArgs(argv) {
   const positionals = [];
   const flags = { argList: [] };
-  const boolFlags = new Set(["no-as-user", "headless", "all", "no-mark-read", "full"]);
+  const boolFlags = new Set(["no-as-user", "headless", "all", "no-mark-read", "full", "new-session"]);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--") {
@@ -833,9 +833,17 @@ function buildToolRequest(argv) {
       if (!p1) throw new Error("Usage: node mesh.mjs call <TOOL_NAME> ['<JSON_ARGS>'] [--arg key=value ...]");
       return { mode: "call", toolName: p1, rawJsonArg: p2, flags };
     }
+    case "projects": {
+      const args = { include_sessions: true };
+      if (flags.engine) args.engine = String(flags.engine);
+      if (flags.project) args.project = String(flags.project);
+      if (flags.from) args.from_agent = String(flags.from);
+      return { mode: "projects", toolName: "agent_list", toolArgs: args, flags };
+    }
     case "list": {
       const args = { include_sessions: true };
       if (flags.engine) args.engine = String(flags.engine);
+      if (flags.project) args.project = String(flags.project);
       if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
       if (flags.from) args.from_agent = String(flags.from);
       return { mode: "legacy_tool", toolName: "agent_list", toolArgs: args, flags };
@@ -859,12 +867,20 @@ function buildToolRequest(argv) {
       return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
     case "dispatch": {
-      if (!p1 || !p2) {
-        throw new Error("Usage: node mesh.mjs dispatch <TARGET> <PROMPT> [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]");
+      let targetVal = p1;
+      let promptVal = p2;
+      if (p1 && !p2 && (flags.project || flags.engine || flags.cwd)) {
+        targetVal = flags.engine ? String(flags.engine) : "auto";
+        promptVal = p1;
       }
-      const args = { target: p1, prompt: p2 };
+      if (!targetVal || !promptVal) {
+        throw new Error("Usage: node mesh.mjs dispatch [<TARGET>] <PROMPT> [--project <name|path>] [--new-session] [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]");
+      }
+      const args = { target: targetVal, prompt: promptVal };
       if (flags.engine) args.engine = String(flags.engine);
+      if (flags.project) args.project = String(flags.project);
       if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags["new-session"]) args.new_session = true;
       if (flags.title) args.title = String(flags.title);
       if (flags.wait !== undefined) args.wait_seconds = parseIntOpt(flags.wait, "wait");
       if (flags.from) args.from_agent = String(flags.from);
@@ -928,7 +944,7 @@ function buildToolRequest(argv) {
       return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
     default:
-      throw new Error("Use: status | tools | schema | call | list | send | dispatch | result | cancel | register | notify | inbox");
+      throw new Error("Use: status | tools | schema | call | projects | list | send | dispatch | result | cancel | register | notify | inbox");
   }
 }
 
@@ -1162,7 +1178,17 @@ try {
       arguments: spec.toolArgs,
     });
     if (data.error || data.result?.isError) process.exitCode = 1;
-    const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
+    const rawPayload = data.error || data.result?.structuredContent || data.result;
+    const outputObj =
+      spec.mode === "projects" && !data.error && !data.result?.isError
+        ? {
+            ok: true,
+            endpoint: target.url,
+            count: Array.isArray(rawPayload?.projects) ? rawPayload.projects.length : 0,
+            projects: Array.isArray(rawPayload?.projects) ? rawPayload.projects : [],
+          }
+        : rawPayload;
+    const output = JSON.stringify(outputObj, null, 2);
     console.log(redactSecrets(output, activeSecret));
   } catch (fetchErr) {
     const fetchMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);

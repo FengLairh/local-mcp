@@ -11,6 +11,7 @@ export function createAgentTools({ config, auth, agentHub }) {
         properties: {
           from_agent: { type: "string", description: "Caller id." },
           engine: { type: "string" },
+          project: { type: "string" },
           include_sessions: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 30 },
           control_pin: { type: "string" },
@@ -65,7 +66,9 @@ export function createAgentTools({ config, auth, agentHub }) {
           target: { type: "string" },
           engine: { type: "string" },
           prompt: { type: "string" },
+          project: { type: "string" },
           cwd: { type: "string" },
+          new_session: { type: "boolean" },
           title: { type: "string" },
           model: { type: "string" },
           profile: { type: "string" },

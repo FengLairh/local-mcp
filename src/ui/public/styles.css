@@ -487,6 +487,17 @@ button {
   gap: 8px;
 }
 
+.project-filter-select {
+  max-width: 170px;
+  min-width: 96px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 13px;
+  padding: 2px 6px;
+}
+
 .toggle-filter {
   display: inline-flex;
   align-items: center;

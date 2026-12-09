@@ -19,6 +19,7 @@ const auth = createAuthService({ config });
 const agentHub = createAgentHub({
   baseDir: config.state.artifactDir,
   defaultCwd: config.state.allowedRoots[0] || config.state.cwd,
+  getAllowedRoots: () => config.state.allowedRoots,
   resolveAllowedCwd: async (candidate) =>
     config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: true }),
 });

@@ -8751,3 +8751,530 @@ test("transport caller identification via Mcp-Session-Id/query/header, audit log
     await manager.dispose();
   }
 });
+
+test("unified project discovery, short-name resolution, Antigravity/WorkBuddy/Gemini cwd scanning, and allowedRoots guard", async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const {
+    discoverAgentProjects,
+    resolveProjectTarget,
+    toAntigravityWorkspaceUri,
+    decodeFileUriToPath,
+  } = await import("../src/agents/projects.js");
+  const {
+    scanAntigravitySessions,
+    scanWorkBuddySessions,
+    scanGeminiSessions,
+  } = await import("../src/ui/sessions.js");
+
+  const home = await realpath(await temporary(t));
+  const allowedRoot = path.join(home, "workspace");
+  const projAlpha = path.join(allowedRoot, "projAlpha");
+  const projBeta = path.join(allowedRoot, "projBeta");
+  const outsideDir = path.join(home, "outsideSecret");
+  await mkdir(path.join(projAlpha, ".git", "refs", "heads"), { recursive: true });
+  await writeFile(path.join(projAlpha, ".git", "HEAD"), "ref: refs/heads/feat/test\n", "utf8");
+  await writeFile(
+    path.join(projAlpha, ".git", "config"),
+    '[remote "origin"]\n\turl = https://github.com/test/projAlpha.git\n',
+    "utf8"
+  );
+  await mkdir(projBeta, { recursive: true });
+  await mkdir(outsideDir, { recursive: true });
+
+  // Seed Antigravity conversation_summaries.db + transcript
+  const agySid = "9dc3b77d-89c9-432b-8cf0-14ae58a7c1bb";
+  const agyDir = path.join(home, ".gemini", "antigravity");
+  const agyLogDir = path.join(agyDir, "brain", agySid, ".system_generated", "logs");
+  await mkdir(agyLogDir, { recursive: true });
+  await writeFile(
+    path.join(agyLogDir, "transcript.jsonl"),
+    `${JSON.stringify({ source: "USER", content: "Inspect projAlpha" })}\n`,
+    "utf8"
+  );
+  const agyUri = toAntigravityWorkspaceUri(projAlpha);
+  assert.equal(
+    path.resolve(decodeFileUriToPath(agyUri)).toLowerCase(),
+    path.resolve(projAlpha).toLowerCase()
+  );
+  const agyDb = new DatabaseSync(path.join(agyDir, "conversation_summaries.db"));
+  agyDb.exec(
+    "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, last_modified_time TEXT)"
+  );
+  agyDb
+    .prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)")
+    .run(agySid, "Alpha Conv", "Preview", JSON.stringify([agyUri]), new Date().toISOString());
+  agyDb.close();
+
+  // Seed Codex, Claude, WorkBuddy, Gemini records
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(home, ".codex", ".codex-global-state.json"),
+    JSON.stringify({
+      "local-projects": {
+        "p-1": { id: "p-1", name: "projBeta", rootPaths: [projBeta], createdAt: 1000, updatedAt: 2000 },
+      },
+      "project-order": ["p-1"],
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(home, ".claude.json"),
+    JSON.stringify({ projects: { [projAlpha.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } } }),
+    "utf8"
+  );
+  await mkdir(path.join(home, ".workbuddy"), { recursive: true });
+  const wbDb = new DatabaseSync(path.join(home, ".workbuddy", "workbuddy.db"));
+  wbDb.exec(
+    "CREATE TABLE workspaces (path TEXT PRIMARY KEY, last_opened_at INTEGER); CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, custom_title TEXT, status TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER);"
+  );
+  wbDb.prepare("INSERT INTO workspaces VALUES (?, ?)").run(projAlpha, Date.now());
+  wbDb
+    .prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, NULL)")
+    .run("wb-sess-1", projAlpha, "WorkBuddy Alpha", null, "Completed", Date.now(), Date.now());
+  wbDb.close();
+
+  const gemChatDir = path.join(home, ".gemini", "tmp", "hash123", "chats");
+  await mkdir(gemChatDir, { recursive: true });
+  await writeFile(path.join(home, ".gemini", "tmp", "hash123", ".project_root"), projBeta, "utf8");
+  await writeFile(
+    path.join(gemChatDir, "gem-sess-1.json"),
+    JSON.stringify({ sessionId: "gem-sess-1", messages: [{ role: "user", content: "Check Gemini projBeta" }] }),
+    "utf8"
+  );
+
+  const projects = discoverAgentProjects({ homeDir: home, allowedRoots: [allowedRoot] });
+  const alphaMeta = projects.find((p) => p.name === "projAlpha");
+  const betaMeta = projects.find((p) => p.name === "projBeta");
+  assert.ok(alphaMeta);
+  assert.equal(alphaMeta.branch, "feat/test");
+  assert.equal(alphaMeta.inAllowedRoots, true);
+  assert.ok(alphaMeta.engines.includes("antigravity"));
+  assert.ok(alphaMeta.engines.includes("claude"));
+  assert.ok(alphaMeta.engines.includes("workbuddy"));
+  assert.ok(betaMeta);
+  assert.ok(betaMeta.engines.includes("codex"));
+  assert.ok(betaMeta.engines.includes("gemini"));
+
+  const agSessions = scanAntigravitySessions(home);
+  assert.equal(agSessions[0].projectName, "projAlpha");
+  assert.equal((await realpath(agSessions[0].cwd)).toLowerCase(), (await realpath(projAlpha)).toLowerCase());
+
+  const wbSessions = scanWorkBuddySessions(home);
+  assert.equal(wbSessions.length, 1);
+  assert.equal(wbSessions[0].projectName, "projAlpha");
+
+  const gemSessions = scanGeminiSessions(home);
+  assert.equal(gemSessions.length, 1);
+  assert.equal(gemSessions[0].projectName, "projBeta");
+
+  const resolvedShort = await resolveProjectTarget({
+    project: "projAlpha",
+    homeDir: home,
+    allowedRoots: [allowedRoot],
+    resolveAllowedCwd: async (p) => {
+      const rp = path.resolve(p || allowedRoot);
+      if (!rp.toLowerCase().startsWith(path.resolve(allowedRoot).toLowerCase())) {
+        throw new Error("Access denied outside allowedRoots");
+      }
+      return rp;
+    },
+  });
+  assert.equal((await realpath(resolvedShort.cwd)).toLowerCase(), (await realpath(projAlpha)).toLowerCase());
+
+  await assert.rejects(
+    () =>
+      resolveProjectTarget({
+        project: outsideDir,
+        homeDir: home,
+        allowedRoots: [allowedRoot],
+        resolveAllowedCwd: async (p) => {
+          const rp = path.resolve(p || allowedRoot);
+          if (!rp.toLowerCase().startsWith(path.resolve(allowedRoot).toLowerCase())) {
+            throw new Error("Access denied outside allowedRoots");
+          }
+          return rp;
+        },
+      }),
+    /Access denied/
+  );
+});
+
+test("all 10 engines bind project directory for new sessions and CUA isolates IDE project windows", async (t) => {
+  const { EventEmitter } = await import("node:events");
+  const {
+    createAntigravityAdapter,
+    createCodexAdapter,
+    createClaudeAdapter,
+    createGeminiCliAdapter,
+    createOpenCodeAdapter,
+    createDshAdapter,
+    createWorkBuddyAdapter,
+    createZCodeAdapter,
+    createDesktopIdeAdapter,
+  } = await import("../src/agents/providers.js");
+  const { toAntigravityWorkspaceUri, findMatchingDshWorkspaceId } = await import("../src/agents/projects.js");
+  const { matchDesktopWindow, pushViaCua } = await import("../src/agents/cua-push.js");
+
+  const home = await temporary(t);
+  const projA = await realpath(await temporary(t));
+  const projB = await realpath(await temporary(t));
+  const projAName = path.basename(projA);
+  const projBName = path.basename(projB);
+
+  const spawnedRuns = [];
+  const fakeSpawnCli = (opts) => {
+    spawnedRuns.push({ bin: opts.bin, args: opts.args, cwd: opts.cwd });
+    return { pid: 43210 + spawnedRuns.length };
+  };
+  const noopStore = { updateTask() {}, appendTaskOutput() {} };
+
+  // 1. Antigravity ConnectRPC (StartCascade + workspaceUris + SendUserCascadeMessage) & agy --add-dir
+  const agyRpcCalls = [];
+  const agyCascadeId = "aaaaaaaa-1111-2222-3333-444444444444";
+  const agyServer = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      agyRpcCalls.push({ url: req.url, csrf: req.headers["x-codeium-csrf-token"], body });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url.endsWith("/StartCascade")) {
+        res.end(JSON.stringify({ cascadeId: agyCascadeId, workspaceUris: body.workspaceUris }));
+      } else {
+        res.end(JSON.stringify({}));
+      }
+    });
+  });
+  await new Promise((r) => agyServer.listen(0, "127.0.0.1", r));
+  t.after(() => agyServer.close());
+  const agyPort = agyServer.address().port;
+
+  const agAdapter = createAntigravityAdapter({
+    findLsExe: () => process.execPath,
+    findAgyCli: () => "/mock/agy",
+    findActiveHub: () => ({ pid: process.pid, httpPort: agyPort, csrfToken: "csrf-xyz" }),
+    spawnCli: fakeSpawnCli,
+    execAgentApi: async () => ({ stdout: "", stderr: "" }),
+  });
+  const agRes = await agAdapter.dispatch({ prompt: "Init project task", cwd: projA, title: "ProjA", taskId: "t1", store: noopStore });
+  assert.equal(agRes.sessionId, agyCascadeId);
+  assert.equal(agRes.transport, "agentapi_connectrpc");
+  const startCall = agyRpcCalls.find((c) => c.url.endsWith("/StartCascade"));
+  assert.ok(startCall);
+  assert.deepEqual(startCall.body.workspaceUris, [toAntigravityWorkspaceUri(projA)]);
+  const sendCall = agyRpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
+  assert.equal(sendCall?.body?.cascadeId, agyCascadeId);
+  assert.equal(sendCall?.body?.items?.[0]?.text, "Init project task");
+  await agAdapter.dispatch({ prompt: "Headless agy", cwd: projA, headless: true, taskId: "t2", store: noopStore });
+  assert.ok(spawnedRuns.at(-1).args.includes("--add-dir") && spawnedRuns.at(-1).args.includes(projA));
+
+  // 2. Codex registers workspace root in .codex-global-state.json + passes -C
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(home, ".codex", ".codex-global-state.json"),
+    JSON.stringify({ "local-projects": {}, "project-order": [], "electron-saved-workspace-roots": [] }),
+    "utf8"
+  );
+  const codex = createCodexAdapter({ findBin: () => "/mock/codex", spawnCli: fakeSpawnCli, homeDir: home, env: { ...process.env, OPENAI_API_KEY: "sk-test" } });
+  await codex.dispatch({ prompt: "Codex projA", cwd: projA, taskId: "t3", store: noopStore });
+  assert.ok(spawnedRuns.at(-1).args.includes("-C") && spawnedRuns.at(-1).args.includes(projA));
+  const codexStateAfter = JSON.parse(await readFile(path.join(home, ".codex", ".codex-global-state.json"), "utf8"));
+  assert.ok(Object.values(codexStateAfter["local-projects"]).some((p) => p.rootPaths?.[0] === projA));
+  assert.ok(codexStateAfter["electron-saved-workspace-roots"].includes(projA));
+
+  // 3. Claude registers project in .claude.json + spawns in realpath cwd
+  await writeFile(path.join(home, ".claude.json"), JSON.stringify({ projects: {} }), "utf8");
+  const claude = createClaudeAdapter({
+    findBin: () => "/mock/claude",
+    spawnCli: fakeSpawnCli,
+    homeDir: home,
+    authStatusFn: () => ({ loggedIn: true }),
+    env: { ...process.env, ANTHROPIC_API_KEY: "sk-ant-test" },
+  });
+  await claude.dispatch({ prompt: "Claude projA", cwd: projA, taskId: "t4", store: noopStore });
+  assert.equal(spawnedRuns.at(-1).cwd, projA);
+  const claudeCfgAfter = JSON.parse(await readFile(path.join(home, ".claude.json"), "utf8"));
+  assert.ok(Object.keys(claudeCfgAfter.projects).some((k) => k.toLowerCase() === projA.replaceAll("\\", "/").toLowerCase()));
+
+  // 4. DSH reuses normalized workspaceId on HTTP RPC + passes --add-dir on CLI
+  const dshCalls = [];
+  const dshServer = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      dshCalls.push({ method: body.method, args: body.payload?.args });
+      res.writeHead(200, { "content-type": "application/json" });
+      if (body.method === "workspace/list") {
+        res.end(JSON.stringify({ type: "server-response", result: { ok: true, value: { items: [{ workspaceId: "ws-existing-1", path: projA.replaceAll("\\", "/") }] } } }));
+      } else if (body.method === "session/create") {
+        res.end(JSON.stringify({ type: "server-response", result: { ok: true, value: { sessionId: "session-dsh-1" } } }));
+      } else {
+        res.end(JSON.stringify({ type: "server-response", result: { ok: true, value: {} } }));
+      }
+    });
+  });
+  await new Promise((r) => dshServer.listen(0, "127.0.0.1", r));
+  t.after(() => dshServer.close());
+  const dshPort = dshServer.address().port;
+  const dsh = createDshAdapter({
+    findBin: () => "/mock/dsh",
+    spawnCli: fakeSpawnCli,
+    homeDir: home,
+    dshHome: path.join(home, ".dsh"),
+    probeServer: async () => ({ baseUrl: `http://127.0.0.1:${dshPort}`, authority: `127.0.0.1:${dshPort}`, secret: "sec" }),
+  });
+  const dshRes = await dsh.dispatch({ prompt: "DSH projA", cwd: projA, taskId: "t5", store: noopStore });
+  assert.equal(dshRes.sessionId, "session-dsh-1");
+  assert.ok(!dshCalls.some((c) => c.method === "workspace/create"), "should reuse existing normalized workspaceId");
+  assert.equal(dshCalls.find((c) => c.method === "session/create")?.args?.request?.workspaceId, "ws-existing-1");
+  assert.equal(findMatchingDshWorkspaceId(projA, { remoteWorkspaces: [{ workspaceId: "ws-existing-1", path: projA.replaceAll("\\", "/") }] }), "ws-existing-1");
+
+  const dshCliOnly = createDshAdapter({
+    findBin: () => "/mock/dsh",
+    spawnCli: fakeSpawnCli,
+    homeDir: home,
+    dshHome: path.join(home, ".dsh"),
+    probeServer: async () => null,
+    env: { ...process.env, DEEPSEEK_API_KEY: "dsh-test" },
+  });
+  await dshCliOnly.dispatch({ prompt: "DSH CLI projA", cwd: projA, taskId: "t5b", store: noopStore });
+  assert.ok(spawnedRuns.at(-1).args.includes("--add-dir") && spawnedRuns.at(-1).args.includes(projA));
+
+  // 5. OpenCode passes ?directory=... + x-opencode-directory + body.directory
+  const ocCalls = [];
+  const ocServer = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      ocCalls.push({ url: req.url, dirHdr: req.headers["x-opencode-directory"], body: JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "oc-sess-1" }));
+    });
+  });
+  await new Promise((r) => ocServer.listen(0, "127.0.0.1", r));
+  t.after(() => ocServer.close());
+  const opencode = createOpenCodeAdapter({
+    findBin: () => "/mock/opencode",
+    probeServer: async () => `http://127.0.0.1:${ocServer.address().port}`,
+    spawnCli: fakeSpawnCli,
+    homeDir: home,
+  });
+  const ocRes = await opencode.dispatch({ prompt: "OpenCode projA", cwd: projA, title: "OC", taskId: "t6", store: noopStore });
+  assert.equal(ocRes.sessionId, "oc-sess-1");
+  assert.ok(ocCalls[0].url.includes(`directory=${encodeURIComponent(projA)}`));
+  assert.equal(ocCalls[0].dirHdr, projA);
+  assert.equal(ocCalls[0].body.directory, projA);
+
+  // 6. ZCode passes --cwd & --surface desktop (when desktop present and !headless)
+  const zcDesktopMock = path.join(home, "ZCode.exe");
+  await writeFile(zcDesktopMock, "exe", "utf8");
+  const zcCuaClient = {
+    async callTool(name) {
+      if (name === "list_windows") {
+        return { structuredContent: { windows: [{ window_id: 90, pid: 900, app_name: "ZCode", title: "ZCode", is_on_screen: true }] } };
+      }
+      return { content: [] };
+    },
+  };
+  await mkdir(path.join(home, ".zcode", "cli", "auth"), { recursive: true });
+  await writeFile(path.join(home, ".zcode", "cli", "auth", "auth.json"), JSON.stringify({ bigmodel: { type: "api", key: "z-key" } }), "utf8");
+  await mkdir(path.join(home, ".zcode", "cli", "config"), { recursive: true });
+  await writeFile(path.join(home, ".zcode", "cli", "config", "config.json"), JSON.stringify({ model: "glm-4.5" }), "utf8");
+  const zcode = createZCodeAdapter({
+    findBin: () => "/mock/zcode",
+    spawnCli: fakeSpawnCli,
+    cuaClient: zcCuaClient,
+    homeDir: home,
+    env: { ...process.env, BIGMODEL_API_KEY: "z-key" },
+    inboxRoot: path.join(home, ".zcode", "mesh-inbox"),
+  });
+  await zcode.refreshProbe();
+  await zcode.dispatch({ prompt: "ZCode projA", cwd: projA, headless: false, taskId: "t7", store: noopStore });
+  assert.ok(spawnedRuns.at(-1).args.includes("--cwd") && spawnedRuns.at(-1).args.includes(projA));
+  assert.ok(spawnedRuns.at(-1).args.includes("--surface") && spawnedRuns.at(-1).args.includes("desktop"));
+  await zcode.dispatch({ prompt: "ZCode headless", cwd: projA, headless: true, taskId: "t7b", store: noopStore });
+  assert.ok(!spawnedRuns.at(-1).args.includes("--surface"));
+
+  // 7. WorkBuddy passes --add-dir & cwd
+  const wb = createWorkBuddyAdapter({ findBin: () => "/mock/codebuddy", spawnCli: fakeSpawnCli, homeDir: home, env: { ...process.env, CODEBUDDY_API_KEY: "wb-key" } });
+  await wb.dispatch({ prompt: "WB projA", cwd: projA, taskId: "t8", store: noopStore });
+  assert.ok(spawnedRuns.at(-1).args.includes("--add-dir") && spawnedRuns.at(-1).args.includes(projA));
+  assert.equal(spawnedRuns.at(-1).cwd, projA);
+
+  // 8. Gemini CLI spawns in realpath cwd
+  const gem = createGeminiCliAdapter({ findBin: () => "/mock/gemini", spawnCli: fakeSpawnCli, homeDir: home, env: { ...process.env, GEMINI_API_KEY: "g-key" } });
+  await gem.dispatch({ prompt: "Gem projA", cwd: projA, taskId: "t9", store: noopStore });
+  assert.equal(spawnedRuns.at(-1).cwd, projA);
+
+  // 9 & 10. Cursor & Windsurf CUA project-window isolation & auto-open + new-chat hotkey
+  const winList = [{ window_id: 101, pid: 1001, app_name: "Cursor", title: `${projBName} - Cursor`, is_on_screen: true, bounds: { width: 1200, height: 800 } }];
+  assert.equal(matchDesktopWindow("cursor", winList, { cwd: projA }), null, "must never route projA to projB Cursor window");
+  assert.equal(matchDesktopWindow("cursor", winList, { cwd: projB })?.window_id, 101);
+
+  const cuaActions = [];
+  const launchedDirs = [];
+  const cursorMockCua = {
+    async callTool(name, args) {
+      cuaActions.push({ name, args });
+      if (name === "list_windows") {
+        return { structuredContent: { windows: winList } };
+      }
+      if (name === "get_window_state") {
+        return { structuredContent: { ui_tree_revision: 1, elements: [{ element_token: "el-chat", role: "textarea", name: "Chat", frame: { width: 400, height: 60, y: 600 } }] } };
+      }
+      return { content: [] };
+    },
+  };
+  const cursor = createDesktopIdeAdapter({
+    engine: "cursor",
+    label: "Cursor",
+    dataDir: path.join(home, ".cursor"),
+    findCli: () => "",
+    findBundled: () => "/mock/cursor",
+    cuaClient: cursorMockCua,
+    openWindowWaitMs: 900,
+    launchApp: (dir) => {
+      launchedDirs.push(dir);
+      winList.push({ window_id: 102, pid: 1002, app_name: "Cursor", title: `${projAName} - Cursor`, is_on_screen: true, bounds: { width: 1200, height: 800 } });
+      return true;
+    },
+  });
+  const cursorRes = await cursor.dispatch({ prompt: "Cursor projA", cwd: projA, taskId: "t10", store: noopStore });
+  assert.equal(cursorRes.transport, "cua_ui");
+  assert.deepEqual(launchedDirs, [projA]);
+  assert.ok(cuaActions.some((a) => a.name === "hotkey" && a.args.window_id === 102 && a.args.keys.includes("l")));
+  assert.ok(cuaActions.some((a) => a.name === "type_text" && a.args.window_id === 102 && a.args.text === "Cursor projA"));
+
+  const windsurf = createDesktopIdeAdapter({
+    engine: "windsurf",
+    label: "Windsurf",
+    dataDir: path.join(home, ".windsurf"),
+    findCli: () => "",
+    findBundled: () => "",
+    cuaClient: {
+      async callTool(name) {
+        if (name === "list_windows") {
+          return { structuredContent: { windows: [{ window_id: 201, pid: 2001, app_name: "Windsurf", title: `${projBName} - Windsurf`, is_on_screen: true, bounds: { width: 1200, height: 800 } }] } };
+        }
+        return { content: [] };
+      },
+    },
+  });
+  await assert.rejects(() => windsurf.dispatch({ prompt: "Windsurf projA", cwd: projA }), /matching project/);
+  await assert.rejects(() => pushViaCua({ engine: "windsurf", message: "ping", cwd: projA, cuaClient: cursorMockCua }), /No running desktop window/);
+});
+
+test("mesh.mjs projects/--project/--new-session CLI and AgentHub/UI router project scoping work end to end", async (t) => {
+  const { autoSyncMesh } = await import("../src/core/mesh.js");
+  const { AgentHub } = await import("../src/agents/hub.js");
+  const { createSessionController } = await import("../src/ui/sessions.js");
+
+  const home = await temporary(t);
+  const allowedRoot = await realpath(await temporary(t));
+  const projAlpha = path.join(allowedRoot, "creatorOS");
+  await mkdir(path.join(projAlpha, ".git"), { recursive: true });
+
+  const syncRes = autoSyncMesh("", home, new Set(["codex"]), "zh");
+  assert.equal(syncRes.ok, true);
+  const meshScriptPath = path.join(home, ".agents", "skills", "localmcp-mesh", "mesh.mjs");
+
+  const mcpCalls = [];
+  const server = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "sess-proj-1" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25" } }));
+        return;
+      }
+      mcpCalls.push(body.params);
+      res.writeHead(200, { "content-type": "application/json" });
+      if (body.params?.name === "agent_list") {
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { structuredContent: { ok: true, projects: [{ name: "creatorOS", path: projAlpha }], discoveredSessions: [] } },
+          })
+        );
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { ok: true, project: body.params?.arguments?.project, cwd: projAlpha } },
+        })
+      );
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => server.close());
+  const port = server.address().port;
+
+  const runMesh = async (...args) => {
+    const { stdout } = await execFileAsync(process.execPath, [meshScriptPath, ...args], {
+      encoding: "utf8",
+      timeout: 10000,
+      windowsHide: true,
+      env: { ...process.env, LOCALMCP_URL: `http://127.0.0.1:${port}/mcp` },
+    });
+    return JSON.parse(stdout);
+  };
+
+  const projOut = await runMesh("projects");
+  assert.equal(projOut.ok, true);
+  assert.equal(projOut.count, 1);
+  assert.equal(projOut.projects[0].name, "creatorOS");
+
+  const dispOut = await runMesh("dispatch", "Start project work", "--project", "creatorOS", "--new-session");
+  assert.equal(dispOut.ok, true);
+  assert.equal(dispOut.project, "creatorOS");
+  assert.equal(mcpCalls.at(-1).arguments.target, "auto");
+  assert.equal(mcpCalls.at(-1).arguments.project, "creatorOS");
+  assert.equal(mcpCalls.at(-1).arguments.new_session, true);
+
+  // Hub + SessionController wiring
+  const dispatchedArgs = [];
+  const fakeProviders = new Map([
+    [
+      "codex",
+      {
+        probe: () => ({ engine: "codex", available: true, supportsPush: true, foregroundPush: false, queueSupported: false }),
+        async dispatch(opts) {
+          dispatchedArgs.push(opts);
+          return { sessionId: "new-proj-sid", status: "working", transport: "codex_exec" };
+        },
+        async pushMessage() {
+          throw new Error("should not push existing session when new_session is requested");
+        },
+      },
+    ],
+  ]);
+  const hub = new AgentHub({
+    baseDir: path.join(home, "hub"),
+    homeDir: home,
+    defaultCwd: allowedRoot,
+    getAllowedRoots: () => [allowedRoot],
+    resolveAllowedCwd: async (c) => path.resolve(c || allowedRoot),
+    providers: fakeProviders,
+  });
+  const ctl = createSessionController({
+    config: { state: { allowAgents: true, allowedRoots: [allowedRoot], disabledSessionEngines: [] }, resolveAllowedPath: async (p) => path.resolve(p) },
+    agentHub: hub,
+    homeDir: home,
+  });
+  t.after(() => ctl.close());
+
+  const listing = ctl.listSessions();
+  assert.ok(listing.projects.some((p) => p.name === "creatorOS"));
+
+  const created = await ctl.createNewSession({ engine: "codex", project: "creatorOS", prompt: "Verify creatorOS", newSession: true });
+  assert.equal(created.ok, true);
+  assert.equal(path.resolve(dispatchedArgs[0].cwd).toLowerCase(), path.resolve(projAlpha).toLowerCase());
+  assert.equal(created.task.sessionId, "new-proj-sid");
+});
+

@@ -7,6 +7,12 @@ import { EventEmitter } from "node:events";
 
 const require = createRequire(import.meta.url);
 
+import {
+  discoverAgentProjects,
+  normalizeProjectPathKey,
+  readAntigravityWorkspaceMap,
+  readZCodeProjectIndexMap,
+} from "../agents/projects.js";
 import { isPidAlive, isUuid, killProcessTree } from "../agents/providers.js";
 import { sanitizeSensitiveText } from "../agents/store.js";
 import { readArmedEngineSession, readArmedZCodeSession } from "../agents/zcode-inbox.js";
@@ -680,7 +686,9 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
     return [];
   }
 
+  const wsMap = readAntigravityWorkspaceMap(homeDir);
   return dirs.map((d) => {
+    const wsInfo = wsMap.get(d.id);
     const needFull = detailTargetId === `antigravity:${d.id}`;
     return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
       const win = readJsonLinesWindow(d.logFile, {
@@ -775,12 +783,14 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
 
       if (!title) title = summarizeTitle(preview, `会话 ${d.id.slice(0, 8)}`);
 
+      const resolvedCwd = wsInfo?.cwd || "";
       return {
         id: `antigravity:${d.id}`,
         sessionId: d.id,
         engine: "antigravity",
         title,
-        cwd: "",
+        cwd: resolvedCwd,
+        ...(wsInfo?.projectName ? { projectName: wsInfo.projectName } : resolvedCwd ? { projectName: path.basename(resolvedCwd) } : {}),
         status,
         updatedAt: new Date(win.mtimeMs).toISOString(),
         mtimeMs: win.mtimeMs,
@@ -974,6 +984,7 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
         engine: "codex",
         title,
         cwd,
+        ...(cwd ? { projectName: path.basename(cwd) } : {}),
         status,
         updatedAt: new Date(f.mtimeMs).toISOString(),
         mtimeMs: f.mtimeMs,
@@ -1142,6 +1153,7 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
         engine: "claude",
         title,
         cwd,
+        ...(cwd ? { projectName: path.basename(cwd) } : {}),
         status,
         updatedAt: new Date(f.mtimeMs).toISOString(),
         mtimeMs: f.mtimeMs,
@@ -1355,6 +1367,7 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
         engine: "dsh",
         title,
         cwd,
+        ...(cwd ? { projectName: path.basename(cwd) } : {}),
         status,
         updatedAt: new Date(c.mtimeMs).toISOString(),
         mtimeMs: c.mtimeMs,
@@ -1460,6 +1473,7 @@ export function scanOpenCodeSessions(homeDir, detailTargetId = "") {
         engine: "opencode",
         title: item.title,
         cwd: item.cwd,
+        ...(item.cwd ? { projectName: path.basename(item.cwd) } : {}),
         status: "ready",
         updatedAt: new Date(item.mtimeMs).toISOString(),
         mtimeMs: item.mtimeMs,
@@ -1469,6 +1483,95 @@ export function scanOpenCodeSessions(homeDir, detailTargetId = "") {
         timeline,
       };
     });
+}
+
+// 5b. WorkBuddy scanner
+export function scanWorkBuddySessions(homeDir) {
+  const dbPath = path.join(homeDir, ".workbuddy", "workbuddy.db");
+  if (!existsSync(dbPath)) return [];
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync) return [];
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        "SELECT id, cwd, title, custom_title, status, updated_at, created_at FROM sessions WHERE deleted_at IS NULL AND cwd != '' ORDER BY updated_at DESC LIMIT ?"
+      )
+      .all(MAX_SESSIONS_PER_ENGINE);
+    return rows.map((row) => {
+      const sid = String(row.id || "").trim();
+      const cwd = String(row.cwd || "").trim();
+      const updatedMs = Number(row.updated_at) || Number(row.created_at) || Date.now();
+      return {
+        id: `workbuddy:${sid}`,
+        sessionId: sid,
+        engine: "workbuddy",
+        title: summarizeTitle(row.custom_title || row.title || "", cwd ? `${path.basename(cwd)} · ${sid.slice(0, 8)}` : `WorkBuddy ${sid.slice(0, 8)}`),
+        cwd,
+        ...(cwd ? { projectName: path.basename(cwd) } : {}),
+        status: /running|working|pending/i.test(String(row.status || "")) ? "running" : "ready",
+        updatedAt: new Date(updatedMs).toISOString(),
+        mtimeMs: updatedMs,
+        preview: summarizeTitle(row.title || "", ""),
+        canReply: true,
+        canStop: false,
+      };
+    });
+  } catch {
+    return [];
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
+// 5c. Gemini CLI scanner
+export function scanGeminiSessions(homeDir) {
+  const tmpRoot = path.join(homeDir, ".gemini", "tmp");
+  if (!existsSync(tmpRoot)) return [];
+  const results = [];
+  try {
+    for (const sub of readdirSync(tmpRoot)) {
+      const subDir = path.join(tmpRoot, sub);
+      let rootCwd = "";
+      const rootFile = path.join(subDir, ".project_root");
+      if (existsSync(rootFile)) {
+        try { rootCwd = readFileSync(rootFile, "utf8").trim(); } catch {}
+      }
+      const chatsDir = path.join(subDir, "chats");
+      if (!existsSync(chatsDir)) continue;
+      for (const f of readdirSync(chatsDir)) {
+        if (!f.endsWith(".json")) continue;
+        const fp = path.join(chatsDir, f);
+        try {
+          const st = statSync(fp);
+          const data = JSON.parse(readFileSync(fp, "utf8"));
+          const sid = String(data.sessionId || f.replace(/\.json$/i, ""));
+          const cwd = String(data.cwd || rootCwd || "");
+          const msgs = Array.isArray(data.messages) ? data.messages : [];
+          const firstUser = msgs.find((m) => m?.role === "user" || m?.type === "user");
+          const firstTxt = extractContentText(firstUser?.parts || firstUser?.content || "");
+          results.push({
+            id: `gemini:${sid}`,
+            sessionId: sid,
+            engine: "gemini",
+            title: summarizeTitle(firstTxt, cwd ? `${path.basename(cwd)} · ${sid.slice(0, 8)}` : `Gemini ${sid.slice(0, 8)}`),
+            cwd,
+            ...(cwd ? { projectName: path.basename(cwd) } : {}),
+            status: "ready",
+            updatedAt: new Date(st.mtimeMs).toISOString(),
+            mtimeMs: st.mtimeMs,
+            preview: summarizeTitle(firstTxt, ""),
+            canReply: true,
+            canStop: false,
+          });
+        } catch {}
+      }
+    }
+  } catch {}
+  return results.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, MAX_SESSIONS_PER_ENGINE);
 }
 
 let cachedSqliteModule;
@@ -1509,11 +1612,14 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
       "SELECT id, message_id, sequence, data FROM part WHERE session_id = ? ORDER BY sequence ASC"
     );
 
+    const zcodeIdx = readZCodeProjectIndexMap(homeDir);
     const now = Date.now();
     return rows.map((row) => {
       const sid = String(row.id || "").trim();
       const fullId = `zcode:${sid}`;
-      const cwd = String(row.directory || "").trim();
+      const idxMeta = zcodeIdx.get(sid);
+      const rawDir = String(row.directory || "").trim();
+      const cwd = rawDir && !/[\\/]draft-[a-f0-9-]+$/i.test(rawDir) ? rawDir : idxMeta?.cwd || rawDir;
       const updatedMs = Number(row.time_updated) || Number(row.time_created) || now;
       const needFull = detailTargetId === fullId;
       const ageMs = now - updatedMs;
@@ -1611,6 +1717,7 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
         engine: "zcode",
         title,
         cwd,
+        ...(cwd ? { projectName: path.basename(cwd) } : {}),
         status,
         updatedAt: new Date(updatedMs).toISOString(),
         mtimeMs: updatedMs,
@@ -1658,7 +1765,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return "ready";
   }
 
-  function collectAll({ engineFilter = "", runningOnly = false, detailId = "" } = {}) {
+  function collectAll({ engineFilter = "", runningOnly = false, projectFilter = "", detailId = "" } = {}) {
     const disabledSet = new Set(
       (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : []).map((e) =>
         String(e || "").trim().toLowerCase()
@@ -1675,6 +1782,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, detailId)),
       ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, detailId)),
       ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, detailId)),
+      ...(disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)),
+      ...(disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)),
     ];
 
     // Attach reply capability from live provider probes or registered agents
@@ -1802,14 +1911,31 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       return b.mtimeMs - a.mtimeMs;
     });
 
+    const projects = discoverAgentProjects({
+      homeDir,
+      allowedRoots: config.state.allowedRoots,
+      sessions: list,
+    });
+
     if (engineFilter && engineFilter !== "all") {
       list = list.filter((s) => s.engine === engineFilter);
     }
     if (runningOnly) {
       list = list.filter((s) => s.status === "running" || s.status === "waiting");
     }
+    const cleanProjFilter = String(projectFilter || "").trim();
+    if (cleanProjFilter && cleanProjFilter !== "all") {
+      const targetKey = normalizeProjectPathKey(cleanProjFilter);
+      const lowerFilter = cleanProjFilter.toLowerCase();
+      list = list.filter((s) => {
+        if (s.cwd && normalizeProjectPathKey(s.cwd) === targetKey) return true;
+        const bn = s.projectName || (s.cwd ? path.basename(s.cwd) : "");
+        return bn && bn.toLowerCase() === lowerFilter;
+      });
+    }
 
     return {
+      projects,
       sessions: list.map(({ mtimeMs, ...rest }) => rest),
       engines: probes.map((p) => ({
         engine: p.engine,
@@ -1936,20 +2062,22 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }, 2500);
   queueTimer.unref?.();
 
-  async function createNewSession({ engine, cwd, prompt }) {
+  async function createNewSession({ engine, project = "", cwd = "", prompt, newSession = true }) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
     }
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入任务内容");
-    const resolvedCwd = await config.resolveAllowedPath(
-      cwd || config.state.allowedRoots[0] || ".",
-      { mustExist: true }
-    );
+    const cleanProj = String(project || "").trim();
+    const resolvedCwd = cleanProj
+      ? undefined
+      : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
     const res = await agentHub.dispatchTask({
       engine: String(engine || "auto").trim(),
       prompt: cleanPrompt,
-      cwd: resolvedCwd,
+      ...(cleanProj ? { project: cleanProj } : {}),
+      ...(resolvedCwd ? { cwd: resolvedCwd } : cwd ? { cwd } : {}),
+      new_session: newSession !== false,
       title: summarizeTitle(cleanPrompt, "新建会话"),
       from_agent: "web-ui",
     });

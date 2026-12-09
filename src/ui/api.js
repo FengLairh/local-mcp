@@ -288,6 +288,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       const listing = sessionCtl.listSessions({
         engineFilter: url.searchParams.get("engine") || "",
         runningOnly: url.searchParams.get("running") === "1",
+        projectFilter: url.searchParams.get("project") || "",
       });
       sendJson(
         res,
@@ -302,6 +303,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           allowedRoots: config.state.allowedRoots,
           capabilities: config.getCapabilities(),
           engines: listing.engines,
+          projects: listing.projects || [],
           sessions: listing.sessions,
         },
         SECURITY_HEADERS
@@ -319,6 +321,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       const listing = sessionCtl.listSessions({
         engineFilter: url.searchParams.get("engine") || "",
         runningOnly: url.searchParams.get("running") === "1",
+        projectFilter: url.searchParams.get("project") || "",
       });
       sendJson(res, 200, { ok: true, ...listing }, SECURITY_HEADERS);
       return true;
@@ -329,7 +332,9 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         const body = await readJsonBody(req);
         const created = await sessionCtl.createNewSession({
           engine: body.engine,
+          project: body.project,
           cwd: body.cwd,
+          newSession: body.newSession,
           prompt: body.prompt,
         });
         await audit.record({ tool: "ui_session_create", engine: body.engine || "auto", ok: true, authKind: "ui-session" });

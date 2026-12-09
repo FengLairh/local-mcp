@@ -57,8 +57,10 @@ const state = {
   allowedRoots: [],
   capabilities: {},
   engines: [],
+  projects: [],
   sessions: [],
   engineFilter: "all",
+  projectFilter: "all",
   runningOnly: false,
   searchQuery: "",
   selectedId: "",
@@ -404,10 +406,16 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId } 
   state.allowedRoots = boot.data.allowedRoots || [];
   state.capabilities = boot.data.capabilities || {};
   state.engines = boot.data.engines || [];
+  state.projects = boot.data.projects || [];
   state.sessions = boot.data.sessions || [];
 
-  if (!state.createCwd && state.allowedRoots.length > 0) {
-    state.createCwd = state.allowedRoots[0];
+  if (!state.createCwd) {
+    const firstAllowedProj = state.projects.find((p) => p.inAllowedRoots);
+    if (firstAllowedProj?.path) {
+      state.createCwd = firstAllowedProj.path;
+    } else if (state.allowedRoots.length > 0) {
+      state.createCwd = state.allowedRoots[0];
+    }
   }
   if (!state.createEngine) {
     const avail = state.engines.find((e) => e.available);
@@ -476,12 +484,20 @@ function stopSse() {
 
 function getFilteredSessions() {
   const q = state.searchQuery.trim().toLowerCase();
+  const pf = String(state.projectFilter || "all").trim();
   return state.sessions.filter((s) => {
     if (state.engineFilter !== "all" && s.engine !== state.engineFilter) return false;
+    if (pf !== "all") {
+      const sCwd = String(s.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+      const pfNorm = pf.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+      const sProj = String(s.projectName || "").toLowerCase();
+      if (sCwd !== pfNorm && sProj !== pfNorm) return false;
+    }
     if (!q) return true;
     return (
       String(s.title || "").toLowerCase().includes(q) ||
       String(s.cwd || "").toLowerCase().includes(q) ||
+      String(s.projectName || "").toLowerCase().includes(q) ||
       String(s.preview || "").toLowerCase().includes(q) ||
       String(s.engine || "").toLowerCase().includes(q)
     );
@@ -1049,12 +1065,26 @@ function renderModalsMarkup() {
                     <div class="field-group">
                       <label class="field-label" for="create-cwd">${esc(UI_COPY.createModal.cwdLabel)}</label>
                       <select id="create-cwd" class="field-select">
-                        ${state.allowedRoots
-                          .map(
-                            (r) =>
-                              `<option value="${esc(r)}" ${r === state.createCwd ? "selected" : ""}>${esc(r)}</option>`
-                          )
-                          .join("")}
+                        ${(() => {
+                          const opts = [];
+                          const seenPaths = new Set();
+                          for (const p of state.projects || []) {
+                            if (!p?.path || seenPaths.has(p.path)) continue;
+                            seenPaths.add(p.path);
+                            opts.push({ value: p.path, label: `${p.name} · ${shortPath(p.path)}` });
+                          }
+                          for (const r of state.allowedRoots || []) {
+                            if (!r || seenPaths.has(r)) continue;
+                            seenPaths.add(r);
+                            opts.push({ value: r, label: r });
+                          }
+                          return opts
+                            .map(
+                              (opt) =>
+                                `<option value="${esc(opt.value)}" ${opt.value === state.createCwd ? "selected" : ""}>${esc(opt.label)}</option>`
+                            )
+                            .join("");
+                        })()}
                       </select>
                     </div>
                     <div class="field-group">
@@ -1289,6 +1319,21 @@ function render() {
                 <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
                 <span>${esc(UI_COPY.nav.runningOnly)}</span>
               </label>
+              ${
+                (state.projects || []).length > 0
+                  ? `<select id="project-filter-select" class="project-filter-select" aria-label="${esc(UI_COPY.session.projectFilterLabel || "Project")}">
+                      <option value="all">${esc(UI_COPY.session.allProjects || "All Projects")}</option>
+                      ${(state.projects || [])
+                        .map(
+                          (p) =>
+                            `<option value="${esc(p.path)}" ${
+                              state.projectFilter === p.path ? "selected" : ""
+                            }>${esc(p.name)}${p.sessionCount ? ` (${p.sessionCount})` : ""}</option>`
+                        )
+                        .join("")}
+                    </select>`
+                  : ""
+              }
             </div>
           </div>
           <div class="session-list" id="session-list-region">
@@ -1501,6 +1546,9 @@ document.addEventListener("change", async (e) => {
     state.runningOnly = Boolean(e.target.checked);
     await loadCockpitData();
     render();
+  } else if (e.target.id === "project-filter-select") {
+    state.projectFilter = e.target.value || "all";
+    render();
   } else if (e.target.id === "create-engine") {
     state.createEngine = e.target.value;
   } else if (e.target.id === "create-cwd") {
@@ -1623,6 +1671,7 @@ document.addEventListener("submit", async (e) => {
       body: JSON.stringify({
         engine: state.createEngine,
         cwd: state.createCwd,
+        newSession: true,
         prompt,
       }),
     });

@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,10 +8,19 @@ import { promisify } from "node:util";
 import { childEnvironment } from "../core/config.js";
 import {
   isBrowserAppWindow,
+  launchProjectIdeWindow,
   listAllDesktopWindows,
   matchDesktopWindow,
   pushViaCua,
 } from "./cua-push.js";
+import {
+  ensureClaudeProjectRegistered,
+  ensureCodexProjectRegistered,
+  findMatchingDshWorkspaceId,
+  readAntigravityWorkspaceMap,
+  toAntigravityWorkspaceUri,
+  toStandardFileUri,
+} from "./projects.js";
 import { sanitizeSensitiveText } from "./store.js";
 import {
   deliverEngineInboxMessage,
@@ -738,6 +747,7 @@ export function createAntigravityAdapter({
   findActiveHub: findActiveHubOverride,
   brainDir: brainDirOverride,
   execAgentApi: execAgentApiOverride,
+  fetchImpl: fetchOverride,
   spawnCli: spawnCliOverride,
   now: nowOverride,
   staleReplyWaitWindowMs = DEFAULT_STALE_REPLY_WAIT_WINDOW_MS,
@@ -746,6 +756,7 @@ export function createAntigravityAdapter({
 } = {}) {
   const winState = createWindowProbeState("antigravity", { cuaClient });
   const getNow = typeof nowOverride === "function" ? nowOverride : () => Date.now();
+  const runFetch = typeof fetchOverride === "function" ? fetchOverride : fetch;
   const resolveBrainDir = () => brainDirOverride || resolveAntigravityBrainDir();
   const findActiveHub = () =>
     typeof findActiveHubOverride === "function" ? findActiveHubOverride() : findActiveAntigravityHub();
@@ -818,7 +829,7 @@ export function createAntigravityAdapter({
     }
   };
 
-  const buildAgyArgs = ({ prompt, model = "", profile = "", mode = "", conversationId = "" }) => {
+  const buildAgyArgs = ({ prompt, model = "", profile = "", mode = "", conversationId = "", cwd = "" }) => {
     const resolvedMode = ["accept-edits", "plan"].includes(mode)
       ? mode
       : ["accept-edits", "plan"].includes(profile)
@@ -828,10 +839,36 @@ export function createAntigravityAdapter({
     if (resolvedMode !== "plan") {
       args.push("--dangerously-skip-permissions");
     }
+    if (cwd && !conversationId) args.push("--add-dir", cwd);
     if (model) args.push("--model", model);
     if (conversationId) args.push("--conversation", conversationId);
     args.push("-p", prompt);
     return args;
+  };
+
+  const callConnectRpc = async (hub, method, payload = {}, timeoutMs = 15_000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await runFetch(`http://127.0.0.1:${hub.httpPort}/exa.language_server_pb.LanguageServerService/${method}`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-codeium-csrf-token": hub.csrfToken,
+          "connect-protocol-version": "1",
+        },
+        body: JSON.stringify(payload || {}),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        throw new Error(`ConnectRPC ${method} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      }
+      return await res.json().catch(() => ({}));
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
   const runAgentApi = async (args, timeoutMs = 20_000) => {
@@ -948,15 +985,18 @@ export function createAntigravityAdapter({
       }
 
       const nowMs = getNow();
+      const wsMap = readAntigravityWorkspaceMap(path.dirname(brainDir));
       return dirs.map((d) => {
         const { entries, mtimeMs } = readTranscriptTail(d.id, 8, brainDir);
         const inferred = inferAntigravityState(entries, mtimeMs || d.mtimeMs, nowMs);
         const busyState = inferred.status === "working" ? "busy" : inferred.status === "input_required" ? "waiting" : "idle";
+        const wsInfo = wsMap.get(d.id);
         return {
           id: `antigravity:${d.id}`,
           agentId: `ag:${d.id.slice(0, 8)}`,
           sessionId: d.id,
           engine: "antigravity",
+          ...(wsInfo?.cwd ? { cwd: wsInfo.cwd, projectName: wsInfo.projectName } : {}),
           status: busyState,
           supportsPush: pushReady,
           foregroundPush: agentApiReady,
@@ -969,31 +1009,89 @@ export function createAntigravityAdapter({
     },
 
     async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", profile = "", mode = "", headless = false, taskId, store }) {
-      const agentApiReady = Boolean(findLsExe() && findActiveHub());
+      const lsExe = findLsExe();
+      const activeHub = findActiveHub();
+      const agentApiReady = Boolean(lsExe && activeHub);
       const agyCli = findAgyCli();
+
+      const startProjectScopedForeground = async () => {
+        if (cwd && activeHub) {
+          const resolvedDir = existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd);
+          const agyUri = toAntigravityWorkspaceUri(resolvedDir);
+          const stdUri = toStandardFileUri(resolvedDir);
+          try {
+            await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir }).catch(() =>
+              callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri }).catch(() => null)
+            );
+            const startPayload = {
+              workspaceUris: [agyUri],
+              overrideWorkspaceUris: [agyUri],
+              ...(model ? { requestedModel: { model } } : {}),
+            };
+            const startRes = await callConnectRpc(activeHub, "StartCascade", startPayload, 15_000);
+            const cascadeId = String(startRes?.cascadeId || "").trim();
+            if (cascadeId) {
+              try {
+                await callConnectRpc(
+                  activeHub,
+                  "SendUserCascadeMessage",
+                  { cascadeId, items: [{ text: prompt }] },
+                  20_000
+                );
+              } catch {
+                await runAgentApi(
+                  [
+                    "send-message",
+                    `--title=${title || "MCP Agent Task"}`,
+                    "--as-user",
+                    ...(model ? [`--model=${model}`] : []),
+                    cascadeId,
+                    prompt,
+                  ],
+                  20_000
+                );
+              }
+              return {
+                sessionId: cascadeId,
+                workspaceUri: agyUri,
+                cwd: resolvedDir,
+                status: "working",
+                statusMessage: `Antigravity project conversation started (${cascadeId.slice(0, 8)})`,
+                remoteStopSupported: false,
+                transport: "agentapi_connectrpc",
+                foregroundVisible: true,
+              };
+            }
+          } catch {
+            // Fall through to agentapi CLI new-conversation if direct ConnectRPC is rejected.
+          }
+        }
+
+        const args = ["new-conversation", `--title=${title || "MCP Agent Task"}`];
+        if (model) args.push(`--model=${model}`);
+        if (profile) args.push(`--profile=${profile}`);
+        args.push(prompt);
+        const { stdout, stderr } = await runAgentApi(args, 25_000);
+        const combined = `${stdout}\n${stderr}`.trim();
+        const match = combined.match(UUID_FIND_RE);
+        const sessionId = match ? match[0] : "";
+        if (!sessionId) {
+          throw new Error(`Antigravity new-conversation did not return a conversation ID: ${combined.slice(0, 240)}`);
+        }
+        return {
+          sessionId,
+          status: "working",
+          statusMessage: `Antigravity foreground conversation started (${sessionId.slice(0, 8)})`,
+          remoteStopSupported: false,
+          transport: "agentapi",
+          foregroundVisible: true,
+          initialOutput: combined,
+        };
+      };
 
       if (!headless && agentApiReady) {
         try {
-          const args = ["new-conversation", `--title=${title || "MCP Agent Task"}`];
-          if (model) args.push(`--model=${model}`);
-          if (profile) args.push(`--profile=${profile}`);
-          args.push(prompt);
-          const { stdout, stderr } = await runAgentApi(args, 25_000);
-          const combined = `${stdout}\n${stderr}`.trim();
-          const match = combined.match(UUID_FIND_RE);
-          const sessionId = match ? match[0] : "";
-          if (!sessionId) {
-            throw new Error(`Antigravity new-conversation did not return a conversation ID: ${combined.slice(0, 240)}`);
-          }
-          return {
-            sessionId,
-            status: "working",
-            statusMessage: `Antigravity foreground conversation started (${sessionId.slice(0, 8)})`,
-            remoteStopSupported: false,
-            transport: "agentapi",
-            foregroundVisible: true,
-            initialOutput: combined,
-          };
+          return await startProjectScopedForeground();
         } catch (err) {
           if (!agyCli) throw err;
         }
@@ -1001,11 +1099,12 @@ export function createAntigravityAdapter({
 
       if (agyCli && taskId && store) {
         await guardMacAppQuarantine({ engine: "antigravity", bin: agyCli, checkQuarantine, allowCuaFallback: false });
-        const args = buildAgyArgs({ prompt, model, profile, mode });
+        const targetCwd = cwd || process.cwd();
+        const args = buildAgyArgs({ prompt, model, profile, mode, cwd: targetCwd });
         const child = runSpawnCli({
           bin: agyCli,
           args,
-          cwd: cwd || process.cwd(),
+          cwd: targetCwd,
           taskId,
           store,
           parseLine: parseAgyStreamLine,
@@ -1024,26 +1123,7 @@ export function createAntigravityAdapter({
         throw new Error("Antigravity desktop daemon is not running and agy CLI is unavailable.");
       }
 
-      const args = ["new-conversation", `--title=${title || "MCP Agent Task"}`];
-      if (model) args.push(`--model=${model}`);
-      if (profile) args.push(`--profile=${profile}`);
-      args.push(prompt);
-      const { stdout, stderr } = await runAgentApi(args, 25_000);
-      const combined = `${stdout}\n${stderr}`.trim();
-      const match = combined.match(UUID_FIND_RE);
-      const sessionId = match ? match[0] : "";
-      if (!sessionId) {
-        throw new Error(`Antigravity new-conversation did not return a conversation ID: ${combined.slice(0, 240)}`);
-      }
-      return {
-        sessionId,
-        status: "working",
-        statusMessage: `Antigravity foreground conversation started (${sessionId.slice(0, 8)})`,
-        remoteStopSupported: false,
-        transport: "agentapi",
-        foregroundVisible: true,
-        initialOutput: combined,
-      };
+      return await startProjectScopedForeground();
     },
 
     async inspect(task) {
@@ -1600,7 +1680,7 @@ export function createCodexAdapter({
       if (foreground || !bin || !cliAuthed) {
         await winState.refresh();
         if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "codex", message: prompt, title, cuaClient });
+          const cuaRes = await pushViaCua({ engine: "codex", message: prompt, title, cwd, newSession: true, cuaClient });
           return {
             status: "completed",
             statusMessage: cuaRes.output,
@@ -1613,11 +1693,13 @@ export function createCodexAdapter({
       }
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "codex", bin, checkQuarantine, allowCuaFallback: false });
+      const resolvedCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
+      if (resolvedCwd) ensureCodexProjectRegistered(resolvedCwd, effectiveHome);
       const args = ["exec", "--json", "--skip-git-repo-check"];
       if (model) args.push("-m", model);
-      if (cwd) args.push("-C", cwd);
+      if (resolvedCwd) args.push("-C", resolvedCwd);
       args.push(prompt);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodexLine });
+      const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, taskId, store, parseLine: parseCodexLine });
       return {
         pid: child.pid || null,
         status: "working",
@@ -1633,7 +1715,7 @@ export function createCodexAdapter({
       if (foreground || !bin || !targetId || !cliAuthed) {
         await winState.refresh();
         if (winState.get().detected && (foreground || !bin || !targetId || !cliAuthed)) {
-          return await pushViaCua({ engine: "codex", message, title, cuaClient });
+          return await pushViaCua({ engine: "codex", message, title, cwd, cuaClient });
         }
       }
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
@@ -1881,6 +1963,7 @@ export function createClaudeAdapter({
     },
     async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
       const bin = findBin();
+      const normalizedCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const cliAuthed = Boolean(
         bin &&
           inspectClaudeAuth({
@@ -1894,7 +1977,7 @@ export function createClaudeAdapter({
       if (foreground || !bin || !cliAuthed) {
         await winState.refresh();
         if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "claude", message: prompt, title, cuaClient });
+          const cuaRes = await pushViaCua({ engine: "claude", message: prompt, title, cwd: normalizedCwd, newSession: true, cuaClient });
           return {
             status: "completed",
             statusMessage: cuaRes.output,
@@ -1907,9 +1990,10 @@ export function createClaudeAdapter({
       }
       if (!bin) throw new Error("Claude Code CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "claude", bin, checkQuarantine, allowCuaFallback: false });
+      if (normalizedCwd) ensureClaudeProjectRegistered(normalizedCwd, effectiveHome);
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
       if (model) args.push("--model", model);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
+      const child = runSpawnCli({ bin, args, cwd: normalizedCwd || cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         pid: child.pid || null,
         status: "working",
@@ -2112,13 +2196,28 @@ export function createGeminiCliAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, taskId, store }) {
+    async dispatch({ prompt, cwd, model, foreground = false, title = "", taskId, store }) {
       const bin = findBin();
+      const normalizedCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
+      if (foreground || !bin) {
+        await winState.refresh();
+        if (winState.get().detected) {
+          const cuaRes = await pushViaCua({ engine: "gemini", message: prompt, title, cwd: normalizedCwd, newSession: true, cuaClient });
+          return {
+            status: "completed",
+            statusMessage: cuaRes.output,
+            remoteStopSupported: false,
+            transport: "cua_ui",
+            foregroundVisible: true,
+            initialOutput: cuaRes.output,
+          };
+        }
+      }
       if (!bin) throw new Error("Gemini CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "gemini", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["-p", prompt, "--output-format", "json"];
       if (model) args.push("-m", model);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
+      const child = runSpawnCli({ bin, args, cwd: normalizedCwd || cwd, taskId, store, parseLine: parseGeminiLine, wholeDocument: true });
       return {
         pid: child.pid || null,
         status: "working",
@@ -2338,22 +2437,33 @@ export function createOpenCodeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, title = "", taskId, store }) {
+    async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
+      const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const activeUrl = await probeServerUrl();
-      if (activeUrl) {
+      if (!foreground && activeUrl) {
         try {
-          const createRes = await runFetch(`${activeUrl}/session`, {
+          const dirQuery = targetCwd ? `?directory=${encodeURIComponent(targetCwd)}` : "";
+          const ocHeaders = {
+            "content-type": "application/json",
+            accept: "application/json",
+            ...(targetCwd ? { "x-opencode-directory": targetCwd } : {}),
+          };
+          const createBody = {
+            ...(title ? { title } : {}),
+            ...(targetCwd ? { directory: targetCwd } : {}),
+          };
+          const createRes = await runFetch(`${activeUrl}/session${dirQuery}`, {
             method: "POST",
-            headers: { "content-type": "application/json", accept: "application/json" },
-            body: JSON.stringify(title ? { title } : {}),
+            headers: ocHeaders,
+            body: JSON.stringify(createBody),
           });
           if (createRes.ok) {
             const created = await createRes.json().catch(() => ({}));
             const sessionId = String(created?.id || created?.sessionID || "").trim();
             if (sessionId) {
-              const msgRes = await runFetch(`${activeUrl}/session/${encodeURIComponent(sessionId)}/message`, {
+              const msgRes = await runFetch(`${activeUrl}/session/${encodeURIComponent(sessionId)}/message${dirQuery}`, {
                 method: "POST",
-                headers: { "content-type": "application/json", accept: "application/json" },
+                headers: ocHeaders,
                 body: JSON.stringify({ parts: [{ type: "text", text: prompt }] }),
               });
               if (msgRes.ok) {
@@ -2374,10 +2484,10 @@ export function createOpenCodeAdapter({
       }
 
       const bin = findBin();
-      if (!bin) {
+      if (foreground || !bin) {
         await winState.refresh();
         if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "opencode", message: prompt, title, cuaClient });
+          const cuaRes = await pushViaCua({ engine: "opencode", message: prompt, title, cwd: targetCwd, newSession: true, cuaClient });
           return {
             status: "completed",
             statusMessage: cuaRes.output,
@@ -2387,11 +2497,11 @@ export function createOpenCodeAdapter({
             initialOutput: cuaRes.output,
           };
         }
-        throw new Error("OpenCode server is offline and opencode CLI is not installed.");
+        if (!bin) throw new Error("OpenCode server is offline and opencode CLI is not installed.");
       }
       await guardMacAppQuarantine({ engine: "opencode", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["run", "--format", "json", prompt];
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseOpenCodeLine });
+      const child = runSpawnCli({ bin, args, cwd: targetCwd || cwd, taskId, store, parseLine: parseOpenCodeLine });
       return {
         pid: child.pid || null,
         status: "working",
@@ -2402,12 +2512,18 @@ export function createOpenCodeAdapter({
       };
     },
     async pushMessage({ targetId, message, cwd, taskId, store }) {
+      const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const activeUrl = await probeServerUrl();
       if (activeUrl && targetId) {
         try {
+          const ocHeaders = {
+            "content-type": "application/json",
+            accept: "application/json",
+            ...(targetCwd ? { "x-opencode-directory": targetCwd } : {}),
+          };
           const res = await runFetch(`${activeUrl}/session/${encodeURIComponent(targetId)}/message`, {
             method: "POST",
-            headers: { "content-type": "application/json", accept: "application/json" },
+            headers: ocHeaders,
             body: JSON.stringify({ parts: [{ type: "text", text: message }] }),
           });
           if (res.ok) {
@@ -2435,7 +2551,7 @@ export function createOpenCodeAdapter({
       if (!bin || !targetId) {
         await winState.refresh();
         if (winState.get().detected) {
-          return await pushViaCua({ engine: "opencode", message, cuaClient });
+          return await pushViaCua({ engine: "opencode", message, cwd: targetCwd, cuaClient });
         }
         if (!bin) throw new Error("OpenCode server is offline and opencode CLI is not installed.");
       }
@@ -2884,20 +3000,33 @@ export function createDshAdapter({
       return applyAvailabilityToProbe(baseProbe, availability);
     },
     async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
+      const targetCwd = cwd ? path.resolve(cwd) : "";
       const server = await probeDshServer();
       if (server) {
         try {
           let workspaceId = "";
-          if (cwd) {
-            const wsRes = await callDshRpc(
-              server,
-              "workspace/create",
-              { request: { path: cwd } },
-              runFetch
-            ).catch(() => null);
-            workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+          if (targetCwd) {
+            const wsListRes = await callDshRpc(server, "workspace/list", { _request: {} }, runFetch).catch(() => null);
+            const remoteWorkspaces = Array.isArray(wsListRes?.items)
+              ? wsListRes.items
+              : Array.isArray(wsListRes?.workspaces)
+              ? wsListRes.workspaces
+              : [];
+            workspaceId = findMatchingDshWorkspaceId(targetCwd, {
+              dshHome: resolvedDshHome,
+              remoteWorkspaces,
+            });
+            if (!workspaceId) {
+              const wsRes = await callDshRpc(
+                server,
+                "workspace/create",
+                { request: { path: targetCwd } },
+                runFetch
+              ).catch(() => null);
+              workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+            }
           }
-          const createReq = workspaceId ? { workspaceId } : cwd ? { cwd } : {};
+          const createReq = workspaceId ? { workspaceId } : targetCwd ? { cwd: targetCwd } : {};
           const created = await callDshRpc(
             server,
             "session/create",
@@ -2939,7 +3068,7 @@ export function createDshAdapter({
       if (foreground || !bin || !cliAuthed) {
         await winState.refresh();
         if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "dsh", message: prompt, title, cuaClient });
+          const cuaRes = await pushViaCua({ engine: "dsh", message: prompt, title, cwd: targetCwd, newSession: true, cuaClient });
           return {
             status: "completed",
             statusMessage: cuaRes.output,
@@ -2952,8 +3081,8 @@ export function createDshAdapter({
       }
       if (!bin) throw new Error("DSH CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "dsh", bin, checkQuarantine, allowCuaFallback: false });
-      const args = ["--profile", "headless", "--json", prompt];
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
+      const args = ["--profile", "headless", ...(targetCwd ? ["--add-dir", targetCwd] : []), "--json", prompt];
+      const child = runSpawnCli({ bin, args, cwd: targetCwd || cwd, taskId, store, parseLine: parseDshLine });
       return {
         pid: child.pid || null,
         status: "working",
@@ -2964,6 +3093,7 @@ export function createDshAdapter({
       };
     },
     async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
+      const targetCwd = cwd ? path.resolve(cwd) : "";
       const server = await probeDshServer();
       if (server) {
         try {
@@ -2976,19 +3106,27 @@ export function createDshAdapter({
               sessionId = String(recent.sessionId);
             } else {
               let workspaceId = "";
-              if (cwd) {
-                const wsRes = await callDshRpc(
-                  server,
-                  "workspace/create",
-                  { request: { path: cwd } },
-                  runFetch
-                ).catch(() => null);
-                workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+              if (targetCwd) {
+                const wsListRes = await callDshRpc(server, "workspace/list", { _request: {} }, runFetch).catch(() => null);
+                const remoteWorkspaces = Array.isArray(wsListRes?.items) ? wsListRes.items : [];
+                workspaceId = findMatchingDshWorkspaceId(targetCwd, {
+                  dshHome: resolvedDshHome,
+                  remoteWorkspaces,
+                });
+                if (!workspaceId) {
+                  const wsRes = await callDshRpc(
+                    server,
+                    "workspace/create",
+                    { request: { path: targetCwd } },
+                    runFetch
+                  ).catch(() => null);
+                  workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+                }
               }
               const created = await callDshRpc(
                 server,
                 "session/create",
-                { request: workspaceId ? { workspaceId } : cwd ? { cwd } : {} },
+                { request: workspaceId ? { workspaceId } : targetCwd ? { cwd: targetCwd } : {} },
                 runFetch
               );
               sessionId = String(created?.sessionId || "").trim();
@@ -3255,11 +3393,12 @@ export function createWorkBuddyAdapter({
     },
     async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
       const bin = findBin();
+      const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const cliAuthed = Boolean(bin && inspectWorkBuddyAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (foreground || !bin || !cliAuthed) {
         await winState.refresh();
         if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "workbuddy", message: prompt, title, cuaClient });
+          const cuaRes = await pushViaCua({ engine: "workbuddy", message: prompt, title, cwd: targetCwd, newSession: true, cuaClient });
           return {
             status: "completed",
             statusMessage: cuaRes.output,
@@ -3273,9 +3412,10 @@ export function createWorkBuddyAdapter({
       if (!bin) throw new Error("CodeBuddy CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "workbuddy", bin, checkQuarantine, allowCuaFallback: false });
       const args = ["-p", "--output-format", "stream-json"];
+      if (targetCwd) args.push("--add-dir", targetCwd);
       if (model) args.push("--model", model);
       args.push(prompt);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodeBuddyLine });
+      const child = runSpawnCli({ bin, args, cwd: targetCwd || cwd, taskId, store, parseLine: parseCodeBuddyLine });
       return {
         pid: child.pid || null,
         status: "working",
@@ -3498,14 +3638,15 @@ export function createZCodeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, title = "", foreground = false, headless = false, taskId, store }) {
       const bin = findBin();
+      const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const cliAuth = bin ? inspectZCodeCliAuth({ home: effectiveHome, env: effectiveEnv }) : null;
       const cliReady = Boolean(cliAuth?.loggedIn && cliAuth?.configured);
       if (foreground || !bin || !cliReady) {
         await winState.refresh();
         if (winState.get().detected) {
-          const cuaRes = await pushViaCua({ engine: "zcode", message: prompt, title, cuaClient });
+          const cuaRes = await pushViaCua({ engine: "zcode", message: prompt, title, cwd: targetCwd, newSession: true, cuaClient });
           return {
             status: "completed",
             statusMessage: cuaRes.output,
@@ -3518,11 +3659,15 @@ export function createZCodeAdapter({
       }
       if (!bin) throw new Error("ZCode runtime is not installed and no ZCode window is open.");
       await guardMacAppQuarantine({ engine: "zcode", bin, checkQuarantine, allowCuaFallback: false });
+      const desktopExe = typeof findBinOverride === "function" ? "" : findBundledAppExecutable("zcode", { home: effectiveHome, env: effectiveEnv });
       const args = ["--output-format", "stream-json"];
-      if (cwd) args.push("--cwd", cwd);
+      if (targetCwd) args.push("--cwd", targetCwd);
+      if (!headless && (desktopExe || winState.get().detected)) {
+        args.push("--surface", "desktop");
+      }
       if (model) args.push("--model", model);
       args.push("-p", prompt);
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseZCodeLine, parseStderr: true });
+      const child = runSpawnCli({ bin, args, cwd: targetCwd || cwd, taskId, store, parseLine: parseZCodeLine, parseStderr: true });
       return {
         pid: child.pid || null,
         status: "working",
@@ -3634,6 +3779,8 @@ export function createDesktopIdeAdapter({
   findCli: findCliOverride,
   findBundled: findBundledOverride,
   spawnCli: spawnCliOverride,
+  launchApp: launchAppOverride,
+  openWindowWaitMs,
   cuaClient,
   checkQuarantine,
   homeDir: homeDirOverride,
@@ -3713,12 +3860,14 @@ export function createDesktopIdeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, strictProjectWindow, title = "", foreground = false, taskId, store }) {
+      const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
+      const enforceProject = strictProjectWindow !== undefined ? strictProjectWindow : Boolean(targetCwd);
       const cli = findHeadlessCli();
       if (!foreground && cli && taskId && store) {
         await guardMacAppQuarantine({ engine, bin: cli, checkQuarantine, allowCuaFallback: false });
         const args = ["-p", prompt, "--output-format", "stream-json"];
-        const child = runSpawnCli({ bin: cli, args, cwd, taskId, store });
+        const child = runSpawnCli({ bin: cli, args, cwd: targetCwd || cwd, taskId, store });
         return {
           pid: child.pid || null,
           status: "working",
@@ -3728,9 +3877,30 @@ export function createDesktopIdeAdapter({
           foregroundVisible: false,
         };
       }
+      const bundledExe = findBundled();
       await winState.refresh();
-      if (winState.get().detected) {
-        const cuaRes = await pushViaCua({ engine, message: prompt, title, cuaClient });
+      const canLaunchProjectWindow = Boolean(
+        targetCwd &&
+          enforceProject &&
+          (typeof launchAppOverride === "function" || (bundledExe && Boolean(cuaClient)))
+      );
+      if (winState.get().detected || canLaunchProjectWindow) {
+        const cuaRes = await pushViaCua({
+          engine,
+          message: prompt,
+          title,
+          cwd: targetCwd,
+          strictProjectWindow: enforceProject,
+          newSession: true,
+          cuaClient,
+          openWindowWaitMs,
+          launchApp:
+            typeof launchAppOverride === "function"
+              ? launchAppOverride
+              : bundledExe
+              ? (dir) => launchProjectIdeWindow({ executable: bundledExe, cwd: dir })
+              : undefined,
+        });
         return {
           status: "completed",
           statusMessage: cuaRes.output,
@@ -3742,7 +3912,9 @@ export function createDesktopIdeAdapter({
       }
       throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, strictProjectWindow, foreground = false, taskId, store }) {
+      const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
+      const enforceProject = strictProjectWindow !== undefined ? strictProjectWindow : Boolean(targetCwd);
       const cli = findHeadlessCli();
       if (!foreground && cli && targetId) {
         const guard = await guardMacAppQuarantine({
@@ -3757,7 +3929,7 @@ export function createDesktopIdeAdapter({
         });
         if (guard.cuaResult) return guard.cuaResult;
         const args = ["-p", message, "--resume", targetId, "--output-format", "stream-json"];
-        const child = runSpawnCli({ bin: cli, args, cwd, taskId, store });
+        const child = runSpawnCli({ bin: cli, args, cwd: targetCwd || cwd, taskId, store });
         return {
           delivered: true,
           transport: `${engine}_cli`,
@@ -3765,9 +3937,29 @@ export function createDesktopIdeAdapter({
           pid: child.pid || null,
         };
       }
+      const bundledExe = findBundled();
       await winState.refresh();
-      if (winState.get().detected) {
-        return await pushViaCua({ engine, message, title, cuaClient });
+      const canLaunchProjectWindow = Boolean(
+        targetCwd &&
+          enforceProject &&
+          (typeof launchAppOverride === "function" || (bundledExe && Boolean(cuaClient)))
+      );
+      if (winState.get().detected || canLaunchProjectWindow) {
+        return await pushViaCua({
+          engine,
+          message,
+          title,
+          cwd: targetCwd,
+          strictProjectWindow: enforceProject,
+          cuaClient,
+          openWindowWaitMs,
+          launchApp:
+            typeof launchAppOverride === "function"
+              ? launchAppOverride
+              : bundledExe
+              ? (dir) => launchProjectIdeWindow({ executable: bundledExe, cwd: dir })
+              : undefined,
+        });
       }
       throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
     },

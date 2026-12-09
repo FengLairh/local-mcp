@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import os from "node:os";
+import path from "node:path";
 import { getCuaClient, isCuaDriverAvailable } from "../tools/desktop-cua.js";
 
 const PLATFORM = os.platform();
@@ -9,53 +11,73 @@ export const DESKTOP_WINDOW_SPECS = Object.freeze({
   antigravity: {
     appPatterns: [/^antigravity$/i, /antigravity/i],
     titlePatterns: [/antigravity/i],
+    projectWindowed: true,
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
   codex: {
     appPatterns: [/^codex$/i, /^chatgpt$/i, /openai\.codex/i],
     titlePatterns: [/\bcodex\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   claude: {
     appPatterns: [/^claude$/i],
     titlePatterns: [/\bclaude\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   cursor: {
     appPatterns: [/^cursor$/i],
     titlePatterns: [/\bcursor\b/i],
+    projectWindowed: true,
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
   windsurf: {
     appPatterns: [/^windsurf$/i],
     titlePatterns: [/\bwindsurf\b/i],
+    projectWindowed: true,
     chatHotkeys: [PLATFORM === "darwin" ? ["cmd", "l"] : ["ctrl", "l"]],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "shift", "l"] : ["ctrl", "shift", "l"]],
   },
   zcode: {
     appPatterns: [/^zcode$/i],
     titlePatterns: [/\bzcode\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   workbuddy: {
     appPatterns: [/^workbuddy$/i, /^codebuddy$/i],
     titlePatterns: [/workbuddy|codebuddy/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   dsh: {
     appPatterns: [/deepseek\s*harness/i, /^dsh$/i],
     titlePatterns: [/deepseek\s*harness/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [PLATFORM === "darwin" ? ["cmd", "n"] : ["ctrl", "n"]],
   },
   opencode: {
     appPatterns: [/^opencode$/i],
     titlePatterns: [/\bopencode\b/i],
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [],
   },
   gemini: {
     appPatterns: [/^gemini$/i],
     titlePatterns: [/^google gemini(?:\s*[-—|]|$)/i, /^gemini\s*[-—|]/i, /gemini\.google\.com/i],
     allowBrowserTitleMatch: true,
+    projectWindowed: false,
     chatHotkeys: [],
+    newChatHotkeys: [],
   },
 });
 
@@ -145,7 +167,47 @@ export async function listAllDesktopWindows({ cuaClient, force = false } = {}) {
   }
 }
 
-export function matchDesktopWindow(engine, windows = []) {
+export function extractProjectBasename(cwd) {
+  const raw = String(cwd || "").trim();
+  if (!raw) return "";
+  try {
+    return path.basename(path.resolve(raw));
+  } catch {
+    return path.basename(raw);
+  }
+}
+
+function windowMatchesProjectTitle(win, projectName) {
+  if (!projectName) return false;
+  const title = String(win?.title || "").trim();
+  if (!title) return false;
+  const escaped = projectName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const tokenRe = new RegExp(`(?:^|[\\s\\-—|/:\\\\(\\[\\]])${escaped}(?:$|[\\s\\-—|/:\\\\)\\]\\]])`, "i");
+  if (tokenRe.test(title)) return true;
+  if (projectName.length >= 3 && title.toLowerCase().includes(projectName.toLowerCase())) return true;
+  return false;
+}
+
+export function launchProjectIdeWindow({ executable = "", cwd = "" } = {}) {
+  const exe = String(executable || "").trim();
+  const dir = String(cwd || "").trim();
+  if (!exe || !dir) return false;
+  try {
+    const useShell = PLATFORM === "win32" && /\.(?:cmd|bat)$/i.test(exe);
+    const child = spawn(exe, [path.resolve(dir)], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+      ...(useShell ? { shell: true } : {}),
+    });
+    child.unref?.();
+    return Boolean(child?.pid || true);
+  } catch {
+    return false;
+  }
+}
+
+export function matchDesktopWindow(engine, windows = [], { cwd = "", strictProjectWindow } = {}) {
   const spec = DESKTOP_WINDOW_SPECS[String(engine || "").toLowerCase()];
   if (!spec || !Array.isArray(windows) || windows.length === 0) return null;
   const matches = windows.filter((w) => {
@@ -161,6 +223,24 @@ export function matchDesktopWindow(engine, windows = []) {
     return spec.titlePatterns.some((re) => re.test(title));
   });
   if (matches.length === 0) return null;
+
+  const projectName = extractProjectBasename(cwd);
+  const enforceProject = strictProjectWindow !== undefined ? Boolean(strictProjectWindow) : Boolean(projectName && spec.projectWindowed);
+  if (projectName) {
+    const projectMatches = matches.filter((w) => windowMatchesProjectTitle(w, projectName));
+    if (projectMatches.length > 0) {
+      projectMatches.sort((a, b) => {
+        const aScore = (a.is_on_screen ? 1000 : 0) + (a.minimized ? -500 : 0) + (Number(a.z_index) || 0);
+        const bScore = (b.is_on_screen ? 1000 : 0) + (b.minimized ? -500 : 0) + (Number(b.z_index) || 0);
+        return bScore - aScore;
+      });
+      return projectMatches[0];
+    }
+    if (enforceProject && spec.projectWindowed) {
+      return null;
+    }
+  }
+
   matches.sort((a, b) => {
     const aScore = (a.is_on_screen ? 1000 : 0) + (a.minimized ? -500 : 0) + (Number(a.z_index) || 0);
     const bScore = (b.is_on_screen ? 1000 : 0) + (b.minimized ? -500 : 0) + (Number(b.z_index) || 0);
@@ -259,7 +339,17 @@ async function readWindowElements(client, win, query) {
   };
 }
 
-export async function pushViaCua({ engine, message, title = "", cuaClient } = {}) {
+export async function pushViaCua({
+  engine,
+  message,
+  title = "",
+  cwd = "",
+  strictProjectWindow,
+  newSession = false,
+  cuaClient,
+  launchApp,
+  openWindowWaitMs = 5000,
+} = {}) {
   const cleanEngine = String(engine || "").toLowerCase();
   const payloadText = String(message || "").trim();
   if (!payloadText) throw new Error("Message is required for desktop foreground injection.");
@@ -268,10 +358,40 @@ export async function pushViaCua({ engine, message, title = "", cuaClient } = {}
   }
 
   const client = cuaClient || getCuaClient();
-  const windows = await listAllDesktopWindows({ cuaClient: client, force: true });
-  const win = matchDesktopWindow(cleanEngine, windows);
+  const spec = DESKTOP_WINDOW_SPECS[cleanEngine];
+  const enforceProject =
+    strictProjectWindow !== undefined ? Boolean(strictProjectWindow && spec?.projectWindowed) : Boolean(cwd && spec?.projectWindowed);
+  let windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+  let win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
+
+  if (!win && cwd && enforceProject && typeof launchApp === "function") {
+    const launched = await launchApp(cwd);
+    if (launched) {
+      const deadline = Date.now() + Math.max(300, Number(openWindowWaitMs) || 5000);
+      while (Date.now() < deadline && !win) {
+        await new Promise((r) => setTimeout(r, 300));
+        windows = await listAllDesktopWindows({ cuaClient: client, force: true });
+        win = matchDesktopWindow(cleanEngine, windows, { cwd, strictProjectWindow: enforceProject });
+      }
+    }
+  }
+
   if (!win) {
+    const proj = extractProjectBasename(cwd);
+    if (proj && enforceProject) {
+      throw new Error(`No running desktop window found for '${cleanEngine}' matching project '${proj}'.`);
+    }
     throw new Error(`No running desktop window found for '${cleanEngine}'.`);
+  }
+
+  if (newSession && (spec?.newChatHotkeys?.length || spec?.chatHotkeys?.length)) {
+    const openKeys = spec.newChatHotkeys?.[0] || spec.chatHotkeys?.[0];
+    await callWithBackgroundFallback(client, "hotkey", {
+      pid: win.pid,
+      window_id: win.window_id,
+      keys: openKeys,
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 250));
   }
 
   let state = await readWindowElements(client, win, INPUT_ELEMENT_QUERY);
@@ -282,7 +402,6 @@ export async function pushViaCua({ engine, message, title = "", cuaClient } = {}
     inputEl = pickBestInputElement(state.elements, win.bounds);
   }
 
-  const spec = DESKTOP_WINDOW_SPECS[cleanEngine];
   if (!inputEl && spec?.chatHotkeys?.length) {
     await callWithBackgroundFallback(client, "hotkey", {
       pid: win.pid,

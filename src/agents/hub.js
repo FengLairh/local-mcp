@@ -1,6 +1,8 @@
 import { EventEmitter } from "node:events";
 import os from "node:os";
+import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
+import { discoverAgentProjects, normalizeProjectPathKey, resolveProjectTarget } from "./projects.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
 import {
   applyAvailabilityToProbe,
@@ -13,7 +15,9 @@ import {
   scanClaudeSessions,
   scanCodexSessions,
   scanDshSessions,
+  scanGeminiSessions,
   scanOpenCodeSessions,
+  scanWorkBuddySessions,
   scanZCodeSessions,
 } from "../ui/sessions.js";
 
@@ -76,11 +80,13 @@ function formatTaskDeliveryHeader(taskId, sender, replyTo) {
 }
 
 export class AgentHub {
-  constructor({ baseDir, resolveAllowedCwd, defaultCwd, audit, providers, homeDir } = {}) {
+  constructor({ baseDir, resolveAllowedCwd, defaultCwd, getAllowedRoots, audit, providers, homeDir } = {}) {
     this.store = new AgentStore(baseDir);
     this.providers = providers || createDefaultProviders();
     this.resolveAllowedCwd = resolveAllowedCwd || (async (p) => p || defaultCwd || process.cwd());
     this.defaultCwd = defaultCwd || process.cwd();
+    this.getAllowedRoots =
+      typeof getAllowedRoots === "function" ? getAllowedRoots : () => (this.defaultCwd ? [this.defaultCwd] : []);
     this.homeDir = homeDir || os.homedir();
     this.audit = audit || (async () => {});
     this.events = new EventEmitter();
@@ -158,7 +164,7 @@ export class AgentHub {
     return ready ? ready.engine : "";
   }
 
-  async listAgents({ from_agent, engine, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
+  async listAgents({ from_agent, engine, project, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
     const { resolvedFromAgent } = resolveCallerOrigin({ from_agent }, caller);
     const refreshJobs = [];
     for (const provider of this.providers.values()) {
@@ -248,6 +254,8 @@ export class AgentHub {
         ["dsh", scanDshSessions],
         ["opencode", scanOpenCodeSessions],
         ["zcode", scanZCodeSessions],
+        ["workbuddy", scanWorkBuddySessions],
+        ["gemini", scanGeminiSessions],
       ];
       for (const [engName, scanner] of scannerByEngine) {
         if (!wantEngine(engName)) continue;
@@ -260,6 +268,7 @@ export class AgentHub {
               id: item.id || `${engName}:${item.sessionId}`,
               ...meta,
               ...item,
+              ...(item.cwd && !item.projectName ? { projectName: path.basename(item.cwd) } : {}),
             });
           }
         } else if (provider) {
@@ -267,10 +276,29 @@ export class AgentHub {
         }
       }
 
-      discoveredSessions = collected
+      const cleanProj = String(project || "").trim();
+      const filteredCollected = cleanProj
+        ? (() => {
+            const targetKey = normalizeProjectPathKey(cleanProj);
+            const lowerProj = cleanProj.toLowerCase();
+            return collected.filter((s) => {
+              if (s.cwd && normalizeProjectPathKey(s.cwd) === targetKey) return true;
+              const bn = s.projectName || (s.cwd ? path.basename(s.cwd) : "");
+              return Boolean(bn && bn.toLowerCase() === lowerProj);
+            });
+          })()
+        : collected;
+
+      discoveredSessions = filteredCollected
         .sort((a, b) => (Date.parse(b.updatedAt || 0) || 0) - (Date.parse(a.updatedAt || 0) || 0))
         .slice(0, maxLimit);
     }
+
+    const projects = discoverAgentProjects({
+      homeDir: this.homeDir,
+      allowedRoots: this.getAllowedRoots(),
+      sessions: discoveredSessions,
+    });
     const recentTasks = this.store.listTasks({ limit: Math.min(maxLimit, 20) }).map((t) => ({
       taskId: t.taskId,
       status: t.status,
@@ -287,6 +315,7 @@ export class AgentHub {
       {
         ok: true,
         engines,
+        projects,
         registered,
         discoveredSessions,
         recentTasks,
@@ -404,7 +433,9 @@ export class AgentHub {
       target = "",
       engine = "",
       prompt,
+      project = "",
       cwd,
+      new_session = false,
       title = "",
       model = "",
       profile = "",
@@ -429,21 +460,30 @@ export class AgentHub {
       this.store.touchAgent(resolvedFromAgent);
     }
 
-    const resolvedCwd = await this.resolveAllowedCwd(cwd);
+    const projectTarget = await resolveProjectTarget({
+      project,
+      cwd,
+      homeDir: this.homeDir,
+      allowedRoots: this.getAllowedRoots(),
+      resolveAllowedCwd: this.resolveAllowedCwd,
+    });
+    const resolvedCwd = projectTarget.cwd;
     const ttlMs = ttl_seconds ? Math.max(60, Number(ttl_seconds)) * 1000 : DEFAULT_TASK_TTL_MS;
     const cleanTarget = String(target || "").trim();
     const cleanEngine = engine ? normalizeEngineName(engine) : "";
     const normalizedTargetEngine = cleanTarget ? normalizeEngineName(cleanTarget) : "";
 
-    const registeredTarget = cleanTarget ? this.store.resolveAgent(cleanTarget) : null;
+    const forceNewSession = Boolean(new_session);
+    const registeredTarget = cleanTarget && !forceNewSession ? this.store.resolveAgent(cleanTarget) : null;
     if (registeredTarget?.workspace) await this.resolveAllowedCwd(registeredTarget.workspace);
+    const strictProjectWindow = Boolean(String(project || "").trim() || String(cwd || "").trim() || registeredTarget?.workspace);
     const targetIsEngine = ENGINE_NAMES.has(normalizedTargetEngine) || cleanTarget.toLowerCase() === "auto";
-    const parsedSessionTarget = !registeredTarget && !targetIsEngine ? parseEngineSessionTarget(cleanTarget) : null;
+    const parsedSessionTarget = !forceNewSession && !registeredTarget && !targetIsEngine ? parseEngineSessionTarget(cleanTarget) : null;
     const explicitSessionTarget =
-      !registeredTarget && !targetIsEngine && !parsedSessionTarget && cleanEngine && cleanTarget && cleanEngine !== "auto"
+      !forceNewSession && !registeredTarget && !targetIsEngine && !parsedSessionTarget && cleanEngine && cleanTarget && cleanEngine !== "auto"
         ? { engine: cleanEngine, sessionId: cleanTarget }
         : null;
-    const targetIsRawUuid = !registeredTarget && !parsedSessionTarget && !explicitSessionTarget && isUuid(cleanTarget);
+    const targetIsRawUuid = !forceNewSession && !registeredTarget && !parsedSessionTarget && !explicitSessionTarget && isUuid(cleanTarget);
 
     let chosenEngine = "";
     let task = null;
@@ -663,6 +703,7 @@ export class AgentHub {
         const launched = await provider.dispatch({
           prompt,
           cwd: task.cwd,
+          strictProjectWindow,
           title: task.title,
           model,
           profile,
@@ -743,6 +784,7 @@ export class AgentHub {
         : {}),
     });
 
+    const resolvedProjectName = projectTarget?.projectName || (task.cwd ? path.basename(task.cwd) : "");
     return this._withPiggyback(
       {
         ok: true,
@@ -751,6 +793,8 @@ export class AgentHub {
         ...(typeof (foregroundVisible ?? task.foregroundVisible) === "boolean"
           ? { foregroundVisible: foregroundVisible ?? task.foregroundVisible }
           : {}),
+        ...(task.cwd ? { cwd: task.cwd } : {}),
+        ...(resolvedProjectName ? { project: resolvedProjectName } : {}),
         task: this._formatTaskView(task),
       },
       resolvedFromAgent
@@ -1028,6 +1072,7 @@ export class AgentHub {
             title: title || (resolvedSender ? `Message from ${resolvedSender}` : "Agent Notification"),
             message: `${deliveryPrefix}${message}`,
             cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
+            strictProjectWindow: Boolean(resolvedCwd || reg?.workspace),
             asUser: as_user !== false,
             fromAgent: resolvedFromAgent || "",
             taskId: shouldResumeTask ? task_id : undefined,
