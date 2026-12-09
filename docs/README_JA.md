@@ -112,6 +112,17 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-ja.webp" width="820" alt="Gemini チャットで @LocalMCP を実行するデモ" />
 </p>
 
+<details>
+<summary><strong>活用のポイント（URL の秘密保持 · ウィンドウを閉じて省メモリ常駐 · 固定 URL · AGENTS.md と常用スキル固定）</strong></summary>
+<br>
+
+- **接続 URL は自分専用に保管**：標準の一時暗号化 URL は切断すると失効し許可フォルダのみを公開しますが、`secret-key` を含む URL は端末の鍵と同等です。第三者へ共有せず、万一漏洩した際は「ランダム」でキーを更新すれば旧 URL を即座に無効化できます。
+- **ウィンドウを閉じて省メモリ常駐**：接続中に右上の `×` を閉じても切断されず、UI メモリを自動解放してシステムトレイで軽量動作を続けます。
+- **専用 URL を固定して再登録不要に**：Cloudflare ドメイン連携、または「設定 → カスタム FRP」の Agent 自動設定指示を使えば、再起動後も同じ URL で接続できます。
+- **標準ルールと常用スキルを優先同期**：`05 ガイド` で `AGENTS.md` を関連付け、`06 スキル` で最大 10 個の常用スキルをピン留めすると、接続時にクラウド AI へ優先共有されます。
+
+</details>
+
 <br>
 
 ## 内蔵ツールとスキル

@@ -7,9 +7,11 @@ const {
   dialog,
   ipcMain,
   Menu,
+  Notification,
   nativeImage,
   nativeTheme,
   screen,
+  session,
   shell,
   Tray,
 } = require("electron");
@@ -692,6 +694,29 @@ class McpDesktopApplication {
       if (this.quitting) return;
       const lightweight = this.runtime.settings.lightweightModeOnClose !== false;
       if (lightweight) {
+        if (!IS_SMOKE_TEST && !this.runtime.settings.trayLightweightNotified) {
+          try {
+            this.runtime.saveSettings({ trayLightweightNotified: true });
+            const copy = this.getTrayCopy(this.runtime.getSnapshot());
+            const notice = copy?.desktop?.trayLightweightNotice || {
+              title: "已转入托盘轻量运行",
+              body: "界面内存已自动释放，连接保持在线；点击托盘图标可随时打开。",
+            };
+            if (process.platform === "win32" && typeof this.tray?.displayBalloon === "function") {
+              this.tray.displayBalloon({
+                iconType: "info",
+                title: notice.title,
+                content: notice.body,
+              });
+            } else if (Notification?.isSupported?.()) {
+              new Notification({
+                title: notice.title,
+                body: notice.body,
+                silent: true,
+              }).show();
+            }
+          } catch {}
+        }
         if (process.platform === "darwin") {
           app.dock?.hide();
         }
@@ -944,7 +969,7 @@ async function doOpenDir(){
     if (
       IS_SMOKE_TEST ||
       this.runtime.settings.connectionMode === "local" ||
-      this.runtime.settings.copySecurityAcked !== false
+      this.runtime.settings.copySecurityAcked
     ) {
       return true;
     }
@@ -1451,8 +1476,13 @@ async function doOpenDir(){
           }
           return snap;
         }
-        case "cleanCachesAndInjections":
-          return await this.runtime.cleanCachesAndInjections();
+        case "cleanCachesAndInjections": {
+          const res = await this.runtime.cleanCachesAndInjections();
+          try {
+            await session?.defaultSession?.clearCache?.();
+          } catch {}
+          return res;
+        }
         case "factoryReset": {
           this.closeCfAuthOverlay();
           this.applyAutoLaunchSetting(false, false);

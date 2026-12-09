@@ -112,6 +112,17 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="820" alt="Gemini 对话中 @LocalMCP 实时调用本机演示" />
 </p>
 
+<details>
+<summary><strong>实用须知（连接密钥安全 · 关窗省内存 · 固定专属网址 · 预设指令与置顶技能）</strong></summary>
+<br>
+
+- **连接地址只给自己用**：默认分配随机临时加密地址（断开即失效）且仅开放已勾选的文件夹；带 `secret-key` 的地址等同本机钥匙，请勿发给他人或群聊，点「随机」换新密钥即可让旧链接立即作废。
+- **直接关窗口不断连、更省内存**：连上后点击右上角 `×` 只是收进系统托盘轻量运行，会自动释放前端界面内存并保持连接在线。
+- **绑定专属网址免重填**：绑定 Cloudflare 域名，或在「系统设置 → 自定义 FRP」一键复制提示词交给本地 AI Agent 自动部署后，重启电脑网址也不变，网页 AI 绑一次长期有效。
+- **预设默认规矩与常用技能**：在 `05 引导` 关联全局 `AGENTS.md`，在 `06 技能` 将最多 10 个常用技能点图钉置顶，云端 AI 每次连上都会自动优先读取。
+
+</details>
+
 <br>
 
 ## 内置工具与技能

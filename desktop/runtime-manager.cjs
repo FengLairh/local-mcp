@@ -1379,6 +1379,9 @@ class RuntimeManager extends EventEmitter {
       communityPromptSnoozeUntil: 0,
       communityPromptSnoozedLaunch: 0,
       communityPromptSnoozedCalls: 0,
+      onboardingDismissed: false,
+      copySecurityAcked: false,
+      trayLightweightNotified: false,
       permissions: {
         ALLOW_WRITES: seed.ALLOW_WRITES !== undefined ? seed.ALLOW_WRITES === "1" : true,
         ALLOW_SHELL: seed.ALLOW_SHELL !== undefined ? seed.ALLOW_SHELL === "1" : true,
@@ -1610,6 +1613,10 @@ class RuntimeManager extends EventEmitter {
       "silentStartup",
       "lightweightModeOnClose",
       "rotateKeyEachSession",
+      "communityPromptDismissed",
+      "onboardingDismissed",
+      "copySecurityAcked",
+      "trayLightweightNotified",
     ]) {
       if (has(boolKey)) {
         next[boolKey] = Boolean(diskObj[boolKey]);
@@ -2305,6 +2312,9 @@ class RuntimeManager extends EventEmitter {
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
         rotateKeyEachSession: Boolean(this.settings.rotateKeyEachSession),
+        onboardingDismissed: Boolean(this.settings.onboardingDismissed),
+        copySecurityAcked: Boolean(this.settings.copySecurityAcked),
+        trayLightweightNotified: Boolean(this.settings.trayLightweightNotified),
         customSecretKey: this.settings.persistedSecretKey || "",
       },
     };

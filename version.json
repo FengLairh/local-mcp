@@ -3,29 +3,33 @@
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
+    "三语实录动图快速上手导览与全局图标规范统一：顶栏新增「教程」入口与四步关键词流快速上手弹窗（配 24FPS 鼠标跟随实录动图与离线矢量兜底），补齐首次复制公网地址安全确认、关窗驻留托盘首次轻提醒，并建立桌面端与远程工作台统一 Lucide 图标令牌",
+    "修复授权隧道重连失败与超时泄漏孤儿进程导致远端持续 502（Issue #6）：补齐非 auto 模式握手失败兜底清理、五种隧道注册超时子进程终止、旧实例延迟退出竞态防护，以及启动前按会话配置文件路径精确收割跨会话残留孤儿连接器",
     "安全加固与密钥零延迟全链路撤销：在线点击「随机」或修改密钥后立即作废旧 secret-key、已签发 OAuth 令牌与授权码、远程工作台 /api/ui/stream SSE 长连接及旧会话 expose_port 透出链接；桌面渲染层补齐严格 CSP，外链打开拦截凭据混淆 URL，openPath 禁止直接执行脚本与二进制文件",
     "根治 macOS 静默探测触发 Gatekeeper 弹窗（Issue #4）与重启体验：全引擎探测改为零执行并补齐 com.apple.quarantine 隔离预检与 CUA 无感降级；修复 macOS「重启应用」无响应、中文系统自动语言识别及 SKILL.md 多行 YAML 描述截断",
-    "Windows 安装、热更新防脑裂与快捷方式自愈：统一单用户安装目录与 WiX 旧版覆盖识别，引入 mainProcessHash 检测主进程变更自动秒级重连重启，启动与安装后自动清理失效公共快捷方式并自愈损坏或空目标的桌面及开始菜单快捷方式",
-    "界面与社区体验优化：08 日志页默认按最新在前倒序展示并支持正/倒序一键切换与翻阅防跳行；关于与联系及四列社区弹窗接入免发版动态微信交流群二维码（离线或到期自动回退个人微信码）"
+    "Windows 快捷方式自愈、热更新防脑裂与日志社区体验：启动与安装后自动清理失效公共快捷方式并自愈损坏或空目标的桌面及开始菜单快捷方式；引入 mainProcessHash 检测主进程变更自动秒级重连重启；08 日志默认按最新在前倒序展示，四列社区弹窗接入免发版动态微信群二维码"
   ],
   "notesI18n": {
     "zh": [
+      "三语实录动图快速上手导览与全局图标规范统一：顶栏新增「教程」入口与四步关键词流快速上手弹窗（配 24FPS 鼠标跟随实录动图与离线矢量兜底），补齐首次复制公网地址安全确认、关窗驻留托盘首次轻提醒，并建立桌面端与远程工作台统一 Lucide 图标令牌",
+      "修复授权隧道重连失败与超时泄漏孤儿进程导致远端持续 502（Issue #6）：补齐非 auto 模式握手失败兜底清理、五种隧道注册超时子进程终止、旧实例延迟退出竞态防护，以及启动前按会话配置文件路径精确收割跨会话残留孤儿连接器",
       "安全加固与密钥零延迟全链路撤销：在线点击「随机」或修改密钥后立即作废旧 secret-key、已签发 OAuth 令牌与授权码、远程工作台 /api/ui/stream SSE 长连接及旧会话 expose_port 透出链接；桌面渲染层补齐严格 CSP，外链打开拦截凭据混淆 URL，openPath 禁止直接执行脚本与二进制文件",
       "根治 macOS 静默探测触发 Gatekeeper 弹窗（Issue #4）与重启体验：全引擎探测改为零执行并补齐 com.apple.quarantine 隔离预检与 CUA 无感降级；修复 macOS「重启应用」无响应、中文系统自动语言识别及 SKILL.md 多行 YAML 描述截断",
-      "Windows 安装、热更新防脑裂与快捷方式自愈：统一单用户安装目录与 WiX 旧版覆盖识别，引入 mainProcessHash 检测主进程变更自动秒级重连重启，启动与安装后自动清理失效公共快捷方式并自愈损坏或空目标的桌面及开始菜单快捷方式",
-      "界面与社区体验优化：08 日志页默认按最新在前倒序展示并支持正/倒序一键切换与翻阅防跳行；关于与联系及四列社区弹窗接入免发版动态微信交流群二维码（离线或到期自动回退个人微信码）"
+      "Windows 快捷方式自愈、热更新防脑裂与日志社区体验：启动与安装后自动清理失效公共快捷方式并自愈损坏或空目标的桌面及开始菜单快捷方式；引入 mainProcessHash 检测主进程变更自动秒级重连重启；08 日志默认按最新在前倒序展示，四列社区弹窗接入免发版动态微信群二维码"
     ],
     "en": [
+      "Trilingual live-demo Quick Guide onboarding & unified Lucide icon tokens: added top-bar Tutorial entry and 4-step keyword-flow onboarding modal (24 FPS cursor-tracked WebP demos with offline vector fallback), first-time public URL copy security confirmation, tray-resident close notice, and unified desktop/web UI icon tokens",
+      "Fixed orphan cloudflared process leaks causing persistent remote 502 Bad Gateway on auto-reconnect failure or timeout (Issue #6): added verification-failure teardown for explicit providers, startup-timeout child termination across all 5 tunnel providers, stale-child exit race guards, and surgical config-path orphan reaping",
       "Zero-latency full-chain secret revocation & desktop hardening: rotating or updating the secret key while connected immediately revokes old secret-keys, issued OAuth tokens/codes, open /api/ui/stream SSE streams, and prior expose_port preview links; added strict renderer CSP, credential-spoofing URL guards, and non-executing openPath protection",
       "Fixed macOS Gatekeeper popups during silent agent discovery (Issue #4) & macOS lifecycle polish: switched all engine probes to zero-execution with com.apple.quarantine preflight and CUA fallback; fixed macOS Restart App, auto-locale detection, and multi-line SKILL.md YAML description parsing",
-      "Windows installer, split-brain-free hot updates & shortcut self-healing: unified per-user install paths and WiX upgrade detection, added mainProcessHash verification for automatic reconnect-restarts on main-process updates, and auto-healed broken or empty desktop/Start Menu shortcuts",
-      "Logs & community UX upgrades: 08 Logs now defaults to newest-first reverse chronological order with one-click order toggle and scroll-jump compensation; added 4-column community QR switcher and live-rotatable WeChat group QR with offline fallback"
+      "Windows shortcut self-healing, split-brain-free hot updates & Logs/Community UX: auto-removed dead public shortcuts and repaired broken/empty desktop & Start Menu shortcuts; added mainProcessHash verification for reconnect-restarts; defaulted 08 Logs to newest-first order and added live-rotatable WeChat group QR"
     ],
     "ja": [
+      "3言語対応ライブデモ付きクイックガイドと統一アイコン体系：トップバーに「チュートリアル」導線と4ステップのキーワード型オンボーディング（24FPSカーソル追従デモ動画＋オフラインベクター代替）を追加。初回公開URLコピー時の安全確認、トレイ常駐通知、デスクトップ／Web共通のLucideアイコントークンを導入",
+      "認証トンネル再接続失敗・タイムアウト時の孤児 cloudflared 残留による 502 Bad Gateway を修正（Issue #6）：非 auto モードの疎通検証失敗時の即時終了、全5種トンネルの登録タイムアウト時のプロセス終了、旧プロセス遅延終了の競合防止、設定ファイルパス一致による孤児プロセスの精密回収を実装",
       "キー変更時のゼロ遅延・全経路即時失効とデスクトップ保護強化：接続中のキー再生成・変更時に旧 secret-key、発行済み OAuth トークン／認可コード、接続中の /api/ui/stream SSE ストリーム、旧 expose_port 公開リンクを即時失効。厳格な CSP、認証情報偽装 URL ブロック、openPath の実行ファイル直接起動抑止を追加",
       "macOS のサイレント検知で Gatekeeper 警告が出る問題を解消（Issue #4）：全エンジン検知をゼロ実行化し com.apple.quarantine 事前検証と CUA フォールバックを追加。macOS の「アプリを再起動」、自動言語判定、SKILL.md 複数行 YAML 説明の解析を修正",
-      "Windows インストーラー・熱更新の分断防止・ショートカット自己修復：単一ユーザー導入パスと WiX 旧版上書き認識を統一し、mainProcessHash によるメインプロセス更新時の自動再接続再起動と破損したデスクトップ／スタートメニューショートカットの自動修復を実装",
-      "ログ画面とコミュニティ UI の改善：08 ログを最新順（逆順）デフォルト表示に変更し順序切替とスクロール位置補正を追加。4 列コミュニティモーダルと動的更新対応の WeChat グループ QR（期限切れ・オフライン時は個人 QR へ自動フォールバック）を搭載"
+      "Windows ショートカット自己修復・熱更新の分断防止・ログ＆コミュニティ改善：破損したデスクトップ／スタートメニューショートカットの自動修復、mainProcessHash によるメインプロセス更新時の自動再接続再起動、08 ログの最新順デフォルト表示、動的更新対応 WeChat グループ QR を搭載"
     ]
   },
   "downloads": {
