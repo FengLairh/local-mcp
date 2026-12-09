@@ -1,35 +1,35 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "修复 Windows 静默全量更新与卸载脚本随主进程退出被终止的问题：改用系统内置 wscript.exe 无黑框脱离拉起 PowerShell，并在子进程环境中清除热更标记，确保 MSI 静默升级与重启稳定执行",
-    "优化 GitHub Release 页面多语言排版：顶部下载表与一行安装改为语言中性展示，英/中/日三语更新说明平等折叠",
-    "包含 v0.2.0 全部升级：多引擎实时会话唤醒（DSH / ZCode / Claude Code）、05 引导多工具全局 .md 自动发现、06 技能最多 10 个常用置顶、07 扩展技能独立页、FRP Agent 一键提示词与热更重启修复"
+    "修复 Windows MSI 覆盖升级可能残留旧版 index.html 导致界面未更新的问题：将 WiX MajorUpgrade 调整为 afterInstallInitialize，先清理旧版程序文件再写入新版（完整保留用户配置与数据）",
+    "加固免重启热更新后端切换：waitForHttpReady 感知子进程提前退出避免干等 8 秒，首次拉起失败时自动重建 node_modules 链接并等待 2 秒后重试一次",
+    "包含 v0.2.1 / v0.2.0 全部能力：wscript 隐藏脱离拉起静默更新与卸载、多引擎实时会话唤醒、05 引导多工具全局 .md 自动发现、06 技能最多 10 个置顶、07 扩展技能独立页与 FRP Agent 一键提示词"
   ],
   "notesI18n": {
     "zh": [
-      "修复 Windows 静默全量更新与卸载脚本随主进程退出被终止的问题：改用系统内置 wscript.exe 无黑框脱离拉起 PowerShell，并在子进程环境中清除热更标记，确保 MSI 静默升级与重启稳定执行",
-      "优化 GitHub Release 页面多语言排版：顶部下载表与一行安装改为语言中性展示，英/中/日三语更新说明平等折叠",
-      "包含 v0.2.0 全部升级：多引擎实时会话唤醒（DSH / ZCode / Claude Code）、05 引导多工具全局 .md 自动发现、06 技能最多 10 个常用置顶、07 扩展技能独立页、FRP Agent 一键提示词与热更重启修复"
+      "修复 Windows MSI 覆盖升级可能残留旧版 index.html 导致界面未更新的问题：将 WiX MajorUpgrade 调整为 afterInstallInitialize，先清理旧版程序文件再写入新版（完整保留用户配置与数据）",
+      "加固免重启热更新后端切换：waitForHttpReady 感知子进程提前退出避免干等 8 秒，首次拉起失败时自动重建 node_modules 链接并等待 2 秒后重试一次",
+      "包含 v0.2.1 / v0.2.0 全部能力：wscript 隐藏脱离拉起静默更新与卸载、多引擎实时会话唤醒、05 引导多工具全局 .md 自动发现、06 技能最多 10 个置顶、07 扩展技能独立页与 FRP Agent 一键提示词"
     ],
     "en": [
-      "Fixed Windows silent MSI updater and uninstall scripts terminating prematurely when the parent Electron process exits: now launched cleanly via built-in wscript.exe with zero console flash and stripped hot-override env vars",
-      "Unified GitHub Release page multi-language layout with a language-neutral download header and uniformly collapsed EN/ZH/JA release notes",
-      "Includes all v0.2.0 upgrades: multi-engine live wakeup (DSH / ZCode / Claude Code), multi-tool global .md discovery in 05 Guide, pinning up to 10 skills in 06 Local Skills, dedicated 07 Extension Skills page, and FRP Agent setup prompt"
+      "Fixed Windows MSI in-place upgrades occasionally leaving stale renderer-dist/index.html files behind: switched WiX MajorUpgrade to afterInstallInitialize so old app binaries and assets are cleanly removed before installing new ones (preserving user data)",
+      "Hardened live hot-swap backend restarts: waitForHttpReady now aborts immediately if the child exits early, and hotSwapBackendAndVersion re-links node_modules and retries once after 2 seconds before rolling back",
+      "Includes all v0.2.1 / v0.2.0 upgrades: wscript-detached Windows silent updater, multi-engine live wakeup, 05 Guide global .md discovery, pinning up to 10 skills, 07 Extension Skills page, and FRP Agent setup prompt"
     ],
     "ja": [
-      "Windows サイレント MSI 更新・アンインストールスクリプトが親プロセス終了時に中断される問題を修正：wscript.exe による非表示分離起動と熱更新環境変数のクリアに対応",
-      "GitHub Release ページの多言語レイアウトを統一：上部ダウンロード表を言語中立化し、英・中・日の更新内容を均等に折りたたみ表示",
-      "v0.2.0 の全機能を包含：マルチエンジン即時起動（DSH / ZCode / Claude Code）、05 ガイドの複数ツール .md 自動検出、最大 10 件のスキル固定、07 拡張スキル独立ページ、FRP Agent 設定指示コピー"
+      "Windows MSI 上書き更新時に旧版の renderer-dist/index.html が残る問題を修正：WiX MajorUpgrade を afterInstallInitialize に変更し、ユーザーデータを保持したまま旧アプリファイルを確実に置換",
+      "無停止熱更新時のバックエンド切替を強化：子プロセスの早期終了を即時検知し、初回起動失敗時は node_modules リンクを再検証して 2 秒後に自動再試行",
+      "v0.2.1 / v0.2.0 の全機能を包含：wscript 分離起動によるサイレント更新、マルチエンジン即時起動、05 ガイド自動検出、最大 10 件のスキル固定、07 拡張スキル独立ページ"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/patch-LocalMCP-0.2.1-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.1/LocalMCP-0.2.1-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.2/patch-LocalMCP-0.2.2-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.2/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.2/LocalMCP-0.2.2-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.2/LocalMCP-0.2.2-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.2/LocalMCP-0.2.2-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.2/LocalMCP-0.2.2-mac-arm64.dmg"
   }
 }
