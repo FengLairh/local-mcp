@@ -91,6 +91,8 @@ jobs:
 
       - name: Verify Windows artifacts, Hot-Patch boot, Detached Updater & N-1 -> N MSI Upgrade
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
           $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
