@@ -6679,6 +6679,8 @@ test("onboarding, copy-security ack, and tray-lightweight flags persist, hot-syn
     for (const stepId of ["connect", "domain", "context"]) {
       assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.title);
       assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.desc);
+      assert.equal(Array.isArray(copy.desktop.quickGuide.steps?.[stepId]?.keywords), true);
+      assert.equal(copy.desktop.quickGuide.steps[stepId].keywords.length, 4);
       assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.actionLabel);
     }
     assert.ok(copy.desktop?.copySecurity?.title);

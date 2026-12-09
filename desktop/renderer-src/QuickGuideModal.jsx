@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ArrowUpRight, Shield, X } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Shield, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const TUTORIAL_STEP_IDS = ["connect", "domain", "context"];
-const TUTORIAL_ASSET_REV = "20261209v3";
+const TUTORIAL_ASSET_REV = "20261209v4";
 const TUTORIAL_BASE_URLS = [
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@assets/tutorials",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials",
@@ -278,11 +278,28 @@ export function QuickGuideModal({
                             </div>
                           )}
                         </div>
-                        {active && (
-                          <p className="mt-1.5 pr-1 text-[13.5px] leading-[1.65] text-muted-foreground">
-                            {item.desc}
-                          </p>
-                        )}
+                        {active &&
+                          (Array.isArray(item.keywords) && item.keywords.length > 0 ? (
+                            <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1.5 pl-6 text-[13.5px] leading-snug">
+                              {item.keywords.map((kw, kIdx) => (
+                                <React.Fragment key={kIdx}>
+                                  {kIdx > 0 && (
+                                    <ChevronRight
+                                      size={13}
+                                      strokeWidth={1.9}
+                                      className="shrink-0 text-[#b8821e]/80 dark:text-[#dfb053]/75"
+                                      aria-hidden="true"
+                                    />
+                                  )}
+                                  <span className="font-medium text-foreground/90">{kw}</span>
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="mt-1.5 pr-1 pl-6 text-[13.5px] leading-[1.65] text-muted-foreground">
+                              {item.desc}
+                            </p>
+                          ))}
                       </div>
                     );
                   })}

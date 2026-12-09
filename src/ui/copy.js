@@ -634,17 +634,20 @@ const ZH_COPY = Object.freeze({
       steps: {
         connect: {
           title: "连入你的网页 AI",
-          desc: "点击中心圆环开启连接，复制连接地址并粘贴到你本人的 Gemini 或 ChatGPT 自定义连接器即可调用本机工具。",
+          keywords: ["点击圆环", "连接就绪", "复制地址", "粘贴 ChatGPT / Gemini"],
+          desc: "点击圆环 -> 连接就绪 -> 复制地址 -> 粘贴 ChatGPT / Gemini",
           actionLabel: "去接入页",
         },
         domain: {
           title: "绑定固定网址，免重复修改",
-          desc: "绑定 Cloudflare 域名，或复制提示词让本地 Agent 自动配好 FRP 后，重启电脑网址也不变，网页端绑一次长期有效。",
+          keywords: ["绑 CF 域名 / 配 FRP", "锁定专属网址", "重启地址不变", "免重复修改"],
+          desc: "绑 CF 域名 / 配 FRP -> 锁定专属网址 -> 重启地址不变 -> 免重复修改",
           actionLabel: "去绑域名",
         },
         context: {
           title: "预设默认指令与常用技能",
-          desc: "在「引导」关联全局 AGENTS.md 指令，在「技能」将最多 10 项常用技能置顶，云端 AI 连上时会自动优先读取。",
+          keywords: ["关联 AGENTS.md", "置顶常用技能", "连接自动注入", "同步默认习惯"],
+          desc: "关联 AGENTS.md -> 置顶常用技能 -> 连接自动注入 -> 同步默认习惯",
           actionLabel: "连接引导",
           secondActionLabel: "置顶技能",
         },
@@ -1330,17 +1333,20 @@ const EN_COPY = Object.freeze({
       steps: {
         connect: {
           title: "Connect Your Web AI",
-          desc: "Click the center ring to start, then copy the connector URL into your own Gemini or ChatGPT custom MCP connector.",
+          keywords: ["Click Ring", "Link Ready", "Copy URL", "Paste in ChatGPT / Gemini"],
+          desc: "Click Ring -> Link Ready -> Copy URL -> Paste in ChatGPT / Gemini",
           actionLabel: "Open Connect",
         },
         domain: {
           title: "Pin a Permanent URL",
-          desc: "Bind your Cloudflare domain or let your local AI Agent configure FRP automatically so the URL stays fixed across reboots.",
+          keywords: ["Bind CF / Set FRP", "Lock Fixed URL", "Same After Reboot", "Configure Once"],
+          desc: "Bind CF / Set FRP -> Lock Fixed URL -> Same After Reboot -> Configure Once",
           actionLabel: "Bind Domain",
         },
         context: {
           title: "Preset Instructions & Top Skills",
-          desc: "Link your global AGENTS.md in Guide and pin up to 10 go-to skills in Skills so cloud AI applies your habits immediately.",
+          keywords: ["Link AGENTS.md", "Pin Top Skills", "Auto-Inject on Connect", "Sync Your Habits"],
+          desc: "Link AGENTS.md -> Pin Top Skills -> Auto-Inject on Connect -> Sync Your Habits",
           actionLabel: "Open Guide",
           secondActionLabel: "Pin Skills",
         },
@@ -2026,17 +2032,20 @@ const JA_COPY = Object.freeze({
       steps: {
         connect: {
           title: "クラウド AI に接続",
-          desc: "中央リングで接続を開始し、コピーした接続 URL をご自身の Gemini や ChatGPT のカスタムコネクタに貼り付けます。",
+          keywords: ["リングをクリック", "接続完了", "URL をコピー", "ChatGPT / Gemini に貼付"],
+          desc: "リングをクリック -> 接続完了 -> URL をコピー -> ChatGPT / Gemini に貼付",
           actionLabel: "接続画面へ",
         },
         domain: {
           title: "専用 URL を固定",
-          desc: "Cloudflare ドメイン連携や Agent 自動 FRP 設定を使えば、再起動しても URL が変わらず再登録の手間がありません。",
+          keywords: ["CF 連携 / FRP 設定", "専用 URL を固定", "再起動後も不変", "再登録が不要"],
+          desc: "CF 連携 / FRP 設定 -> 専用 URL を固定 -> 再起動後も不変 -> 再登録が不要",
           actionLabel: "ドメイン設定へ",
         },
         context: {
           title: "標準ルールと常用スキルを設定",
-          desc: "「ガイド」で AGENTS.md を関連付け、「スキル」で最大 10 個の常用スキルをピン留めすると接続時に優先適用されます。",
+          keywords: ["AGENTS.md を連携", "常用スキルを固定", "接続時に自動注入", "いつもの設定を同期"],
+          desc: "AGENTS.md を連携 -> 常用スキルを固定 -> 接続時に自動注入 -> いつもの設定を同期",
           actionLabel: "ガイド設定",
           secondActionLabel: "スキル固定",
         },
