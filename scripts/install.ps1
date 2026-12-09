@@ -156,20 +156,44 @@ foreach ($candDir in @($canonicalDir, $legacyLowerDir)) {
 }
 
 $targetExe = Join-Path $installDir 'LocalMCP.exe'
-if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and ($canonVer -ge $lowerVer)) {
+if (Test-Path -LiteralPath $targetExe) {
   try {
     $wsh = New-Object -ComObject WScript.Shell
-    foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {
-      if (Test-Path -LiteralPath $lnk) {
-        $sc = $wsh.CreateShortcut($lnk)
-        if ($sc.TargetPath -match '(?i)Programs\\local-mcp\\LocalMCP\.exe$') {
-          $sc.TargetPath = $targetExe
-          $sc.WorkingDirectory = $canonicalDir
-          $sc.Save()
+    $hadDeadPubDesk = $false
+    foreach ($pubLnk in @('C:\Users\Public\Desktop\本地智控.lnk', 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\本地智控.lnk')) {
+      if (Test-Path -LiteralPath $pubLnk) {
+        $psc = $wsh.CreateShortcut($pubLnk)
+        $ptp = [string]$psc.TargetPath
+        if (-not $ptp -or -not (Test-Path -LiteralPath $ptp) -or ($ptp -ne $targetExe)) {
+          if ($pubLnk -like '*Desktop*') { $hadDeadPubDesk = $true }
+          Remove-Item -LiteralPath $pubLnk -Force -ErrorAction SilentlyContinue
         }
       }
     }
+    $smLnk = Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'
+    $smSc = if (Test-Path -LiteralPath $smLnk) { $wsh.CreateShortcut($smLnk) } else { $null }
+    if (-not $smSc -or -not $smSc.TargetPath -or -not (Test-Path -LiteralPath $smSc.TargetPath) -or ($smSc.TargetPath -ne $targetExe)) {
+      if (Test-Path -LiteralPath $smLnk) { Remove-Item -LiteralPath $smLnk -Force -ErrorAction SilentlyContinue }
+      $nsc = $wsh.CreateShortcut($smLnk)
+      $nsc.TargetPath = $targetExe
+      $nsc.WorkingDirectory = $installDir
+      $nsc.IconLocation = "$targetExe,0"
+      $nsc.Save()
+    }
+    $dkLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'
+    $dkExists = Test-Path -LiteralPath $dkLnk
+    $dkTp = if ($dkExists) { [string]($wsh.CreateShortcut($dkLnk).TargetPath) } else { '' }
+    if (($dkExists -and (-not $dkTp -or -not (Test-Path -LiteralPath $dkTp) -or ($dkTp -ne $targetExe))) -or (-not $dkExists -and $hadDeadPubDesk)) {
+      if ($dkExists) { Remove-Item -LiteralPath $dkLnk -Force -ErrorAction SilentlyContinue }
+      $dsc = $wsh.CreateShortcut($dkLnk)
+      $dsc.TargetPath = $targetExe
+      $dsc.WorkingDirectory = $installDir
+      $dsc.IconLocation = "$targetExe,0"
+      $dsc.Save()
+    }
   } catch {}
+}
+if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and ($canonVer -ge $lowerVer)) {
   try {
     Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop
     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyLowerDir, 'OnlyErrorDialogs', 'SendToRecycleBin')

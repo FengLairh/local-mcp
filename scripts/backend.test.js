@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { randomUUID, createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
+import { existsSync, writeFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7004,4 +7005,93 @@ test("renderer CSP locks script-src to self and commitSingleSnapshotOnAssets exc
     encoding: "utf8",
   }).trim();
   assert.equal(commitCount, "1");
+});
+
+test("healWindowsInstalledShortcuts cleans dead Program Files public links, repairs empty AppsFolder user shortcuts, and preserves intentional desktop deletion", async (t) => {
+  const dir = await temporary(t);
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const hu = req("../desktop/hot-updater.cjs");
+
+  const localAppData = path.join(dir, "LocalAppData");
+  const canonicalDir = path.join(localAppData, "Programs", "LocalMCP");
+  const canonicalExe = path.join(canonicalDir, "LocalMCP.exe");
+  await mkdir(canonicalDir, { recursive: true });
+  await writeFile(canonicalExe, "MZ-stub", "utf8");
+
+  const userDesktopDir = path.join(dir, "UserDesktop");
+  const userProgramsDir = path.join(dir, "UserStartMenu");
+  const publicDesktopDir = path.join(dir, "PublicDesktop");
+  const publicProgramsDir = path.join(dir, "PublicStartMenu");
+  for (const d of [userDesktopDir, userProgramsDir, publicDesktopDir, publicProgramsDir]) {
+    await mkdir(d, { recursive: true });
+  }
+
+  const fakeLinks = new Map();
+  const fakeShell = {
+    readShortcutLink(lnkPath) {
+      const raw = fakeLinks.get(lnkPath);
+      if (raw === "THROW_APPSFOLDER") {
+        throw new Error("Failed to read shortcut link");
+      }
+      return raw || { target: "" };
+    },
+    writeShortcutLink(lnkPath, _op, details) {
+      fakeLinks.set(lnkPath, { ...details });
+      writeFileSync(lnkPath, JSON.stringify(details), "utf8");
+      return true;
+    },
+  };
+
+  const pubDeskLnk = path.join(publicDesktopDir, "本地智控.lnk");
+  const pubSmLnk = path.join(publicProgramsDir, "本地智控.lnk");
+  const userDeskLnk = path.join(userDesktopDir, "本地智控.lnk");
+  const userSmLnk = path.join(userProgramsDir, "本地智控.lnk");
+
+  // Case 1: Dead Public shortcuts (pointing to deleted Program Files) + broken AppsFolder user desktop .lnk + missing user Start Menu .lnk
+  await writeFile(pubDeskLnk, "dead-pub-desk", "utf8");
+  fakeLinks.set(pubDeskLnk, { target: path.join(dir, "Program Files", "LocalMCP", "LocalMCP.exe") });
+  await writeFile(pubSmLnk, "dead-pub-sm", "utf8");
+  fakeLinks.set(pubSmLnk, { target: path.join(dir, "Program Files", "LocalMCP", "LocalMCP.exe") });
+  await writeFile(userDeskLnk, "appsfolder-pidl", "utf8");
+  fakeLinks.set(userDeskLnk, "THROW_APPSFOLDER");
+
+  const res1 = hu.healWindowsInstalledShortcuts({
+    execPath: canonicalExe,
+    platform: "win32",
+    env: { LOCALAPPDATA: localAppData },
+    shellApi: fakeShell,
+    dirs: { userDesktopDir, userProgramsDir, publicDesktopDir, publicProgramsDir },
+  });
+
+  assert.equal(res1.healed, true);
+  assert.equal(existsSync(pubDeskLnk), false);
+  assert.equal(existsSync(pubSmLnk), false);
+  assert.equal(existsSync(userSmLnk), true);
+  assert.equal(existsSync(userDeskLnk), true);
+  assert.equal(fakeLinks.get(userSmLnk).target, canonicalExe);
+  assert.equal(fakeLinks.get(userDeskLnk).target, canonicalExe);
+
+  // Case 2: Subsequent boot with healthy shortcuts is a no-op; if user intentionally deletes healthy desktop shortcut, do not recreate it
+  const res2 = hu.healWindowsInstalledShortcuts({
+    execPath: canonicalExe,
+    platform: "win32",
+    env: { LOCALAPPDATA: localAppData },
+    shellApi: fakeShell,
+    dirs: { userDesktopDir, userProgramsDir, publicDesktopDir, publicProgramsDir },
+  });
+  assert.equal(res2.healed, false);
+
+  await rm(userDeskLnk, { force: true });
+  fakeLinks.delete(userDeskLnk);
+  const res3 = hu.healWindowsInstalledShortcuts({
+    execPath: canonicalExe,
+    platform: "win32",
+    env: { LOCALAPPDATA: localAppData },
+    shellApi: fakeShell,
+    dirs: { userDesktopDir, userProgramsDir, publicDesktopDir, publicProgramsDir },
+  });
+  assert.equal(res3.healed, false);
+  assert.equal(existsSync(userDeskLnk), false);
+  assert.equal(existsSync(userSmLnk), true);
 });
