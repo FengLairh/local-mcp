@@ -37,6 +37,23 @@ export function okResult(text, structuredContent = undefined) {
 
 export function errorResult(error) {
   const message = error instanceof Error ? error.message : String(error);
+  const issue = error && typeof error === "object" && error.issue ? String(error.issue) : "";
+  const nextStep = error && typeof error === "object" && error.nextStep ? String(error.nextStep) : "";
+  const engine = error && typeof error === "object" && error.engine ? String(error.engine) : "";
+  if (issue || nextStep) {
+    const text = nextStep && !message.includes(nextStep) ? `${message}\n${nextStep}` : message;
+    return {
+      isError: true,
+      content: [{ type: "text", text }],
+      structuredContent: {
+        ok: false,
+        error: message,
+        ...(engine ? { engine } : {}),
+        ...(issue ? { issue } : {}),
+        ...(nextStep ? { nextStep } : {}),
+      },
+    };
+  }
   return {
     isError: true,
     content: [{ type: "text", text: message }],

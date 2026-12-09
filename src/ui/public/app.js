@@ -990,6 +990,30 @@ function patchLiveRegions() {
 function renderModalsMarkup() {
   if (state.showCreateModal) {
     const launchable = state.engines.filter((e) => e.available);
+    const engineHints = state.engines.filter((e) => e.issue && e.nextStep);
+    const issueLabels = UI_COPY.createModal.issueLabels || {};
+    const hintsHtml = engineHints.length
+      ? `
+        <div class="field-group" style="margin-top:12px;">
+          <label class="field-label">${esc(UI_COPY.createModal.engineHintsTitle || "Engine Setup Hints")}</label>
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:140px;overflow:auto;">
+            ${engineHints
+              .map(
+                (e) => `
+                  <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.45;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;">
+                      <strong>${esc(engineLabel(e.engine))}</strong>
+                      <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
+                    </div>
+                    <div style="opacity:0.85;word-break:break-word;">${esc(e.nextStep)}</div>
+                  </div>
+                `
+              )
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" data-stop-prop="1">
@@ -1004,7 +1028,7 @@ function renderModalsMarkup() {
             <div class="modal-body">
               ${
                 launchable.length === 0
-                  ? `<div class="auth-error">${esc(UI_COPY.createModal.noEngineAvailable)}</div>`
+                  ? `<div class="auth-error">${esc(UI_COPY.createModal.noEngineAvailable)}</div>${hintsHtml}`
                   : `
                     <div class="field-group">
                       <label class="field-label" for="create-engine">${esc(UI_COPY.createModal.engineLabel)}</label>
@@ -1019,6 +1043,7 @@ function renderModalsMarkup() {
                           .join("")}
                       </select>
                     </div>
+                    ${hintsHtml}
                     <div class="field-group">
                       <label class="field-label" for="create-cwd">${esc(UI_COPY.createModal.cwdLabel)}</label>
                       <select id="create-cwd" class="field-select">

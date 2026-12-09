@@ -165,6 +165,14 @@ const ZH_COPY = Object.freeze({
     submit: "开始执行",
     creating: "正在启动...",
     noEngineAvailable: "未检测到可直接启动的本地工具",
+    engineHintsTitle: "引擎环境提示",
+    issueLabels: {
+      not_installed: "未安装",
+      not_on_path: "不在 PATH",
+      not_logged_in: "未登录",
+      not_configured: "未配置",
+      not_running: "未运行",
+    },
   },
   permsModal: {
     tag: "SYS // PERMISSIONS",
@@ -774,6 +782,14 @@ const EN_COPY = Object.freeze({
     submit: "Launch",
     creating: "Starting...",
     noEngineAvailable: "No launchable local agent engines detected",
+    engineHintsTitle: "Engine Setup Hints",
+    issueLabels: {
+      not_installed: "Not Installed",
+      not_on_path: "Not on PATH",
+      not_logged_in: "Not Logged In",
+      not_configured: "Not Configured",
+      not_running: "Not Running",
+    },
   },
   permsModal: {
     tag: "SYS // PERMISSIONS",
@@ -1383,6 +1399,14 @@ const JA_COPY = Object.freeze({
     submit: "実行開始",
     creating: "起動中...",
     noEngineAvailable: "起動可能なローカルツールが見つかりません",
+    engineHintsTitle: "エンジン環境ヒント",
+    issueLabels: {
+      not_installed: "未インストール",
+      not_on_path: "PATH 未登録",
+      not_logged_in: "未ログイン",
+      not_configured: "未設定",
+      not_running: "未起動",
+    },
   },
   permsModal: {
     tag: "SYS // PERMISSIONS",
