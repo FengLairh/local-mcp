@@ -4297,6 +4297,36 @@ test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute p
     task_id: "task-123",
   });
   assert.deepEqual(recordedCalls[7].args, { action: "inbox", from_agent: "worker-1", include_read: true });
+
+  // Auto-discover desktop quick-session.env without LOCALMCP_URL
+  const fakeDataRoot =
+    process.platform === "win32"
+      ? path.join(home, "AppData", "Roaming", "local-mcp", ".mcp-artifacts")
+      : process.platform === "darwin"
+      ? path.join(home, "Library", "Application Support", "local-mcp", ".mcp-artifacts")
+      : path.join(home, ".config", "local-mcp", ".mcp-artifacts");
+  await mkdir(fakeDataRoot, { recursive: true });
+  await writeFile(
+    path.join(fakeDataRoot, "quick-session.env"),
+    `PORT=${port}\nHOST=127.0.0.1\nMCP_PATH=/mcp\nCONNECTION_MODE=tunnel\nSECRET_KEY="${secretKey}"\n`,
+    "utf8"
+  );
+  const { stdout: autoDiscoveredStdout } = await execFileAsync(process.execPath, [meshScriptPath, "list", "--limit", "1"], {
+    encoding: "utf8",
+    timeout: 10000,
+    windowsHide: true,
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: path.join(home, "AppData", "Roaming"),
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      LOCALMCP_URL: "",
+      LOCALMCP_SECRET_KEY: "",
+    },
+  });
+  assert.ok(!autoDiscoveredStdout.includes(secretKey));
+  assert.equal(JSON.parse(autoDiscoveredStdout).echoedTool, "agent_list");
 });
 
 test("L2 bundled desktop runtime discovery and ZCode .cjs execution work without standalone PATH CLIs", async t => {

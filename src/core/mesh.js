@@ -138,7 +138,12 @@ function parseEnvMap(filePath) {
       if (!line || line.startsWith("#")) continue;
       const eq = line.indexOf("=");
       if (eq <= 0) continue;
-      map.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+      const key = line.slice(0, eq).trim();
+      let val = line.slice(eq + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      map.set(key, val);
     }
   } catch {}
   return map;
@@ -155,6 +160,17 @@ function redactSecrets(text, secretKey = "") {
   return out;
 }
 
+function isPidAliveLocal(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function discoverLocalMcpTarget() {
   if (process.env.LOCALMCP_URL) {
     const raw = process.env.LOCALMCP_URL.trim();
@@ -167,11 +183,25 @@ function discoverLocalMcpTarget() {
   const candidates = [];
   if (process.platform === "win32") {
     const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
-    candidates.push(path.join(appData, "local-mcp", "session.env"));
+    const localAppData = process.env.LOCALAPPDATA || path.join(home, "AppData", "Local");
+    candidates.push(
+      path.join(appData, "local-mcp", ".mcp-artifacts", "quick-session.env"),
+      path.join(appData, "local-mcp", "session.env"),
+      path.join(appData, "LocalMCP", ".mcp-artifacts", "quick-session.env"),
+      path.join(localAppData, "local-mcp", ".mcp-artifacts", "quick-session.env")
+    );
   } else if (process.platform === "darwin") {
-    candidates.push(path.join(home, "Library", "Application Support", "local-mcp", "session.env"));
+    const macDir = path.join(home, "Library", "Application Support", "local-mcp");
+    candidates.push(
+      path.join(macDir, ".mcp-artifacts", "quick-session.env"),
+      path.join(macDir, "session.env")
+    );
   } else {
-    candidates.push(path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "local-mcp", "session.env"));
+    const linuxDir = path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "local-mcp");
+    candidates.push(
+      path.join(linuxDir, ".mcp-artifacts", "quick-session.env"),
+      path.join(linuxDir, "session.env")
+    );
   }
   candidates.push(path.join(home, ".local-mcp", ".env"), path.resolve(".env"));
 
@@ -185,7 +215,18 @@ function discoverLocalMcpTarget() {
     const base = \`http://127.0.0.1:\${port}\${mcpPath.startsWith("/") ? mcpPath : "/" + mcpPath}\`;
     return { url: base, secretKey: key };
   }
-  throw new Error("LOCALMCP_URL is not set and no active local-mcp session.env was found.");
+
+  try {
+    const pidFile = path.join(home, ".local-mcp", "cli.pid.json");
+    if (fs.existsSync(pidFile)) {
+      const info = JSON.parse(fs.readFileSync(pidFile, "utf8"));
+      if (info && typeof info.url === "string" && info.url && (!info.pid || isPidAliveLocal(info.pid))) {
+        return { url: info.url, secretKey: String(info.key || "") };
+      }
+    }
+  } catch {}
+
+  throw new Error("LOCALMCP_URL is not set and no active local-mcp session.env or quick-session.env was found.");
 }
 
 function parseArgs(argv) {
