@@ -318,6 +318,7 @@ export function getStandardInstructionCandidates(homedir = os.homedir()) {
     { id: "codex", label: "Codex", fileName: "AGENTS.md", path: path.join(homedir, ".codex", "AGENTS.md") },
     { id: "claude", label: "Claude Code", fileName: "CLAUDE.md", path: path.join(homedir, ".claude", "CLAUDE.md") },
     { id: "gemini", label: "Gemini", fileName: "GEMINI.md", path: path.join(homedir, ".gemini", "GEMINI.md") },
+    { id: "antigravity", label: "Antigravity", fileName: "AGENTS.md", path: path.join(homedir, ".gemini", "AGENTS.md") },
     { id: "agents", label: "Agents", fileName: "AGENTS.md", path: path.join(homedir, ".agents", "AGENTS.md") },
     { id: "opencode", label: "OpenCode", fileName: "AGENTS.md", path: path.join(homedir, ".config", "opencode", "AGENTS.md") },
   ];
@@ -327,8 +328,20 @@ export function discoverGlobalInstructionFiles({ homedir = os.homedir(), selecte
   const candidates = getStandardInstructionCandidates(homedir);
   const byCanonical = new Map();
 
+  const missing = [];
   const register = (cand) => {
-    if (!cand?.path || !existsSync(cand.path)) return;
+    if (!cand?.path) return;
+    if (!existsSync(cand.path)) {
+      if (cand.id !== "custom" && existsSync(path.dirname(cand.path))) {
+        missing.push({
+          id: cand.id,
+          label: cand.label,
+          fileName: cand.fileName || path.basename(cand.path),
+          path: cand.path,
+        });
+      }
+      return;
+    }
     let st;
     try {
       st = statSync(cand.path);
@@ -354,7 +367,17 @@ export function discoverGlobalInstructionFiles({ homedir = os.homedir(), selecte
     } catch {
       return;
     }
-    if (charCount === 0) return;
+    if (charCount === 0) {
+      if (cand.id !== "custom") {
+        missing.push({
+          id: cand.id,
+          label: cand.label,
+          fileName: cand.fileName || path.basename(cand.path),
+          path: cand.path,
+        });
+      }
+      return;
+    }
     byCanonical.set(canonKey, {
       id: cand.id,
       label: cand.label,
@@ -383,6 +406,7 @@ export function discoverGlobalInstructionFiles({ homedir = os.homedir(), selecte
   const files = Array.from(byCanonical.values()).sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
   return {
     files,
+    missing,
     latest: files[0] || null,
   };
 }
@@ -398,7 +422,14 @@ export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", h
   });
 
   if (cleanMode === "none") {
-    return { mode: "none", filePath: cleanFile, files: discovered.files, activeFile: null, raw: "" };
+    return {
+      mode: "none",
+      filePath: cleanFile,
+      files: discovered.files,
+      missing: discovered.missing,
+      activeFile: null,
+      raw: "",
+    };
   }
 
   let activeFile = null;
@@ -415,7 +446,14 @@ export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", h
   }
 
   if (!activeFile || !existsSync(activeFile.path)) {
-    return { mode: cleanMode, filePath: cleanFile, files: discovered.files, activeFile: null, raw: "" };
+    return {
+      mode: cleanMode,
+      filePath: cleanFile,
+      files: discovered.files,
+      missing: discovered.missing,
+      activeFile: null,
+      raw: "",
+    };
   }
 
   try {
@@ -423,9 +461,23 @@ export function resolveGlobalInstructionSource({ mode = "auto", filePath = "", h
     if (raw.length > MAX_GLOBAL_INSTRUCTION_CHARS) {
       raw = `${raw.slice(0, MAX_GLOBAL_INSTRUCTION_CHARS).trimEnd()}\n... [truncated ${raw.length - MAX_GLOBAL_INSTRUCTION_CHARS} chars; full file: ${activeFile.path}]`;
     }
-    return { mode: cleanMode, filePath: cleanFile, files: discovered.files, activeFile, raw };
+    return {
+      mode: cleanMode,
+      filePath: cleanFile,
+      files: discovered.files,
+      missing: discovered.missing,
+      activeFile,
+      raw,
+    };
   } catch {
-    return { mode: cleanMode, filePath: cleanFile, files: discovered.files, activeFile: null, raw: "" };
+    return {
+      mode: cleanMode,
+      filePath: cleanFile,
+      files: discovered.files,
+      missing: discovered.missing,
+      activeFile: null,
+      raw: "",
+    };
   }
 }
 

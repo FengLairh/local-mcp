@@ -5843,11 +5843,20 @@ test("discoverGlobalInstructionFiles deduplicates links, picks latest mtime in a
     linked = true;
   } catch {}
 
+  const antigravityMd = path.join(geminiDir, "AGENTS.md");
+  await writeFile(antigravityMd, "# Antigravity Global\nUse concise Chinese.", "utf8");
+  await utimes(antigravityMd, older, older);
+
+  const opencodeDir = path.join(home, ".config", "opencode");
+  await mkdir(opencodeDir, { recursive: true });
+
   const discovered = discoverGlobalInstructionFiles({ homedir: home });
   assert.equal(discovered.files[0].fileName, "GEMINI.md");
+  assert.ok(discovered.files.some((f) => f.id === "antigravity" && f.fileName === "AGENTS.md"));
+  assert.ok(discovered.missing.some((m) => m.id === "opencode" && m.fileName === "AGENTS.md"));
   if (linked) {
-    assert.equal(discovered.files.length, 2);
-    const codexItem = discovered.files.find((f) => f.fileName === "AGENTS.md");
+    assert.equal(discovered.files.length, 3);
+    const codexItem = discovered.files.find((f) => f.id === "codex");
     assert.ok(codexItem.sharedLabels.includes("Codex"));
     assert.ok(codexItem.sharedLabels.includes("Claude Code"));
   }

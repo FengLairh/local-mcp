@@ -3952,6 +3952,7 @@ class RuntimeManager extends EventEmitter {
         filePath: guideSources.filePath,
         activeFile: guideSources.activeFile,
         files: guideSources.files,
+        missing: guideSources.missing || [],
       },
     };
   }
