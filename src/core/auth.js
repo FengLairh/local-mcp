@@ -755,6 +755,9 @@ export function createAuthService({ config }) {
   const oauthClients = new Map();
   const oauthCodes = new Map();
   const oauthTokens = new Map();
+  const mcpSessions = new Map();
+  const MAX_MCP_SESSIONS = 512;
+  const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
   function getAuthFingerprint() {
     const sk = String(config?.state?.secretKey || "");
@@ -765,6 +768,7 @@ export function createAuthService({ config }) {
   config?.onSecretRotated?.(() => {
     oauthCodes.clear();
     oauthTokens.clear();
+    mcpSessions.clear();
   });
 
   function getClientsStorePath() {
@@ -940,29 +944,150 @@ export function createAuthService({ config }) {
     return Boolean(bearer && safeEqual(bearer, config.state.secretKey));
   }
 
-  function authenticateRequest(req, url) {
-    if (hasValidSecretKey(req, url)) {
-      return { kind: "secret-key", scope: "local.control" };
-    }
-    const token = extractBearerToken(req);
-    if (token) {
-      const stateless = verifyStatelessOAuthToken(token, "access");
-      if (stateless) {
-        return { kind: "oauth", scope: stateless.scope, clientId: stateless.clientId };
+  function pruneExpiredMcpSessions(now = Date.now()) {
+    for (const [sid, entry] of mcpSessions) {
+      if (!entry || entry.expiresAt <= now) {
+        mcpSessions.delete(sid);
       }
-      const record = oauthTokens.get(token);
-      if (record) {
-        if (record.expiresAt <= Date.now() || record.authFingerprint !== getAuthFingerprint()) {
-          oauthTokens.delete(token);
+    }
+    while (mcpSessions.size >= MAX_MCP_SESSIONS) {
+      const oldestKey = mcpSessions.keys().next().value;
+      if (!oldestKey) break;
+      mcpSessions.delete(oldestKey);
+    }
+  }
+
+  function lookupMcpSession(sessionId) {
+    const sid = String(sessionId || "").trim();
+    if (!sid) return null;
+    const entry = mcpSessions.get(sid);
+    if (!entry) return null;
+    const now = Date.now();
+    if (entry.expiresAt <= now) {
+      mcpSessions.delete(sid);
+      return null;
+    }
+    mcpSessions.delete(sid);
+    entry.lastSeenAt = now;
+    entry.expiresAt = now + MCP_SESSION_TTL_MS;
+    mcpSessions.set(sid, entry);
+    return entry;
+  }
+
+  function registerMcpSession(clientInfo = {}, { req } = {}) {
+    const now = Date.now();
+    const existingSid = String(req?.headers?.["mcp-session-id"] || "").trim();
+    const sid = existingSid && lookupMcpSession(existingSid) ? existingSid : `lmcp_sid_${randomToken(16)}`;
+    if (!mcpSessions.has(sid)) {
+      pruneExpiredMcpSessions(now);
+    } else {
+      mcpSessions.delete(sid);
+    }
+    const clientName = String(clientInfo?.name || "").trim().slice(0, 80);
+    const clientVersion = String(clientInfo?.version || "").trim().slice(0, 40);
+    const clientSessionId = String(clientInfo?.sessionId || "").trim().slice(0, 120);
+    mcpSessions.set(sid, {
+      sessionId: sid,
+      clientName,
+      clientVersion,
+      clientSessionId,
+      createdAt: now,
+      lastSeenAt: now,
+      expiresAt: now + MCP_SESSION_TTL_MS,
+    });
+    return sid;
+  }
+
+  function resolveCaller(req, url, baseAuth = { kind: "anonymous" }) {
+    const headers = req?.headers || {};
+    const params = url?.searchParams;
+    const mcpSessionId = String(headers["mcp-session-id"] || "").trim();
+    const sessionEntry = lookupMcpSession(mcpSessionId);
+    const headerCaller = String(headers["x-localmcp-caller"] || "").trim().slice(0, 160);
+    const queryClient = String(params?.get("client") || params?.get("agent") || "").trim().slice(0, 80);
+    const querySession = String(params?.get("session") || "").trim().slice(0, 120);
+    const oauthClientId = baseAuth?.kind === "oauth" ? String(baseAuth.clientId || "").trim() : "";
+    const oauthClientName = oauthClientId ? String(oauthClients.get(oauthClientId)?.clientName || oauthClientId) : "";
+    const userAgent = String(headers["user-agent"] || "").trim();
+    const compactUa = userAgent ? userAgent.split(/\s+/)[0].slice(0, 60) : "";
+    const channel = baseAuth?.kind === "oauth" ? "oauth" : isDirectLoopback(req || { headers: {} }) ? "loopback" : "tunnel";
+
+    let headerClient = headerCaller;
+    let headerSession = "";
+    const colonIdx = headerCaller.indexOf(":");
+    if (colonIdx > 0 && colonIdx < headerCaller.length - 1 && !headerCaller.includes("://")) {
+      headerClient = headerCaller.slice(0, colonIdx).trim();
+      headerSession = headerCaller.slice(colonIdx + 1).trim();
+    }
+
+    const clientName =
+      headerClient ||
+      queryClient ||
+      sessionEntry?.clientName ||
+      oauthClientName ||
+      compactUa ||
+      (channel === "loopback" ? "local-client" : "remote-client");
+
+    const sessionId = querySession || headerSession || sessionEntry?.clientSessionId || mcpSessionId || "";
+
+    let id = "";
+    if (headerCaller) {
+      id = headerCaller;
+    } else if (queryClient) {
+      id = querySession ? `${queryClient}:${querySession}` : queryClient;
+    } else if (sessionEntry?.clientName) {
+      id = sessionEntry.clientSessionId
+        ? `${sessionEntry.clientName}:${sessionEntry.clientSessionId}`
+        : `${sessionEntry.clientName}:${mcpSessionId.slice(0, 18)}`;
+    } else if (oauthClientName) {
+      id = oauthClientId && oauthClientName !== oauthClientId ? `${oauthClientName}:${oauthClientId}` : oauthClientName;
+    } else if (compactUa) {
+      id = `${compactUa}@${channel}`;
+    } else {
+      id = `${baseAuth?.kind || "anonymous"}@${channel}`;
+    }
+
+    const explicit = Boolean(headerCaller || queryClient || querySession || sessionEntry?.clientName || oauthClientId);
+    return {
+      id,
+      clientName,
+      ...(sessionId ? { sessionId } : {}),
+      ...(mcpSessionId ? { mcpSessionId } : {}),
+      ...(sessionEntry?.clientVersion ? { clientVersion: sessionEntry.clientVersion } : {}),
+      channel,
+      explicit,
+    };
+  }
+
+  function authenticateRequest(req, url) {
+    let baseAuth = { kind: "anonymous", scope: "" };
+    if (hasValidSecretKey(req, url)) {
+      baseAuth = { kind: "secret-key", scope: "local.control" };
+    } else {
+      const token = extractBearerToken(req);
+      if (token) {
+        const stateless = verifyStatelessOAuthToken(token, "access");
+        if (stateless) {
+          baseAuth = { kind: "oauth", scope: stateless.scope, clientId: stateless.clientId };
         } else {
-          return { kind: "oauth", scope: record.scope, clientId: record.clientId };
+          const record = oauthTokens.get(token);
+          if (record) {
+            if (record.expiresAt <= Date.now() || record.authFingerprint !== getAuthFingerprint()) {
+              oauthTokens.delete(token);
+            } else {
+              baseAuth = { kind: "oauth", scope: record.scope, clientId: record.clientId };
+            }
+          }
         }
       }
+      if (baseAuth.kind === "anonymous" && isTrustedDirectLoopback(req)) {
+        baseAuth = { kind: "local", scope: "local.control" };
+      }
     }
-    if (isTrustedDirectLoopback(req)) {
-      return { kind: "local", scope: "local.control" };
-    }
-    return { kind: "anonymous", scope: "" };
+    return {
+      ...baseAuth,
+      caller: resolveCaller(req, url, baseAuth),
+    };
   }
 
   function requireReadAuth(authContext) {
@@ -1272,6 +1397,9 @@ export function createAuthService({ config }) {
     isTrustedDirectLoopback,
     extractSecretKey,
     hasValidSecretKey,
+    registerMcpSession,
+    lookupMcpSession,
+    resolveCaller,
     authenticateRequest,
     requireReadAuth,
     requireControlAuth,

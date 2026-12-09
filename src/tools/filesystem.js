@@ -981,7 +981,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Indexed search (Everything/mdfind/plocate) by pattern, content, extensions, type, time, depth, and sort.",
+      description: "Indexed file/content search (Everything/mdfind/plocate).",
       inputSchema: {
         type: "object",
         properties: {

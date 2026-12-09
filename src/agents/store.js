@@ -250,6 +250,8 @@ export class AgentStore {
     engine,
     targetAgent = "",
     fromAgent = "",
+    fromSession = "",
+    replyTo = "",
     sessionId = "",
     title = "",
     prompt = "",
@@ -263,6 +265,8 @@ export class AgentStore {
   }) {
     const taskId = `tsk_${randomBytes(8).toString("hex")}`;
     const nowIso = new Date().toISOString();
+    const cleanFromSession = normalizeId(fromSession);
+    const cleanReplyTo = normalizeId(replyTo);
     const task = {
       taskId,
       status: TASK_STATUSES.has(status) ? status : "working",
@@ -274,6 +278,8 @@ export class AgentStore {
       engine: normalizeId(engine) || "custom",
       targetAgent: normalizeId(targetAgent),
       fromAgent: normalizeId(fromAgent),
+      ...(cleanFromSession ? { fromSession: cleanFromSession } : {}),
+      ...(cleanReplyTo ? { replyTo: cleanReplyTo } : {}),
       sessionId: normalizeId(sessionId),
       title: normalizeId(title),
       cwd: normalizeId(cwd),

@@ -5,11 +5,11 @@ export function createAgentTools({ config, auth, agentHub }) {
     {
       name: "agent_list",
       title: "List local and registered agents",
-      description: "List local agent engines, registered agents, sessions, and recent tasks.",
+      description: "List engines, agents, sessions, tasks.",
       inputSchema: {
         type: "object",
         properties: {
-          from_agent: { type: "string" },
+          from_agent: { type: "string", description: "Caller id." },
           engine: { type: "string" },
           include_sessions: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 30 },
@@ -21,14 +21,14 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Listing local agents", "Agent directory ready", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        const result = await agentHub.listAgents(args);
+        const result = await agentHub.listAgents(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
     {
       name: "agent_register",
       title: "Register or renew an agent",
-      description: "Register or renew a named agent instance with role, workspace, delivery_mode, and TTL.",
+      description: "Register/renew an agent instance.",
       inputSchema: {
         type: "object",
         properties: {
@@ -41,7 +41,7 @@ export function createAgentTools({ config, auth, agentHub }) {
           target_id: { type: "string" },
           status: { type: "string" },
           ttl_seconds: { type: "integer", minimum: 60, maximum: 604800 },
-          from_agent: { type: "string" },
+          from_agent: { type: "string", description: "Caller id." },
           control_pin: { type: "string" },
         },
         required: ["agent_id"],
@@ -51,14 +51,14 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Registering agent", "Agent registered", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        const result = await agentHub.registerAgent(args);
+        const result = await agentHub.registerAgent(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
     {
       name: "agent_dispatch",
       title: "Dispatch task to an agent",
-      description: "Dispatch a task to a registered agent, <engine>:<sessionId>, UUID, or local engine.",
+      description: "Dispatch a task to an agent or engine.",
       inputSchema: {
         type: "object",
         properties: {
@@ -73,7 +73,9 @@ export function createAgentTools({ config, auth, agentHub }) {
           headless: { type: "boolean" },
           wait_seconds: { type: "integer", minimum: 0, maximum: 20 },
           ttl_seconds: { type: "integer", minimum: 60, maximum: 604800 },
-          from_agent: { type: "string" },
+          from_agent: { type: "string", description: "Caller id." },
+          from_session: { type: "string", description: "Session id." },
+          reply_to: { type: "string", description: "Reply target." },
           control_pin: { type: "string" },
         },
         required: ["prompt"],
@@ -83,14 +85,14 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Dispatching agent task", "Agent task dispatched", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        const result = await agentHub.dispatchTask(args);
+        const result = await agentHub.dispatchTask(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
     {
       name: "agent_result",
       title: "Query, cancel, or update an agent task",
-      description: "Query paginated task status/output by task_id, cancel a task, or report completion/failure.",
+      description: "Query, cancel, or report task results.",
       inputSchema: {
         type: "object",
         properties: {
@@ -100,7 +102,8 @@ export function createAgentTools({ config, auth, agentHub }) {
           result_text: { type: "string" },
           output_cursor: { type: "integer", minimum: 0 },
           max_chars: { type: "integer", minimum: 200, maximum: 32000 },
-          from_agent: { type: "string" },
+          from_agent: { type: "string", description: "Caller id." },
+          from_session: { type: "string", description: "Session id." },
           control_pin: { type: "string" },
         },
         required: ["task_id"],
@@ -110,14 +113,14 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Checking agent task result", "Agent task status ready", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        const result = await agentHub.getOrUpdateResult(args);
+        const result = await agentHub.getOrUpdateResult(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },
     {
       name: "agent_notify",
       title: "Send agent notification or read inbox",
-      description: "Send cross-agent notifications (action='send') or read inbox messages (action='inbox').",
+      description: "Send notifications or read inbox.",
       inputSchema: {
         type: "object",
         properties: {
@@ -129,7 +132,9 @@ export function createAgentTools({ config, auth, agentHub }) {
           cwd: { type: "string" },
           as_user: { type: "boolean" },
           task_id: { type: "string" },
-          from_agent: { type: "string" },
+          from_agent: { type: "string", description: "Caller id." },
+          from_session: { type: "string", description: "Session id." },
+          reply_to: { type: "string", description: "Reply target." },
           mark_read: { type: "boolean" },
           include_read: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 100 },
@@ -141,7 +146,7 @@ export function createAgentTools({ config, auth, agentHub }) {
       _meta: toolMeta("Delivering agent notification", "Agent notification complete", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
         auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
-        const result = await agentHub.notifyOrInbox(args);
+        const result = await agentHub.notifyOrInbox(args, { caller: authContext?.caller });
         return okResult(JSON.stringify(result), result);
       },
     },

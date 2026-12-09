@@ -281,6 +281,7 @@ export function createSystemTools({ config, auth }) {
             rules: guide.rules,
           },
           localSkills,
+          caller: authContext?.caller || null,
           hints: buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto"),
           uptimeSeconds: Math.round(process.uptime()),
         };
@@ -554,7 +555,7 @@ $bitmap.Dispose()
     {
       name: "run_powershell",
       title: "Run PowerShell",
-      description: "Run UTF-8 PowerShell (.ps1) on Windows. Use @'...'@ here-strings, & $exe @argList, -LiteralPath, and curl.exe.",
+      description: "Run UTF-8 PowerShell (.ps1) on Windows.",
       inputSchema: {
         type: "object",
         properties: {

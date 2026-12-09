@@ -179,6 +179,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
     const validate = validators.get(toolName);
     if (!validate(args)) return errorResult(new Error("Invalid tool arguments."));
     const started = Date.now();
+    const callerId = authContext?.caller?.id ? String(authContext.caller.id) : undefined;
     try {
       const result = await tool.handler(args, { authContext });
       await audit.record({
@@ -186,6 +187,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
         ok: !result?.isError,
         authKind: authContext.kind,
         durationMs: Date.now() - started,
+        ...(callerId ? { caller: callerId } : {}),
       });
       return result;
     } catch (error) {
@@ -194,6 +196,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
         ok: false,
         authKind: authContext.kind,
         durationMs: Date.now() - started,
+        ...(callerId ? { caller: callerId } : {}),
       });
       return errorResult(error);
     }

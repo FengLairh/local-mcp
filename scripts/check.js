@@ -99,4 +99,155 @@ if (process.platform === "win32") {
   }
 }
 
+const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
+const { BUILTIN_SKILL_PACKS } = await import("../src/core/skill-packs.js");
+const { createToolRegistry } = await import("../src/tools/registry.js");
+
+const ALLOWED_SKILL_KEYS = new Set(["name", "description", "license", "allowed-tools", "metadata"]);
+
+function parseSimpleYamlScalar(raw) {
+  const val = String(raw || "").trim();
+  if (val.startsWith("\"") && val.endsWith("\"")) {
+    return JSON.parse(val);
+  }
+  if (val.startsWith("'") && val.endsWith("'")) {
+    return val.slice(1, -1).replace(/''/g, "'");
+  }
+  return val;
+}
+
+function assertValidSkillMd(skillName, content, label) {
+  if (typeof content !== "string" || content.startsWith("\uFEFF") || /\r/.test(content)) {
+    throw new Error(`${label}: SKILL.md must use UTF-8 without BOM and pure LF (\\n) line endings`);
+  }
+  const match = content.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  if (!match) {
+    throw new Error(`${label}: SKILL.md missing valid LF YAML frontmatter`);
+  }
+  const fm = {};
+  for (const line of match[1].split("\n")) {
+    if (!line.trim()) continue;
+    const kv = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    if (!kv) {
+      throw new Error(`${label}: unsupported frontmatter line '${line}'`);
+    }
+    const key = kv[1];
+    if (!ALLOWED_SKILL_KEYS.has(key)) {
+      throw new Error(`${label}: unexpected frontmatter key '${key}'`);
+    }
+    fm[key] = parseSimpleYamlScalar(kv[2]);
+  }
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(String(fm.name || "")) || fm.name.length > 64 || fm.name !== skillName) {
+    throw new Error(`${label}: invalid SKILL.md name '${fm.name}' (expected '${skillName}')`);
+  }
+  const desc = String(fm.description || "").trim();
+  if (!desc || desc.length > 1024 || desc.includes("<") || desc.includes(">")) {
+    throw new Error(`${label}: invalid SKILL.md description (length=${desc.length})`);
+  }
+}
+
+function assertValidOpenAiYaml(content, label) {
+  if (typeof content !== "string" || content.startsWith("\uFEFF") || /\r/.test(content)) {
+    throw new Error(`${label}: agents/openai.yaml must use UTF-8 without BOM and pure LF (\\n)`);
+  }
+  if (
+    !content.includes("type: \"mcp\"") ||
+    !content.includes("value: \"localmcp\"") ||
+    !content.includes("transport: \"streamable_http\"") ||
+    !/url:\s*"http:\/\/127\.0\.0\.1:\d+\/mcp"/.test(content) ||
+    !content.includes("allow_implicit_invocation: true")
+  ) {
+    throw new Error(`${label}: agents/openai.yaml missing required MCP or policy declarations`);
+  }
+}
+
+function walkSchemaArraysAndRequired(node, trail) {
+  if (!node || typeof node !== "object") return;
+  if (node.type === "array" && (!node.items || typeof node.items !== "object")) {
+    throw new Error(`${trail}: schema node with type='array' missing 'items'`);
+  }
+  if (Array.isArray(node.required)) {
+    const props = node.properties && typeof node.properties === "object" ? node.properties : {};
+    for (const reqKey of node.required) {
+      if (!(reqKey in props)) {
+        throw new Error(`${trail}: required field '${reqKey}' missing from properties`);
+      }
+    }
+  }
+  if (node.properties && typeof node.properties === "object") {
+    for (const [k, v] of Object.entries(node.properties)) {
+      walkSchemaArraysAndRequired(v, `${trail}.properties.${k}`);
+    }
+  }
+  if (node.items && typeof node.items === "object") {
+    walkSchemaArraysAndRequired(node.items, `${trail}.items`);
+  }
+}
+
+for (const locale of ["zh", "en", "ja"]) {
+  const fullFiles = buildMeshSkillFiles(locale, {
+    skillDir: "/tmp/localmcp-mesh",
+    runtimeSummary: { version: ver, localPort: 20549, platform: "win32", permissions: { ALLOW_GUI: true, ALLOW_WRITES: true, ALLOW_SHELL: true } },
+  });
+  assertValidSkillMd("localmcp-mesh", fullFiles["SKILL.md"], `localmcp-mesh[${locale}]`);
+  assertValidOpenAiYaml(fullFiles["agents/openai.yaml"], `localmcp-mesh[${locale}]`);
+
+  const restrictedFiles = buildMeshSkillFiles(locale, {
+    skillDir: "/tmp/localmcp-mesh",
+    runtimeSummary: { version: ver, localPort: 20549, platform: "linux", permissions: { ALLOW_GUI: false, ALLOW_WRITES: false, ALLOW_SHELL: false } },
+  });
+  assertValidSkillMd("localmcp-mesh", restrictedFiles["SKILL.md"], `localmcp-mesh[${locale},restricted]`);
+
+  for (const pack of BUILTIN_SKILL_PACKS) {
+    const packFiles = pack.buildFiles(locale);
+    assertValidSkillMd(pack.skillName, packFiles["SKILL.md"], `${pack.skillName}[${locale}]`);
+  }
+}
+
+for (const platform of ["win32", "darwin", "linux"]) {
+  const registry = createToolRegistry({
+    config: {
+      state: {
+        platform,
+        permissions: {
+          ALLOW_READ: true,
+          ALLOW_WRITES: true,
+          ALLOW_WRITE: true,
+          ALLOW_SHELL: true,
+          ALLOW_EXEC: true,
+          ALLOW_GUI: true,
+          ALLOW_SCREEN: true,
+          ALLOW_SCREENSHOT: true,
+          ALLOW_OPEN: true,
+          ALLOW_AGENT: true,
+          ALLOW_AGENTS: true,
+          ALLOW_APPLESCRIPT: true,
+          ALLOW_BRIDGE: true,
+        },
+        allowedRoots: [],
+      },
+    },
+    agentHub: {},
+  });
+  for (const tool of registry.descriptorsFor({ kind: "secret-key" })) {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(String(tool.name || ""))) {
+      throw new Error(`${platform}: invalid tool name '${tool.name}'`);
+    }
+    const desc = String(tool.description || "").trim();
+    if (!desc || desc.length > 2048) {
+      throw new Error(`${platform}.${tool.name}: invalid description length=${desc.length}`);
+    }
+    const schema = tool.inputSchema;
+    if (!schema || schema.type !== "object") {
+      throw new Error(`${platform}.${tool.name}: inputSchema root must be type='object'`);
+    }
+    for (const forbidden of ["oneOf", "anyOf", "allOf", "$ref"]) {
+      if (forbidden in schema) {
+        throw new Error(`${platform}.${tool.name}: top-level inputSchema must not contain '${forbidden}'`);
+      }
+    }
+    walkSchemaArraysAndRequired(schema, `${platform}.${tool.name}.inputSchema`);
+  }
+}
+
 console.log(`Syntax & version links OK: ${files.length} files (v${ver})`);

@@ -2,8 +2,8 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { appendLog, boundExistingLog } from "./bounded-log.js";
 
-function auditFields({ time, tool, ok, authKind, durationMs }) {
-  return { time, tool, ok, authKind, durationMs };
+function auditFields({ time, tool, ok, authKind, durationMs, caller }) {
+  return { time, tool, ok, authKind, durationMs, ...(caller ? { caller } : {}) };
 }
 
 export function createAuditLogger({ auditDir, maxMemoryEvents = 200 }) {

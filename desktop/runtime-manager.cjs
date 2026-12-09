@@ -3202,6 +3202,7 @@ class RuntimeManager extends EventEmitter {
       }
     }
     if (!this.disposed) {
+      void this.discoverLocalTools({ autoSync: true }).catch(() => {});
       this.emitState();
     }
     return this.getSnapshot();
@@ -4375,6 +4376,7 @@ class RuntimeManager extends EventEmitter {
     const nextPerms = { ...this.settings.permissions, [key]: Boolean(enabled) };
     this.saveSettings({ permissions: nextPerms });
     await this.notifyActiveBackendReload();
+    await this.discoverLocalTools({ autoSync: true }).catch(() => {});
     this.emitState();
     return this.getSnapshot();
   }
@@ -4382,6 +4384,7 @@ class RuntimeManager extends EventEmitter {
   async updatePermissionsBatch(permissionsMap) {
     this.saveSettings({ permissions: permissionsMap });
     await this.notifyActiveBackendReload();
+    await this.discoverLocalTools({ autoSync: true }).catch(() => {});
     this.emitState();
     return this.getSnapshot();
   }
@@ -4389,6 +4392,7 @@ class RuntimeManager extends EventEmitter {
   async setWorkspaceRoots(roots) {
     this.saveSettings({ autoScanDrives: false, manualAllowedRoots: roots, allowedRoots: roots });
     await this.notifyActiveBackendReload();
+    await this.discoverLocalTools({ autoSync: true }).catch(() => {});
     this.emitState();
     return this.getSnapshot();
   }
@@ -4409,6 +4413,7 @@ class RuntimeManager extends EventEmitter {
         : cleaned,
     });
     await this.notifyActiveBackendReload();
+    await this.discoverLocalTools({ autoSync: true }).catch(() => {});
     this.emitState();
     return this.getSnapshot();
   }
@@ -4513,7 +4518,12 @@ class RuntimeManager extends EventEmitter {
     if (on) {
       const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
       const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
-      const res = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale);
+      const res = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale, {
+        version: this.appVersion,
+        localPort: this.sessionPort || this.settings.preferredLocalPort || 0,
+        platform: process.platform,
+        permissions: this.settings.permissions,
+      });
       const primaryDir = path.resolve(this.settings.primarySkillDir || path.join(homedir, ".agents", "skills"));
       this.saveSettings({ autoInjectMesh: true, meshDir: res.ok ? primaryDir : this.settings.meshDir || "" });
     } else {
@@ -4654,7 +4664,12 @@ class RuntimeManager extends EventEmitter {
 
     if (autoSync) {
       if (autoInject) {
-        const syncRes = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale);
+        const syncRes = autoSyncMesh(this.settings.primarySkillDir, homedir, detectedEngines, locale, {
+          version: this.appVersion,
+          localPort: this.sessionPort || this.settings.preferredLocalPort || 0,
+          platform: process.platform,
+          permissions: this.settings.permissions,
+        });
         if (syncRes.ok) {
           const primaryDir = path.resolve(this.settings.primarySkillDir || path.join(homedir, ".agents", "skills"));
           if (this.settings.meshDir !== primaryDir) {
@@ -4826,6 +4841,7 @@ class RuntimeManager extends EventEmitter {
                 : String(obj.authKind)
             );
           }
+          if (obj.caller) parts.push(String(obj.caller));
           if (obj.path) parts.push(obj.path);
           if (Array.isArray(obj.command)) parts.push(obj.command.join(" "));
           if (obj.target && parts.length === 0) parts.push(obj.target);

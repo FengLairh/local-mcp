@@ -448,7 +448,7 @@ export const BUILTIN_SKILL_PACKS = [
         summary: "兼容 Windows 与 macOS：写入日程提醒、查询近期安排、生成标准 ICS 日历项",
         skillMd: `---
 name: localmcp-calendar
-description: 跨平台读写本机系统日历与日程提醒（兼容 Windows 与 macOS）。当用户要求「写日程」「加个日历提醒」「排个会」「预约时间」「查看今天或近期日程」「删除日程」时触发。
+description: ${JSON.stringify("跨平台读写本机系统日历与日程提醒（兼容 Windows 与 macOS）。当用户要求「写日程」「加个日历提醒」「排个会」「预约时间」「查看今天或近期日程」「删除日程」时触发。")}
 ---
 ${CALENDAR_MARKER}
 
@@ -481,7 +481,7 @@ ${CALENDAR_MARKER}
         summary: "Windows & macOS compatible: create events, set reminders, query upcoming schedules, and export RFC 5545 ICS",
         skillMd: `---
 name: localmcp-calendar
-description: Create, list, and remove local calendar events and reminders on Windows and macOS. Trigger when the user asks to schedule a meeting, write a calendar event, set a local reminder, check upcoming schedules, or delete an appointment.
+description: ${JSON.stringify("Create, list, and remove local calendar events and reminders on Windows and macOS. Trigger when the user asks to schedule a meeting, write a calendar event, set a local reminder, check upcoming schedules, or delete an appointment.")}
 ---
 ${CALENDAR_MARKER}
 
@@ -513,7 +513,7 @@ ${CALENDAR_MARKER}
         summary: "Windows・macOS 対応：カレンダーへの予定追加、リマインダー設定、直近の予定確認（ICS 標準対応）",
         skillMd: `---
 name: localmcp-calendar
-description: Windows と macOS のシステムカレンダーに予定やリマインダーを追加・一覧表示・削除します。「予定を入れて」「カレンダーに登録」「リマインダーを設定」「今週の予定を確認」「予定を削除」などの依頼時に使用します。
+description: ${JSON.stringify("Windows と macOS のシステムカレンダーに予定やリマインダーを追加・一覧表示・削除します。「予定を入れて」「カレンダーに登録」「リマインダーを設定」「今週の予定を確認」「予定を削除」などの依頼時に使用します。")}
 ---
 ${CALENDAR_MARKER}
 
@@ -539,9 +539,10 @@ ${CALENDAR_MARKER}
     },
     buildFiles(localeCode) {
       const copy = this.i18n[localeCode] || this.i18n.zh;
+      const toLf = (s) => String(s || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
       return {
-        "SKILL.md": copy.skillMd,
-        "calendar.mjs": CALENDAR_SCRIPT,
+        "SKILL.md": toLf(copy.skillMd),
+        "calendar.mjs": toLf(CALENDAR_SCRIPT),
       };
     },
   },

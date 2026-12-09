@@ -9,6 +9,156 @@ export const MESH_MANAGED_MARKER = "<!-- localmcp-managed: localmcp-mesh -->";
 
 const name = MESH_SKILL_NAME;
 
+function readMeshPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+    return String(pkg?.version || "0.2.4").trim() || "0.2.4";
+  } catch {
+    return "0.2.4";
+  }
+}
+
+function normalizeLf(text) {
+  return String(text || "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+}
+
+function sanitizeSkillDescription(raw) {
+  const cleaned = String(raw || "")
+    .replace(/[<>]/g, "")
+    .replace(/\r?\n+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cleaned.length <= 1024) return cleaned;
+  return cleaned.slice(0, 1021).trimEnd() + "...";
+}
+
+function resolveMeshLocalPort(runtimeSummary = null) {
+  const raw = Number(runtimeSummary?.localPort || runtimeSummary?.port || 0);
+  return Number.isInteger(raw) && raw > 0 && raw <= 65535 ? raw : 20549;
+}
+
+function renderOpenAiYaml(runtimeSummary = null) {
+  const localPort = resolveMeshLocalPort(runtimeSummary);
+  const mcpUrl = `http://127.0.0.1:${localPort}/mcp`;
+  return normalizeLf(`interface:
+  display_name: "LocalMCP Mesh"
+  short_description: "Universal dynamic local MCP connector & multi-agent mesh"
+  default_prompt: "Use $localmcp-mesh to list live local MCP tools and execute authorized tasks."
+
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "localmcp"
+      description: "LocalMCP streamable HTTP MCP server"
+      transport: "streamable_http"
+      url: ${JSON.stringify(mcpUrl)}
+
+policy:
+  allow_implicit_invocation: true
+`);
+}
+
+function summarizeRuntimeCapabilities(runtimeSummary = null) {
+  const version = String(runtimeSummary?.version || readMeshPackageVersion()).trim() || "0.2.4";
+  const localPort = resolveMeshLocalPort(runtimeSummary);
+  const platform = String(runtimeSummary?.platform || process.platform).trim().toLowerCase() || process.platform;
+  const perms = runtimeSummary?.permissions && typeof runtimeSummary.permissions === "object"
+    ? runtimeSummary.permissions
+    : {};
+  const enabled = {
+    writes: perms.ALLOW_WRITES !== false,
+    shell: perms.ALLOW_SHELL !== false,
+    screenshot: perms.ALLOW_SCREENSHOT !== false,
+    open: perms.ALLOW_OPEN !== false,
+    gui: perms.ALLOW_GUI !== false,
+    applescript: platform === "darwin" && perms.ALLOW_APPLESCRIPT !== false,
+    powershell: platform === "win32" && perms.ALLOW_SHELL !== false,
+    agents: perms.ALLOW_AGENTS !== false,
+  };
+  const groups = ["fs", "search"];
+  if (enabled.writes) groups.push("write");
+  if (enabled.shell) groups.push("shell");
+  if (enabled.gui || enabled.screenshot) groups.push("cua");
+  if (enabled.open) groups.push("open/proxy");
+  if (enabled.agents) groups.push("agents");
+  const capTag = runtimeSummary?.permissions ? ` | capabilities: ${groups.join(",")}` : "";
+
+  const searchHint =
+    platform === "win32"
+      ? { zh: "Everything 毫秒检索", en: "Everything instant search", ja: "Everything 高速検索" }
+      : platform === "darwin"
+      ? { zh: "Spotlight 毫秒检索", en: "Spotlight instant search", ja: "Spotlight 高速検索" }
+      : { zh: "本地文件快速检索", en: "fast file search", ja: "高速ファイル検索" };
+
+  const zhParts = [
+    "computer_status",
+    `search_files（${searchHint.zh}）`,
+    enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
+    "code_diagnostics",
+  ];
+  if (enabled.shell) {
+    const shellNames = ["run_shell", "run_command"];
+    if (enabled.powershell) shellNames.push("run_powershell");
+    if (enabled.applescript) shellNames.push("run_applescript");
+    zhParts.push(shellNames.join("/"));
+  }
+  if (enabled.gui) zhParts.push("desktop_inspect/desktop_act（Cua 无焦点后台操控）");
+  if (enabled.screenshot) zhParts.push("take_screenshot");
+  if (enabled.open) zhParts.push("expose_port（端口预览与反向代理）/open_target");
+  if (enabled.agents) zhParts.push("agent_list/agent_dispatch/agent_notify/agent_result（跨会话多智能体协同）");
+
+  const enParts = [
+    "computer_status",
+    `search_files (${searchHint.en})`,
+    enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
+    "code_diagnostics",
+  ];
+  if (enabled.shell) {
+    const shellNames = ["run_shell", "run_command"];
+    if (enabled.powershell) shellNames.push("run_powershell");
+    if (enabled.applescript) shellNames.push("run_applescript");
+    enParts.push(shellNames.join("/"));
+  }
+  if (enabled.gui) enParts.push("desktop_inspect/desktop_act (background Cua)");
+  if (enabled.screenshot) enParts.push("take_screenshot");
+  if (enabled.open) enParts.push("expose_port (port preview & proxy)/open_target");
+  if (enabled.agents) enParts.push("agent_list/agent_dispatch/agent_notify/agent_result (cross-session mesh)");
+
+  const jaParts = [
+    "computer_status",
+    `search_files（${searchHint.ja}）`,
+    enabled.writes ? "read_file/write_file/edit_file/apply_patch/transfer_file" : "list_directory/read_file",
+    "code_diagnostics",
+  ];
+  if (enabled.shell) {
+    const shellNames = ["run_shell", "run_command"];
+    if (enabled.powershell) shellNames.push("run_powershell");
+    if (enabled.applescript) shellNames.push("run_applescript");
+    jaParts.push(shellNames.join("/"));
+  }
+  if (enabled.gui) jaParts.push("desktop_inspect/desktop_act（Cua 背景操作）");
+  if (enabled.screenshot) jaParts.push("take_screenshot");
+  if (enabled.open) jaParts.push("expose_port（ポート公開・プロキシ）/open_target");
+  if (enabled.agents) jaParts.push("agent_list/agent_dispatch/agent_notify/agent_result（セッション連携）");
+
+  return {
+    version,
+    localPort,
+    capTag,
+    descriptions: {
+      zh: sanitizeSkillDescription(
+        `内置通用动态本地 MCP 连接器，直连本机 LocalMCP /mcp 端点实时拉取工具列表并调用已授权能力（含 ${zhParts.join("、")}）。当用户需要查看或调用 LocalMCP 工具、毫秒搜文件、读写代码、后台桌面操控、端口透出或跨会话协同发消息/派发任务时触发。`
+      ),
+      en: sanitizeSkillDescription(
+        `Universal dynamic local MCP connector via LocalMCP. Directly connects to the local /mcp endpoint to list live tools and invoke authorized capabilities (${enParts.join(", ")}). Trigger when asked to list/call LocalMCP tools, search files, edit code, control desktop UI, expose local ports, message another session, or delegate subtasks.`
+      ),
+      ja: sanitizeSkillDescription(
+        `汎用ローカル MCP コネクタ内蔵スキル。ローカル LocalMCP /mcp エンドポイントへ直結し、リアルタイムのツール一覧取得と認可済み機能の実行（${jaParts.join("、")}）を行います。ローカルツール実行、高速検索、コード編集、画面操作、ポート公開、別セッション連携時に使用します。`
+      ),
+    },
+  };
+}
+
 function renderMeshCommandPrefix(skillDir = "") {
   if (!skillDir) return "node mesh.mjs";
   const scriptPath = path.join(path.resolve(skillDir), "mesh.mjs");
@@ -30,20 +180,23 @@ function renderMeshWatchCommandPrefix(skillDir = "") {
 function renderMeshSkillDocs(
   cmd,
   watchCmd = "node zcode-inbox-watch.mjs",
-  meshWatchCmd = "node mesh-inbox-watch.mjs"
+  meshWatchCmd = "node mesh-inbox-watch.mjs",
+  runtimeSummary = null
 ) {
+  const { version, capTag, descriptions } = summarizeRuntimeCapabilities(runtimeSummary);
   return {
-    zh: `---
+    zh: normalizeLf(`---
 name: localmcp-mesh
-description: 通过本机 LocalMCP 动态探测在线本地 AI 智能体与活跃会话能力，按实时能力向已有会话连发消息、派发跨会话异步任务、读取执行回执或操作收件箱。当用户要求「查看本地运行中的智能体」「给其他会话发消息」「多智能体协同」「派发子任务」「查询任务回执」时触发。
+description: ${JSON.stringify(descriptions.zh)}
 ---
 ${MESH_MANAGED_MARKER}
 
-# LocalMCP 本地多智能体协作（localmcp-mesh）
+# LocalMCP 通用本地 MCP 连接器与本地多智能体协作（localmcp-mesh）
 
-## 核心原则：先动态自省，再选择通道
-1. 不要猜测本机安装了哪些智能体或支持哪种推送能力；每次协同前**先运行 \`list\` 动态探测**。
-2. 从 \`list\` 返回的 \`engines\` 与 \`discoveredSessions\` 读取实时通道与能力字段（按「原生实时 > 就绪 CLI > 桌面 CUA」优先路由）：
+## 核心工作流：先动态拉取实时工具与能力，再精确调用
+1. **不要预设固定工具列表**；接入或需要本机能力时，**先通过内置 MCP 连接器执行 \`tools\`** 连接本地 \`/mcp\` 端点获取当前实例实时暴露的全部已授权工具。
+2. 不确定陌生或新增工具的精确入参时，先执行 \`${cmd} schema <tool_name>\` 查看完整 \`description\` 与 \`inputSchema\`，再使用 \`${cmd} call <tool_name> '<json_args>'\`（或 \`--arg key=value\`）通用调用。
+3. **多智能体协同快捷路由**：每次跨会话协同前**先运行 \`list\` 动态探测**，从 \`engines\` 与 \`discoveredSessions\` 读取实时通道与能力字段（按「原生实时 > 就绪 CLI > 桌面 CUA」优先路由）：
    - \`activationMode\`（细粒度状态枚举）：
      - \`native_live\`：原生实时服务或活会话 \`*_inbox\` 已在线（如 \`agentapi\`、\`dsh_http\`、\`opencode_http\`、\`zcode_inbox\`、\`claude_inbox\`），优先无焦点直发。
      - \`cli_ready\`：CLI 已安装且凭据/模型就绪（\`cliReady: true\`），默认优先调用 CLI 后台执行/续跑，不因桌面窗口开启而抢焦点。
@@ -55,23 +208,33 @@ ${MESH_MANAGED_MARKER}
    - \`foregroundPush: true\` / \`queueSupported: true\`：支持前台直推或原生连续排队（\`send\`）。
    - \`supportsPush: false\` 且 \`available: false\`：不要盲目派发；按 \`issue\` / \`nextStep\` 引导前置操作或改走已注册 \`inbox\` / LocalMCP \`/ui\`。
 
-## 连接与安全
-- 无需 \`cd\`，直接用下方绝对路径命令运行；\`mesh.mjs\` 会自动从本机 \`session.env\` 发现 LocalMCP 回环端点（也可通过 \`LOCALMCP_URL\` 显式覆盖）。
+## 连接、身份识别与安全
+- 无需 \`cd\`，直接用下方绝对路径命令运行；\`mesh.mjs\` 会自动发现本机 LocalMCP 回环端点（也可通过 \`LOCALMCP_URL\` 显式覆盖），并自动通过 \`X-LocalMCP-Caller\` 与 \`initialize.clientInfo\` 上报当前宿主会话身份。
 - 严禁在日志、终端或回复中打印任何 \`secret-key\`。
 
-## 命令速查（无需 cd）
+## 通用 MCP 连接器命令（无需 cd）
+1. **探活本机端点与当前调用方身份**：
+   \`${cmd} status\`
+2. **动态获取实时工具列表**（默认精简输出省上下文，加 \`--full\` 含完整 Schema）：
+   \`${cmd} tools [--filter <keyword>] [--full]\`
+3. **查看单个工具完整 Schema 与参数要求**：
+   \`${cmd} schema <tool_name>\`
+4. **通用调用任意已授权 LocalMCP 工具**（支持 JSON 参数串或 \`--arg key=value\` 智能转型）：
+   \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
+
+## 多智能体协同快捷命令（无需 cd，完整兼容）
 1. **动态探测引擎、会话与实时能力**：
    \`${cmd} list [--engine <name>] [--limit <n>]\`
 2. **向已有会话直接连发/追问消息**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
-   \`${cmd} send <SESSION_OR_TARGET> "<消息>" [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--no-as-user]\`
+   \`${cmd} send <SESSION_OR_TARGET> "<消息>" [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
 3. **派发新任务或追踪式子任务**：
-   \`${cmd} dispatch <TARGET> "<任务指令>" [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>]\`
+   \`${cmd} dispatch <TARGET> "<任务指令>" [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 4. **查询 / 取消异步任务**：
    - 查状态与输出：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - 取消执行：\`${cmd} cancel <TASK_ID> ["<原因>"]\`
 5. **注册身份与收件箱兜底**：
    - 注册：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<目录>"] [--role <r>]\`
-   - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--title "<标题>"] [--task-id <id>]\`
+   - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<标题>"] [--task-id <id>]\`
    - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`
 
 ## ZCode / Claude Code 活会话前台唤醒（\`zcode_inbox\` / \`claude_inbox\`）
@@ -80,18 +243,21 @@ ${MESH_MANAGED_MARKER}
   - Claude Code：\`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
 - 收到一批消息后监听进程会打印 JSON 并退出，触发宿主后台任务完成通知自动开启新一轮；处理完后请重新挂起监听。未挂监听时将自动回退到 CUA / CLI 续跑。
 - 注意：通过独立 \`zcode_cli\` 新建的会话**不会实时出现在已打开的 ZCode 桌面端侧边栏**，且独立命令行需先完成 \`zcode login bigmodel\` 登录。
-`,
-    en: `---
+
+> 同步快照：LocalMCP v${version}${capTag}（权限、语言或版本更新时自动刷新）
+`),
+    en: normalizeLf(`---
 name: localmcp-mesh
-description: Dynamically introspect online local AI agents, active sessions, and live push/queue capabilities via LocalMCP, then send follow-ups to existing sessions, dispatch async tasks, read receipts, or use agent inboxes. Trigger when the user asks to inspect local agents, message another session, delegate subtasks, or check task receipts.
+description: ${JSON.stringify(descriptions.en)}
 ---
 ${MESH_MANAGED_MARKER}
 
-# LocalMCP Multi-Agent Collaboration (localmcp-mesh)
+# LocalMCP Universal Local MCP Connector & Multi-Agent Collaboration (localmcp-mesh)
 
 ## Core Rule: Introspect First, Route by Live Capability
-1. Never assume a fixed list of local coding tools or IPC capabilities; **always run \`list\` first** to introspect live engines and active sessions.
-2. Inspect \`engines\` and \`discoveredSessions\` capability fields before choosing a command (routing order: \`native_live\` > \`cli_ready\` > \`desktop_ui_ready\`):
+1. Never assume a fixed list of local tools or coding agents; **always run \`tools\` first** (or \`list\` for multi-agent sessions) to connect to the live local \`/mcp\` endpoint and inspect currently authorized capabilities.
+2. Before invoking an unfamiliar or newly added tool, run \`${cmd} schema <tool_name>\` to check its exact \`description\` and \`inputSchema\`, then run \`${cmd} call <tool_name> '<json_args>'\` (or \`--arg key=value\`).
+3. Inspect \`engines\` and \`discoveredSessions\` capability fields before choosing a multi-agent route (routing order: \`native_live\` > \`cli_ready\` > \`desktop_ui_ready\`):
    - \`activationMode\`:
      - \`native_live\`: native live RPC or armed \`*_inbox\` online (\`agentapi\`, \`dsh_http\`, \`opencode_http\`, \`zcode_inbox\`, \`claude_inbox\`).
      - \`cli_ready\`: CLI installed with valid credentials/config (\`cliReady: true\`); preferred over CUA so background CLI calls do not steal focus even when a desktop window is open.
@@ -103,23 +269,33 @@ ${MESH_MANAGED_MARKER}
    - \`foregroundPush: true\` / \`queueSupported: true\`: live foreground delivery or native thread queueing supported via \`send\`.
    - \`supportsPush: false\` and \`available: false\`: follow \`issue\` / \`nextStep\` remediation or route through registered \`inbox\` / LocalMCP \`/ui\`.
 
-## Endpoint Discovery & Security
-- Run directly from any directory without \`cd\`; \`mesh.mjs\` auto-discovers the local loopback endpoint from \`session.env\` (or \`LOCALMCP_URL\` override).
+## Endpoint Discovery, Caller Identity & Security
+- Run directly from any directory without \`cd\`; \`mesh.mjs\` auto-discovers the local loopback endpoint (or \`LOCALMCP_URL\` override) and automatically identifies the caller via \`X-LocalMCP-Caller\` and \`initialize.clientInfo\`.
 - Never print or expose any \`secret-key\` in terminal output, logs, or chat replies.
 
-## Commands (no \`cd\` required)
+## Universal MCP Connector Commands (no \`cd\` required)
+1. **Check local endpoint health & detected caller identity**:
+   \`${cmd} status\`
+2. **List live tools from local \`/mcp\`** (compact by default; pass \`--full\` for schemas):
+   \`${cmd} tools [--filter <keyword>] [--full]\`
+3. **Inspect exact schema of a single tool**:
+   \`${cmd} schema <tool_name>\`
+4. **Invoke any authorized LocalMCP tool**:
+   \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
+
+## Multi-Agent Shortcut Commands (no \`cd\` required)
 1. **Introspect engines, sessions, and capabilities**:
    \`${cmd} list [--engine <name>] [--limit <n>]\`
 2. **Send a follow-up to an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
-   \`${cmd} send <SESSION_OR_TARGET> "<message>" [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--no-as-user]\`
+   \`${cmd} send <SESSION_OR_TARGET> "<message>" [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
 3. **Dispatch a new or tracked async task**:
-   \`${cmd} dispatch <TARGET> "<prompt>" [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>]\`
+   \`${cmd} dispatch <TARGET> "<prompt>" [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 4. **Check or cancel an async task**:
    - Read receipt: \`${cmd} result <TASK_ID> [--cursor <n>]\`
    - Cancel task: \`${cmd} cancel <TASK_ID> ["<reason>"]\`
 5. **Register identity & inbox fallback**:
    - Register: \`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<dir>"] [--role <r>]\`
-   - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--title "<title>"] [--task-id <id>]\`
+   - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<title>"] [--task-id <id>]\`
    - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`
 
 ## ZCode / Claude Code Live Session Wakeup (\`zcode_inbox\` / \`claude_inbox\`)
@@ -128,18 +304,21 @@ ${MESH_MANAGED_MARKER}
   - Claude Code: \`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
 - When messages arrive, the watcher prints them as JSON lines and exits to trigger the host's native background-task completion wakeup. Re-arm the watcher after handling each batch; unarmed sessions fall back to CUA / CLI resume.
 - Note: Sessions created via standalone \`zcode_cli\` **do not appear live in an already-open ZCode Desktop sidebar**, and the standalone CLI requires \`zcode login bigmodel\` first.
-`,
-    ja: `---
+
+> Synced snapshot: LocalMCP v${version}${capTag} (auto-refreshed on permission, language, or version changes)
+`),
+    ja: normalizeLf(`---
 name: localmcp-mesh
-description: LocalMCP を通じて稼働中のローカル AI エージェント・セッション・リアルタイム送信能力を動的に検出し、既存セッションへの連続送信、非同期タスク委譲、結果確認、受信箱操作を行います。「ローカルのエージェント一覧」「別セッションへ送信」「マルチエージェント連携」「タスク結果確認」などの依頼時に使用します。
+description: ${JSON.stringify(descriptions.ja)}
 ---
 ${MESH_MANAGED_MARKER}
 
-# LocalMCP ローカルマルチエージェント連携（localmcp-mesh）
+# LocalMCP 汎用ローカル MCP コネクタ＆ローカルマルチエージェント連携（localmcp-mesh）
 
-## 基本方針：先に動的検出し、能力に応じて送信経路を選択
-1. 固定のツール一覧を前提にせず、**まず \`list\` を実行して稼働中のエンジン・セッションと能力を動的確認**してください。
-2. \`engines\` と \`discoveredSessions\` のチャネル・能力フィールドを確認して経路を選択します（優先順：\`native_live\` > \`cli_ready\` > \`desktop_ui_ready\`）：
+## 基本方針：先に動的検出し、能力に応じて実行・送信経路を選択
+1. 固定のツール一覧を前提にせず、**まず \`tools\` を実行してローカル \`/mcp\` エンドポイントからリアルタイムのツール一覧を動的検出**してください（エージェント連携時は \`list\` も利用可）。
+2. 初見または新規追加のツールを呼び出す前に \`${cmd} schema <tool_name>\` で正確な \`description\` と \`inputSchema\` を確認し、\`${cmd} call <tool_name> '<json_args>'\`（または \`--arg key=value\`）で実行します。
+3. マルチエージェント連携時は \`engines\` と \`discoveredSessions\` のチャネル・能力フィールドを確認して経路を選択します（優先順：\`native_live\` > \`cli_ready\` > \`desktop_ui_ready\`）：
    - \`activationMode\`：
      - \`native_live\`：ネイティブライブ RPC または監視中 \`*_inbox\` が稼働中（\`agentapi\` / \`dsh_http\` / \`opencode_http\` / \`zcode_inbox\` / \`claude_inbox\`）。
      - \`cli_ready\`：CLI 導入済みかつ認証・設定完了（\`cliReady: true\`）。ウィンドウが開いていてもフォーカスを奪わない CLI 呼び出しを優先します。
@@ -151,23 +330,33 @@ ${MESH_MANAGED_MARKER}
    - \`foregroundPush: true\` / \`queueSupported: true\`：フォアグラウンド送信または連続キュー投入（\`send\`）に対応。
    - \`supportsPush: false\` かつ \`available: false\`：\`issue\` / \`nextStep\` に従って準備するか、登録済み \`inbox\` / LocalMCP \`/ui\` を使用します。
 
-## 接続先とセキュリティ
-- \`cd\` 不要で下の絶対パスコマンドをそのまま実行できます。\`mesh.mjs\` はローカルの \`session.env\`（または \`LOCALMCP_URL\`）から自動検出します。
+## 接続先・呼び出し元識別・セキュリティ
+- \`cd\` 不要で下の絶対パスコマンドをそのまま実行できます。\`mesh.mjs\` はローカルの \`session.env\`（または \`LOCALMCP_URL\`）から自動検出し、\`X-LocalMCP-Caller\` と \`initialize.clientInfo\` で呼び出し元を自動通知します。
 - \`secret-key\` をログやチャット応答に絶対に出力しないでください。
 
-## コマンド一覧（\`cd\` 不要）
+## 汎用 MCP コネクタコマンド（\`cd\` 不要）
+1. **ローカル接続先ヘルスと検出された呼び出し元 ID を確認**：
+   \`${cmd} status\`
+2. **ローカル \`/mcp\` からリアルタイムのツール一覧を取得**（既定は軽量要約、\`--full\` でスキーマ付き）：
+   \`${cmd} tools [--filter <keyword>] [--full]\`
+3. **指定ツールの完全なスキーマを確認**：
+   \`${cmd} schema <tool_name>\`
+4. **任意の認可済み LocalMCP ツールを汎用実行**：
+   \`${cmd} call <tool_name> ['<json_args>'] [--arg key=value ...]\`
+
+## マルチエージェント連携ショートカット（\`cd\` 不要・完全互換）
 1. **エンジン・セッション・能力を動的検出**：
    \`${cmd} list [--engine <name>] [--limit <n>]\`
 2. **既存セッションへ直接送信・連続追問**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
-   \`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--no-as-user]\`
+   \`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
 3. **非同期タスクを委譲**：
-   \`${cmd} dispatch <TARGET> "<タスク内容>" [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>]\`
+   \`${cmd} dispatch <TARGET> "<タスク内容>" [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
 4. **タスクの確認・キャンセル**：
    - 状態確認：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - キャンセル：\`${cmd} cancel <TASK_ID> ["<理由>"]\`
 5. **エージェント登録と受信箱**：
    - 登録：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<ディレクトリ>"] [--role <r>]\`
-   - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--title "<タイトル>"] [--task-id <id>]\`
+   - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<タイトル>"] [--task-id <id>]\`
    - 受信箱確認：\`${cmd} inbox <AGENT_ID> [--all]\`
 
 ## ZCode / Claude Code ライブセッション起動（\`zcode_inbox\` / \`claude_inbox\`）
@@ -176,7 +365,9 @@ ${MESH_MANAGED_MARKER}
   - Claude Code：\`${meshWatchCmd} --engine claude --session <CLAUDE_SESSION_ID>\`
 - メッセージ到着時に監視プロセスが JSON を出力して終了し、ホストのバックグラウンド完了通知で自動的に次ターンが起動されます。処理後は再度監視を待機させてください。未待機時は CUA / CLI 再開へフォールバックします。
 - 注意：独立 \`zcode_cli\` で作成したセッションは**既に開いている ZCode デスクトップのサイドバーにはリアルタイム表示されません**。また独立 CLI の利用には事前の \`zcode login bigmodel\` が必要です。
-`,
+
+> 同期スナップショット：LocalMCP v${version}${capTag}（権限・言語・バージョン変更時に自動更新）
+`),
   };
 }
 
@@ -483,8 +674,8 @@ function tryDirectZCodeInboxFallback(toolName, toolArgs) {
 
 function parseArgs(argv) {
   const positionals = [];
-  const flags = {};
-  const boolFlags = new Set(["no-as-user", "headless", "all", "no-mark-read"]);
+  const flags = { argList: [] };
+  const boolFlags = new Set(["no-as-user", "headless", "all", "no-mark-read", "full"]);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--") {
@@ -495,13 +686,17 @@ function parseArgs(argv) {
       const eq = token.indexOf("=");
       if (eq > 2) {
         const k = token.slice(2, eq);
-        flags[k] = token.slice(eq + 1);
+        const v = token.slice(eq + 1);
+        if (k === "arg") flags.argList.push(v);
+        else flags[k] = v;
       } else {
         const k = token.slice(2);
         if (boolFlags.has(k)) {
           flags[k] = true;
         } else if (i + 1 < argv.length) {
-          flags[k] = argv[++i];
+          const v = argv[++i];
+          if (k === "arg") flags.argList.push(v);
+          else flags[k] = v;
         } else {
           flags[k] = true;
         }
@@ -520,22 +715,134 @@ function parseIntOpt(value, name) {
   return n;
 }
 
+function detectCallerInfo(flags = {}) {
+  const explicitFrom = String(flags.from || process.env.LOCALMCP_CALLER || "").trim();
+  const explicitSession = String(flags.session || "").trim();
+  const envSessionPairs = [
+    ["codex", process.env.CODEX_THREAD_ID],
+    ["claude", process.env.CLAUDE_SESSION_ID],
+    ["antigravity", process.env.ANTIGRAVITY_SESSION_ID],
+    ["opencode", process.env.OPENCODE_SESSION_ID],
+    ["zcode", process.env.ZCODE_SESSION_ID],
+    ["dsh", process.env.DSH_SESSION_ID],
+  ];
+  let detectedEngine = "";
+  let detectedSession = explicitSession;
+  for (const [eng, val] of envSessionPairs) {
+    const clean = String(val || "").trim();
+    if (clean) {
+      detectedEngine = eng;
+      if (!detectedSession) detectedSession = clean;
+      break;
+    }
+  }
+  const cwdBase = path.basename(process.cwd()) || "workspace";
+  let id = explicitFrom;
+  if (!id) {
+    if (detectedEngine && detectedSession) {
+      id = \`\${detectedEngine}:\${detectedSession}\`;
+    } else if (detectedSession) {
+      id = detectedSession;
+    } else {
+      id = \`localmcp-mesh:\${cwdBase}\`;
+    }
+  } else if (detectedSession && !id.includes(detectedSession)) {
+    id = \`\${id}:\${detectedSession}\`;
+  }
+  const clientName = explicitFrom || detectedEngine || \`localmcp-mesh/\${cwdBase}\`;
+  return {
+    id,
+    clientName,
+    ...(detectedSession ? { sessionId: detectedSession } : {}),
+    cwd: cwdBase,
+  };
+}
+
+function coerceArgValue(rawVal, propSchema) {
+  const val = String(rawVal ?? "");
+  const schemaType = Array.isArray(propSchema?.type) ? propSchema.type[0] : propSchema?.type;
+  if (schemaType === "boolean") {
+    if (/^(true|1|yes)$/i.test(val)) return true;
+    if (/^(false|0|no)$/i.test(val)) return false;
+  }
+  if (schemaType === "integer" || schemaType === "number") {
+    const num = Number(val);
+    if (Number.isFinite(num) && val.trim() !== "") return num;
+  }
+  if (schemaType === "array" || schemaType === "object") {
+    try { return JSON.parse(val); } catch {}
+  }
+  if (schemaType === "string") {
+    return val;
+  }
+  if (val === "true") return true;
+  if (val === "false") return false;
+  if (val === "null") return null;
+  if (/^-?\\d+(?:\\.\\d+)?$/.test(val.trim())) {
+    const num = Number(val.trim());
+    if (Number.isSafeInteger(num) || val.includes(".")) return num;
+  }
+  if ((val.startsWith("{") && val.endsWith("}")) || (val.startsWith("[") && val.endsWith("]"))) {
+    try { return JSON.parse(val); } catch {}
+  }
+  return val;
+}
+
+function parseCallArguments(rawJsonArg, argList = [], toolSchema = null) {
+  let args = {};
+  if (rawJsonArg !== undefined && rawJsonArg !== "") {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawJsonArg);
+    } catch (err) {
+      throw new Error("Invalid JSON arguments for call: " + (err instanceof Error ? err.message : String(err)));
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Tool arguments JSON must be an object.");
+    }
+    args = { ...parsed };
+  }
+  const props = toolSchema?.properties && typeof toolSchema.properties === "object" ? toolSchema.properties : {};
+  for (const pair of argList) {
+    const eq = String(pair).indexOf("=");
+    if (eq <= 0) {
+      throw new Error(\`Invalid --arg format (expected key=value): \${pair}\`);
+    }
+    const key = pair.slice(0, eq).trim();
+    const rawVal = pair.slice(eq + 1);
+    args[key] = coerceArgValue(rawVal, props[key]);
+  }
+  return args;
+}
+
 function buildToolRequest(argv) {
   const action = argv[0];
   const { positionals, flags } = parseArgs(argv.slice(1));
   const [p1, p2, p3] = positionals;
 
   switch (action) {
+    case "status":
+      return { mode: "status", flags };
+    case "tools":
+      return { mode: "tools", flags };
+    case "schema": {
+      if (!p1) throw new Error("Usage: node mesh.mjs schema <TOOL_NAME>");
+      return { mode: "schema", toolName: p1, flags };
+    }
+    case "call": {
+      if (!p1) throw new Error("Usage: node mesh.mjs call <TOOL_NAME> ['<JSON_ARGS>'] [--arg key=value ...]");
+      return { mode: "call", toolName: p1, rawJsonArg: p2, flags };
+    }
     case "list": {
       const args = { include_sessions: true };
       if (flags.engine) args.engine = String(flags.engine);
       if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
       if (flags.from) args.from_agent = String(flags.from);
-      return ["agent_list", args];
+      return { mode: "legacy_tool", toolName: "agent_list", toolArgs: args, flags };
     }
     case "send": {
       if (!p1 || !p2) {
-        throw new Error("Usage: node mesh.mjs send <SESSION_OR_TARGET> <MSG> [--title <t>] [--cwd <dir>] [--from <agent>] [--no-as-user] [--engine <e>]");
+        throw new Error("Usage: node mesh.mjs send <SESSION_OR_TARGET> <MSG> [--title <t>] [--cwd <dir>] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user] [--engine <e>]");
       }
       const args = {
         action: "send",
@@ -546,12 +853,14 @@ function buildToolRequest(argv) {
       if (flags.title) args.title = String(flags.title);
       if (flags.cwd) args.cwd = String(flags.cwd);
       if (flags.from) args.from_agent = String(flags.from);
+      if (flags.session) args.from_session = String(flags.session);
+      if (flags["reply-to"]) args.reply_to = String(flags["reply-to"]);
       if (flags.engine) args.engine = String(flags.engine);
-      return ["agent_notify", args];
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
     case "dispatch": {
       if (!p1 || !p2) {
-        throw new Error("Usage: node mesh.mjs dispatch <TARGET> <PROMPT> [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>]");
+        throw new Error("Usage: node mesh.mjs dispatch <TARGET> <PROMPT> [--engine <e>] [--cwd <dir>] [--title <t>] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]");
       }
       const args = { target: p1, prompt: p2 };
       if (flags.engine) args.engine = String(flags.engine);
@@ -559,9 +868,11 @@ function buildToolRequest(argv) {
       if (flags.title) args.title = String(flags.title);
       if (flags.wait !== undefined) args.wait_seconds = parseIntOpt(flags.wait, "wait");
       if (flags.from) args.from_agent = String(flags.from);
+      if (flags.session) args.from_session = String(flags.session);
+      if (flags["reply-to"]) args.reply_to = String(flags["reply-to"]);
       if (flags["no-as-user"]) args.as_user = false;
       if (flags.headless) args.headless = true;
-      return ["agent_dispatch", args];
+      return { mode: "legacy_tool", toolName: "agent_dispatch", toolArgs: args, flags };
     }
     case "result": {
       if (!p1) throw new Error("Usage: node mesh.mjs result <TASK_ID> [--cursor <n>]");
@@ -569,14 +880,15 @@ function buildToolRequest(argv) {
       if (flags.cursor !== undefined) args.output_cursor = parseIntOpt(flags.cursor, "cursor");
       if (flags["max-chars"] !== undefined) args.max_chars = parseIntOpt(flags["max-chars"], "max-chars");
       if (flags.from) args.from_agent = String(flags.from);
-      return ["agent_result", args];
+      if (flags.session) args.from_session = String(flags.session);
+      return { mode: "legacy_tool", toolName: "agent_result", toolArgs: args, flags };
     }
     case "cancel": {
       if (!p1) throw new Error("Usage: node mesh.mjs cancel <TASK_ID> [REASON]");
       const args = { task_id: p1, action: "cancel" };
       if (p2) args.message = p2;
       if (flags.from) args.from_agent = String(flags.from);
-      return ["agent_result", args];
+      return { mode: "legacy_tool", toolName: "agent_result", toolArgs: args, flags };
     }
     case "register": {
       if (!p1) {
@@ -589,21 +901,23 @@ function buildToolRequest(argv) {
       if (flags.workspace) args.workspace = String(flags.workspace);
       if (flags.role) args.role = String(flags.role);
       if (flags.from) args.from_agent = String(flags.from);
-      return ["agent_register", args];
+      return { mode: "legacy_tool", toolName: "agent_register", toolArgs: args, flags };
     }
     case "notify": {
       if (!p1 || !p2) {
-        throw new Error("Usage: node mesh.mjs notify <TO_AGENT> <MSG> [--from <agent>] [--title <t>] [--task-id <id>]");
+        throw new Error("Usage: node mesh.mjs notify <TO_AGENT> <MSG> [--from <agent>] [--session <sid>] [--reply-to <target>] [--title <t>] [--task-id <id>]");
       }
       const args = { action: "send", to_agent: p1, message: p2 };
       const fromAgent = flags.from || p3;
       if (fromAgent) args.from_agent = String(fromAgent);
+      if (flags.session) args.from_session = String(flags.session);
+      if (flags["reply-to"]) args.reply_to = String(flags["reply-to"]);
       if (flags.title) args.title = String(flags.title);
       if (flags["task-id"]) args.task_id = String(flags["task-id"]);
       if (flags.engine) args.engine = String(flags.engine);
       if (flags.cwd) args.cwd = String(flags.cwd);
       if (flags["no-as-user"]) args.as_user = false;
-      return ["agent_notify", args];
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
     case "inbox": {
       if (!p1) throw new Error("Usage: node mesh.mjs inbox <AGENT_ID> [--all]");
@@ -611,19 +925,87 @@ function buildToolRequest(argv) {
       if (flags.all) args.include_read = true;
       if (flags["no-mark-read"]) args.mark_read = false;
       if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
-      return ["agent_notify", args];
+      return { mode: "legacy_tool", toolName: "agent_notify", toolArgs: args, flags };
     }
     default:
-      throw new Error("Use: list | send | dispatch | result | cancel | register | notify | inbox");
+      throw new Error("Use: status | tools | schema | call | list | send | dispatch | result | cancel | register | notify | inbox");
+  }
+}
+
+function isLoopbackUrl(urlStr) {
+  try {
+    const host = new URL(urlStr).hostname.toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function buildRpcHeaders(target, caller, sessionId = "", useAuth = false) {
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json",
+    "x-localmcp-caller": caller.id,
+  };
+  if ((useAuth || !isLoopbackUrl(target.url)) && target.secretKey) {
+    headers.authorization = "Bearer " + target.secretKey;
+  }
+  if (sessionId) {
+    headers["mcp-session-id"] = sessionId;
+  }
+  return headers;
+}
+
+async function postJsonRpc(target, caller, method, params = {}, sessionId = "") {
+  const sendRpc = (useAuth) =>
+    fetch(target.url, {
+      method: "POST",
+      redirect: "error",
+      headers: buildRpcHeaders(target, caller, sessionId, useAuth),
+      body: JSON.stringify({
+        id: 1,
+        jsonrpc: "2.0",
+        method,
+        params,
+      }),
+    });
+  const initialUseAuth = Boolean(target._requireAuth);
+  let response = await sendRpc(initialUseAuth);
+  if (response.status === 401 && !initialUseAuth && target.secretKey) {
+    target._requireAuth = true;
+    response = await sendRpc(true);
+  }
+  if (!response.ok) throw new Error("LocalMCP HTTP " + response.status);
+  const nextSessionId = response.headers.get("mcp-session-id") || sessionId;
+  const data = await response.json();
+  return { data, sessionId: nextSessionId };
+}
+
+async function initializeMcpSession(target, caller) {
+  try {
+    const { data, sessionId } = await postJsonRpc(target, caller, "initialize", {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      clientInfo: {
+        name: caller.clientName,
+        version: "1.0.0",
+        ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+      },
+    });
+    if (data?.error) return "";
+    return sessionId || "";
+  } catch {
+    return "";
   }
 }
 
 let activeSecret = "";
 try {
-  const [toolName, toolArgs] = buildToolRequest(process.argv.slice(2));
-  const target = await discoverLocalMcpTarget(toolArgs?.cwd || "");
+  const spec = buildToolRequest(process.argv.slice(2));
+  const caller = detectCallerInfo(spec.flags);
+  const target = await discoverLocalMcpTarget(spec.toolArgs?.cwd || spec.flags?.cwd || "");
   if (!target) {
-    const direct = tryDirectZCodeInboxFallback(toolName, toolArgs);
+    const direct = spec.mode === "legacy_tool" ? tryDirectZCodeInboxFallback(spec.toolName, spec.toolArgs) : null;
     if (direct?.ok) {
       console.log(JSON.stringify(direct, null, 2));
       process.exit(0);
@@ -634,52 +1016,168 @@ try {
       issue: "not_running",
       error: "No running LocalMCP Desktop or headless CLI daemon found and auto-start was unavailable." + extra,
       nextStep:
-        "LocalMCP 服务未运行且自动拉起失败。请先启动 LocalMCP 桌面端，或在终端运行无头服务：npx @local-mcp/cli start --full-control --tunnel local --daemon（或运行本机 localmcp start --full-control --tunnel local --daemon）。",
+        "LocalMCP 服务未运行且自动拉起失败。请先启动 LocalMCP 桌面端，或在终端运行无头服务：npx localmcp-cli start --full-control --tunnel local --daemon（或运行本机 localmcp start --full-control --tunnel local --daemon）。",
     };
     console.error(redactSecrets(JSON.stringify(notRunningPayload, null, 2), activeSecret));
     process.exit(1);
   }
   activeSecret = target.secretKey;
-  const headers = {
-    "content-type": "application/json",
-    accept: "application/json",
-  };
-  if (target.secretKey) {
-    headers["x-secret-key"] = target.secretKey;
-  }
-  let response;
+
   try {
-    response = await fetch(target.url, {
-      method: "POST",
-      redirect: "error",
-      headers,
-      body: JSON.stringify({
-        id: 1,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: {
-          name: toolName,
-          arguments: toolArgs,
-        },
-      }),
+    if (spec.mode === "status") {
+      const healthUrl = new URL("/health", target.url).toString();
+      const fetchHealth = (useAuth) => {
+        const headers = { "x-localmcp-caller": caller.id };
+        if ((useAuth || !isLoopbackUrl(healthUrl)) && target.secretKey) {
+          headers.authorization = "Bearer " + target.secretKey;
+        }
+        return fetch(healthUrl, {
+          method: "GET",
+          redirect: "error",
+          headers,
+        });
+      };
+      let healthRes = await fetchHealth(Boolean(target._requireAuth));
+      if (healthRes.status === 401 && !target._requireAuth && target.secretKey) {
+        target._requireAuth = true;
+        healthRes = await fetchHealth(true);
+      }
+      if (!healthRes.ok) throw new Error("LocalMCP /health HTTP " + healthRes.status);
+      const health = await healthRes.json();
+      console.log(redactSecrets(JSON.stringify({ ok: true, endpoint: target.url, caller, health }, null, 2), activeSecret));
+      process.exit(0);
+    }
+
+    if (spec.mode === "tools" || spec.mode === "schema") {
+      const sessionId = await initializeMcpSession(target, caller);
+      const { data } = await postJsonRpc(target, caller, "tools/list", {}, sessionId);
+      if (data.error) {
+        process.exitCode = 1;
+        console.log(redactSecrets(JSON.stringify(data.error, null, 2), activeSecret));
+        process.exit(1);
+      }
+      const rawTools = Array.isArray(data.result?.tools) ? data.result.tools : [];
+      if (spec.mode === "schema") {
+        const match = rawTools.find((t) => t.name === spec.toolName);
+        if (!match) {
+          process.exitCode = 1;
+          console.log(
+            redactSecrets(
+              JSON.stringify(
+                {
+                  ok: false,
+                  error: "Tool not found: " + spec.toolName,
+                  availableTools: rawTools.map((t) => t.name),
+                },
+                null,
+                2
+              ),
+              activeSecret
+            )
+          );
+          process.exit(1);
+        }
+        console.log(
+          redactSecrets(
+            JSON.stringify(
+              {
+                ok: true,
+                endpoint: target.url,
+                name: match.name,
+                description: match.description,
+                inputSchema: match.inputSchema,
+              },
+              null,
+              2
+            ),
+            activeSecret
+          )
+        );
+        process.exit(0);
+      }
+
+      const kw = String(spec.flags.filter || "").trim().toLowerCase();
+      const filtered = kw
+        ? rawTools.filter(
+            (t) =>
+              String(t.name || "").toLowerCase().includes(kw) ||
+              String(t.description || "").toLowerCase().includes(kw)
+          )
+        : rawTools;
+      const listOut = spec.flags.full
+        ? filtered
+        : filtered.map((t) => ({
+            name: t.name,
+            description: String(t.description || "").replace(/\\s+/g, " ").trim(),
+          }));
+      console.log(
+        redactSecrets(
+          JSON.stringify(
+            {
+              ok: true,
+              endpoint: target.url,
+              ...(sessionId ? { sessionId } : {}),
+              count: listOut.length,
+              tools: listOut,
+            },
+            null,
+            2
+          ),
+          activeSecret
+        )
+      );
+      process.exit(0);
+    }
+
+    if (spec.mode === "call") {
+      const sessionId = await initializeMcpSession(target, caller);
+      let toolSchema = null;
+      if (spec.flags.argList.length > 0) {
+        try {
+          const listRes = await postJsonRpc(target, caller, "tools/list", {}, sessionId);
+          const found = listRes.data?.result?.tools?.find((t) => t.name === spec.toolName);
+          if (found?.inputSchema) toolSchema = found.inputSchema;
+        } catch {}
+      }
+      const callArgs = parseCallArguments(spec.rawJsonArg, spec.flags.argList, toolSchema);
+      if (spec.flags.from && callArgs.from_agent === undefined) callArgs.from_agent = String(spec.flags.from);
+      if (spec.flags.session && callArgs.from_session === undefined) callArgs.from_session = String(spec.flags.session);
+      if (spec.flags["reply-to"] && callArgs.reply_to === undefined) callArgs.reply_to = String(spec.flags["reply-to"]);
+
+      const { data } = await postJsonRpc(
+        target,
+        caller,
+        "tools/call",
+        { name: spec.toolName, arguments: callArgs },
+        sessionId
+      );
+      if (data.error || data.result?.isError) process.exitCode = 1;
+      const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
+      console.log(redactSecrets(output, activeSecret));
+      process.exit(process.exitCode || 0);
+    }
+
+    const { data } = await postJsonRpc(target, caller, "tools/call", {
+      name: spec.toolName,
+      arguments: spec.toolArgs,
     });
+    if (data.error || data.result?.isError) process.exitCode = 1;
+    const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
+    console.log(redactSecrets(output, activeSecret));
   } catch (fetchErr) {
     const fetchMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+    if (fetchMsg.startsWith("LocalMCP ")) throw fetchErr;
+    if (fetchMsg.startsWith("Invalid ") || fetchMsg.startsWith("Tool arguments ")) throw fetchErr;
     const errPayload = {
       ok: false,
       issue: "not_running",
       error: "Failed to reach LocalMCP endpoint (" + target.url + "): " + fetchMsg,
       nextStep:
-        "LocalMCP 本地服务当前不可达。请检查 LocalMCP 桌面端是否正在运行，或在终端执行：npx @local-mcp/cli start --full-control --tunnel local --daemon。",
+        "LocalMCP 本地服务当前不可达。请检查 LocalMCP 桌面端是否正在运行，或在终端执行：npx localmcp-cli start --full-control --tunnel local --daemon。",
     };
     console.error(redactSecrets(JSON.stringify(errPayload, null, 2), activeSecret));
     process.exit(1);
   }
-  if (!response.ok) throw new Error("LocalMCP HTTP " + response.status);
-  const data = await response.json();
-  if (data.error || data.result?.isError) process.exitCode = 1;
-  const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
-  console.log(redactSecrets(output, activeSecret));
 } catch (err) {
   const msg = err instanceof Error ? err.message : String(err);
   console.error(redactSecrets(msg, activeSecret));
@@ -704,20 +1202,22 @@ const MESH_INBOX_SEND_SCRIPT = fs.readFileSync(
   "utf8"
 );
 
-export function buildMeshSkillFiles(localePref = "auto", { skillDir = "" } = {}) {
+export function buildMeshSkillFiles(localePref = "auto", { skillDir = "", runtimeSummary = null } = {}) {
   const code = resolveRuntimeLocale(localePref);
   const docs = renderMeshSkillDocs(
     renderMeshCommandPrefix(skillDir),
     renderZCodeWatchCommandPrefix(skillDir),
-    renderMeshWatchCommandPrefix(skillDir)
+    renderMeshWatchCommandPrefix(skillDir),
+    runtimeSummary
   );
   return {
-    "SKILL.md": docs[code] || docs.zh,
-    "mesh.mjs": MESH_SCRIPT,
-    "zcode-inbox-watch.mjs": ZCODE_INBOX_WATCH_SCRIPT,
-    "zcode-inbox-send.mjs": ZCODE_INBOX_SEND_SCRIPT,
-    "mesh-inbox-watch.mjs": MESH_INBOX_WATCH_SCRIPT,
-    "mesh-inbox-send.mjs": MESH_INBOX_SEND_SCRIPT,
+    "SKILL.md": normalizeLf(docs[code] || docs.zh),
+    "mesh.mjs": normalizeLf(MESH_SCRIPT),
+    "zcode-inbox-watch.mjs": normalizeLf(ZCODE_INBOX_WATCH_SCRIPT),
+    "zcode-inbox-send.mjs": normalizeLf(ZCODE_INBOX_SEND_SCRIPT),
+    "mesh-inbox-watch.mjs": normalizeLf(MESH_INBOX_WATCH_SCRIPT),
+    "mesh-inbox-send.mjs": normalizeLf(MESH_INBOX_SEND_SCRIPT),
+    "agents/openai.yaml": renderOpenAiYaml(runtimeSummary),
   };
 }
 
@@ -730,10 +1230,47 @@ const MANAGED_FILENAMES = [
   "mesh-inbox-watch.mjs",
   "mesh-inbox-send.mjs",
 ];
+const MANAGED_SUBDIRS = new Map([["agents", new Set(["openai.yaml"])]]);
 const LEGACY_EN_HEADER = "description: Discover local agents, dispatch a requested task and read its receipt through LocalMCP.";
 
 const stat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
 const primary = (dir, home) => path.resolve(dir || path.join(home, ".agents", "skills"), name);
+
+function writeManagedMeshFiles(targetDir, renderedFiles, trackCreated = null, overwrite = true) {
+  for (const [relKey, value] of Object.entries(renderedFiles)) {
+    const file = path.join(targetDir, relKey);
+    const parent = path.dirname(file);
+    if (parent !== targetDir && !fs.existsSync(parent)) {
+      fs.mkdirSync(parent, { recursive: true });
+      if (trackCreated) trackCreated.push([parent, true]);
+    }
+    if (!overwrite) {
+      fs.writeFileSync(file, value, { encoding: "utf8", flag: "wx" });
+      if (trackCreated) trackCreated.push([file, false]);
+    } else if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== value) {
+      fs.writeFileSync(file, value, "utf8");
+    }
+  }
+}
+
+function removeOwnedMeshFiles(targetDir) {
+  for (const key of MANAGED_FILENAMES) {
+    const fp = path.join(targetDir, key);
+    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+  }
+  for (const [subName, allowedFiles] of MANAGED_SUBDIRS.entries()) {
+    const subDir = path.join(targetDir, subName);
+    if (!fs.existsSync(subDir)) continue;
+    for (const fileName of allowedFiles) {
+      const fp = path.join(subDir, fileName);
+      if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    }
+    try {
+      fs.rmdirSync(subDir);
+    } catch {}
+  }
+  fs.rmdirSync(targetDir);
+}
 
 function owned(dir) {
   const st = stat(dir);
@@ -743,11 +1280,24 @@ function owned(dir) {
   if (!stat(skillFile)?.isFile() || !stat(scriptFile)?.isFile()) return false;
   try {
     const entries = fs.readdirSync(dir);
-    if (
-      !REQUIRED_MANAGED_FILENAMES.every((f) => entries.includes(f)) ||
-      !entries.every((f) => MANAGED_FILENAMES.includes(f))
-    ) {
+    if (!REQUIRED_MANAGED_FILENAMES.every((f) => entries.includes(f))) {
       return false;
+    }
+    for (const entry of entries) {
+      if (MANAGED_FILENAMES.includes(entry)) {
+        if (!stat(path.join(dir, entry))?.isFile()) return false;
+      } else if (MANAGED_SUBDIRS.has(entry)) {
+        const subDir = path.join(dir, entry);
+        const subSt = stat(subDir);
+        if (!subSt?.isDirectory() || subSt.isSymbolicLink()) return false;
+        const allowedSub = MANAGED_SUBDIRS.get(entry);
+        const subEntries = fs.readdirSync(subDir);
+        if (!subEntries.every((sub) => allowedSub.has(sub) && stat(path.join(subDir, sub))?.isFile())) {
+          return false;
+        }
+      } else {
+        return false;
+      }
     }
     const md = fs.readFileSync(skillFile, "utf8");
     return md.includes(MESH_MANAGED_MARKER) || md.includes(LEGACY_EN_HEADER);
@@ -776,7 +1326,7 @@ export function meshInstalled(dir, home = os.homedir()) {
   return false;
 }
 
-export function installMesh(dir, selection = [], home = os.homedir(), locale = "auto") {
+export function installMesh(dir, selection = [], home = os.homedir(), locale = "auto", runtimeSummary = null) {
   const dest = primary(dir, home);
   const targetMap = getMeshTargetMap(home);
   if (selection.some((id) => !targetMap.has(id))) throw Error("Unknown mesh target");
@@ -787,20 +1337,14 @@ export function installMesh(dir, selection = [], home = os.homedir(), locale = "
       fs.mkdirSync(dest);
       created.push([dest, true]);
       const realCreated = fs.realpathSync(dest);
-      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realCreated });
-      for (const [key, value] of Object.entries(renderedFiles)) {
-        const file = path.join(dest, key);
-        fs.writeFileSync(file, value, { flag: "wx" });
-        created.push([file, false]);
-      }
+      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realCreated, runtimeSummary });
+      writeManagedMeshFiles(dest, renderedFiles, created, false);
     } else if (!meshInstalled(dir, home)) {
       throw Error("目录中已有同名技能: " + dest);
     } else {
       const realExisting = fs.realpathSync(dest);
-      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting });
-      for (const [key, value] of Object.entries(renderedFiles)) {
-        fs.writeFileSync(path.join(realExisting, key), value, "utf8");
-      }
+      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting, runtimeSummary });
+      writeManagedMeshFiles(realExisting, renderedFiles, null, true);
     }
     const realDest = fs.realpathSync(dest);
     for (const id of new Set(selection)) {
@@ -836,14 +1380,10 @@ export function uninstallMesh(dir, home = os.homedir()) {
       fs.unlinkSync(link);
     }
   }
-  for (const key of MANAGED_FILENAMES) {
-    const fp = path.join(realDest, key);
-    if (fs.existsSync(fp)) fs.unlinkSync(fp);
-  }
-  fs.rmdirSync(realDest);
+  removeOwnedMeshFiles(realDest);
 }
 
-export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = new Set(), locale = "auto") {
+export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = new Set(), locale = "auto", runtimeSummary = null) {
   const dest = primary(dir, home);
   const linkedIds = [];
   try {
@@ -853,20 +1393,13 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
       if (st?.isSymbolicLink()) fs.unlinkSync(dest);
       fs.mkdirSync(dest, { recursive: true });
       const realCreated = fs.realpathSync(dest);
-      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realCreated });
-      for (const [key, value] of Object.entries(renderedFiles)) {
-        fs.writeFileSync(path.join(dest, key), value, "utf8");
-      }
+      const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realCreated, runtimeSummary });
+      writeManagedMeshFiles(dest, renderedFiles, null, true);
     } else {
       const realExisting = fs.realpathSync(dest);
       if (owned(realExisting)) {
-        const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting });
-        for (const [key, value] of Object.entries(renderedFiles)) {
-          const fp = path.join(realExisting, key);
-          if (!fs.existsSync(fp) || fs.readFileSync(fp, "utf8") !== value) {
-            fs.writeFileSync(fp, value, "utf8");
-          }
-        }
+        const renderedFiles = buildMeshSkillFiles(locale, { skillDir: realExisting, runtimeSummary });
+        writeManagedMeshFiles(realExisting, renderedFiles, null, true);
       } else {
         return { ok: false, skipped: true, linkedIds };
       }
@@ -957,11 +1490,7 @@ export function cleanupOwnedMeshEverywhere(dir = "", home = os.homedir()) {
     if (!st || st.isSymbolicLink()) continue;
     try {
       if (owned(target)) {
-        for (const key of MANAGED_FILENAMES) {
-          const fp = path.join(target, key);
-          if (fs.existsSync(fp)) fs.unlinkSync(fp);
-        }
-        fs.rmdirSync(target);
+        removeOwnedMeshFiles(target);
         removed += 1;
       }
     } catch {}

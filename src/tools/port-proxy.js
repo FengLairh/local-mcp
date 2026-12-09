@@ -6,7 +6,7 @@ export function createPortProxyTools({ config, auth, portProxy }) {
       name: "expose_port",
       title: "Expose local port preview",
       description:
-        "Temporarily proxy a local 127.0.0.1 port (mode='local') or open a reverse WebSocket relay (mode='reverse') for a remote sandbox through LocalMCP's tunnel. Use action='open', 'list', or 'close'.",
+        "Proxy 127.0.0.1 port (mode='local') or reverse relay (mode='reverse') via tunnel. Action: open/list/close.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,

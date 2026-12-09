@@ -2,7 +2,7 @@ export function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-secret-key",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, Accept, Mcp-Session-Id, MCP-Protocol-Version, Mcp-Method, Mcp-Name, x-secret-key, X-LocalMCP-Caller",
     "Access-Control-Expose-Headers": "Mcp-Session-Id",
   };
 }
@@ -129,7 +129,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   return true;
 }
 
-export async function handleClassicStatelessRpc(req, res, body, registry, authContext, state) {
+export async function handleClassicStatelessRpc(req, res, body, registry, authContext, state, auth = null) {
   if (!body || typeof body !== "object" || Array.isArray(body) || body.jsonrpc !== "2.0" || typeof body.method !== "string") {
     return false;
   }
@@ -152,16 +152,22 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
     case "initialize": {
       const requested = String(body.params?.protocolVersion || "");
       const protocolVersion = CLASSIC_VERSIONS.includes(requested) ? requested : CLASSIC_VERSIONS[0];
-      sendJson(res, 200, {
-        jsonrpc: "2.0",
-        id: body.id,
-        result: {
-          protocolVersion,
-          capabilities: { tools: {} },
-          serverInfo: { name: state.serverName, version: state.version },
-          instructions: registry.getInstructions(),
+      const sessionId = auth?.registerMcpSession?.(body.params?.clientInfo || {}, { req, authContext });
+      sendJson(
+        res,
+        200,
+        {
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: state.serverName, version: state.version },
+            instructions: registry.getInstructions(),
+          },
         },
-      });
+        sessionId ? { "Mcp-Session-Id": sessionId } : {}
+      );
       return true;
     }
     case "ping": {

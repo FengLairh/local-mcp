@@ -257,7 +257,7 @@ async function route(req, res) {
         return sendJson(res, error instanceof RangeError ? 413 : 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid request body" } });
       }
       if (await handleModernRpc(req, res, body, registry, authContext, config.state)) return;
-      if (await handleClassicStatelessRpc(req, res, body, registry, authContext, config.state)) return;
+      if (await handleClassicStatelessRpc(req, res, body, registry, authContext, config.state, auth)) return;
     }
     const needInstructions = Array.isArray(body)
       ? body.some((item) => item?.method === "initialize")

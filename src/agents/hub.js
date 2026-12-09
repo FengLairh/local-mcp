@@ -51,6 +51,30 @@ export function parseEngineSessionTarget(rawTarget) {
   return { engine: canonical, sessionId };
 }
 
+function resolveCallerOrigin({ from_agent = "", from_session = "", reply_to = "" } = {}, caller = null) {
+  const rawFrom = String(from_agent || "").trim();
+  const rawSession = String(from_session || "").trim();
+  const rawReplyTo = String(reply_to || "").trim();
+  const callerId = String(caller?.id || "").trim();
+  const callerSession = String(caller?.sessionId || "").trim();
+  const resolvedFromAgent = rawFrom || callerId;
+  const resolvedFromSession = rawSession || callerSession;
+  const resolvedSender =
+    resolvedFromAgent && resolvedFromSession && !resolvedFromAgent.includes(resolvedFromSession)
+      ? `${resolvedFromAgent} (session: ${resolvedFromSession})`
+      : resolvedFromAgent || resolvedFromSession;
+  return {
+    resolvedFromAgent,
+    resolvedFromSession,
+    resolvedSender,
+    resolvedReplyTo: rawReplyTo,
+  };
+}
+
+function formatTaskDeliveryHeader(taskId, sender, replyTo) {
+  return `[Task ${taskId}${sender ? ` | from: ${sender}` : ""}${replyTo ? ` | reply_to: ${replyTo}` : ""}]`;
+}
+
 export class AgentHub {
   constructor({ baseDir, resolveAllowedCwd, defaultCwd, audit, providers, homeDir } = {}) {
     this.store = new AgentStore(baseDir);
@@ -134,7 +158,8 @@ export class AgentHub {
     return ready ? ready.engine : "";
   }
 
-  async listAgents({ from_agent, engine, include_sessions = true, limit = 12 } = {}) {
+  async listAgents({ from_agent, engine, include_sessions = true, limit = 12 } = {}, { caller = null } = {}) {
+    const { resolvedFromAgent } = resolveCallerOrigin({ from_agent }, caller);
     const refreshJobs = [];
     for (const provider of this.providers.values()) {
       if (typeof provider.refreshProbe === "function") {
@@ -266,22 +291,26 @@ export class AgentHub {
         discoveredSessions,
         recentTasks,
       },
-      from_agent
+      resolvedFromAgent
     );
   }
 
-  async registerAgent({
-    agent_id,
-    aliases,
-    engine,
-    role,
-    workspace,
-    delivery_mode,
-    target_id,
-    status,
-    ttl_seconds,
-    from_agent,
-  }) {
+  async registerAgent(
+    {
+      agent_id,
+      aliases,
+      engine,
+      role,
+      workspace,
+      delivery_mode,
+      target_id,
+      status,
+      ttl_seconds,
+      from_agent,
+    },
+    { caller = null } = {}
+  ) {
+    const { resolvedFromAgent } = resolveCallerOrigin({ from_agent }, caller);
     let resolvedWorkspace = "";
     if (workspace) {
       resolvedWorkspace = await this.resolveAllowedCwd(workspace);
@@ -311,7 +340,7 @@ export class AgentHub {
       deliveryMode: record.deliveryMode,
     });
 
-    const caller = from_agent || record.agentId;
+    const effectiveCaller = resolvedFromAgent || record.agentId;
     return this._withPiggyback(
       {
         ok: true,
@@ -321,7 +350,7 @@ export class AgentHub {
             record.deliveryMode === "push" && Boolean(record.targetId || record.engine === "antigravity"),
         },
       },
-      caller
+      effectiveCaller
     );
   }
 
@@ -370,25 +399,34 @@ export class AgentHub {
     }
   }
 
-  async dispatchTask({
-    target = "",
-    engine = "",
-    prompt,
-    cwd,
-    title = "",
-    model = "",
-    profile = "",
-    as_user = true,
-    headless = false,
-    wait_seconds = 0,
-    from_agent = "",
-    ttl_seconds,
-  }) {
+  async dispatchTask(
+    {
+      target = "",
+      engine = "",
+      prompt,
+      cwd,
+      title = "",
+      model = "",
+      profile = "",
+      as_user = true,
+      headless = false,
+      wait_seconds = 0,
+      from_agent = "",
+      from_session = "",
+      reply_to = "",
+      ttl_seconds,
+    },
+    { caller = null } = {}
+  ) {
     if (!String(prompt || "").trim()) {
       throw new Error("prompt is required.");
     }
-    if (from_agent) {
-      this.store.touchAgent(from_agent);
+    const { resolvedFromAgent, resolvedFromSession, resolvedSender, resolvedReplyTo } = resolveCallerOrigin(
+      { from_agent, from_session, reply_to },
+      caller
+    );
+    if (resolvedFromAgent) {
+      this.store.touchAgent(resolvedFromAgent);
     }
 
     const resolvedCwd = await this.resolveAllowedCwd(cwd);
@@ -428,7 +466,9 @@ export class AgentHub {
         task = this.store.createTask({
           engine: chosenEngine,
           targetAgent: registeredTarget.agentId,
-          fromAgent: from_agent,
+          fromAgent: resolvedFromAgent,
+          fromSession: resolvedFromSession,
+          replyTo: resolvedReplyTo,
           sessionId: registeredTarget.targetId,
           title: title || `Task for ${registeredTarget.agentId}`,
           prompt,
@@ -439,7 +479,7 @@ export class AgentHub {
         const pushRes = await this.pushTask(provider, task, {
           targetId: registeredTarget.targetId,
           title: title || `Task ${task.taskId}`,
-          message: `[Task ${task.taskId}${from_agent ? ` from ${from_agent}` : ""}]\n${prompt}`,
+          message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
           cwd: registeredTarget.workspace || resolvedCwd,
           model,
           asUser: as_user !== false,
@@ -459,7 +499,9 @@ export class AgentHub {
         task = this.store.createTask({
           engine: chosenEngine,
           targetAgent: registeredTarget.agentId,
-          fromAgent: from_agent,
+          fromAgent: resolvedFromAgent,
+          fromSession: resolvedFromSession,
+          replyTo: resolvedReplyTo,
           title: title || `Task for ${registeredTarget.agentId}`,
           prompt,
           cwd: registeredTarget.workspace || resolvedCwd,
@@ -470,9 +512,9 @@ export class AgentHub {
         });
         this.store.enqueueMessage({
           toAgent: registeredTarget.agentId,
-          fromAgent: from_agent || "orchestrator",
+          fromAgent: resolvedFromAgent || "orchestrator",
           title: title || `Task ${task.taskId}`,
-          content: prompt,
+          content: resolvedReplyTo ? `[reply_to: ${resolvedReplyTo}]\n${prompt}` : prompt,
           taskId: task.taskId,
           delivery: "inbox",
         });
@@ -511,7 +553,9 @@ export class AgentHub {
       task = this.store.createTask({
         engine: chosenEngine,
         targetAgent: shortAgent,
-        fromAgent: from_agent,
+        fromAgent: resolvedFromAgent,
+        fromSession: resolvedFromSession,
+        replyTo: resolvedReplyTo,
         sessionId: sessionSpec.sessionId,
         title: title || "Follow-up task",
         prompt,
@@ -522,7 +566,7 @@ export class AgentHub {
       const pushRes = await this.pushTask(provider, task, {
         targetId: sessionSpec.sessionId,
         title: title || `Task ${task.taskId}`,
-        message: `[Task ${task.taskId}${from_agent ? ` from ${from_agent}` : ""}]\n${prompt}`,
+        message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
         cwd: resolvedCwd,
         model,
         asUser: as_user !== false,
@@ -545,7 +589,9 @@ export class AgentHub {
       task = this.store.createTask({
         engine: "custom",
         targetAgent: cleanTarget,
-        fromAgent: from_agent,
+        fromAgent: resolvedFromAgent,
+        fromSession: resolvedFromSession,
+        replyTo: resolvedReplyTo,
         title: title || `Task for ${cleanTarget}`,
         prompt,
         cwd: resolvedCwd,
@@ -556,9 +602,9 @@ export class AgentHub {
       });
       this.store.enqueueMessage({
         toAgent: cleanTarget,
-        fromAgent: from_agent || "orchestrator",
+        fromAgent: resolvedFromAgent || "orchestrator",
         title: title || `Task ${task.taskId}`,
-        content: prompt,
+        content: resolvedReplyTo ? `[reply_to: ${resolvedReplyTo}]\n${prompt}` : prompt,
         taskId: task.taskId,
         delivery: "inbox",
       });
@@ -603,7 +649,9 @@ export class AgentHub {
       task = this.store.createTask({
         engine: resolvedEngine,
         targetAgent: registeredTarget?.agentId || resolvedEngine,
-        fromAgent: from_agent,
+        fromAgent: resolvedFromAgent,
+        fromSession: resolvedFromSession,
+        replyTo: resolvedReplyTo,
         title: title || `${resolvedEngine} task`,
         prompt,
         cwd: registeredTarget?.workspace || resolvedCwd,
@@ -705,7 +753,7 @@ export class AgentHub {
           : {}),
         task: this._formatTaskView(task),
       },
-      from_agent
+      resolvedFromAgent
     );
   }
 
@@ -740,6 +788,8 @@ export class AgentHub {
       targetAgent: task.targetAgent || undefined,
       sessionId: task.sessionId || undefined,
       fromAgent: task.fromAgent || undefined,
+      ...(task.fromSession ? { fromSession: task.fromSession } : {}),
+      ...(task.replyTo ? { replyTo: task.replyTo } : {}),
       title: task.title || undefined,
       ...(task.transport ? { transport: task.transport } : {}),
       ...(typeof task.foregroundVisible === "boolean" ? { foregroundVisible: task.foregroundVisible } : {}),
@@ -757,15 +807,20 @@ export class AgentHub {
     return view;
   }
 
-  async getOrUpdateResult({
-    task_id,
-    action = "get",
-    message = "",
-    result_text = "",
-    output_cursor,
-    max_chars = 4000,
-    from_agent = "",
-  }) {
+  async getOrUpdateResult(
+    {
+      task_id,
+      action = "get",
+      message = "",
+      result_text = "",
+      output_cursor,
+      max_chars = 4000,
+      from_agent = "",
+      from_session = "",
+    },
+    { caller = null } = {}
+  ) {
+    const { resolvedFromAgent } = resolveCallerOrigin({ from_agent, from_session }, caller);
     let task = this.store.getTask(task_id);
     if (!task) {
       throw new Error(`Task not found or expired: ${task_id}`);
@@ -795,7 +850,7 @@ export class AgentHub {
           remoteStopSupported: cancelMeta.remoteStopSupported,
           task: this._formatTaskView(task),
         },
-        from_agent
+        resolvedFromAgent
       );
     }
 
@@ -830,10 +885,10 @@ export class AgentHub {
       if (TERMINAL_TASK_STATUSES.has(task.status) && task.targetAgent) {
         this.store.setAgentStatus(task.targetAgent, "idle");
       }
-      if (task.fromAgent && task.fromAgent !== from_agent) {
+      if (task.fromAgent && task.fromAgent !== resolvedFromAgent) {
         this.store.enqueueMessage({
           toAgent: task.fromAgent,
-          fromAgent: from_agent || task.targetAgent || "agent",
+          fromAgent: resolvedFromAgent || task.targetAgent || "agent",
           title: `Task ${task.taskId} ${task.status}`,
           content: (result_text || message || task.statusMessage || "").slice(0, 1000),
           taskId: task.taskId,
@@ -841,7 +896,7 @@ export class AgentHub {
         });
       }
       await this.audit({ tool: "agent_result", action, taskId: task.taskId, status: task.status });
-      return this._withPiggyback({ ok: true, action, task: this._formatTaskView(task) }, from_agent);
+      return this._withPiggyback({ ok: true, action, task: this._formatTaskView(task) }, resolvedFromAgent);
     }
 
     task = (await this._refreshTask(task.taskId)) || task;
@@ -856,27 +911,36 @@ export class AgentHub {
         task: this._formatTaskView(task),
         output,
       },
-      from_agent
+      resolvedFromAgent
     );
   }
 
-  async notifyOrInbox({
-    action,
-    to_agent = "",
-    engine = "",
-    message = "",
-    title = "",
-    cwd = "",
-    as_user = true,
-    task_id = "",
-    from_agent = "",
-    mark_read = true,
-    include_read = false,
-    limit = 20,
-  }) {
+  async notifyOrInbox(
+    {
+      action,
+      to_agent = "",
+      engine = "",
+      message = "",
+      title = "",
+      cwd = "",
+      as_user = true,
+      task_id = "",
+      from_agent = "",
+      from_session = "",
+      reply_to = "",
+      mark_read = true,
+      include_read = false,
+      limit = 20,
+    },
+    { caller = null } = {}
+  ) {
+    const { resolvedFromAgent, resolvedSender, resolvedReplyTo } = resolveCallerOrigin(
+      { from_agent, from_session, reply_to },
+      caller
+    );
     const mode = action || (to_agent && message ? "send" : "inbox");
     if (mode === "inbox") {
-      const owner = from_agent || to_agent;
+      const owner = from_agent || to_agent || (caller?.explicit ? caller.id : "");
       if (!owner) {
         throw new Error("from_agent (or to_agent) is required when reading inbox.");
       }
@@ -894,8 +958,8 @@ export class AgentHub {
     if (!cleanTo || !String(message || "").trim()) {
       throw new Error("to_agent and message are required when sending a notification.");
     }
-    if (from_agent) {
-      this.store.touchAgent(from_agent);
+    if (resolvedFromAgent) {
+      this.store.touchAgent(resolvedFromAgent);
     }
 
     const resolvedCwd = cwd ? await this.resolveAllowedCwd(cwd) : "";
@@ -950,13 +1014,22 @@ export class AgentHub {
         const preBaseline =
           typeof provider.captureBaseline === "function" ? provider.captureBaseline(pushTargetId) : null;
         try {
+          const deliveryPrefix =
+            resolvedSender || resolvedReplyTo
+              ? `[${[
+                  resolvedSender ? `from: ${resolvedSender}` : "",
+                  resolvedReplyTo ? `reply_to: ${resolvedReplyTo}` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" | ")}] `
+              : "";
           const pushRes = await provider.pushMessage({
             targetId: pushTargetId,
-            title: title || (from_agent ? `Message from ${from_agent}` : "Agent Notification"),
-            message: from_agent ? `[From ${from_agent}] ${message}` : message,
+            title: title || (resolvedSender ? `Message from ${resolvedSender}` : "Agent Notification"),
+            message: `${deliveryPrefix}${message}`,
             cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
             asUser: as_user !== false,
-            fromAgent: from_agent || "",
+            fromAgent: resolvedFromAgent || "",
             taskId: shouldResumeTask ? task_id : undefined,
             store: shouldResumeTask ? this.store : undefined,
           });
@@ -985,9 +1058,9 @@ export class AgentHub {
     if (delivery !== "push") {
       inboxEntry = this.store.enqueueMessage({
         toAgent: reg ? reg.agentId : cleanTo,
-        fromAgent: from_agent || "external",
+        fromAgent: resolvedFromAgent || "external",
         title: title || "Notification",
-        content: message,
+        content: resolvedReplyTo ? `[reply_to: ${resolvedReplyTo}]\n${message}` : message,
         taskId: task_id,
         delivery,
       });
@@ -997,7 +1070,7 @@ export class AgentHub {
     if (shouldResumeTask) {
       updatedTask = this.store.updateTask(task_id, {
         status: "working",
-        statusMessage: `Input supplied by ${from_agent || "caller"}`,
+        statusMessage: `Input supplied by ${resolvedFromAgent || "caller"}`,
         ...(pushBaseline || {}),
         ...(pushPid ? { pid: pushPid, remoteStopSupported: true } : {}),
         ...(transport ? { transport } : {}),
@@ -1009,7 +1082,7 @@ export class AgentHub {
       tool: "agent_notify",
       action: "send",
       toAgent: reg ? reg.agentId : cleanTo,
-      fromAgent: from_agent || undefined,
+      fromAgent: resolvedFromAgent || undefined,
       delivery,
       transport: transport || undefined,
       foregroundVisible: typeof foregroundVisible === "boolean" ? foregroundVisible : undefined,
@@ -1038,7 +1111,7 @@ export class AgentHub {
         ...(inboxEntry ? { messageId: inboxEntry.messageId } : {}),
         ...(updatedTask ? { task: this._formatTaskView(updatedTask) } : {}),
       },
-      from_agent
+      resolvedFromAgent
     );
   }
 }

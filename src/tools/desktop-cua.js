@@ -346,7 +346,7 @@ export function createDesktopCuaTools({ config, auth }) {
     {
       name: "desktop_act",
       title: "Act on desktop app",
-      description: "Operate desktop apps in background via Cua Driver (click, type_text, press_key, hotkey, scroll, set_value, invoke_menu, launch_app, run_steps, verify_state).",
+      description: "Operate desktop apps in background via Cua Driver.",
       inputSchema: {
         type: "object",
         additionalProperties: false,

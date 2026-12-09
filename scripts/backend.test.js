@@ -97,7 +97,11 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
       }
       const res = await post({ jsonrpc: "2.0", id: 1, method, params }, routing);
       assert.equal(res.status, 200);
-      assert.equal(res.headers.get("mcp-session-id"), null);
+      if (method === "initialize") {
+        assert.ok(res.headers.get("mcp-session-id"), "initialize should return Mcp-Session-Id header");
+      } else {
+        assert.equal(res.headers.get("mcp-session-id"), null);
+      }
       const body = await res.json();
       assert.equal(body.error, undefined);
       return body.result;
@@ -4354,18 +4358,29 @@ test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute p
   assert.ok(enFiles["SKILL.md"].includes("Introspect First"));
   assert.ok(jaFiles["SKILL.md"].includes("動的検出"));
 
-  // Start a local mock MCP endpoint to verify all 8 mesh.mjs CLI subcommands and secret redaction.
+  // Start a local mock MCP endpoint to verify loopback passwordless connect, 401 Bearer retry, all 8 subcommands, and secret redaction.
   const secretKey = "super-secret-mesh-token-999";
   const recordedCalls = [];
+  let requireChallengeNext = false;
   const server = createHttpServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
+      const authHeader = String(req.headers.authorization || "");
+      const headerKey = String(req.headers["x-secret-key"] || "");
+      if (requireChallengeNext) {
+        if (authHeader !== `Bearer ${secretKey}`) {
+          res.writeHead(401, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "unauthorized" }));
+          return;
+        }
+        requireChallengeNext = false;
+      }
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      const headerKey = req.headers["x-secret-key"] || "";
       recordedCalls.push({
         url: req.url,
         headerKey,
+        authHeader,
         method: body.method,
         name: body.params?.name,
         args: body.params?.arguments,
@@ -4412,10 +4427,13 @@ test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute p
   await runMesh("cancel", "task-123", "user cancelled");
   await runMesh("register", "worker-1", "--engine", "codex", "--target-id", "sid-1", "--mode", "push", "--workspace", home, "--role", "dev");
   await runMesh("notify", "worker-1", "sync now", "--from", "lead", "--title", "Sync", "--task-id", "task-123");
+  requireChallengeNext = true;
   await runMesh("inbox", "worker-1", "--all");
 
   assert.equal(recordedCalls.length, 8);
-  assert.ok(recordedCalls.every((c) => c.headerKey === secretKey && !c.url.includes("secret-key")));
+  assert.ok(recordedCalls.slice(0, 7).every((c) => !c.headerKey && !c.authHeader && !c.url.includes("secret-key")));
+  assert.equal(recordedCalls[7].headerKey, "");
+  assert.equal(recordedCalls[7].authHeader, `Bearer ${secretKey}`);
   assert.deepEqual(recordedCalls[0].args, { include_sessions: true, engine: "codex", limit: 5 });
   assert.deepEqual(recordedCalls[1].args, {
     action: "send",
@@ -5462,7 +5480,9 @@ test("Claude Code live inbox wakeup (claude_inbox), per-session inboxArmed, mesh
   assert.ok(skillFiles["mesh-inbox-send.mjs"]);
   assert.match(skillFiles["SKILL.md"], /claude_inbox/);
   for (const [name, content] of Object.entries(skillFiles)) {
-    await writeFile(path.join(skillDir, name), content, "utf8");
+    const outPath = path.join(skillDir, name);
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await writeFile(outPath, content, "utf8");
   }
 
   const watchScript = path.join(skillDir, "mesh-inbox-watch.mjs");
@@ -5905,7 +5925,9 @@ test("MCP availability hints (issue + nextStep) cover all issue categories for z
   await mkdir(skillDir, { recursive: true });
   const files = buildMeshSkillFiles("zh", { skillDir });
   for (const [name, content] of Object.entries(files)) {
-    await writeFile(path.join(skillDir, name), content, "utf8");
+    const outPath = path.join(skillDir, name);
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await writeFile(outPath, content, "utf8");
   }
   const meshEnv = {
     ...process.env,
@@ -8434,6 +8456,298 @@ test("TUN detection, auto-route port-22 avoidance, proxy env stripping, and veri
     );
   } finally {
     await new Promise((resolve) => healthServer.close(resolve));
+    await manager.dispose();
+  }
+});
+
+test("universal localmcp-mesh connector supports tools/schema/call/status, caller detection, and permission-aware SKILL.md auto-refresh", async (t) => {
+  const home = await temporary(t);
+  const workDir = path.join(home, "workspace");
+  await mkdir(workDir, { recursive: true });
+  await writeFile(path.join(workDir, "alpha-connector-probe.txt"), "hello-connector", "utf8");
+
+  const { autoSyncMesh, buildMeshSkillFiles } = await import("../src/core/mesh.js");
+
+  // 1. Platform & permission-aware YAML frontmatter descriptions in zh/en/ja
+  const winFull = buildMeshSkillFiles("zh", {
+    skillDir: path.join(home, "skills"),
+    runtimeSummary: {
+      version: "0.2.4",
+      platform: "win32",
+      permissions: { ALLOW_WRITES: true, ALLOW_SHELL: true, ALLOW_GUI: true, ALLOW_OPEN: true, ALLOW_AGENTS: true },
+    },
+  });
+  assert.ok(winFull["SKILL.md"].includes("search_files（Everything 毫秒检索）"));
+  assert.ok(winFull["SKILL.md"].includes("run_powershell"));
+  assert.ok(winFull["SKILL.md"].includes("desktop_inspect/desktop_act"));
+  assert.ok(winFull["SKILL.md"].includes("expose_port"));
+  assert.ok(!winFull["SKILL.md"].includes("run_applescript"));
+  assert.ok(!winFull["mesh.mjs"].includes("@local-mcp/cli"));
+  assert.ok(winFull["mesh.mjs"].includes("localmcp-cli"));
+
+  const restrictedEn = buildMeshSkillFiles("en", {
+    skillDir: path.join(home, "skills"),
+    runtimeSummary: {
+      version: "0.2.4",
+      platform: "darwin",
+      permissions: { ALLOW_WRITES: false, ALLOW_SHELL: true, ALLOW_GUI: false, ALLOW_OPEN: false, ALLOW_AGENTS: false, ALLOW_APPLESCRIPT: true },
+    },
+  });
+  assert.ok(restrictedEn["SKILL.md"].includes("Spotlight instant search"));
+  assert.ok(restrictedEn["SKILL.md"].includes("run_applescript"));
+  assert.ok(!restrictedEn["SKILL.md"].includes("run_powershell"));
+  assert.ok(!restrictedEn["SKILL.md"].includes("desktop_inspect"));
+  assert.ok(!restrictedEn["SKILL.md"].includes("expose_port"));
+  assert.ok(!restrictedEn["SKILL.md"].includes("agent_dispatch"));
+
+  const jaDoc = buildMeshSkillFiles("ja", {
+    skillDir: path.join(home, "skills"),
+    runtimeSummary: { version: "0.2.4", platform: "linux", permissions: { ALLOW_SHELL: true } },
+  });
+  assert.ok(jaDoc["SKILL.md"].includes("動的検出"));
+  assert.ok(!jaDoc["SKILL.md"].includes("run_powershell"));
+  assert.ok(!jaDoc["SKILL.md"].includes("run_applescript"));
+
+  // 2. Live RuntimeManager + backend integration + updatePermission auto-refreshes managed SKILL.md
+  const dataDir = path.join(home, "data");
+  const manager = new RuntimeManager(root, { dataDir });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({
+    connectionMode: "local",
+    language: "zh",
+    allowedRoots: [workDir],
+    autoInjectMesh: true,
+    primarySkillDir: "",
+  });
+
+  try {
+    await manager.discoverLocalTools({ autoSync: true, homedir: home });
+    const installedSkillMdPath = path.join(home, ".agents", "skills", "localmcp-mesh", "SKILL.md");
+    const installedMeshPath = path.join(home, ".agents", "skills", "localmcp-mesh", "mesh.mjs");
+    assert.ok((await readFile(installedSkillMdPath, "utf8")).includes("desktop_inspect/desktop_act"));
+
+    // Toggling ALLOW_GUI=false via updatePermission must auto-refresh managed SKILL.md
+    await manager.discoverLocalTools({ autoSync: true, homedir: home });
+    const syncOff = autoSyncMesh("", home, new Set(["codex"]), "zh", {
+      version: "0.2.4",
+      platform: process.platform,
+      permissions: { ...manager.settings.permissions, ALLOW_GUI: false },
+    });
+    assert.equal(syncOff.ok, true);
+    assert.ok(!(await readFile(installedSkillMdPath, "utf8")).includes("desktop_inspect"));
+
+    // Restore full permissions & start real backend
+    await manager.updatePermission("ALLOW_GUI", true);
+    autoSyncMesh("", home, new Set(["codex"]), "zh", {
+      version: "0.2.4",
+      platform: process.platform,
+      permissions: manager.settings.permissions,
+    });
+
+    const state = await manager.startSession();
+    assert.equal(state.phase, "connected", state.errorMessage);
+    await manager.discoverLocalTools({ autoSync: true, homedir: home });
+    const endpoint = `http://127.0.0.1:${state.sessionPort}/mcp`;
+
+    const runConnector = async (...cliArgs) => {
+      const { stdout } = await execFileAsync(process.execPath, [installedMeshPath, ...cliArgs], {
+        cwd: workDir,
+        encoding: "utf8",
+        timeout: 12000,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          LOCALMCP_URL: endpoint,
+          CODEX_THREAD_ID: "thr_connector_e2e_99",
+        },
+      });
+      return JSON.parse(stdout);
+    };
+
+    const statusOut = await runConnector("status");
+    assert.equal(statusOut.ok, true);
+    assert.equal(statusOut.health.ok, true);
+    assert.equal(statusOut.caller.id, "codex:thr_connector_e2e_99");
+
+    const toolsCompact = await runConnector("tools", "--filter", "search");
+    assert.equal(toolsCompact.ok, true);
+    assert.ok(toolsCompact.sessionId, "tools should complete initialize handshake and get Mcp-Session-Id");
+    assert.ok(toolsCompact.tools.some((item) => item.name === "search_files"));
+    assert.equal(toolsCompact.tools[0].inputSchema, undefined);
+
+    const toolsFull = await runConnector("tools", "--filter", "computer_status", "--full");
+    assert.equal(toolsFull.tools[0].name, "computer_status");
+    assert.ok(toolsFull.tools[0].inputSchema);
+
+    const schemaOut = await runConnector("schema", "search_files");
+    assert.equal(schemaOut.ok, true);
+    assert.equal(schemaOut.name, "search_files");
+    assert.ok(schemaOut.inputSchema?.properties?.query);
+
+    const statusCall = await runConnector("call", "computer_status", "{}");
+    assert.equal(statusCall.platform, process.platform);
+    assert.equal(statusCall.caller?.id, "codex:thr_connector_e2e_99");
+    assert.equal(statusCall.caller?.sessionId, "thr_connector_e2e_99");
+
+    const searchCall = await runConnector(
+      "call",
+      "search_files",
+      "--arg",
+      "query=hello-connector",
+      "--arg",
+      `path=${workDir}`,
+      "--arg",
+      "maxResults=5"
+    );
+    assert.ok(Array.isArray(searchCall.matches));
+    assert.ok(
+      searchCall.matches.some((m) => String(m.path || "").endsWith("alpha-connector-probe.txt"))
+    );
+
+    // 4. Generated SKILL.md uses pure LF + safe YAML and agents/openai.yaml declares live MCP URL
+    const installedMdText = await readFile(installedSkillMdPath, "utf8");
+    assert.ok(!installedMdText.includes("\r"), "installed SKILL.md must use pure LF line endings");
+    const openAiYamlPath = path.join(home, ".agents", "skills", "localmcp-mesh", "agents", "openai.yaml");
+    const openAiYamlText = await readFile(openAiYamlPath, "utf8");
+    assert.ok(!openAiYamlText.includes("\r"));
+    assert.ok(openAiYamlText.includes(`http://127.0.0.1:${state.sessionPort}/mcp`));
+    const { uninstallMesh } = await import("../src/core/mesh.js");
+    uninstallMesh("", home);
+    await assert.rejects(readFile(openAiYamlPath, "utf8"));
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("transport caller identification via Mcp-Session-Id/query/header, audit log recording, and agent_* source auto-fallback", async (t) => {
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "local", allowedRoots: [dir] });
+
+  try {
+    const state = await manager.startSession();
+    assert.equal(state.phase, "connected", state.errorMessage);
+    const origin = `http://127.0.0.1:${state.sessionPort}`;
+
+    // 1. initialize returns Mcp-Session-Id and subsequent tools/call inherits clientInfo caller
+    const initRes = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "GeminiMacDesktop", version: "2.1.0", sessionId: "gem-sess-77" },
+        },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const sid = initRes.headers.get("mcp-session-id");
+    assert.ok(sid && sid.startsWith("lmcp_sid_"));
+
+    const callBySession = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        "mcp-session-id": sid,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "computer_status", arguments: {} },
+      }),
+    });
+    assert.equal(callBySession.status, 200);
+    const statusBySession = (await callBySession.json()).result.structuredContent;
+    assert.equal(statusBySession.caller.clientName, "GeminiMacDesktop");
+    assert.equal(statusBySession.caller.sessionId, "gem-sess-77");
+    assert.equal(statusBySession.caller.id, "GeminiMacDesktop:gem-sess-77");
+    assert.equal(statusBySession.caller.channel, "loopback");
+
+    // 2. Query param ?client=...&session=... also resolves caller
+    const callByQuery = await fetch(`${origin}/mcp?client=CursorIDE&session=cur-88`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "computer_status", arguments: {} },
+      }),
+    });
+    const statusByQuery = (await callByQuery.json()).result.structuredContent;
+    assert.equal(statusByQuery.caller.id, "CursorIDE:cur-88");
+
+    // 3. Audit log records caller and RuntimeManager.getLogs("audit") surfaces it
+    await new Promise((r) => setTimeout(r, 80));
+    const auditLines = (await readFile(path.join(manager.auditDir, "actions.jsonl"), "utf8"))
+      .trim()
+      .split(/\r?\n/)
+      .map((l) => JSON.parse(l));
+    assert.ok(auditLines.some((e) => e.tool === "computer_status" && e.caller === "GeminiMacDesktop:gem-sess-77"));
+    const formattedAudit = manager.readLogs("audit", 20);
+    assert.ok(formattedAudit.some((row) => row.message.includes("GeminiMacDesktop:gem-sess-77")));
+
+    // 4. Non-agent tool schemas remain untouched and tools/list stays < 16KB
+    const listRes = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }),
+    });
+    const tools = (await listRes.json()).result.tools;
+    assert.ok(JSON.stringify(tools).length < 16000);
+    const statusTool = tools.find((item) => item.name === "computer_status");
+    assert.deepEqual(Object.keys(statusTool.inputSchema.properties), ["includeSkillDetails"]);
+    const dispatchTool = tools.find((item) => item.name === "agent_dispatch");
+    assert.ok(dispatchTool.inputSchema.properties.from_agent.description);
+    assert.ok(dispatchTool.inputSchema.properties.from_session);
+    assert.ok(dispatchTool.inputSchema.properties.reply_to);
+
+    // 5. Hub auto-fills caller into agent_dispatch & agent_notify and stamps message delivery headers
+    const pushedMessages = [];
+    const fakeProviders = new Map([
+      [
+        "codex",
+        {
+          probe: () => ({ engine: "codex", installed: true, available: true, supportsPush: true }),
+          async pushMessage(opts) {
+            pushedMessages.push(opts);
+            return { transport: "agentapi", foregroundVisible: false };
+          },
+        },
+      ],
+    ]);
+    const hub = createAgentHub({
+      baseDir: path.join(dir, "hub-test"),
+      defaultCwd: dir,
+      resolveAllowedCwd: async (c) => c || dir,
+      providers: fakeProviders,
+    });
+    const caller = { id: "antigravity:ag-12", clientName: "antigravity", sessionId: "ag-12", channel: "loopback", explicit: true };
+
+    const disp = await hub.dispatchTask(
+      { target: "codex:target-99", prompt: "Verify patch", reply_to: "antigravity:ag-12" },
+      { caller }
+    );
+    assert.equal(disp.task.fromAgent, "antigravity:ag-12");
+    assert.equal(disp.task.fromSession, "ag-12");
+    assert.equal(disp.task.replyTo, "antigravity:ag-12");
+    assert.ok(pushedMessages[0].message.includes("from: antigravity:ag-12"));
+    assert.ok(pushedMessages[0].message.includes("reply_to: antigravity:ag-12"));
+
+    const notif = await hub.notifyOrInbox(
+      { action: "send", to_agent: "codex:target-99", message: "ping", reply_to: "lead-agent" },
+      { caller }
+    );
+    assert.equal(notif.delivery, "push");
+    assert.ok(pushedMessages[1].message.includes("[from: antigravity:ag-12 | reply_to: lead-agent] ping"));
+  } finally {
     await manager.dispose();
   }
 });
