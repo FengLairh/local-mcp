@@ -103,6 +103,19 @@ function findExistingAssetsWorktree() {
   return "";
 }
 
+export function commitSingleSnapshotOnAssets(wtDir, message, push = false) {
+  const tmpBranch = `assets-snap-${process.pid}`;
+  execFileSync("git", ["-C", wtDir, "checkout", "--orphan", tmpBranch], { stdio: "inherit" });
+  execFileSync("git", ["-C", wtDir, "add", "-A"], { stdio: "inherit" });
+  execFileSync("git", ["-C", wtDir, "commit", "-m", message], { stdio: "inherit" });
+  execFileSync("git", ["-C", wtDir, "branch", "-M", tmpBranch, "assets"], { stdio: "inherit" });
+  if (push) {
+    execFileSync("git", ["-C", wtDir, "push", "--force-with-lease", "origin", "assets"], {
+      stdio: "inherit",
+    });
+  }
+}
+
 async function purgeJsDelivr() {
   const urls = [
     "https://purge.jsdelivr.net/gh/ssesweb/local-mcp@assets/community/wechat-group-qr.webp",
@@ -143,15 +156,15 @@ async function main() {
 
   let wtDir = findExistingAssetsWorktree();
   let createdTempWt = false;
+  execFileSync("git", ["-C", REPO_ROOT, "fetch", "origin", "assets"], { stdio: "inherit" });
   if (!wtDir) {
     wtDir = path.join(os.tmpdir(), `local-mcp-wt-assets-${process.pid}`);
-    execFileSync("git", ["-C", REPO_ROOT, "fetch", "origin", "assets"], { stdio: "inherit" });
     execFileSync("git", ["-C", REPO_ROOT, "worktree", "add", "-B", "assets", wtDir, "origin/assets"], {
       stdio: "inherit",
     });
     createdTempWt = true;
   } else {
-    execFileSync("git", ["-C", wtDir, "pull", "--ff-only", "origin", "assets"], { stdio: "inherit" });
+    execFileSync("git", ["-C", wtDir, "reset", "--hard", "origin/assets"], { stdio: "inherit" });
   }
 
   try {
@@ -167,22 +180,14 @@ async function main() {
     };
     writeFileSync(outMeta, `${JSON.stringify(meta, null, 2)}\n`, "utf8");
 
-    execFileSync("git", ["-C", wtDir, "add", "community/wechat-group-qr.webp", "community/wechat-group-meta.json"], {
-      stdio: "inherit",
-    });
-
-    const status = execFileSync("git", ["-C", wtDir, "status", "--porcelain"], { encoding: "utf8" }).trim();
-    if (status) {
-      const msg = [
-        `chore(assets): 更新微信交流群二维码（有效期至 ${expDayLabel}）`,
-        "",
-        `将最新微信交流群二维码裁切为 360x360 WebP 并同步更新有效期元数据（expiresAt: ${expiresAt}）。`,
-      ].join("\n");
-      execFileSync("git", ["-C", wtDir, "commit", "-m", msg], { stdio: "inherit" });
-    }
+    const msg = [
+      `chore(assets): 更新外部媒体快照与微信交流群二维码（有效期至 ${expDayLabel}）`,
+      "",
+      `单提交无历史快照更新 assets 分支媒体资源（demos/、tutorials/、community/），微信群码有效期至 ${expiresAt}。`,
+    ].join("\n");
+    commitSingleSnapshotOnAssets(wtDir, msg, opts.push);
 
     if (opts.push) {
-      execFileSync("git", ["-C", wtDir, "push", "origin", "assets"], { stdio: "inherit" });
       await purgeJsDelivr();
     }
 
@@ -205,7 +210,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err?.message || err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err?.message || err);
+    process.exit(1);
+  });
+}

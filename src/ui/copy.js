@@ -620,6 +620,45 @@ const ZH_COPY = Object.freeze({
       dismissBtn: "已加群 / 不再提示",
       dismissedToast: "已关闭提示，随时可在「系统设置」扫码进群",
     },
+    quickGuide: {
+      triggerLabel: "引导",
+      triggerAria: "打开快速上手引导",
+      title: "快速上手",
+      close: "关闭",
+      doneBtn: "开始使用",
+      steps: {
+        connect: {
+          title: "连入你的网页 AI",
+          desc: "点击中心圆环开启连接，复制连接地址并粘贴到你本人的 Gemini 或 ChatGPT 自定义连接器即可调用本机工具。",
+          actionLabel: "去接入页",
+        },
+        domain: {
+          title: "绑定固定网址，免重复修改",
+          desc: "绑定 Cloudflare 域名，或复制提示词让本地 Agent 自动配好 FRP 后，重启电脑网址也不变，网页端绑一次长期有效。",
+          actionLabel: "去绑域名",
+        },
+        context: {
+          title: "预设默认指令与常用技能",
+          desc: "在「引导」关联全局 AGENTS.md 指令，在「技能」将最多 10 项常用技能置顶，云端 AI 连上时会自动优先读取。",
+          actionLabel: "连接引导",
+          secondActionLabel: "置顶技能",
+        },
+      },
+    },
+    copySecurity: {
+      ariaLabel: "连接地址安全确认",
+      title: "连接地址等同本机钥匙",
+      close: "关闭",
+      descTemp:
+        "当前为随机临时加密地址（断开即失效），仅可粘贴到你本人的 AI 客户端，请勿发给他人或群聊。若不慎外泄，点击「随机」换新密钥即可使旧地址作废。",
+      descFixed:
+        "当前为专属固定地址，仅可粘贴到你本人的 AI 客户端，请勿发给他人或群聊。若不慎外泄，点击「随机」换新密钥即可使旧地址作废。",
+      confirmBtn: "知晓并复制",
+    },
+    trayLightweightNotice: {
+      title: "已转入托盘轻量运行",
+      body: "界面内存已自动释放，连接保持在线；点击托盘图标可随时打开。",
+    },
     toolNames: {
       computer_status: "本机状态",
       list_roots: "授权目录",
@@ -1272,6 +1311,45 @@ const EN_COPY = Object.freeze({
       dismissBtn: "Joined / Don't Show Again",
       dismissedToast: "Dismissed; find the community QR anytime in Settings",
     },
+    quickGuide: {
+      triggerLabel: "Guide",
+      triggerAria: "Open quick guide",
+      title: "Quick Start",
+      close: "Close",
+      doneBtn: "Get Started",
+      steps: {
+        connect: {
+          title: "Connect Your Web AI",
+          desc: "Click the center ring to start, then copy the connector URL into your own Gemini or ChatGPT custom MCP connector.",
+          actionLabel: "Open Connect",
+        },
+        domain: {
+          title: "Pin a Permanent URL",
+          desc: "Bind your Cloudflare domain or let your local AI Agent configure FRP automatically so the URL stays fixed across reboots.",
+          actionLabel: "Bind Domain",
+        },
+        context: {
+          title: "Preset Instructions & Top Skills",
+          desc: "Link your global AGENTS.md in Guide and pin up to 10 go-to skills in Skills so cloud AI applies your habits immediately.",
+          actionLabel: "Open Guide",
+          secondActionLabel: "Pin Skills",
+        },
+      },
+    },
+    copySecurity: {
+      ariaLabel: "Connector URL security notice",
+      title: "Keep Your Connector URL Private",
+      close: "Close",
+      descTemp:
+        "This temporary encrypted URL expires on disconnect and acts as a key to your authorized folders. Paste it only into your own AI client and never share it publicly. Rotate the key anytime to revoke old links.",
+      descFixed:
+        "This fixed URL acts as a key to your authorized folders. Paste it only into your own AI client and never share it publicly. Rotate the key anytime to revoke old links.",
+      confirmBtn: "Got It & Copy",
+    },
+    trayLightweightNotice: {
+      title: "Running Lightweight in System Tray",
+      body: "UI memory has been freed while your MCP connection stays active.",
+    },
     toolNames: {
       computer_status: "System Status",
       list_roots: "List Roots",
@@ -1923,6 +2001,45 @@ const JA_COPY = Object.freeze({
       moreContactBtn: "連絡先一覧",
       dismissBtn: "参加済み / 今後表示しない",
       dismissedToast: "非表示にしました。「設定」からいつでも再表示できます",
+    },
+    quickGuide: {
+      triggerLabel: "ガイド",
+      triggerAria: "クイックガイドを開く",
+      title: "クイックガイド",
+      close: "閉じる",
+      doneBtn: "はじめる",
+      steps: {
+        connect: {
+          title: "クラウド AI に接続",
+          desc: "中央リングで接続を開始し、コピーした接続 URL をご自身の Gemini や ChatGPT のカスタムコネクタに貼り付けます。",
+          actionLabel: "接続画面へ",
+        },
+        domain: {
+          title: "専用 URL を固定",
+          desc: "Cloudflare ドメイン連携や Agent 自動 FRP 設定を使えば、再起動しても URL が変わらず再登録の手間がありません。",
+          actionLabel: "ドメイン設定へ",
+        },
+        context: {
+          title: "標準ルールと常用スキルを設定",
+          desc: "「ガイド」で AGENTS.md を関連付け、「スキル」で最大 10 個の常用スキルをピン留めすると接続時に優先適用されます。",
+          actionLabel: "ガイド設定",
+          secondActionLabel: "スキル固定",
+        },
+      },
+    },
+    copySecurity: {
+      ariaLabel: "接続 URL のセキュリティ確認",
+      title: "接続 URL は端末の鍵と同等です",
+      close: "閉じる",
+      descTemp:
+        "この一時暗号化 URL（切断で失効）は許可フォルダへのアクセス鍵を含みます。ご自身の AI クライアントのみに貼り付け、第三者へ共有しないでください。キーを更新すると旧 URL は即座に無効になります。",
+      descFixed:
+        "この固定 URL は許可フォルダへのアクセス鍵を含みます。ご自身の AI クライアントのみに貼り付け、第三者へ共有しないでください。キーを更新すると旧 URL は即座に無効になります。",
+      confirmBtn: "理解してコピー",
+    },
+    trayLightweightNotice: {
+      title: "トレイで軽量動作中",
+      body: "UI メモリを解放し、バックグラウンドで接続を維持しています。",
     },
     toolNames: {
       computer_status: "システム状態",

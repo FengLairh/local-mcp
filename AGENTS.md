@@ -23,12 +23,16 @@
 
 ### 1.2 分支与外部媒体资源隔离（`main` 与 `assets` 孤儿分支）
 
-- **`main` 分支职责**：承载源码、构建与测试脚本、核心文档，以及客户端离线运行所需的极小体积永久静态资源（`docs/badges/*.svg`、内置离线字体 `chakra-petch-*.woff2`、永久有效的 QQ 交流群二维码 `qq-group-qr.webp` 与作者个人微信兜底二维码 `wechat-qr.webp`）。
-- **独立孤儿分支 `assets`（`origin/assets`）职责**：统一托管大体积三语真实界面演示动图（`demos/step*-{zh,en,ja}.webp`）以及周期性动态轮换的外部社群媒体（`community/wechat-group-qr.webp` 360×360 二维码与 `community/wechat-group-meta.json` 有效期元数据），保持 `main` 提交历史纯净、主干 CI 零无谓触发且安装包体积精简。
-- **引用与自动降级机制**：
+- **`main` 分支职责**：承载源码、构建与测试脚本、核心文档，以及客户端离线运行所需的极小体积永久静态资源（`docs/badges/*.svg`、内置离线字体 `chakra-petch-*.woff2`、永久有效的 QQ 交流群二维码 `qq-group-qr.webp` 与作者个人微信兜底二维码 `wechat-qr.webp`），保持主线与增量热更包（`~630 KB`）零大体积媒体负担。
+- **独立孤儿分支 `assets`（`origin/assets`）三目录职责与单提交防膨胀规范**：
+  - `demos/`：三语 README 真实界面大屏演示动图（`step*-{zh,en,ja}.webp`）。
+  - `tutorials/`：桌面端快速上手弹窗按语言懒加载的真实界面交互动图（`{connect,domain,context}-{zh,en,ja}.webp` 与 `manifest.json`）。
+  - `community/`：周期性动态轮换的外部社群媒体（`wechat-group-qr.webp` `360×360` 二维码与 `wechat-group-meta.json` 有效期元数据）。
+  - **单提交无历史快照**：更新 `assets` 分支统一使用无父孤儿单提交快照（`git checkout --orphan` + `git push --force-with-lease origin assets`），完整保留 `demos/`、`tutorials/`、`community/` 当前最新文件且零历史废弃二进制堆积。
+- **引用、自动化录制与降级机制**：
   - 三语文档统一使用 `https://raw.githubusercontent.com/ssesweb/local-mcp/assets/<path>` 引用 `assets` 分支媒体资源。
-  - 桌面端展示微信交流群二维码时，优先读取 `assets` 分支 `community/wechat-group-meta.json` 校验 `expiresAt` 有效期，并通过 jsDelivr CDN 与 GitHub Raw 双源（附带 `updatedAt` 版本参数破除旧缓存）加载 `community/wechat-group-qr.webp`；遇到离线、请求失败或二维码超过 `expiresAt` 有效期时，自动回退展示内置永久有效的作者个人微信二维码（`wechat-qr.webp`）。
-  - 轮换微信群二维码时运行 `node scripts/update-wechat-group-qr.mjs <二维码截图路径> --push`，自动通过临时 `assets` 工作树完成 `360×360` 居中裁切、有效期元数据更新、远端 `origin/assets` 推送与 jsDelivr 缓存刷新，无需客户端发版或下发热更包。
+  - 桌面端教程动图与微信群二维码均优先通过 jsDelivr CDN 与 GitHub Raw 双源按需拉取：教程动图按当前界面语言单图加载并以内置矢量示意图作为离线兜底；微信群码校验 `expiresAt` 有效期，离线或过期时自动回退至内置个人微信码（`wechat-qr.webp`）。
+  - 重录三语快速上手交互动图时运行 `node scripts/build-guide-demos.mjs --push`；轮换微信群二维码时运行 `node scripts/update-wechat-group-qr.mjs <二维码截图路径> --push`，均自动完成单提交快照推送与 jsDelivr 缓存刷新，无需客户端发版。
 
 ### 1.3 文档体系与单一职责映射
 

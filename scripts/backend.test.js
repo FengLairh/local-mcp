@@ -6668,3 +6668,59 @@ test("macOS quarantine helper and multi-engine dispatch/pushMessage gracefully d
   assert.equal(sessionPushErr.structuredContent?.engine, "codex");
   assert.match(sessionPushErr.structuredContent?.nextStep || "", /npm i -g @openai\/codex/);
 });
+
+test("onboarding, copy-security ack, and tray-lightweight flags persist, hot-sync, reset, and cover zh/en/ja copy", async (t) => {
+  const { getUiCopy } = await import("../src/ui/copy.js");
+  for (const loc of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.desktop?.quickGuide?.title);
+    assert.ok(copy.desktop?.quickGuide?.doneBtn);
+    for (const stepId of ["connect", "domain", "context"]) {
+      assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.title);
+      assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.desc);
+      assert.ok(copy.desktop.quickGuide.steps?.[stepId]?.actionLabel);
+    }
+    assert.ok(copy.desktop?.copySecurity?.title);
+    assert.ok(copy.desktop?.copySecurity?.confirmBtn);
+    assert.ok(copy.desktop?.copySecurity?.descTemp);
+    assert.ok(copy.desktop?.copySecurity?.descFixed);
+    assert.ok(copy.desktop?.trayLightweightNotice?.title);
+    assert.ok(copy.desktop?.trayLightweightNotice?.body);
+  }
+
+  const dataDir = await realpath(await temporary(t));
+  const manager = new RuntimeManager(root, { dataDir });
+
+  const initSnap = manager.getSnapshot();
+  assert.equal(initSnap.settings.onboardingDismissed, false);
+  assert.equal(initSnap.settings.copySecurityAcked, false);
+  assert.equal(initSnap.settings.trayLightweightNotified, false);
+
+  manager.saveSettings({
+    onboardingDismissed: true,
+    copySecurityAcked: true,
+  });
+  const afterAck = manager.getSnapshot();
+  assert.equal(afterAck.settings.onboardingDismissed, true);
+  assert.equal(afterAck.settings.copySecurityAcked, true);
+  assert.equal(afterAck.settings.trayLightweightNotified, false);
+
+  // External disk write hot-syncs cleanly
+  const settingsFile = path.join(dataDir, ".mcp-artifacts", "desktop-settings.json");
+  const diskJson = JSON.parse(await readFile(settingsFile, "utf8"));
+  diskJson.trayLightweightNotified = true;
+  diskJson.copySecurityAcked = false;
+  await utimes(settingsFile, new Date(), new Date(Date.now() + 2500));
+  await writeFile(settingsFile, JSON.stringify(diskJson, null, 2));
+  await utimes(settingsFile, new Date(), new Date(Date.now() + 3000));
+  manager.syncSettingsFromDiskIfChanged({ emit: false });
+  const afterDisk = manager.getSnapshot();
+  assert.equal(afterDisk.settings.trayLightweightNotified, true);
+  assert.equal(afterDisk.settings.copySecurityAcked, false);
+
+  // Factory reset clears all one-time acknowledgements back to false
+  const afterReset = await manager.factoryReset({ clearGuide: false, homedir: dataDir });
+  assert.equal(afterReset.settings.onboardingDismissed, false);
+  assert.equal(afterReset.settings.copySecurityAcked, false);
+  assert.equal(afterReset.settings.trayLightweightNotified, false);
+});

@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CircleHelp,
   Eye,
   EyeOff,
   FileText,
@@ -36,6 +37,7 @@ import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
+import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
 import { getUiCopy, pickLocalizedNotes, resolveUiLocale } from "../../src/ui/copy.js";
 import { renderQrSvg } from "../../src/ui/qr.js";
 
@@ -1156,6 +1158,11 @@ export default function App() {
   const [showKeyInput, setShowKeyInput] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
   const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
+  const [manualGuideOpen, setManualGuideOpen] = useState(false);
+  const [autoGuideClosedSession, setAutoGuideClosedSession] = useState(false);
+  const [sessionOnboardingAcked, setSessionOnboardingAcked] = useState(false);
+  const [copySecurityOpen, setCopySecurityOpen] = useState(false);
+  const [sessionCopyAcked, setSessionCopyAcked] = useState(false);
   const [communityQrTab, setCommunityQrTab] = useState("wechat");
   const [wechatQrSourceIdx, setWechatQrSourceIdx] = useState(0);
   const [wechatGroupVersion, setWechatGroupVersion] = useState(() => new Date().toISOString().slice(0, 10));
@@ -1555,10 +1562,15 @@ export default function App() {
       if (next.phase !== "connected") setRemoteQrOpen(false);
       if (becameConnected) {
         const nextCopy = getUiCopy(next?.settings?.language || "auto");
-        api
-          .invoke("copyConnectorUrl")
-          .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
-          .catch(() => {});
+        const isLocalConn = next?.settings?.connectionMode === "local";
+        if (!isLocalConn && !next?.settings?.copySecurityAcked) {
+          setCopySecurityOpen(true);
+        } else {
+          api
+            .invoke("copyConnectorUrl")
+            .then(() => pushToast(nextCopy.desktop.connect.autoCopiedToast))
+            .catch(() => {});
+        }
       }
     });
 
@@ -2154,7 +2166,18 @@ export default function App() {
           </div>
         </div>
 
-        <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "pr-1" : ""}`}>
+        <div className={`flex h-full items-center gap-2.5 ${state.platform === "darwin" ? "pr-1" : ""}`}>
+          <button
+            type="button"
+            aria-label={dCopy.quickGuide.triggerAria}
+            title={dCopy.quickGuide.triggerAria}
+            onClick={() => setManualGuideOpen(true)}
+            className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1 rounded-[2px] px-2 text-[13px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+          >
+            <CircleHelp size={14} strokeWidth={1.8} className="shrink-0" />
+            <span>{dCopy.quickGuide.triggerLabel}</span>
+          </button>
+
           <span
             className={`inline-flex items-center gap-1.5 font-mono text-[13px] font-semibold tracking-wide ${
               state.phase === "connected"
@@ -2613,6 +2636,10 @@ export default function App() {
                               size="sm"
                               className="hg-accent-chip flex-1 border border-foreground/15 font-semibold hover:opacity-90"
                               onClick={async () => {
+                                if (!local && !state.settings.copySecurityAcked && !sessionCopyAcked) {
+                                  setCopySecurityOpen(true);
+                                  return;
+                                }
                                 await api.invoke("copyConnectorUrl");
                                 setCopiedFlag(true);
                                 pushToast(local ? dCopy.connect.copiedLocalToast : dCopy.connect.copiedTunnelToast);
@@ -4141,7 +4168,7 @@ export default function App() {
                   </div>
 
                   {/* Block 05: Cloudflare Custom Domain */}
-                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                  <div data-settings-sec="cloudflare" className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex min-w-0 items-baseline gap-2.5">
                         <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 05 // CLOUDFLARE ]</span>
@@ -4951,6 +4978,75 @@ export default function App() {
       </div>
 
       {/* Remote Web Cockpit QR Modal */}
+      <QuickGuideModal
+        open={
+          manualGuideOpen ||
+          (!state.settings.onboardingDismissed && !sessionOnboardingAcked && !autoGuideClosedSession)
+        }
+        copy={dCopy.quickGuide}
+        resolvedLang={resolvedLang}
+        onCloseOnly={() => {
+          if (manualGuideOpen) {
+            setManualGuideOpen(false);
+          } else {
+            setAutoGuideClosedSession(true);
+          }
+        }}
+        onAckAndClose={() => {
+          setManualGuideOpen(false);
+          setAutoGuideClosedSession(true);
+          setSessionOnboardingAcked(true);
+          if (!state.settings.onboardingDismissed) {
+            void updateSetting({ onboardingDismissed: true });
+          }
+        }}
+        onNavigate={(stepId, slot) => {
+          setManualGuideOpen(false);
+          setAutoGuideClosedSession(true);
+          setSessionOnboardingAcked(true);
+          if (!state.settings.onboardingDismissed) {
+            void updateSetting({ onboardingDismissed: true });
+          }
+          if (stepId === "connect") {
+            setView("connect");
+          } else if (stepId === "domain") {
+            setView("settings");
+            setTimeout(() => {
+              document
+                .querySelector('[data-settings-sec="cloudflare"]')
+                ?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }, 90);
+          } else if (stepId === "context") {
+            if (slot === "secondary") {
+              setSkillScopeJump("");
+              setView("skills");
+            } else {
+              setView("guide");
+            }
+          }
+        }}
+      />
+
+      <CopySecurityModal
+        open={copySecurityOpen}
+        copy={dCopy.copySecurity}
+        isFixedEndpoint={
+          state.activeProvider === "cloudflare_auth" ||
+          state.activeProvider === "frp_custom" ||
+          curProvider === "cloudflare_auth" ||
+          curProvider === "frp_custom"
+        }
+        onCloseOnly={() => setCopySecurityOpen(false)}
+        onAckAndCopy={async () => {
+          setCopySecurityOpen(false);
+          setSessionCopyAcked(true);
+          await updateSetting({ copySecurityAcked: true });
+          await api.invoke("copyConnectorUrl");
+          setCopiedFlag(true);
+          pushToast(dCopy.connect.copiedTunnelToast);
+          setTimeout(() => setCopiedFlag(false), 1600);
+        }}
+      />
       <AnimatePresence>
         {remoteQrOpen && state.webUiUrl && (
           <motion.div
