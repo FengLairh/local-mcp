@@ -2,7 +2,7 @@
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import assert from "node:assert/strict";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID, createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
@@ -50,9 +50,11 @@ import {
   findBundledCodexCandidates,
   findBundledDshCandidates,
   findBundledZCodeCandidates,
+  mintDshAuthCookie,
+  readDshBrowserSessionSecret,
 } from "../src/agents/providers.js";
 import { pushViaCua } from "../src/agents/cua-push.js";
-import { createSessionController } from "../src/ui/sessions.js";
+import { createSessionController, scanZCodeSessions } from "../src/ui/sessions.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../src/core/mesh.js";
@@ -4630,4 +4632,336 @@ test("skills exposure toggles isolate MCP instructions and computer_status witho
   assert.equal(await readFile(path.join(primaryCustomDir, exposedName, "SKILL.md"), "utf8"), exposedMd);
   assert.equal(await readFile(path.join(primaryCustomDir, hiddenName, "SKILL.md"), "utf8"), hiddenMd);
   assert.equal(buildServerInstructions({ config }).includes(hiddenName), false);
+});
+
+test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queues prompts, inspects/cancels, and degrades cleanly", async t => {
+  const dir = await temporary(t);
+  const dshHome = path.join(dir, ".dsh");
+  const wsDir = path.join(dir, "workspace");
+  await mkdir(dshHome, { recursive: true });
+  await mkdir(wsDir, { recursive: true });
+
+  const b64u = (buf) =>
+    Buffer.from(buf).toString("base64").replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/g, "");
+  const secretBytes = Buffer.alloc(32, 0x4b);
+  const secretStr = b64u(secretBytes);
+  await writeFile(
+    path.join(dshHome, ".credentials.yaml"),
+    [
+      "version: 1",
+      "records:",
+      "  client-connection/browser-session:",
+      "    kind: grant",
+      "    payload:",
+      "      version: 1",
+      `      secret: ${secretStr}`,
+      "refs:",
+      "  DEEPSEEK_API_KEY: test-key",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const loadedSecret = readDshBrowserSessionSecret(dshHome);
+  assert.ok(Buffer.isBuffer(loadedSecret));
+  assert.equal(loadedSecret.equals(secretBytes), true);
+
+  const rpcCalls = [];
+  let serverOnline = true;
+  let sessionRunning = true;
+  let sessionPendingInput = [];
+  const createdSessions = [{ sessionId: "session-aaaaaaaa-1111-2222-3333-444444444444", blank: false }];
+
+  const server = createHttpServer(async (req, res) => {
+    if (!serverOnline) {
+      res.writeHead(503);
+      res.end("offline");
+      return;
+    }
+    const host = req.headers.host || "";
+    const expectedCookieName = `dsh-auth-${b64u(createHash("sha256").update(host).digest())}`;
+    const cookieHeader = String(req.headers.cookie || "");
+    const pair = cookieHeader.split(";").map((s) => s.trim()).find((s) => s.startsWith(`${expectedCookieName}=`));
+    if (!pair) {
+      res.writeHead(401);
+      res.end("missing auth cookie");
+      return;
+    }
+    const tokenVal = pair.slice(expectedCookieName.length + 1);
+    const [ver, bodyB64, sigB64] = tokenVal.split(".");
+    const expectedSig = b64u(createHmac("sha256", secretBytes).update(bodyB64).digest());
+    if (ver !== "v1" || sigB64 !== expectedSig) {
+      res.writeHead(401);
+      res.end("invalid signature");
+      return;
+    }
+
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const envelope = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    assert.equal(envelope.type, "client-request");
+    const method = req.url.replace(/^\/api\//, "");
+    assert.equal(envelope.method, method);
+    const args = envelope.payload?.args || {};
+    rpcCalls.push({ method, args });
+
+    const reply = (value) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ type: "server-response", rpcId: envelope.rpcId, result: { ok: true, value } }));
+    };
+
+    if (method === "session/list") {
+      assert.ok("_request" in args);
+      return reply({ items: createdSessions });
+    }
+    if (method === "workspace/create") {
+      assert.equal(args.request.path, wsDir);
+      return reply({ workspace: { workspaceId: "ws-001", path: wsDir }, created: true });
+    }
+    if (method === "session/create") {
+      assert.equal(args.request.workspaceId, "ws-001");
+      const sid = "session-bbbbbbbb-1111-2222-3333-444444444444";
+      createdSessions.push({ sessionId: sid, blank: true });
+      return reply({ sessionId: sid, agentPreset: "standard" });
+    }
+    if (method === "session/prompt") {
+      assert.equal(args.request.mode, "queue");
+      assert.ok(Array.isArray(args.request.content) && args.request.content[0].type === "text");
+      return reply({ accepted: true });
+    }
+    if (method === "session/state") {
+      return reply({ cursor: 4, active: true, running: sessionRunning, queue: [], pendingInput: sessionPendingInput });
+    }
+    if (method === "session/events") {
+      return reply({
+        records: [
+          { type: "assistant/message", message: { role: "assistant", content: [{ type: "text", text: "DSH live done" }] } },
+        ],
+      });
+    }
+    if (method === "session/cancel") {
+      sessionRunning = false;
+      return reply({ accepted: true });
+    }
+    res.writeHead(404);
+    res.end("unknown");
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+  const serverUrl = `http://127.0.0.1:${port}`;
+
+  // Verify mintDshAuthCookie directly
+  const sampleCookie = mintDshAuthCookie(`127.0.0.1:${port}`, secretBytes);
+  assert.ok(sampleCookie.includes("=v1."));
+
+  const spawnCalls = [];
+  const dsh = createDshAdapter({
+    findBin: () => "dsh.cmd",
+    dshHome,
+    serverUrls: [serverUrl],
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      return { pid: process.pid };
+    },
+  });
+
+  await dsh.refreshProbe();
+  const onlineProbe = dsh.probe();
+  assert.equal(onlineProbe.available, true);
+  assert.equal(onlineProbe.running, true);
+  assert.equal(onlineProbe.supportsPush, true);
+  assert.equal(onlineProbe.foregroundPush, true);
+  assert.equal(onlineProbe.queueSupported, true);
+  assert.equal(onlineProbe.transport, "dsh_http");
+  assert.match(onlineProbe.foregroundHint, /DSH HTTP RPC/);
+
+  const dispatched = await dsh.dispatch({ prompt: "run foreground task", cwd: wsDir });
+  assert.equal(dispatched.transport, "dsh_http");
+  assert.equal(dispatched.foregroundVisible, true);
+  assert.equal(dispatched.remoteStopSupported, true);
+  assert.equal(dispatched.sessionId, "session-bbbbbbbb-1111-2222-3333-444444444444");
+
+  // Bare UUID target resolves canonically to session-<uuid> from live session/list
+  const pushed = await dsh.pushMessage({
+    targetId: "aaaaaaaa-1111-2222-3333-444444444444",
+    message: "follow up live",
+    cwd: wsDir,
+  });
+  assert.equal(pushed.delivered, true);
+  assert.equal(pushed.queued, true);
+  assert.equal(pushed.transport, "dsh_http");
+  assert.equal(pushed.foregroundVisible, true);
+  assert.equal(pushed.sessionId, "session-aaaaaaaa-1111-2222-3333-444444444444");
+  const lastPromptCall = rpcCalls.filter((c) => c.method === "session/prompt").pop();
+  assert.equal(lastPromptCall.args.request.sessionId, "session-aaaaaaaa-1111-2222-3333-444444444444");
+
+  sessionPendingInput = ["approval"];
+  const inspectedWaiting = await dsh.inspect({ status: "working", transport: "dsh_http", sessionId: dispatched.sessionId });
+  assert.equal(inspectedWaiting.status, "input_required");
+
+  sessionPendingInput = [];
+  sessionRunning = false;
+  const inspectedDone = await dsh.inspect({ status: "working", transport: "dsh_http", sessionId: dispatched.sessionId });
+  assert.equal(inspectedDone.status, "completed");
+  assert.equal(inspectedDone.result.summary, "DSH live done");
+
+  const cancelled = await dsh.cancel({ transport: "dsh_http", sessionId: dispatched.sessionId });
+  assert.equal(cancelled.remoteStopSupported, true);
+  assert.equal(cancelled.cancelled, true);
+
+  // Degrade to L2 headless CLI when DSH HTTP server goes offline
+  serverOnline = false;
+  await dsh.refreshProbe();
+  const offlineProbe = dsh.probe();
+  assert.equal(offlineProbe.foregroundPush, false);
+  assert.equal(offlineProbe.queueSupported, false);
+  assert.equal(offlineProbe.transport, "dsh_cli");
+
+  const fallbackPush = await dsh.pushMessage({
+    targetId: "aaaaaaaa-1111-2222-3333-444444444444",
+    message: "cli fallback",
+    cwd: wsDir,
+  });
+  assert.equal(fallbackPush.transport, "dsh_cli");
+  assert.equal(fallbackPush.foregroundVisible, false);
+  assert.equal(spawnCalls.length, 1);
+  assert.deepEqual(spawnCalls[0].args, ["--profile", "headless", "--session-id", "aaaaaaaa-1111-2222-3333-444444444444", "--json", "cli fallback"]);
+});
+
+test("ZCode adapter routes accurately between L2 CLI and L3 CUA and scanZCodeSessions discovers SQLite sessions", async t => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  const zDbDir = path.join(homeDir, ".zcode", "cli", "db");
+  await mkdir(zDbDir, { recursive: true });
+
+  let zcodeWindowOpen = true;
+  const cuaCalls = [];
+  const mockCua = {
+    async callTool(name, args) {
+      cuaCalls.push({ name, args });
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: zcodeWindowOpen
+              ? [{ window_id: 301, pid: 5001, app_name: "ZCode", title: "ZCode", bounds: { x: 0, y: 0, width: 1200, height: 800 }, is_on_screen: true, minimized: false, z_index: 5 }]
+              : [],
+          },
+        };
+      }
+      if (name === "get_window_state") {
+        return {
+          structuredContent: {
+            ui_tree_revision: 3,
+            elements: [
+              { element_token: "z001:1", role: "TextArea", name: "提出后续修改要求", frame: { x: 400, y: 700, width: 420, height: 60 } },
+            ],
+          },
+        };
+      }
+      if (name === "clipboard_read") return { structuredContent: { text: "" } };
+      return { structuredContent: { ok: true } };
+    },
+  };
+
+  const spawnCalls = [];
+  const zcode = createZCodeAdapter({
+    findBin: () => "entry.cjs",
+    cuaClient: mockCua,
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      return { pid: process.pid };
+    },
+  });
+
+  await zcode.refreshProbe();
+  const winOpenProbe = zcode.probe();
+  assert.equal(winOpenProbe.windowDetected, true);
+  assert.equal(winOpenProbe.foregroundPush, true);
+  assert.equal(winOpenProbe.queueSupported, false);
+  assert.equal(winOpenProbe.transport, "cua_ui");
+
+  // Foreground push uses CUA L3 when foreground=true
+  const cuaPush = await zcode.pushMessage({ targetId: "sess_test_1", message: "hello zcode ui", foreground: true, cwd: dir });
+  assert.equal(cuaPush.transport, "cua_ui");
+  assert.equal(cuaPush.foregroundVisible, true);
+  assert.ok(cuaCalls.some((c) => c.name === "type_text" && c.args.text === "hello zcode ui"));
+
+  // Explicit targetId without foreground uses L2 CLI resume cleanly
+  const cliPush = await zcode.pushMessage({ targetId: "sess_test_1", message: "resume zcode cli", cwd: dir });
+  assert.equal(cliPush.transport, "zcode_cli");
+  assert.equal(cliPush.foregroundVisible, false);
+  assert.deepEqual(spawnCalls[0].args, ["--json", "--resume", "sess_test_1", "--cwd", dir, "-p", "resume zcode cli"]);
+
+  zcodeWindowOpen = false;
+  await zcode.refreshProbe({ force: true });
+  const winClosedProbe = zcode.probe();
+  assert.equal(winClosedProbe.windowDetected, false);
+  assert.equal(winClosedProbe.foregroundPush, false);
+  assert.equal(winClosedProbe.transport, "zcode_cli");
+
+  // Test scanZCodeSessions if node:sqlite is supported on current Node runtime
+  let DatabaseSync = null;
+  try {
+    ({ DatabaseSync } = await import("node:sqlite"));
+  } catch {}
+  if (DatabaseSync) {
+    const dbFile = path.join(zDbDir, "db.sqlite");
+    const db = new DatabaseSync(dbFile);
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER, time_deleted INTEGER, last_outcome TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, sequence INTEGER, data TEXT);
+      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, sequence INTEGER, data TEXT);
+    `);
+    const now = Date.now();
+    db.prepare("INSERT INTO session VALUES (?, NULL, ?, ?, ?, ?, NULL, NULL, 'completed')").run(
+      "sess_zcode_sqlite_1",
+      dir,
+      "ZCode SQLite Session",
+      now - 5000,
+      now
+    );
+    db.prepare("INSERT INTO message VALUES (?, ?, 1, ?)").run(
+      "msg_u1",
+      "sess_zcode_sqlite_1",
+      JSON.stringify({ role: "user", time: { created: now - 4000 } })
+    );
+    db.prepare("INSERT INTO part VALUES (?, ?, ?, 0, ?)").run(
+      "part_u1",
+      "msg_u1",
+      "sess_zcode_sqlite_1",
+      JSON.stringify({ type: "text", text: "Check ZCode session discovery" })
+    );
+    db.prepare("INSERT INTO message VALUES (?, ?, 2, ?)").run(
+      "msg_a1",
+      "sess_zcode_sqlite_1",
+      JSON.stringify({ role: "assistant", time: { created: now - 1000 } })
+    );
+    db.prepare("INSERT INTO part VALUES (?, ?, ?, 0, ?)").run(
+      "part_a1",
+      "msg_a1",
+      "sess_zcode_sqlite_1",
+      JSON.stringify({ type: "text", text: "ZCode timeline ready" })
+    );
+    db.close();
+
+    const scanned = scanZCodeSessions(homeDir, "zcode:sess_zcode_sqlite_1");
+    assert.equal(scanned.length, 1);
+    assert.equal(scanned[0].id, "zcode:sess_zcode_sqlite_1");
+    assert.equal(scanned[0].title, "ZCode SQLite Session");
+    assert.equal(scanned[0].preview, "ZCode timeline ready");
+    assert.ok(Array.isArray(scanned[0].timeline) && scanned[0].timeline.length === 2);
+
+    const hub = createAgentHub({
+      baseDir: path.join(dir, "hub"),
+      defaultCwd: dir,
+      homeDir,
+      providers: new Map([["zcode", zcode]]),
+    });
+    const listed = await hub.listAgents({ include_sessions: true, limit: 10 });
+    const found = listed.discoveredSessions.find((s) => s.engine === "zcode" && s.sessionId === "sess_zcode_sqlite_1");
+    assert.ok(found);
+    assert.equal(found.supportsPush, true);
+    assert.equal(found.transport, "zcode_cli");
+  }
 });

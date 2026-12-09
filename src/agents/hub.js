@@ -8,6 +8,7 @@ import {
   scanCodexSessions,
   scanDshSessions,
   scanOpenCodeSessions,
+  scanZCodeSessions,
 } from "../ui/sessions.js";
 
 const ENGINE_ALIASES = new Map([
@@ -173,6 +174,7 @@ export class AgentHub {
         ["claude", scanClaudeSessions],
         ["dsh", scanDshSessions],
         ["opencode", scanOpenCodeSessions],
+        ["zcode", scanZCodeSessions],
       ];
       for (const [engName, scanner] of scannerByEngine) {
         if (!wantEngine(engName)) continue;

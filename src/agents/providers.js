@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1840,13 +1841,300 @@ export function createOpenCodeAdapter({
   };
 }
 
-export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient } = {}) {
+function encodeBase64Url(buf) {
+  return Buffer.from(buf)
+    .toString("base64")
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/g, "");
+}
+
+function decodeBase64Url(value) {
+  const str = String(value || "").trim();
+  if (!/^[A-Za-z0-9_-]*$/.test(str) || str.length % 4 === 1) return null;
+  const pad = "=".repeat((4 - (str.length % 4)) % 4);
+  const decoded = Buffer.from(str.replaceAll("-", "+").replaceAll("_", "/") + pad, "base64");
+  return encodeBase64Url(decoded) === str ? decoded : null;
+}
+
+function resolveDshHome(dshHomeOverride) {
+  return String(dshHomeOverride || process.env.DSH_HOME || path.join(os.homedir(), ".dsh")).trim();
+}
+
+export function readDshBrowserSessionSecret(dshHomeOverride) {
+  const credPath = path.join(resolveDshHome(dshHomeOverride), ".credentials.yaml");
+  if (!existsSync(credPath)) return null;
+  try {
+    const raw = readFileSync(credPath, "utf8");
+    const marker = "client-connection/browser-session";
+    const idx = raw.indexOf(marker);
+    if (idx === -1) return null;
+    const block = raw.slice(idx, idx + 500);
+    const lines = block.split(/\r?\n/);
+    let inPayload = false;
+    for (let i = 1; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (/^\s{2}[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\s*:/.test(line) || /^[A-Za-z0-9_.-]+\s*:/.test(line)) {
+        break;
+      }
+      if (/^\s+payload\s*:/.test(line)) {
+        inPayload = true;
+        continue;
+      }
+      if (inPayload || /^\s+secret\s*:/.test(line)) {
+        const m = line.match(/^\s+secret\s*:\s*["']?([A-Za-z0-9_-]{32,})["']?\s*(?:#.*)?$/);
+        if (m) {
+          const decoded = decodeBase64Url(m[1]);
+          if (decoded && decoded.byteLength === 32) return decoded;
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function mintDshAuthCookie(authority, secretBuf, nowMs = Date.now()) {
+  if (!authority || !Buffer.isBuffer(secretBuf) || secretBuf.byteLength !== 32) return "";
+  const cookieName = `dsh-auth-${encodeBase64Url(createHash("sha256").update(authority).digest())}`;
+  const issuedAt = Math.max(0, Math.floor(nowMs) - 1000);
+  const expiresAt = issuedAt + 3600_000;
+  const body = encodeBase64Url(
+    Buffer.from(JSON.stringify({ version: 1, authority, issuedAt, expiresAt }), "utf8")
+  );
+  const sig = encodeBase64Url(createHmac("sha256", secretBuf).update(body).digest());
+  return `${cookieName}=v1.${body}.${sig}`;
+}
+
+function discoverDshLoopbackUrls() {
+  const urls = [];
+  try {
+    if (PLATFORM === "win32") {
+      const taskOut = execFileSync(
+        "tasklist",
+        ["/fi", "imagename eq DeepSeek Harness.exe", "/fo", "csv", "/nh"],
+        { encoding: "utf8", timeout: 2000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
+      );
+      const pids = new Set();
+      for (const line of String(taskOut || "").split(/\r?\n/)) {
+        const m = line.match(/^"[^"]+","(\d+)"/);
+        if (m) pids.add(m[1]);
+      }
+      if (pids.size === 0) return [];
+      const netOut = execFileSync("netstat", ["-ano", "-p", "tcp"], {
+        encoding: "utf8",
+        timeout: 2000,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      for (const line of String(netOut || "").split(/\r?\n/)) {
+        const m = line.trim().match(/^TCP\s+(127\.0\.0\.1|0\.0\.0\.0|\[::1\]|\[::\]):(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
+        if (m && pids.has(m[3])) {
+          urls.push(`http://127.0.0.1:${m[2]}`);
+        }
+      }
+    } else {
+      const lsofOut = execFileSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], {
+        encoding: "utf8",
+        timeout: 2000,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      for (const line of String(lsofOut || "").split(/\r?\n/)) {
+        if (!/deepseek|dsh/i.test(line)) continue;
+        const m = line.match(/(?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+)\s+\(LISTEN\)/i);
+        if (m) {
+          urls.push(`http://127.0.0.1:${m[1]}`);
+        }
+      }
+    }
+  } catch {
+    return [];
+  }
+  return Array.from(new Set(urls));
+}
+
+function findDshSessionCanonicalId(targetId, dshHome, liveItems = []) {
+  const clean = String(targetId || "").trim();
+  if (!clean) return "";
+  if (Array.isArray(liveItems) && liveItems.length > 0) {
+    const matched = liveItems.find(
+      (item) =>
+        item?.sessionId === clean ||
+        item?.sessionId === `session-${clean}` ||
+        `session-${item?.sessionId}` === clean
+    );
+    if (matched?.sessionId) return String(matched.sessionId);
+  }
+  if (clean.startsWith("session-")) return clean;
+  const sessRoot = path.join(resolveDshHome(dshHome), "sessions");
+  if (!existsSync(sessRoot)) return clean;
+  try {
+    for (const wsSlug of readdirSync(sessRoot)) {
+      const wsDir = path.join(sessRoot, wsSlug);
+      if (existsSync(path.join(wsDir, clean, "session.v4.jsonl.zstd"))) {
+        return clean;
+      }
+      const prefixed = `session-${clean}`;
+      if (existsSync(path.join(wsDir, prefixed, "session.v4.jsonl.zstd"))) {
+        return prefixed;
+      }
+    }
+  } catch {
+    // Ignore filesystem scan errors.
+  }
+  return clean;
+}
+
+async function callDshRpc(server, method, args, runFetch, { timeoutMs = 8000 } = {}) {
+  const cookie =
+    server.cookie || (server.secret ? mintDshAuthCookie(server.authority, server.secret) : "");
+  const headers = {
+    "content-type": "application/json",
+    accept: "application/json",
+    host: server.authority,
+    ...(cookie ? { cookie } : {}),
+  };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await runFetch(`${server.baseUrl}/api/${method}`, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        type: "client-request",
+        rpcId: randomUUID(),
+        method,
+        payload: { args },
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`DSH HTTP RPC ${method} returned HTTP ${res.status}`);
+    }
+    const json = await res.json().catch(() => null);
+    if (!json || json.type !== "server-response" || !json.result) {
+      throw new Error(`DSH HTTP RPC ${method} returned invalid envelope`);
+    }
+    if (!json.result.ok) {
+      const code = json.result.error?.code || "dsh/rpc-error";
+      const msg = json.result.error?.message || "DSH RPC failed";
+      throw new Error(`${code}: ${msg}`);
+    }
+    return json.result.value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function createDshAdapter({
+  findBin: findBinOverride,
+  spawnCli: spawnCliOverride,
+  fetchImpl: fetchOverride,
+  probeServer: probeServerOverride,
+  serverUrls: serverUrlsOverride,
+  dshHome: dshHomeOverride,
+  cuaClient,
+} = {}) {
   const winState = createWindowProbeState("dsh", { cuaClient });
   const findBin = () => {
     if (typeof findBinOverride === "function") return findBinOverride();
     return findExecutable(["dsh"], findBundledDshCandidates());
   };
+  const runFetch = typeof fetchOverride === "function" ? fetchOverride : fetch;
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+  const resolvedDshHome = resolveDshHome(dshHomeOverride);
+  const skipImplicitHostScan =
+    typeof spawnCliOverride === "function" &&
+    typeof fetchOverride !== "function" &&
+    typeof probeServerOverride !== "function" &&
+    !Array.isArray(serverUrlsOverride);
+
+  let cachedServer = null;
+  let cachedServerAt = 0;
+
+  const buildServerDescriptor = async (entry) => {
+    const raw = typeof entry === "string" ? entry.trim() : String(entry?.url || entry?.baseUrl || "").trim();
+    if (!raw) return null;
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return null;
+    }
+    const baseUrl = `${parsed.protocol}//${parsed.host}`;
+    const authority = parsed.host;
+    let cookie = typeof entry === "object" && entry?.cookie ? String(entry.cookie) : "";
+    const secret =
+      typeof entry === "object" && Buffer.isBuffer(entry?.secret)
+        ? entry.secret
+        : readDshBrowserSessionSecret(resolvedDshHome);
+    if (!cookie && parsed.searchParams.has("token")) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 800);
+      try {
+        const authRes = await runFetch(parsed.href, {
+          method: "GET",
+          redirect: "manual",
+          signal: controller.signal,
+          headers: { host: authority },
+        });
+        const setCookie = authRes.headers?.get?.("set-cookie") || "";
+        const m = setCookie.match(/(dsh-auth-[A-Za-z0-9_-]+=[^;\s]+)/);
+        if (m) cookie = m[1];
+      } catch {
+        // Fall back to HMAC secret if token exchange fails.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return { baseUrl, authority, secret, cookie };
+  };
+
+  const probeDshServer = async ({ force = false } = {}) => {
+    if (typeof probeServerOverride === "function") {
+      const res = await probeServerOverride();
+      cachedServer = res ? await buildServerDescriptor(res) : null;
+      cachedServerAt = Date.now();
+      return cachedServer;
+    }
+    if (skipImplicitHostScan) {
+      cachedServer = null;
+      cachedServerAt = Date.now();
+      return null;
+    }
+    const now = Date.now();
+    if (!force && now - cachedServerAt < 5000) return cachedServer;
+
+    const candidates = [];
+    if (Array.isArray(serverUrlsOverride)) {
+      candidates.push(...serverUrlsOverride.filter(Boolean));
+    } else {
+      const envUrl = String(process.env.DSH_WEB_URL || process.env.DSH_SERVER_URL || "").trim();
+      if (envUrl) candidates.push(envUrl);
+      candidates.push(...discoverDshLoopbackUrls());
+    }
+
+    for (const candidate of candidates) {
+      const desc = await buildServerDescriptor(candidate);
+      if (!desc) continue;
+      if (!desc.cookie && !desc.secret && !Array.isArray(serverUrlsOverride) && typeof fetchOverride !== "function") {
+        continue;
+      }
+      try {
+        await callDshRpc(desc, "session/list", { _request: {} }, runFetch, { timeoutMs: 800 });
+        cachedServer = desc;
+        cachedServerAt = Date.now();
+        return cachedServer;
+      } catch {
+        // Not a live/authenticated DSH RPC endpoint.
+      }
+    }
+
+    cachedServer = null;
+    cachedServerAt = Date.now();
+    return null;
+  };
 
   const parseDshLine = (line, state) => {
     try {
@@ -1871,33 +2159,48 @@ export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliO
     name: "dsh",
     supportsPush: true,
     async refreshProbe(opts) {
-      await winState.refresh(opts);
+      await Promise.all([probeDshServer({ force: true }), winState.refresh(opts)]);
     },
     probe() {
       const bin = findBin();
-      const dataDir = path.join(os.homedir(), ".dsh", "sessions");
+      const dataDir = path.join(resolvedDshHome, "sessions");
+      const envUrl = skipImplicitHostScan
+        ? ""
+        : String(process.env.DSH_WEB_URL || process.env.DSH_SERVER_URL || "").trim();
+      const activeUrl = cachedServer?.baseUrl || (cachedServerAt === 0 && envUrl ? envUrl.replace(/\/.*$/, "") : "");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
-      const available = Boolean(bin || windowDetected);
+      const available = Boolean(activeUrl || bin || windowDetected);
+      const transport = activeUrl
+        ? "dsh_http"
+        : bin
+        ? "dsh_cli"
+        : windowDetected
+        ? "cua_ui"
+        : "none";
       return {
         engine: "dsh",
         available,
-        installed: Boolean(bin || existsSync(dataDir) || windowDetected),
-        running: windowDetected,
+        installed: Boolean(activeUrl || bin || existsSync(dataDir) || windowDetected),
+        running: Boolean(activeUrl || windowDetected),
         supportsPush: available,
-        foregroundPush: windowDetected,
-        queueSupported: false,
+        foregroundPush: Boolean(activeUrl || windowDetected),
+        queueSupported: Boolean(activeUrl),
         bundledBin: Boolean(bin),
         windowDetected,
-        transport: bin ? "dsh_cli" : windowDetected ? "cua_ui" : "none",
-        foregroundHint: windowDetected
+        transport,
+        foregroundHint: activeUrl
+          ? `Live foreground push & queue via DSH HTTP RPC (${activeUrl})`
+          : windowDetected
           ? "DeepSeek Harness window open (CUA foreground push ready)"
           : bin
-          ? "Headless CLI resume via dsh --profile headless --session-id"
+          ? "Headless CLI resume via dsh --profile headless --session-id (open DeepSeek Harness for live foreground push)"
           : "DSH CLI not installed",
-        executable: bin || "",
+        executable: bin || activeUrl || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
-        detail: bin
+        detail: activeUrl
+          ? `DSH HTTP RPC active at ${activeUrl}`
+          : bin
           ? `DSH CLI detected (${path.basename(bin)})`
           : windowDetected
           ? "DeepSeek Harness window ready (CUA UI)"
@@ -1905,6 +2208,56 @@ export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliO
       };
     },
     async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
+      const server = await probeDshServer();
+      if (server) {
+        try {
+          let workspaceId = "";
+          if (cwd) {
+            const wsRes = await callDshRpc(
+              server,
+              "workspace/create",
+              { request: { path: cwd } },
+              runFetch
+            ).catch(() => null);
+            workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+          }
+          const createReq = workspaceId ? { workspaceId } : cwd ? { cwd } : {};
+          const created = await callDshRpc(
+            server,
+            "session/create",
+            { request: createReq },
+            runFetch
+          );
+          const sessionId = String(created?.sessionId || "").trim();
+          if (sessionId) {
+            await callDshRpc(
+              server,
+              "session/prompt",
+              {
+                request: {
+                  requestId: randomUUID(),
+                  sessionId,
+                  mode: "queue",
+                  content: [{ type: "text", text: prompt }],
+                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                },
+              },
+              runFetch
+            );
+            return {
+              sessionId,
+              status: "working",
+              statusMessage: `DSH foreground session started (${sessionId.slice(0, 16)})`,
+              remoteStopSupported: true,
+              transport: "dsh_http",
+              foregroundVisible: true,
+            };
+          }
+        } catch {
+          // Fall back to CUA or headless CLI.
+        }
+      }
+
       const bin = findBin();
       if (foreground || !bin) {
         await winState.refresh();
@@ -1933,6 +2286,72 @@ export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliO
       };
     },
     async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
+      const server = await probeDshServer();
+      if (server) {
+        try {
+          const listRes = await callDshRpc(server, "session/list", { _request: {} }, runFetch).catch(() => null);
+          const liveItems = Array.isArray(listRes?.items) ? listRes.items : [];
+          let sessionId = targetId ? findDshSessionCanonicalId(targetId, resolvedDshHome, liveItems) : "";
+          if (!sessionId) {
+            const recent = liveItems.find((item) => item?.sessionId && !item?.blank) || liveItems[0];
+            if (recent?.sessionId) {
+              sessionId = String(recent.sessionId);
+            } else {
+              let workspaceId = "";
+              if (cwd) {
+                const wsRes = await callDshRpc(
+                  server,
+                  "workspace/create",
+                  { request: { path: cwd } },
+                  runFetch
+                ).catch(() => null);
+                workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+              }
+              const created = await callDshRpc(
+                server,
+                "session/create",
+                { request: workspaceId ? { workspaceId } : cwd ? { cwd } : {} },
+                runFetch
+              );
+              sessionId = String(created?.sessionId || "").trim();
+            }
+          }
+          if (sessionId) {
+            await callDshRpc(
+              server,
+              "session/prompt",
+              {
+                request: {
+                  requestId: randomUUID(),
+                  sessionId,
+                  mode: "queue",
+                  content: [{ type: "text", text: message }],
+                  clientTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+                },
+              },
+              runFetch
+            );
+            if (taskId && store) {
+              store.updateTask(taskId, {
+                status: "working",
+                statusMessage: "Queued message to DSH foreground session",
+                remoteStopSupported: true,
+              });
+            }
+            return {
+              delivered: true,
+              queued: true,
+              sessionId,
+              transport: "dsh_http",
+              foregroundVisible: true,
+              output: `Queued message for DSH foreground session ${sessionId}`,
+            };
+          }
+        } catch {
+          // Fall back to CUA or headless CLI.
+        }
+      }
+
       const bin = findBin();
       if (foreground || !bin || !targetId) {
         await winState.refresh();
@@ -1941,7 +2360,8 @@ export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliO
         }
       }
       if (!bin) throw new Error("DSH CLI is not installed on this machine.");
-      const args = ["--profile", "headless", "--session-id", targetId, "--json", message];
+      const canonicalId = findDshSessionCanonicalId(targetId, resolvedDshHome, []);
+      const args = ["--profile", "headless", "--session-id", canonicalId, "--json", message];
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseDshLine });
       return {
         delivered: true,
@@ -1951,6 +2371,59 @@ export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliO
       };
     },
     async inspect(task) {
+      if (task.status === "working" && task.transport === "dsh_http" && task.sessionId) {
+        const server = await probeDshServer();
+        if (server) {
+          try {
+            const st = await callDshRpc(
+              server,
+              "session/state",
+              { request: { sessionId: task.sessionId } },
+              runFetch
+            );
+            if (Array.isArray(st?.pendingInput) && st.pendingInput.length > 0) {
+              return {
+                status: "input_required",
+                statusMessage: "DSH waiting for approval or user answer",
+              };
+            }
+            if (st && !st.running && (!Array.isArray(st.queue) || st.queue.length === 0)) {
+              let summary = "";
+              try {
+                const page = await callDshRpc(
+                  server,
+                  "session/events",
+                  { request: { address: { kind: "session", sessionId: task.sessionId }, maxMessages: 6 } },
+                  runFetch
+                );
+                const records = Array.isArray(page?.records) ? page.records : [];
+                for (let i = records.length - 1; i >= 0; i -= 1) {
+                  const rec = records[i];
+                  const msg = rec?.message || rec?.data?.message || rec;
+                  if (msg?.role === "assistant" || rec?.type === "assistant/message") {
+                    const parts = Array.isArray(msg?.content) ? msg.content : [];
+                    const textPart = parts.filter((p) => p?.type === "text" && p?.text).map((p) => p.text).join("\n");
+                    if (textPart) {
+                      summary = textPart.slice(0, 1200);
+                      break;
+                    }
+                  }
+                }
+              } catch {
+                // Events read is optional.
+              }
+              return {
+                status: "completed",
+                statusMessage: summary || "DSH foreground turn completed",
+                result: { summary: summary || "DSH foreground turn completed", sessionId: task.sessionId },
+              };
+            }
+          } catch {
+            // Keep working if transient RPC error.
+          }
+        }
+        return null;
+      }
       if (task.status === "working" && task.pid && !isPidAlive(task.pid)) {
         return {
           status: "failed",
@@ -1961,6 +2434,17 @@ export function createDshAdapter({ findBin: findBinOverride, spawnCli: spawnCliO
       return null;
     },
     async cancel(task) {
+      if (task.transport === "dsh_http" && task.sessionId) {
+        const server = await probeDshServer();
+        if (server) {
+          try {
+            await callDshRpc(server, "session/cancel", { request: { sessionId: task.sessionId } }, runFetch);
+            return { processKilled: false, remoteStopSupported: true, cancelled: true };
+          } catch {
+            return { processKilled: false, remoteStopSupported: true, cancelled: false };
+          }
+        }
+      }
       const killed = task.pid ? await killProcessTree(task.pid) : false;
       return { processKilled: killed, remoteStopSupported: true };
     },
@@ -2132,7 +2616,7 @@ export function createZCodeAdapter({ findBin: findBinOverride, spawnCli: spawnCl
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const available = Boolean(bin || windowDetected);
-      const transport = bin ? "zcode_cli" : windowDetected ? "cua_ui" : "inbox";
+      const transport = windowDetected ? "cua_ui" : bin ? "zcode_cli" : "inbox";
       return {
         engine: "zcode",
         available,
@@ -2145,16 +2629,20 @@ export function createZCodeAdapter({ findBin: findBinOverride, spawnCli: spawnCl
         windowDetected,
         transport,
         foregroundHint: windowDetected
-          ? "ZCode Desktop window open (CUA foreground push ready)"
+          ? bin
+            ? "ZCode Desktop window open (CUA foreground push ready; CLI resume via entry.cjs --resume)"
+            : "ZCode Desktop window open (CUA foreground push ready)"
           : bin
-          ? "Bundled ZCode CLI runtime ready (view result in LocalMCP /ui)"
+          ? "Bundled ZCode CLI resume ready via entry.cjs --resume (open ZCode window for CUA foreground push)"
           : "Open ZCode window for CUA foreground push or use registered inbox",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
-        detail: bin
+        detail: windowDetected
+          ? bin
+            ? `ZCode Desktop ready (CUA UI) + CLI (${path.basename(bin)})`
+            : "ZCode Desktop window ready (CUA UI)"
+          : bin
           ? `ZCode CLI runtime detected (${path.basename(bin)})`
-          : windowDetected
-          ? "ZCode Desktop window ready (CUA UI)"
           : "ZCode not available",
       };
     },

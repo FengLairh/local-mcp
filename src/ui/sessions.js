@@ -1,8 +1,11 @@
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { EventEmitter } from "node:events";
+
+const require = createRequire(import.meta.url);
 
 import { isPidAlive, isUuid, killProcessTree } from "../agents/providers.js";
 import { sanitizeSensitiveText } from "../agents/store.js";
@@ -1173,7 +1176,7 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
       for (const sDirName of readdirSync(wsDir)) {
         const isPrefixed = sDirName.startsWith("session-");
         if (!isPrefixed && !isUuid(sDirName)) continue;
-        const sessionId = isPrefixed ? sDirName.slice("session-".length) : sDirName;
+        const sessionId = sDirName;
         const zstdFile = path.join(wsDir, sDirName, "session.v4.jsonl.zstd");
         try {
           const zst = statSync(zstdFile);
@@ -1334,7 +1337,8 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
       const ageMs = Date.now() - c.mtimeMs;
       const status = openTurn && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
       if (!title) {
-        title = cwd ? `${path.basename(cwd)} · ${c.sessionId.slice(0, 8)}` : `DSH ${c.sessionId.slice(0, 8)}`;
+        const shortId = (c.sessionId.startsWith("session-") ? c.sessionId.slice("session-".length) : c.sessionId).slice(0, 8);
+        title = cwd ? `${path.basename(cwd)} · ${shortId}` : `DSH ${shortId}`;
       }
 
       return {
@@ -1458,6 +1462,162 @@ export function scanOpenCodeSessions(homeDir, detailTargetId = "") {
       };
     });
 }
+
+let cachedSqliteModule;
+function getSqliteSync() {
+  if (cachedSqliteModule !== undefined) return cachedSqliteModule;
+  try {
+    cachedSqliteModule = require("node:sqlite");
+  } catch {
+    cachedSqliteModule = null;
+  }
+  return cachedSqliteModule;
+}
+
+// 6. ZCode scanner (reads ~/.zcode/cli/db/db.sqlite read-only)
+export function scanZCodeSessions(homeDir, detailTargetId = "") {
+  const dbPath = path.join(homeDir, ".zcode", "cli", "db", "db.sqlite");
+  if (!existsSync(dbPath)) return [];
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync) return [];
+
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const rows = db
+      .prepare(
+        "SELECT id, directory, title, time_created, time_updated, last_outcome FROM session WHERE parent_id IS NULL AND time_deleted IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?"
+      )
+      .all(MAX_SESSIONS_PER_ENGINE);
+
+    const previewStmt = db.prepare(
+      "SELECT p.data AS pdata, m.data AS mdata FROM part p JOIN message m ON p.message_id = m.id WHERE p.session_id = ? ORDER BY m.sequence DESC, p.sequence DESC LIMIT 12"
+    );
+    const msgsStmt = db.prepare(
+      "SELECT id, sequence, data FROM message WHERE session_id = ? ORDER BY sequence ASC"
+    );
+    const partsStmt = db.prepare(
+      "SELECT id, message_id, sequence, data FROM part WHERE session_id = ? ORDER BY sequence ASC"
+    );
+
+    const now = Date.now();
+    return rows.map((row) => {
+      const sid = String(row.id || "").trim();
+      const fullId = `zcode:${sid}`;
+      const cwd = String(row.directory || "").trim();
+      const updatedMs = Number(row.time_updated) || Number(row.time_created) || now;
+      const needFull = detailTargetId === fullId;
+      const ageMs = now - updatedMs;
+      const status = row.last_outcome == null && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
+      let title = summarizeTitle(row.title || "");
+      let preview = "";
+
+      const recentParts = previewStmt.all(sid);
+      for (const item of recentParts) {
+        try {
+          const m = JSON.parse(item.mdata || "{}");
+          const p = JSON.parse(item.pdata || "{}");
+          if (m?.metadata?.runtimeMessage || m?.visibility === "model-only" || p?.synthetic) continue;
+          if (p?.type === "text" && typeof p.text === "string") {
+            const clean = stripInjectedXml(p.text);
+            if (clean) {
+              preview = clean.replace(/\s+/g, " ").slice(0, 140);
+              break;
+            }
+          }
+        } catch {}
+      }
+
+      let timeline;
+      if (needFull) {
+        const rawItems = [];
+        const msgRows = msgsStmt.all(sid);
+        const partRows = partsStmt.all(sid);
+        const partsByMsg = new Map();
+        for (const pr of partRows) {
+          const list = partsByMsg.get(pr.message_id) || [];
+          list.push(pr);
+          partsByMsg.set(pr.message_id, list);
+        }
+        for (const mr of msgRows) {
+          let mObj = null;
+          try { mObj = JSON.parse(mr.data || "{}"); } catch {}
+          if (!mObj || mObj?.metadata?.runtimeMessage || mObj?.visibility === "model-only") continue;
+          const role = mObj.role;
+          const mTime = mObj.time?.created ? new Date(Number(mObj.time.created)).toISOString() : "";
+          const mParts = partsByMsg.get(mr.id) || [];
+          const hasTools = mParts.some((pr) => {
+            try { return JSON.parse(pr.data || "{}")?.type === "tool"; } catch { return false; }
+          });
+
+          for (const pr of mParts) {
+            let pObj = null;
+            try { pObj = JSON.parse(pr.data || "{}"); } catch {}
+            if (!pObj || pObj.synthetic) continue;
+            if (role === "user" && pObj.type === "text" && typeof pObj.text === "string") {
+              const clean = stripInjectedXml(pObj.text);
+              if (clean) {
+                if (!title) title = summarizeTitle(clean);
+                rawItems.push({ kind: "user", text: clean, time: mTime });
+              }
+            } else if (role === "assistant") {
+              if ((pObj.type === "reasoning" || pObj.type === "thinking") && typeof pObj.text === "string" && pObj.text) {
+                rawItems.push({ kind: "thinking", text: pObj.text, time: mTime });
+              } else if (pObj.type === "text" && typeof pObj.text === "string") {
+                const clean = stripInjectedXml(pObj.text);
+                if (clean) {
+                  rawItems.push({ kind: "assistant", text: clean, isStageReply: hasTools, time: mTime });
+                }
+              } else if (pObj.type === "tool") {
+                const state = pObj.state || {};
+                const step = normalizeToolStep(
+                  {
+                    id: pObj.callID || pr.id,
+                    name: pObj.tool || "tool",
+                    arguments: state.input || {},
+                    time: mTime,
+                  },
+                  cwd
+                );
+                if (typeof state.output === "string" && state.output) {
+                  step.outputPreview = cleanToolOutput(state.output);
+                }
+                if (state.status === "error") step.status = "error";
+                rawItems.push({ kind: "tool", ...step });
+              }
+            }
+          }
+        }
+        timeline = foldTimelineItems(rawItems, { sessionStatus: status, cwd });
+      }
+
+      if (!title) {
+        title = cwd ? `${path.basename(cwd)} · ${sid.slice(0, 12)}` : `ZCode ${sid.slice(0, 12)}`;
+      }
+
+      return {
+        id: fullId,
+        sessionId: sid,
+        engine: "zcode",
+        title,
+        cwd,
+        status,
+        updatedAt: new Date(updatedMs).toISOString(),
+        mtimeMs: updatedMs,
+        preview,
+        canReply: false,
+        canStop: false,
+        timeline,
+      };
+    });
+  } catch {
+    return [];
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
 export function createSessionController({ config, agentHub, homeDir = os.homedir() }) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
@@ -1502,6 +1662,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       ...(disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, detailId)),
       ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, detailId)),
       ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, detailId)),
+      ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, detailId)),
     ];
 
     // Attach reply capability from live provider probes or registered agents

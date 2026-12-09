@@ -496,7 +496,7 @@ function getEngineCounts() {
 
 function renderEngineTabsMarkup() {
   const counts = getEngineCounts();
-  const baseEngines = ["all", "antigravity", "codex", "claude", "dsh", "opencode"];
+  const baseEngines = ["all", "antigravity", "codex", "claude", "dsh", "zcode", "opencode"];
   const shown = baseEngines.filter((eng) => eng === "all" || (counts[eng] || 0) > 0 || state.engineFilter === eng);
   // If none have sessions yet, show main 5
   const finalTabs = shown.length > 1 ? shown : ["all", "dsh", "codex", "claude", "antigravity"];
