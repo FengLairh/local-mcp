@@ -66,7 +66,11 @@ export function resolveCuaDriverBinary({ binDir = process.env.LOCAL_MCP_BIN_DIR 
     process.platform === "win32" && process.env.LOCALAPPDATA
       ? path.join(process.env.LOCALAPPDATA, "Programs", "cua-driver", exeName)
       : "",
+    process.platform === "win32" && process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Programs", "LocalMCP", "resources", "bin", exeName)
+      : "",
     process.platform === "darwin" ? "/Applications/CuaDriver.app/Contents/MacOS/cua-driver" : "",
+    process.platform === "darwin" ? "/Applications/LocalMCP.app/Contents/Resources/bin/cua-driver" : "",
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -83,12 +87,25 @@ class CuaDriverClient {
     this.nextId = 1;
     this.pending = new Map();
     this.binaryPath = "";
+    this.idleTimer = null;
 
     const cleanup = () => this.dispose();
     process.once("exit", cleanup);
   }
 
+  _resetIdleTimer() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      if (this.pending.size === 0) this.dispose();
+    }, 30_000);
+    this.idleTimer.unref?.();
+  }
+
   dispose() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     const child = this.child;
     this.child = null;
     this.readyPromise = null;
@@ -129,7 +146,12 @@ class CuaDriverClient {
       windowsHide: true,
       env,
     });
+    child.unref?.();
+    child.stdin?.unref?.();
+    child.stdout?.unref?.();
+    child.stderr?.unref?.();
     this.child = child;
+    this._resetIdleTimer();
 
     const rl = readline.createInterface({ input: child.stdout });
     this.rl = rl;
@@ -148,6 +170,7 @@ class CuaDriverClient {
       if (!entry) return;
       this.pending.delete(msg.id);
       clearTimeout(entry.timer);
+      this._resetIdleTimer();
       if (msg.error) {
         entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
       } else {
@@ -213,9 +236,17 @@ class CuaDriverClient {
 }
 
 let sharedClient = null;
-function getCuaClient() {
+export function getCuaClient() {
   if (!sharedClient) sharedClient = new CuaDriverClient();
   return sharedClient;
+}
+
+export function isCuaDriverAvailable() {
+  return Boolean(resolveCuaDriverBinary());
+}
+
+export async function callCuaDriver(toolName, args = {}, timeoutMs = 15000) {
+  return await getCuaClient().callTool(toolName, args, timeoutMs);
 }
 
 export function disposeCuaClient() {

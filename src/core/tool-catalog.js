@@ -68,6 +68,7 @@ export const TOOL_CATALOG = Object.freeze([
   {
     id: "zcode",
     label: "ZCode",
+    engine: "zcode",
     skillRel: [".zcode", "skills"],
     parentRel: [".zcode"],
     meshTarget: true,
@@ -82,6 +83,7 @@ export const TOOL_CATALOG = Object.freeze([
   {
     id: "opencode",
     label: "OpenCode",
+    engine: "opencode",
     skillRel: [".config", "opencode", "skills"],
     parentRel: [".config", "opencode"],
     meshTarget: true,

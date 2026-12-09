@@ -357,13 +357,15 @@ export class AgentHub {
 
     if (registeredTarget) {
       const regEngine = normalizeEngineName(registeredTarget.engine);
-      const canPushProvider =
-        registeredTarget.deliveryMode === "push" &&
-        this.providers.has(regEngine) &&
-        this.providers.get(regEngine).probe().available;
+      const regProvider = this.providers.get(regEngine);
+      if (typeof regProvider?.refreshProbe === "function") {
+        await regProvider.refreshProbe().catch(() => {});
+      }
+      const regProbe = regProvider?.probe();
+      const canPushProvider = registeredTarget.deliveryMode === "push" && Boolean(regProbe?.available);
 
-      if (canPushProvider && registeredTarget.targetId) {
-        const provider = this.providers.get(regEngine);
+      if (canPushProvider && (registeredTarget.targetId || regProbe?.windowDetected)) {
+        const provider = regProvider;
         chosenEngine = regEngine;
         task = this.store.createTask({
           engine: chosenEngine,
@@ -546,6 +548,9 @@ export class AgentHub {
           statusMessage: launched.statusMessage || task.statusMessage,
           ...(transport ? { transport } : {}),
           ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
+          ...(launched.status === "completed" && launched.initialOutput
+            ? { result: { summary: launched.initialOutput, ...(launched.sessionId ? { sessionId: launched.sessionId } : {}) } }
+            : {}),
           remoteStopSupported:
             launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
         });
@@ -810,7 +815,9 @@ export class AgentHub {
     const resolvedCwd = cwd ? await this.resolveAllowedCwd(cwd) : "";
     const reg = this.store.resolveAgent(cleanTo);
     const parsedSession = !reg ? parseEngineSessionTarget(cleanTo) : null;
-    const rawUuid = !reg && !parsedSession && isUuid(cleanTo) ? cleanTo : "";
+    const directEngineName = !reg && !parsedSession ? normalizeEngineName(cleanTo) : "";
+    const isDirectEngine = Boolean(directEngineName && ENGINE_NAMES.has(directEngineName));
+    const rawUuid = !reg && !parsedSession && !isDirectEngine && isUuid(cleanTo) ? cleanTo : "";
     let delivery = "inbox";
     let pushError = "";
     let pushOutput = "";
@@ -824,13 +831,15 @@ export class AgentHub {
         ? parsedSession.engine
         : cleanEngine && ENGINE_NAMES.has(cleanEngine)
         ? cleanEngine
+        : isDirectEngine
+        ? directEngineName
         : rawUuid
         ? "antigravity"
         : "";
     const pushTargetId =
       reg?.targetId ||
       parsedSession?.sessionId ||
-      (cleanEngine && ENGINE_NAMES.has(cleanEngine) ? cleanTo : "") ||
+      (cleanEngine && ENGINE_NAMES.has(cleanEngine) && !isDirectEngine ? cleanTo : "") ||
       rawUuid;
 
     const existingTaskBefore = task_id ? this.store.getTask(task_id) : null;
@@ -845,12 +854,13 @@ export class AgentHub {
 
     let pushBaseline = null;
     let pushPid = null;
-    if (pushEngine && pushTargetId && this.providers.has(pushEngine)) {
+    if (pushEngine && this.providers.has(pushEngine)) {
       const provider = this.providers.get(pushEngine);
       if (typeof provider.refreshProbe === "function") {
         await provider.refreshProbe().catch(() => {});
       }
-      if (provider.probe().available && provider.pushMessage) {
+      const probe = provider.probe();
+      if (probe.available && provider.pushMessage && (pushTargetId || probe.windowDetected)) {
         const preBaseline =
           typeof provider.captureBaseline === "function" ? provider.captureBaseline(pushTargetId) : null;
         try {

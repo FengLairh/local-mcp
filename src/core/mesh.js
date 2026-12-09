@@ -28,9 +28,9 @@ ${MESH_MANAGED_MARKER}
 ## 核心原则：先动态自省，再选择通道
 1. 不要猜测本机安装了哪些智能体或支持哪种推送能力；每次协同前**先运行 \`list\` 动态探测**。
 2. 从 \`list\` 返回的 \`engines\` 与 \`discoveredSessions\` 读取实时能力字段：
-   - \`foregroundPush: true\`：支持实时前台直推，优先用 \`send\` 直接追加到目标会话前台。
+   - \`foregroundPush: true\`（或 \`windowDetected: true\`）：支持原生协议或桌面窗口 CUA 前台直推，可直接传 \`<engine>:<sessionId>\`、UUID 或引擎名用 \`send\` 直发前台对话。
    - \`queueSupported: true\`：支持原生会话队列连发，可用 \`send\` 连续排队投递。
-   - \`supportsPush: true\`（\`foregroundPush: false\`）：支持后台 CLI 续跑，可用 \`send\` 或 \`dispatch\`。
+   - \`bundledBin: true\` / \`supportsPush: true\`（\`foregroundPush: false\`）：支持内置或 CLI 后台续跑，可用 \`send\` 或 \`dispatch\`。
    - \`supportsPush: false\`：走注册 \`inbox\` 收件箱模式或引导用户通过 LocalMCP \`/ui\` 协同。
 
 ## 连接与安全
@@ -63,9 +63,9 @@ ${MESH_MANAGED_MARKER}
 ## Core Rule: Introspect First, Route by Live Capability
 1. Never assume a fixed list of local coding tools or IPC capabilities; **always run \`list\` first** to introspect live engines and active sessions.
 2. Inspect \`engines\` and \`discoveredSessions\` capability fields before choosing a command:
-   - \`foregroundPush: true\`: live foreground delivery supported; use \`send\` to append directly into the visible session.
+   - \`foregroundPush: true\` (or \`windowDetected: true\`): live foreground delivery supported via native IPC or desktop CUA injection; use \`send\` with \`<engine>:<sessionId>\`, UUID, or engine name.
    - \`queueSupported: true\`: native thread/session queue supported; use \`send\` for consecutive messages.
-   - \`supportsPush: true\` (\`foregroundPush: false\`): headless CLI resume supported via \`send\` or \`dispatch\`.
+   - \`bundledBin: true\` / \`supportsPush: true\` (\`foregroundPush: false\`): bundled runtime or headless CLI resume supported via \`send\` or \`dispatch\`.
    - \`supportsPush: false\`: route through registered \`inbox\` or LocalMCP \`/ui\`.
 
 ## Endpoint Discovery & Security
@@ -98,9 +98,9 @@ ${MESH_MANAGED_MARKER}
 ## 基本方針：先に動的検出し、能力に応じて送信経路を選択
 1. 固定のツール一覧を前提にせず、**まず \`list\` を実行して稼働中のエンジン・セッションと能力を動的確認**してください。
 2. \`engines\` と \`discoveredSessions\` の能力フィールドを見てコマンドを選びます：
-   - \`foregroundPush: true\`：フォアグラウンド即時送信に対応。\`send\` で対象セッションへ直接追記できます。
+   - \`foregroundPush: true\`（または \`windowDetected: true\`）：ネイティブ IPC やデスクトップ CUA によるフォアグラウンド直接送信に対応。\`send\` で直接送信できます。
    - \`queueSupported: true\`：ネイティブキュー連続送信に対応。\`send\` で連続投入できます。
-   - \`supportsPush: true\`（\`foregroundPush: false\`）：バックグラウンド CLI 再開に対応（\`send\` / \`dispatch\`）。
+   - \`bundledBin: true\` / \`supportsPush: true\`（\`foregroundPush: false\`）：内蔵ランタイムまたは CLI 再開に対応（\`send\` / \`dispatch\`）。
    - \`supportsPush: false\`：登録済み \`inbox\` または LocalMCP \`/ui\` を使用します。
 
 ## 接続先とセキュリティ

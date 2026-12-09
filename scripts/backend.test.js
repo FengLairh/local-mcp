@@ -37,13 +37,21 @@ import { createAgentHub } from "../src/agents/hub.js";
 import {
   buildAgentApiEnv,
   createAntigravityAdapter,
+  createClaudeAdapter,
   createCodexAdapter,
   createDefaultProviders,
+  createDesktopIdeAdapter,
   createDshAdapter,
   createGeminiCliAdapter,
   createOpenCodeAdapter,
   createWorkBuddyAdapter,
+  createZCodeAdapter,
+  findBundledClaudeCandidates,
+  findBundledCodexCandidates,
+  findBundledDshCandidates,
+  findBundledZCodeCandidates,
 } from "../src/agents/providers.js";
+import { pushViaCua } from "../src/agents/cua-push.js";
 import { createSessionController } from "../src/ui/sessions.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
@@ -4079,12 +4087,17 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
   assert.equal(gemPush.foregroundVisible, false);
   assert.deepEqual(spawnCalls[3].args, ["--resume", "gem-sess-7", "-p", "continue gemini", "--output-format", "json"]);
 
-  const defaults = createDefaultProviders();
-  for (const closedIde of ["cursor", "windsurf", "zcode"]) {
-    const p = defaults.get(closedIde)?.probe();
-    assert.ok(p, `Expected ${closedIde} provider`);
+  const noCuaClient = { async callTool() { return { content: [{ type: "text", text: JSON.stringify({ windows: [] }) }] }; } };
+  const isolatedAdapters = [
+    createDesktopIdeAdapter({ engine: "cursor", label: "Cursor", dataDir: path.join(dir, ".cursor"), findCli: () => "", findBundled: () => "", cuaClient: noCuaClient }),
+    createDesktopIdeAdapter({ engine: "windsurf", label: "Windsurf", dataDir: path.join(dir, ".windsurf"), findCli: () => "", findBundled: () => "", cuaClient: noCuaClient }),
+    createZCodeAdapter({ findBin: () => "", cuaClient: noCuaClient }),
+  ];
+  for (const adapter of isolatedAdapters) {
+    const p = adapter.probe();
     assert.equal(p.foregroundPush, false);
     assert.equal(p.supportsPush, false);
+    assert.equal(p.windowDetected, false);
     assert.equal(p.transport, "inbox");
   }
 });
@@ -4284,4 +4297,145 @@ test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute p
     task_id: "task-123",
   });
   assert.deepEqual(recordedCalls[7].args, { action: "inbox", from_agent: "worker-1", include_read: true });
+});
+
+test("L2 bundled desktop runtime discovery and ZCode .cjs execution work without standalone PATH CLIs", async t => {
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const localAppData = path.join(home, "AppData", "Local");
+  const appData = path.join(home, "AppData", "Roaming");
+  const progFiles = path.join(dir, "ProgramFiles");
+
+  const winCodex = path.join(progFiles, "WindowsApps", "OpenAI.Codex_26.1201.5006.0_x64__test", "app", "resources", "codex.exe");
+  const winClaude = path.join(appData, "Claude", "claude-code", "2.1.0", "claude.exe");
+  const zcodeShim = path.join(home, ".zcode", "cli-shim", "entry.cjs");
+  const winDsh = path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.cmd");
+  for (const f of [winCodex, winClaude, winDsh]) {
+    await mkdir(path.dirname(f), { recursive: true });
+    await writeFile(f, "stub");
+  }
+  await mkdir(path.dirname(zcodeShim), { recursive: true });
+  await writeFile(zcodeShim, [
+    "const args = process.argv.slice(2);",
+    "if (args.includes('--resume')) { console.log(JSON.stringify({ sessionId: 'sess_z2', result: 'zcode resumed: ' + args[args.length - 1] })); }",
+    "else { console.log(JSON.stringify({ sessionId: 'sess_z1', result: 'zcode ok: ' + args[args.length - 1] })); }",
+  ].join("\n"));
+
+  const fakeEnv = { LOCALAPPDATA: localAppData, APPDATA: appData, ProgramFiles: progFiles };
+  assert.ok(findBundledCodexCandidates({ platform: "win32", home, env: fakeEnv }).includes(winCodex));
+  assert.ok(findBundledClaudeCandidates({ platform: "win32", home, env: fakeEnv }).includes(winClaude));
+  assert.ok(findBundledZCodeCandidates({ platform: "win32", home, env: fakeEnv }).includes(zcodeShim));
+  assert.ok(findBundledDshCandidates({ platform: "win32", home, env: fakeEnv }).includes(winDsh));
+
+  const zcode = createZCodeAdapter({ findBin: () => zcodeShim });
+  const probed = zcode.probe();
+  assert.equal(probed.bundledBin, true);
+  assert.equal(probed.available, true);
+  assert.equal(probed.supportsPush, true);
+  assert.equal(probed.transport, "zcode_cli");
+
+  const hub = createAgentHub({ baseDir: path.join(dir, "hub"), defaultCwd: dir, providers: new Map([["zcode", zcode]]) });
+  const dispatched = await hub.dispatchTask({ engine: "zcode", prompt: "inspect project", wait_seconds: 5 });
+  assert.equal(dispatched.transport, "zcode_cli");
+  assert.equal(dispatched.task.status, "completed");
+  assert.equal(dispatched.task.sessionId, "sess_z1");
+  assert.equal(dispatched.task.result.summary, "zcode ok: inspect project");
+
+  const pushed = await hub.notifyOrInbox({ action: "send", to_agent: "zcode:sess_z1", message: "step 2" });
+  assert.equal(pushed.delivery, "push");
+  assert.equal(pushed.transport, "zcode_cli");
+});
+
+test("L3 CUA foreground injection locates chat input, escalates background_unavailable, and routes closed desktop windows", async t => {
+  const dir = await temporary(t);
+  const calls = [];
+  let clipboardText = "old-clip";
+
+  const mockCuaClient = {
+    async callTool(name, args) {
+      calls.push({ name, args });
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [
+              { window_id: 101, pid: 4001, app_name: "Cursor", title: "Cursor - repo", bounds: { x: 0, y: 0, width: 1200, height: 800 }, is_on_screen: true, minimized: false, z_index: 5 },
+              { window_id: 202, pid: 4002, app_name: "WorkBuddy", title: "WorkBuddy Chat", bounds: { x: 0, y: 0, width: 1000, height: 750 }, is_on_screen: true, minimized: false, z_index: 3 },
+            ],
+          },
+        };
+      }
+      if (name === "get_window_state") {
+        return {
+          structuredContent: {
+            ui_tree_revision: 7,
+            elements: [
+              { element_token: "s00000001:1", role: "Edit", name: "Search files", frame: { x: 100, y: 40, width: 300, height: 28 } },
+              { element_token: "s00000001:2", role: "TextArea", name: "Ask anything", frame: { x: 750, y: 690, width: 380, height: 64 } },
+              { element_token: "s00000001:3", role: "Button", name: "Send", frame: { x: 1140, y: 710, width: 40, height: 32 } },
+            ],
+          },
+        };
+      }
+      if (name === "clipboard_read") return { structuredContent: { text: clipboardText } };
+      if (name === "clipboard_write") {
+        clipboardText = args.text;
+        return { structuredContent: { ok: true } };
+      }
+      if ((name === "click" || name === "hotkey" || name === "type_text" || name === "press_key") && args.delivery_mode === "background") {
+        return { isError: true, content: [{ type: "text", text: "background_unavailable: Electron target drops background events" }] };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+
+  const cursor = createDesktopIdeAdapter({
+    engine: "cursor",
+    label: "Cursor",
+    dataDir: path.join(dir, ".cursor"),
+    findCli: () => "",
+    findBundled: () => "",
+    cuaClient: mockCuaClient,
+  });
+  const workbuddy = createWorkBuddyAdapter({
+    findBin: () => "",
+    cuaClient: mockCuaClient,
+  });
+
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub"),
+    defaultCwd: dir,
+    providers: new Map([["cursor", cursor], ["workbuddy", workbuddy]]),
+  });
+
+  const listed = await hub.listAgents({ include_sessions: false });
+  const cursorMeta = listed.engines.find((e) => e.engine === "cursor");
+  const wbMeta = listed.engines.find((e) => e.engine === "workbuddy");
+  assert.equal(cursorMeta.windowDetected, true);
+  assert.equal(cursorMeta.foregroundPush, true);
+  assert.equal(cursorMeta.transport, "cua_ui");
+  assert.equal(wbMeta.windowDetected, true);
+  assert.equal(wbMeta.foregroundPush, true);
+
+  const pushedCursor = await hub.notifyOrInbox({
+    action: "send",
+    to_agent: "cursor",
+    message: "请检查当前报错并修复",
+    title: "UI Check",
+  });
+  assert.equal(pushedCursor.delivery, "push");
+  assert.equal(pushedCursor.transport, "cua_ui");
+  assert.equal(pushedCursor.foregroundVisible, true);
+  assert.ok(calls.some((c) => c.name === "click" && c.args.element_token === "s00000001:2" && c.args.delivery_mode === "background"));
+  assert.ok(calls.some((c) => c.name === "click" && c.args.element_token === "s00000001:2" && c.args.delivery_mode === "foreground"));
+  assert.ok(calls.some((c) => c.name === "clipboard_write" && c.args.text === "请检查当前报错并修复"));
+  assert.ok(calls.some((c) => c.name === "hotkey" && c.args.delivery_mode === "foreground"));
+  assert.ok(calls.some((c) => c.name === "click" && c.args.element_token === "s00000001:3" && c.args.delivery_mode === "foreground"));
+
+  const wbDispatched = await hub.dispatchTask({ engine: "workbuddy", prompt: "hello workbuddy" });
+  assert.equal(wbDispatched.transport, "cua_ui");
+  assert.equal(wbDispatched.foregroundVisible, true);
+  assert.equal(wbDispatched.task.status, "completed");
+  assert.ok(calls.some((c) => c.name === "type_text" && c.args.text === "hello workbuddy" && c.args.delivery_mode === "foreground"));
+
+  await assert.rejects(() => pushViaCua({ engine: "windsurf", message: "ping", cuaClient: mockCuaClient }), /No running desktop window/); 
 });

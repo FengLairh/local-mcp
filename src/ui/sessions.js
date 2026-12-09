@@ -1621,6 +1621,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         supportsPush: Boolean(p.supportsPush),
         foregroundPush: Boolean(p.foregroundPush),
         queueSupported: Boolean(p.queueSupported),
+        bundledBin: Boolean(p.bundledBin),
+        windowDetected: Boolean(p.windowDetected),
         transport: p.transport || "none",
         foregroundHint: p.foregroundHint || "",
       })),
