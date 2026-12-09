@@ -1,31 +1,39 @@
 {
-  "version": "0.1.19",
+  "version": "0.2.0",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
-    "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
+    "v0.2.0 大版本升级，建议下载全量安装包覆盖升级：彻底修复 Windows 热更新重启回退旧版、NTFS Junction 触发 EPERM 以及缓存清理误删活跃热更目录等底层问题（含社区 PR #3）",
+    "多引擎实时协同与无头路由升级：打通 DSH 原生 HTTP RPC、ZCode zcode_inbox 与 Claude Code claude_inbox 活会话唤醒，支持无头守护进程按需拉起及可用性问题引导",
+    "05 引导、06 技能与 07 扩展技能全面重构：支持自动发现并直连多工具全局 .md（Codex / Claude Code / OpenCode / Antigravity / Gemini）、常用技能置顶（上限 10 个优先传入 MCP）及独立扩展技能页",
+    "新增 AI Agent 一键安装与 FRP 自动配置指南（docs/AGENT_SETUP.md）、桌面端一键复制提示词、外部修改 desktop-settings.json 热同步、重启应用按钮及微信/X 社区入口"
   ],
   "notesI18n": {
     "zh": [
-      "修复 localmcp-mesh（mesh.mjs）在本机桌面端实例下的回环端点自发现：补齐 .mcp-artifacts/quick-session.env 与存活 .local-mcp/cli.pid.json 探测及引号去壳解析，开箱即可无环境变量直连 list/send",
-      "包含 v0.1.18 完整能力：统一 L1/L2/L3 多引擎阶梯路由（原生协议 -> 内嵌桌面运行时 -> CUA 桌面窗口前台注入）、bundledBin/windowDetected 能力字段与 05 技能页 MCP 暴露管控"
+      "v0.2.0 大版本升级，建议下载全量安装包覆盖升级：彻底修复 Windows 热更新重启回退旧版、NTFS Junction 触发 EPERM 以及缓存清理误删活跃热更目录等底层问题（含社区 PR #3）",
+      "多引擎实时协同与无头路由升级：打通 DSH 原生 HTTP RPC、ZCode zcode_inbox 与 Claude Code claude_inbox 活会话唤醒，支持无头守护进程按需拉起及可用性问题引导",
+      "05 引导、06 技能与 07 扩展技能全面重构：支持自动发现并直连多工具全局 .md（Codex / Claude Code / OpenCode / Antigravity / Gemini）、常用技能置顶（上限 10 个优先传入 MCP）及独立扩展技能页",
+      "新增 AI Agent 一键安装与 FRP 自动配置指南（docs/AGENT_SETUP.md）、桌面端一键复制提示词、外部修改 desktop-settings.json 热同步、重启应用按钮及微信/X 社区入口"
     ],
     "en": [
-      "Fixed localmcp-mesh (mesh.mjs) loopback endpoint auto-discovery on Desktop installs: added .mcp-artifacts/quick-session.env and live .local-mcp/cli.pid.json discovery with quoted value unwrapping so list/send work out of the box",
-      "Includes all v0.1.18 capabilities: unified L1/L2/L3 multi-engine routing (native protocol -> bundled desktop runtime -> CUA UI foreground injection), bundledBin/windowDetected capability fields, and Skills MCP exposure controls"
+      "v0.2.0 major release — full installer upgrade recommended: fixes Windows hot-update relaunch fallback to old versions, NTFS Junction EPERM errors, and active hot-dir protection during cache cleanup (includes PR #3)",
+      "Upgraded multi-engine live wakeup & headless routing: native DSH HTTP RPC, ZCode zcode_inbox, and Claude Code claude_inbox live session push, on-demand headless daemon startup, and structured availability hints",
+      "Revamped 05 Guide, 06 Local Skills, and 07 Extension Skills: auto-discovers global .md rules (Codex / Claude Code / OpenCode / Antigravity / Gemini), supports pinning up to 10 skills for priority MCP injection, and splits built-in packs into a dedicated page",
+      "Added AI Agent one-click setup & FRP automation spec (docs/AGENT_SETUP.md), Copy Prompt for Agent button, external desktop-settings.json hot-sync, Restart App action, and WeChat/X community links"
     ],
     "ja": [
-      "デスクトップ版環境における localmcp-mesh（mesh.mjs）のループバック接続先自動検出を修正：.mcp-artifacts/quick-session.env と稼働中 .local-mcp/cli.pid.json の探索およびクォート除去に対応",
-      "v0.1.18 の全機能を包含：L1/L2/L3 多エンジンルーティング、bundledBin/windowDetected メタデータ、および 05 スキルページの MCP 公開制御"
+      "v0.2.0 メジャーアップデート（フルインストーラーでの上書き更新を推奨）：Windows 熱更新の再起動時ロールバック、NTFS Junction の EPERM エラー、キャッシュ削除時の稼働中ディレクトリ保護を修正（PR #3 を統合）",
+      "マルチエンジン即時起動とヘッドレス経路を強化：DSH ネイティブ HTTP RPC、ZCode zcode_inbox、Claude Code claude_inbox のライブセッション通知および可用性ヒントに対応",
+      "05 ガイド・06 ローカルスキル・07 拡張スキルを刷新：複数ツールのグローバル .md 自動検出、最大 10 件のスキル固定（MCP 優先注入）、および拡張スキルの独立ページ化を実装",
+      "AI Agent 向け自動セットアップ/FRP 構成ガイド（docs/AGENT_SETUP.md）、設定指示コピーボタン、desktop-settings.json 外部変更のホット同期、アプリ再起動ボタンを追加"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/patch-LocalMCP-0.1.19-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.19/LocalMCP-0.1.19-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/patch-LocalMCP-0.2.0-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.0/LocalMCP-0.2.0-mac-arm64.dmg"
   }
 }
