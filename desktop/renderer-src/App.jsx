@@ -1055,6 +1055,7 @@ export default function App() {
   const [guideManualOpen, setGuideManualOpen] = useState(false);
   const [guideSourcePickerOpen, setGuideSourcePickerOpen] = useState(false);
   const [guideShowMissing, setGuideShowMissing] = useState(false);
+  const guideMissingSectionRef = useRef(null);
   const guideManualCardRef = useRef(null);
   const guidePreviewCardRef = useRef(null);
   const [deviceNameDraft, setDeviceNameDraft] = useState("");
@@ -3170,8 +3171,12 @@ export default function App() {
                                     <ChevronDown size={13} strokeWidth={1.8} />
                                   </Button>
                                 </PopoverTrigger>
-                                <PopoverContent align="end" className="w-[420px] p-1.5">
-                                  <div className="mb-1 flex items-center justify-between gap-2 border-b border-border pb-1.5">
+                                <PopoverContent
+                                  align="end"
+                                  collisionPadding={12}
+                                  className="flex max-h-[min(320px,calc(100vh-190px))] w-[430px] flex-col p-1.5"
+                                >
+                                  <div className="mb-1 flex shrink-0 items-center justify-between gap-2 border-b border-border pb-1.5">
                                     <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                                       <Button
                                         type="button"
@@ -3192,79 +3197,82 @@ export default function App() {
                                         {dCopy.guide.sourceNoneBtn}
                                       </Button>
                                     </div>
-                                    <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
-                                      {activeSrc
-                                        ? dCopy.guide.charsMeta.replace(
-                                            "{n}",
-                                            String(activeSrc.charCount || 0)
-                                          )
-                                        : ""}
-                                    </span>
                                   </div>
 
-                                  {srcFiles.length === 0 ? (
-                                    <div className="px-2.5 py-2.5 text-[13px] text-muted-foreground">
-                                      {dCopy.guide.sourceEmpty}
-                                    </div>
-                                  ) : (
-                                    <div className="max-h-64 divide-y divide-border overflow-y-auto">
-                                      {srcFiles.map((file, idx) => {
-                                        const isCurrent =
-                                          srcMode !== "none" &&
-                                          activeSrc &&
-                                          (activeSrc.path === file.path ||
-                                            activeSrc.canonicalPath === file.canonicalPath);
-                                        const labelText =
-                                          Array.isArray(file.sharedLabels) && file.sharedLabels.length > 1
-                                            ? file.sharedLabels.join(" / ")
-                                            : file.label;
-                                        return (
-                                          <div
-                                            key={file.canonicalPath || file.path}
-                                            role="button"
-                                            tabIndex={0}
-                                            onClick={() => void applySource("file", file.path)}
-                                            onKeyDown={(e) => {
-                                              if (e.key === "Enter" || e.key === " ") {
-                                                e.preventDefault();
-                                                void applySource("file", file.path);
-                                              }
-                                            }}
-                                            className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[2px] px-2.5 py-2 text-left text-[13.5px] transition-colors hover:bg-muted/50"
-                                          >
-                                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                              <div className="flex items-center gap-2">
-                                                <span className="truncate font-medium text-foreground">
-                                                  {labelText}
-                                                </span>
-                                                <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                                                  {file.fileName}
-                                                </span>
-                                                {idx === 0 && (
-                                                  <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                                                    {dCopy.guide.sourceAutoTag}
-                                                  </span>
-                                                )}
-                                                <span className="ml-auto shrink-0 font-mono text-[13px] text-muted-foreground tabular-nums">
-                                                  {dCopy.guide.charsMeta.replace(
-                                                    "{n}",
-                                                    String(file.charCount || 0)
+                                  <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+                                    {srcFiles.length === 0 ? (
+                                      <div className="px-2.5 py-2.5 text-[13px] text-muted-foreground">
+                                        {dCopy.guide.sourceEmpty}
+                                      </div>
+                                    ) : (
+                                      <div className="divide-y divide-border">
+                                        {srcFiles.map((file, idx) => {
+                                          const isCurrent =
+                                            srcMode !== "none" &&
+                                            activeSrc &&
+                                            (activeSrc.path === file.path ||
+                                              activeSrc.canonicalPath === file.canonicalPath);
+                                          const labelText =
+                                            Array.isArray(file.sharedLabels) && file.sharedLabels.length > 1
+                                              ? file.sharedLabels.join(" / ")
+                                              : file.label;
+                                          return (
+                                            <div
+                                              key={file.canonicalPath || file.path}
+                                              role="button"
+                                              tabIndex={0}
+                                              onClick={() => void applySource("file", file.path)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === "Enter" || e.key === " ") {
+                                                  e.preventDefault();
+                                                  void applySource("file", file.path);
+                                                }
+                                              }}
+                                              className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[2px] px-2.5 py-2 text-left text-[13.5px] transition-colors ${
+                                                isCurrent
+                                                  ? "bg-[#e0ac42]/10 dark:bg-[#dfb053]/12"
+                                                  : "hover:bg-muted/50"
+                                              }`}
+                                            >
+                                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                <div className="flex items-center gap-1.5">
+                                                  {isCurrent && (
+                                                    <Check
+                                                      size={14}
+                                                      strokeWidth={2.4}
+                                                      className="shrink-0 text-[#b8821e] dark:text-[#dfb053]"
+                                                    />
                                                   )}
+                                                  <span className="truncate font-medium text-foreground">
+                                                    {labelText}
+                                                  </span>
+                                                  <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                                                    {file.fileName}
+                                                  </span>
+                                                  {idx === 0 && (
+                                                    <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                                                      {dCopy.guide.sourceAutoTag}
+                                                    </span>
+                                                  )}
+                                                  <span className="ml-auto shrink-0 font-mono text-[13px] text-muted-foreground tabular-nums">
+                                                    {dCopy.guide.charsMeta.replace(
+                                                      "{n}",
+                                                      String(file.charCount || 0)
+                                                    )}
+                                                  </span>
+                                                </div>
+                                                <span
+                                                  className="truncate font-mono text-[13px] text-muted-foreground"
+                                                  title={file.path}
+                                                >
+                                                  {compactHomePath(file.path)}
                                                 </span>
                                               </div>
-                                              <span
-                                                className="truncate font-mono text-[13px] text-muted-foreground"
-                                                title={file.path}
-                                              >
-                                                {compactHomePath(file.path)}
-                                              </span>
-                                            </div>
-                                            <div className="flex shrink-0 items-center gap-1">
                                               <Button
                                                 type="button"
                                                 variant="ghost"
                                                 size="icon-sm"
-                                                className="size-7 text-muted-foreground hover:text-foreground"
+                                                className="size-7 shrink-0 text-muted-foreground hover:text-foreground"
                                                 title={file.path}
                                                 aria-label={dCopy.guide.sourceOpenBtn}
                                                 onClick={(e) => {
@@ -3274,74 +3282,81 @@ export default function App() {
                                               >
                                                 <FolderOpen size={14} strokeWidth={1.8} />
                                               </Button>
-                                              <span className="flex size-4 items-center justify-center">
-                                                {isCurrent && (
-                                                  <Check
-                                                    size={15}
-                                                    strokeWidth={2.2}
-                                                    className="text-[#b8821e] dark:text-[#dfb053]"
-                                                  />
-                                                )}
-                                              </span>
                                             </div>
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
+                                          );
+                                        })}
+                                      </div>
+                                    )}
 
-                                  {missingFiles.length > 0 && (
-                                    <div className="mt-1 border-t border-border pt-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => setGuideShowMissing((v) => !v)}
-                                        className="flex w-full cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+                                    {missingFiles.length > 0 && (
+                                      <div
+                                        ref={guideMissingSectionRef}
+                                        className="mt-1 border-t border-border pt-1"
                                       >
-                                        <span>
-                                          {dCopy.guide.sourceMissingToggle.replace(
-                                            "{n}",
-                                            String(missingFiles.length)
-                                          )}
-                                        </span>
-                                        <ChevronRight
-                                          size={14}
-                                          className={`transition-transform ${
-                                            guideShowMissing ? "rotate-90" : ""
-                                          }`}
-                                        />
-                                      </button>
-                                      {guideShowMissing && (
-                                        <div className="mt-0.5 divide-y divide-border/60">
-                                          {missingFiles.map((item) => (
-                                            <div
-                                              key={item.path}
-                                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 opacity-75"
-                                            >
-                                              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                                <div className="flex items-center gap-2">
-                                                  <span className="text-[13px] font-medium text-muted-foreground">
-                                                    {item.label}
-                                                  </span>
-                                                  <span className="rounded-[2px] border border-border bg-muted/30 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                                                    {item.fileName}
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setGuideShowMissing((prev) => {
+                                              const next = !prev;
+                                              if (next) {
+                                                requestAnimationFrame(() => {
+                                                  guideMissingSectionRef.current?.scrollIntoView({
+                                                    behavior: "smooth",
+                                                    block: "nearest",
+                                                  });
+                                                });
+                                              }
+                                              return next;
+                                            })
+                                          }
+                                          className="flex w-full cursor-pointer items-center justify-between rounded-[2px] px-2.5 py-1.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+                                        >
+                                          <span>
+                                            {dCopy.guide.sourceMissingToggle.replace(
+                                              "{n}",
+                                              String(missingFiles.length)
+                                            )}
+                                          </span>
+                                          <ChevronRight
+                                            size={14}
+                                            className={`transition-transform ${
+                                              guideShowMissing ? "rotate-90" : ""
+                                            }`}
+                                          />
+                                        </button>
+                                        {guideShowMissing && (
+                                          <div className="mt-0.5 divide-y divide-border/60">
+                                            {missingFiles.map((item) => (
+                                              <div
+                                                key={item.path}
+                                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 opacity-75"
+                                              >
+                                                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                  <div className="flex items-center gap-2">
+                                                    <span className="text-[13px] font-medium text-muted-foreground">
+                                                      {item.label}
+                                                    </span>
+                                                    <span className="rounded-[2px] border border-border bg-muted/30 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                                                      {item.fileName}
+                                                    </span>
+                                                  </div>
+                                                  <span
+                                                    className="truncate font-mono text-[13px] text-muted-foreground"
+                                                    title={item.path}
+                                                  >
+                                                    {compactHomePath(item.path)}
                                                   </span>
                                                 </div>
-                                                <span
-                                                  className="truncate font-mono text-[13px] text-muted-foreground"
-                                                  title={item.path}
-                                                >
-                                                  {compactHomePath(item.path)}
+                                                <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
+                                                  {dCopy.guide.sourceMissingTag}
                                                 </span>
                                               </div>
-                                              <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
-                                                {dCopy.guide.sourceMissingTag}
-                                              </span>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                 </PopoverContent>
                               </Popover>
                             )}
