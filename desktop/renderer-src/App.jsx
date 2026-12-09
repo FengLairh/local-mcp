@@ -3660,10 +3660,10 @@ export default function App() {
                   {/* Block 05: Cloudflare Custom Domain */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
-                      <div className="flex items-baseline gap-2.5">
-                        <span className="font-mono text-[13px] text-muted-foreground">[ 05 // CLOUDFLARE ]</span>
-                        <span className="text-[14px] font-semibold text-foreground">{dCopy.settings.secCloudflare}</span>
-                        <span className="font-mono text-[13px] text-muted-foreground">
+                      <div className="flex min-w-0 items-baseline gap-2.5">
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 05 // CLOUDFLARE ]</span>
+                        <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">{dCopy.settings.secCloudflare}</span>
+                        <span className="hidden shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground min-[940px]:inline">
                           {state.settings.cfAuthAuthorized
                             ? state.settings.cfAuthZoneName
                               ? `${dCopy.settings.cfAuthorized} · ${state.settings.cfAuthZoneName}`
@@ -3671,7 +3671,7 @@ export default function App() {
                             : dCopy.settings.cfUnauthorized}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         {(cfAuthorizing || Boolean(state.settings.cfAuthLoginUrl)) && state.settings.cfAuthLoginUrl && (
                           <Button
                             type="button"
@@ -3779,16 +3779,16 @@ export default function App() {
                   {/* Block 06: Custom FRP Tunnel */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
-                      <div className="flex items-baseline gap-2.5">
-                        <span className="font-mono text-[13px] text-muted-foreground">[ 06 // FRP ]</span>
-                        <span className="text-[14px] font-semibold text-foreground">
+                      <div className="flex min-w-0 items-baseline gap-2.5">
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 06 // FRP ]</span>
+                        <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">
                           {dCopy.settings.secFrp}
                         </span>
-                        <span className="font-mono text-[13px] text-muted-foreground">
+                        <span className="hidden shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground min-[940px]:inline">
                           {state.settings.frpConfigured ? dCopy.settings.frpConfigured : dCopy.settings.frpUnconfigured}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <Button
                           type="button"
                           variant="outline"
@@ -3998,16 +3998,16 @@ export default function App() {
                   {/* Block 07: About & Contact */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
-                      <div className="flex items-baseline gap-2.5">
-                        <span className="font-mono text-[13px] text-muted-foreground">[ 07 // ABOUT ]</span>
-                        <span className="text-[14px] font-semibold text-foreground">
+                      <div className="flex min-w-0 items-baseline gap-2.5">
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">[ 07 // ABOUT ]</span>
+                        <span className="truncate whitespace-nowrap text-[14px] font-semibold text-foreground">
                           {dCopy.settings.secAbout}
                         </span>
-                        <span className="font-mono text-[13px] text-muted-foreground">
+                        <span className="hidden shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground min-[940px]:inline">
                           Tong Li (QuietPhoenix) · Apache-2.0
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1.5">
                         <Button
                           type="button"
                           variant="outline"

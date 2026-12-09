@@ -1104,9 +1104,9 @@ const EN_COPY = Object.freeze({
       frpConfigured: "Configured",
       frpUnconfigured: "Unconfigured",
       frpTestingBtn: "Testing...",
-      frpTestBtn: "Test Ping",
-      frpImportFileBtn: "Import File",
-      frpCopyAgentPromptBtn: "Copy Prompt for Agent",
+      frpTestBtn: "Test",
+      frpImportFileBtn: "Import",
+      frpCopyAgentPromptBtn: "Agent Prompt",
       frpAgentPromptCopiedToast: "Copied prompt for Agent",
       frpAgentPrompt: [
         "Please configure my LocalMCP custom FRP public tunnel automatically.",
@@ -1715,7 +1715,7 @@ const JA_COPY = Object.freeze({
       frpTestingBtn: "確認中...",
       frpTestBtn: "疎通確認",
       frpImportFileBtn: "設定読込",
-      frpCopyAgentPromptBtn: "Agent 設定指示をコピー",
+      frpCopyAgentPromptBtn: "Agent指示",
       frpAgentPromptCopiedToast: "Agent 用の設定指示をコピーしました",
       frpAgentPrompt: [
         "LocalMCP のカスタム FRP 公開トンネルを自動設定してください。",
