@@ -132,8 +132,29 @@ function normalizeExtractedBackslashEntries(destDir) {
   walk(rootResolved);
 }
 
+function safeRemoveDirSync(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return true;
+  try {
+    const nmPath = path.join(dirPath, "node_modules");
+    if (fs.existsSync(nmPath)) {
+      const st = fs.lstatSync(nmPath);
+      if (st.isSymbolicLink()) {
+        fs.unlinkSync(nmPath);
+      }
+    }
+  } catch {}
+  try {
+    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    return !fs.existsSync(dirPath);
+  } catch {
+    return false;
+  }
+}
+
 function extractZipArchive(zipPath, destDir) {
-  fs.rmSync(destDir, { recursive: true, force: true });
+  if (!safeRemoveDirSync(destDir)) {
+    throw new Error(`Unable to replace locked directory: ${destDir}`);
+  }
   fs.mkdirSync(destDir, { recursive: true });
 
   if (process.platform === "win32") {
@@ -213,7 +234,11 @@ function stageHotPatch({
   fs.mkdirSync(paths.versionsDir, { recursive: true });
 
   const tmpZip = path.join(paths.baseDir, `download-${cleanTargetVer}-${Date.now()}.zip`);
-  const versionDir = path.join(paths.versionsDir, `v${cleanTargetVer}`);
+  const defaultVersionDir = path.join(paths.versionsDir, `v${cleanTargetVer}`);
+  let versionDir = defaultVersionDir;
+  if (fs.existsSync(defaultVersionDir) && !safeRemoveDirSync(defaultVersionDir)) {
+    versionDir = path.join(paths.versionsDir, `v${cleanTargetVer}-${Date.now().toString(36)}`);
+  }
   fs.writeFileSync(tmpZip, zipBuffer);
   try {
     extractZipArchive(tmpZip, versionDir);
@@ -271,11 +296,12 @@ function activateStagedHotPatch({ dataDir, currentVersion, bundledAppDir }) {
     const keep = new Set([
       `v${staged.version}`,
       `v${String(currentVersion || "").replace(/^v/i, "")}`,
+      ...(staged.appDir ? [path.basename(staged.appDir)] : []),
       ...(bootOverride ? [`v${bootOverride}`] : []),
     ]);
     for (const entry of fs.readdirSync(paths.versionsDir, { withFileTypes: true })) {
       if (entry.isDirectory() && !keep.has(entry.name)) {
-        try { fs.rmSync(path.join(paths.versionsDir, entry.name), { recursive: true, force: true }); } catch {}
+        safeRemoveDirSync(path.join(paths.versionsDir, entry.name));
       }
     }
   } catch {}

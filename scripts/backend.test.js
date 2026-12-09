@@ -2459,10 +2459,14 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   assert.equal(probeManager.updateInfo.downloadedBytes, payload.length);
   assert.equal(probeManager.updateInfo.totalBytes, payload.length);
 
-  // Second call reuses existing verified installer without issuing another GET
+  // Second call reuses existing verified installer without issuing another GET,
+  // and flips stale hot-update badge metadata to full mode when falling back
+  probeManager.updateInfo = { ...probeManager.updateInfo, updateMode: "hot", expectedBytes: 512 };
   const reuseRes = await probeManager.downloadAndPrepareUpdate();
   assert.equal(reuseRes.reused, true);
   assert.equal(getCount, 3);
+  assert.equal(probeManager.updateInfo.updateMode, "full");
+  assert.equal(probeManager.updateInfo.expectedBytes, payload.length);
 
   // 4. pruneDownloadedUpdates removes outdated/expired packages and preserves newer .part + meta
   const outdatedMsi = path.join(probeManager.downloadsDir, "LocalMCP-0.0.1-win-x64.msi");

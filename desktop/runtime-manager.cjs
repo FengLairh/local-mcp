@@ -897,6 +897,8 @@ class RuntimeManager extends EventEmitter {
         fs.rmSync(metaPath, { force: true });
         this.updateInfo = {
           ...this.updateInfo,
+          updateMode: "full",
+          expectedBytes: knownTotal,
           downloading: false,
           retrying: false,
           downloadProgress: 100,
@@ -921,6 +923,8 @@ class RuntimeManager extends EventEmitter {
 
     this.updateInfo = {
       ...this.updateInfo,
+      updateMode: "full",
+      expectedBytes: initialTotal,
       downloading: true,
       retrying: false,
       downloadProgress: initialPct,
@@ -1031,6 +1035,8 @@ class RuntimeManager extends EventEmitter {
           const startPct = knownTotal > 0 ? Math.min(99, Math.floor((received / knownTotal) * 100)) : 0;
           this.updateInfo = {
             ...this.updateInfo,
+            updateMode: "full",
+            expectedBytes: knownTotal || this.updateInfo.expectedBytes,
             downloading: true,
             retrying: false,
             downloadProgress: startPct,
@@ -1092,6 +1098,8 @@ class RuntimeManager extends EventEmitter {
                     lastEmitAt = now;
                     this.updateInfo = {
                       ...this.updateInfo,
+                      updateMode: "full",
+                      ...(knownTotal > 0 ? { expectedBytes: knownTotal } : {}),
                       downloading: true,
                       retrying: false,
                       downloadProgress: pct,
