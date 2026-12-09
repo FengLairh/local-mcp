@@ -608,13 +608,13 @@ function LibraryPage({
             </h3>
           </div>
           <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
-            <div className="hg-hatch grid grid-cols-[180px_88px_minmax(0,1fr)_52px_118px_68px] items-center gap-2.5 border-b border-border px-4 py-2 font-mono text-[13px] text-muted-foreground">
-              <span>{libCopy.colName}</span>
-              <span>{libCopy.colProgram || "程序"}</span>
-              <span>{libCopy.colSkillDir || libCopy.colLocation}</span>
-              <span className="text-center">{libCopy.openDirBtn}</span>
-              <span className="text-right">{libCopy.colSkillStatus}</span>
-              <span className="text-right">{libCopy.colSessionAccess || "接入会话"}</span>
+            <div className="hg-hatch grid h-9 grid-cols-[172px_84px_minmax(0,1fr)_56px_112px_60px] items-center gap-2 border-b border-border px-3.5 font-mono text-[13px] text-muted-foreground">
+              <span className="truncate whitespace-nowrap">{libCopy.colName}</span>
+              <span className="truncate whitespace-nowrap">{libCopy.colProgram || "程序"}</span>
+              <span className="min-w-0 truncate whitespace-nowrap">{libCopy.colSkillDir || libCopy.colLocation}</span>
+              <span className="whitespace-nowrap text-center">{libCopy.openDirBtn}</span>
+              <span className="whitespace-nowrap text-right">{libCopy.colSkillStatus}</span>
+              <span className="whitespace-nowrap text-right">{libCopy.colSessionAccess || "接入会话"}</span>
             </div>
             <div className="divide-y divide-border">
               {visibleAgentRows.map((row) => {
@@ -630,16 +630,16 @@ function LibraryPage({
                   <div
                     key={row.id}
                     onClick={() => onJumpToSkills?.(row.id)}
-                    className="grid min-h-11 cursor-pointer grid-cols-[180px_88px_minmax(0,1fr)_52px_118px_68px] items-center gap-2.5 px-4 py-2 text-[14px] transition-colors hover:bg-muted/30"
+                    className="grid min-h-11 cursor-pointer grid-cols-[172px_84px_minmax(0,1fr)_56px_112px_60px] items-center gap-2 px-3.5 py-2 text-[14px] transition-colors hover:bg-muted/30"
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <div className="flex w-[66px] shrink-0 items-center">
+                      <div className="flex w-[72px] shrink-0 items-center">
                         {row.isPrimary ? (
-                          <span className="inline-flex w-full justify-center rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                          <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
                             {libCopy.badgePrimary}
                           </span>
                         ) : row.installedProgram && row.hasMesh ? (
-                          <span className="inline-flex w-full justify-center rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-muted-foreground">
+                          <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-muted-foreground">
                             {libCopy.badgeMesh}
                           </span>
                         ) : null}
