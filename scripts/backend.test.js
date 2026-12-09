@@ -1,4 +1,4 @@
-﻿import { execFile, execFileSync } from "node:child_process";
+﻿import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 import assert from "node:assert/strict";
@@ -5054,4 +5054,155 @@ test("ZCode adapter routes accurately between L2 CLI and L3 CUA and scanZCodeSes
     assert.equal(found.supportsPush, true);
     assert.equal(found.transport, "zcode_cli");
   }
+});
+
+test("ZCode zcode_inbox live wakeup arms watcher, delivers atomically, marks per-session inboxArmed, and degrades when unarmed/stale", async t => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  const inboxRoot = path.join(homeDir, ".zcode", "mesh-inbox");
+  const zDbDir = path.join(homeDir, ".zcode", "cli", "db");
+  await mkdir(inboxRoot, { recursive: true });
+  await mkdir(zDbDir, { recursive: true });
+
+  const watchScript = path.join(root, "src", "agents", "zcode-inbox-watch.mjs");
+  const sendScript = path.join(root, "src", "agents", "zcode-inbox-send.mjs");
+  const armedSid = "sess_zcode_live_armed";
+  const unarmedSid = "sess_zcode_unarmed";
+
+  // 1. Unarmed send CLI exits with code 3
+  const unarmedSend = await new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [sendScript, "--to", `zcode:${armedSid}`, "--from", "test", "--title", "t", "--body", "hi", "--root", inboxRoot],
+      { windowsHide: true },
+      (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr })
+    );
+  });
+  assert.equal(unarmedSend.code, 3);
+  assert.match(unarmedSend.stderr, /NOT_ARMED/);
+
+  // 2. Spawn real zcode-inbox-watch.mjs and wait for armed.json
+  const watcher = spawn(
+    process.execPath,
+    [watchScript, "--session", armedSid, "--root", inboxRoot, "--poll-ms", "80", "--batch-ms", "120"],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
+  );
+  let watcherOut = "";
+  watcher.stdout.on("data", (d) => { watcherOut += d.toString("utf8"); });
+  const watcherDone = new Promise((resolve) => watcher.once("exit", (code) => resolve(code)));
+  t.after(() => { try { watcher.kill(); } catch {} });
+
+  const armedFile = path.join(inboxRoot, armedSid, "armed.json");
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const txt = await readFile(armedFile, "utf8");
+      if (JSON.parse(txt).pid === watcher.pid) break;
+    } catch {}
+    await delay(50);
+  }
+
+  const spawnCalls = [];
+  const noCua = { async callTool() { return { structuredContent: { windows: [] } }; } };
+  const zcode = createZCodeAdapter({
+    findBin: () => "entry.cjs",
+    cuaClient: noCua,
+    inboxRoot,
+    inboxWaitMs: 3000,
+    spawnCli: (opts) => {
+      spawnCalls.push(opts);
+      return { pid: process.pid };
+    },
+  });
+
+  // 3. Probe detects armed watcher -> zcode_inbox, foregroundPush=true, queueSupported=true
+  const armedProbe = zcode.probe();
+  assert.equal(armedProbe.transport, "zcode_inbox");
+  assert.equal(armedProbe.foregroundPush, true);
+  assert.equal(armedProbe.queueSupported, true);
+  assert.equal(armedProbe.running, true);
+  assert.deepEqual(armedProbe.armedSessions, [armedSid]);
+
+  // 4. Verify per-session inboxArmed in AgentHub discoveredSessions (if node:sqlite available)
+  let DatabaseSync = null;
+  try {
+    ({ DatabaseSync } = await import("node:sqlite"));
+  } catch {}
+  if (DatabaseSync) {
+    const db = new DatabaseSync(path.join(zDbDir, "db.sqlite"));
+    db.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER, time_deleted INTEGER, last_outcome TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, sequence INTEGER, data TEXT);
+      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, sequence INTEGER, data TEXT);
+    `);
+    const now = Date.now();
+    db.prepare("INSERT INTO session VALUES (?, NULL, ?, ?, ?, ?, NULL, NULL, 'completed')").run(armedSid, dir, "Armed Live Session", now - 2000, now);
+    db.prepare("INSERT INTO session VALUES (?, NULL, ?, ?, ?, ?, NULL, NULL, 'completed')").run(unarmedSid, dir, "Unarmed Session", now - 4000, now - 1000);
+    db.close();
+
+    const hub = createAgentHub({
+      baseDir: path.join(dir, "hub"),
+      defaultCwd: dir,
+      homeDir,
+      providers: new Map([["zcode", zcode]]),
+    });
+    const listed = await hub.listAgents({ include_sessions: true, limit: 10 });
+    const armedEntry = listed.discoveredSessions.find((s) => s.sessionId === armedSid);
+    const unarmedEntry = listed.discoveredSessions.find((s) => s.sessionId === unarmedSid);
+    assert.ok(armedEntry && unarmedEntry);
+    assert.equal(armedEntry.inboxArmed, true);
+    assert.equal(armedEntry.transport, "zcode_inbox");
+    assert.equal(armedEntry.foregroundPush, true);
+    assert.equal(armedEntry.queueSupported, true);
+    assert.equal(unarmedEntry.inboxArmed, false);
+    assert.equal(unarmedEntry.queueSupported, false);
+    assert.equal(unarmedEntry.transport, "zcode_cli");
+  }
+
+  // 5. Push to armed session delivers via zcode_inbox and wakes watcher (exit 0)
+  const pushed = await zcode.pushMessage({
+    targetId: armedSid,
+    message: "wake up zcode live",
+    title: "Unit Wakeup",
+    fromAgent: "antigravity:test",
+    cwd: dir,
+  });
+  assert.equal(pushed.delivered, true);
+  assert.equal(pushed.queued, true);
+  assert.equal(pushed.transport, "zcode_inbox");
+  assert.equal(pushed.foregroundVisible, true);
+  assert.equal(pushed.sessionId, armedSid);
+  assert.equal(await watcherDone, 0);
+  assert.match(watcherOut, /ZCODE_INBOX_DELIVERY/);
+  assert.match(watcherOut, /wake up zcode live/);
+
+  // 6. After watcher exits (and with stale heartbeat), probe & push degrade cleanly to L2 zcode_cli
+  await mkdir(path.join(inboxRoot, unarmedSid), { recursive: true });
+  await writeFile(
+    path.join(inboxRoot, unarmedSid, "armed.json"),
+    JSON.stringify({ v: 1, session: unarmedSid, pid: process.pid, heartbeatAt: Date.now() - 60_000 }),
+    "utf8"
+  );
+  const staleProbe = zcode.probe();
+  assert.equal(staleProbe.transport, "zcode_cli");
+  assert.equal(staleProbe.foregroundPush, false);
+  assert.equal(staleProbe.queueSupported, false);
+
+  const fallbackPush = await zcode.pushMessage({
+    targetId: unarmedSid,
+    message: "fallback cli resume",
+    cwd: dir,
+  });
+  assert.equal(fallbackPush.transport, "zcode_cli");
+  assert.equal(fallbackPush.foregroundVisible, false);
+  assert.equal(spawnCalls.length, 1);
+
+  // 7. installMesh bundles zcode-inbox-watch.mjs & zcode-inbox-send.mjs and documents ZCode arming
+  const skillRoot = path.join(dir, "skills");
+  installMesh(skillRoot, [], homeDir, "zh");
+  const meshDir = path.join(skillRoot, "localmcp-mesh");
+  const skillMd = await readFile(path.join(meshDir, "SKILL.md"), "utf8");
+  assert.match(skillMd, /zcode_inbox/);
+  assert.match(skillMd, /zcode-inbox-watch\.mjs/);
+  assert.ok((await readFile(path.join(meshDir, "zcode-inbox-watch.mjs"), "utf8")).includes("ZCODE_INBOX_DELIVERY"));
+  assert.ok((await readFile(path.join(meshDir, "zcode-inbox-send.mjs"), "utf8")).includes("NOT_ARMED"));
 });

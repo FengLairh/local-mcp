@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 
 import { isPidAlive, isUuid, killProcessTree } from "../agents/providers.js";
 import { sanitizeSensitiveText } from "../agents/store.js";
+import { readArmedZCodeSession } from "../agents/zcode-inbox.js";
 
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
 const MAX_SESSIONS_PER_ENGINE = 24;
@@ -1475,11 +1476,12 @@ function getSqliteSync() {
 }
 
 // 6. ZCode scanner (reads ~/.zcode/cli/db/db.sqlite read-only)
-export function scanZCodeSessions(homeDir, detailTargetId = "") {
+export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = {}) {
   const dbPath = path.join(homeDir, ".zcode", "cli", "db", "db.sqlite");
   if (!existsSync(dbPath)) return [];
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync) return [];
+  const effectiveInboxRoot = inboxRoot !== undefined ? inboxRoot : path.join(homeDir, ".zcode", "mesh-inbox");
 
   let db = null;
   try {
@@ -1594,6 +1596,7 @@ export function scanZCodeSessions(homeDir, detailTargetId = "") {
       if (!title) {
         title = cwd ? `${path.basename(cwd)} · ${sid.slice(0, 12)}` : `ZCode ${sid.slice(0, 12)}`;
       }
+      const armed = effectiveInboxRoot ? readArmedZCodeSession(sid, { inboxRoot: effectiveInboxRoot }) : null;
 
       return {
         id: fullId,
@@ -1605,6 +1608,8 @@ export function scanZCodeSessions(homeDir, detailTargetId = "") {
         updatedAt: new Date(updatedMs).toISOString(),
         mtimeMs: updatedMs,
         preview,
+        inboxArmed: Boolean(armed),
+        ...(armed ? { watcherPid: armed.pid } : {}),
         canReply: false,
         canStop: false,
         timeline,
@@ -1668,7 +1673,19 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     // Attach reply capability from live provider probes or registered agents
     for (const item of rawList) {
       const p = probeMap.get(item.engine);
-      if (p?.available && p?.supportsPush) {
+      if (item.engine === "zcode") {
+        if (item.inboxArmed) {
+          item.canReply = true;
+          item.foregroundPush = true;
+          item.queueSupported = true;
+          item.transport = "zcode_inbox";
+        } else if (p?.available && p?.supportsPush) {
+          item.canReply = true;
+          item.foregroundPush = Boolean(p.windowDetected);
+          item.queueSupported = false;
+          item.transport = p.windowDetected ? "cua_ui" : p.bundledBin ? "zcode_cli" : "inbox";
+        }
+      } else if (p?.available && p?.supportsPush) {
         item.canReply = true;
         item.foregroundPush = Boolean(p.foregroundPush);
         item.queueSupported = Boolean(p.queueSupported);

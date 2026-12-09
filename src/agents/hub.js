@@ -137,6 +137,24 @@ export class AgentHub {
       const mapUiStatus = (st) => (st === "running" ? "busy" : st === "waiting" ? "waiting" : "idle");
       const mapScannedSession = (s) => {
         const meta = pushMetaFor(s.engine);
+        const p = probeMap.get(s.engine);
+        const zcodeOverride =
+          s.engine === "zcode"
+            ? s.inboxArmed
+              ? {
+                  inboxArmed: true,
+                  supportsPush: true,
+                  foregroundPush: true,
+                  queueSupported: true,
+                  transport: "zcode_inbox",
+                }
+              : {
+                  inboxArmed: false,
+                  foregroundPush: Boolean(p?.windowDetected),
+                  queueSupported: false,
+                  transport: p?.windowDetected ? "cua_ui" : p?.bundledBin ? "zcode_cli" : "inbox",
+                }
+            : {};
         return {
           id: s.id || `${s.engine}:${s.sessionId}`,
           agentId: s.engine === "antigravity" ? `ag:${String(s.sessionId).slice(0, 8)}` : `${s.engine}:${String(s.sessionId).slice(0, 8)}`,
@@ -146,6 +164,7 @@ export class AgentHub {
           ...(s.cwd ? { cwd: s.cwd } : {}),
           status: mapUiStatus(s.status),
           ...meta,
+          ...zcodeOverride,
           updatedAt: s.updatedAt || new Date(s.mtimeMs || 0).toISOString(),
           preview: String(s.preview || "").slice(0, 140),
         };
@@ -872,6 +891,7 @@ export class AgentHub {
             message: from_agent ? `[From ${from_agent}] ${message}` : message,
             cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
             asUser: as_user !== false,
+            fromAgent: from_agent || "",
             taskId: shouldResumeTask ? task_id : undefined,
             store: shouldResumeTask ? this.store : undefined,
           });

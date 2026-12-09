@@ -8,6 +8,12 @@ import { promisify } from "node:util";
 import { childEnvironment } from "../core/config.js";
 import { listAllDesktopWindows, matchDesktopWindow, pushViaCua } from "./cua-push.js";
 import { sanitizeSensitiveText } from "./store.js";
+import {
+  deliverZCodeInboxMessage,
+  listArmedZCodeSessions,
+  readArmedZCodeSession,
+  resolveZCodeInboxRoot,
+} from "./zcode-inbox.js";
 
 const execFileAsync = promisify(execFile);
 const PLATFORM = os.platform();
@@ -2583,11 +2589,22 @@ export function createWorkBuddyAdapter({ findBin: findBinOverride, spawnCli: spa
   };
 }
 
-export function createZCodeAdapter({ findBin: findBinOverride, spawnCli: spawnCliOverride, cuaClient } = {}) {
+export function createZCodeAdapter({
+  findBin: findBinOverride,
+  spawnCli: spawnCliOverride,
+  cuaClient,
+  inboxRoot: inboxRootOverride,
+  inboxWaitMs,
+} = {}) {
   const winState = createWindowProbeState("zcode", { cuaClient });
   const findBin = () =>
     typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["zcode"], findBundledZCodeCandidates());
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
+  const skipImplicitInboxScan =
+    inboxRootOverride === undefined &&
+    !process.env.ZCODE_INBOX_ROOT &&
+    (typeof findBinOverride === "function" || typeof spawnCliOverride === "function");
+  const effectiveInboxRoot = skipImplicitInboxScan ? "" : resolveZCodeInboxRoot(inboxRootOverride);
 
   const parseZCodeLine = (line, state) => {
     try {
@@ -2615,29 +2632,36 @@ export function createZCodeAdapter({ findBin: findBinOverride, spawnCli: spawnCl
       const dataDir = path.join(os.homedir(), ".zcode");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
-      const available = Boolean(bin || windowDetected);
-      const transport = windowDetected ? "cua_ui" : bin ? "zcode_cli" : "inbox";
+      const armedSessions = effectiveInboxRoot ? listArmedZCodeSessions({ inboxRoot: effectiveInboxRoot }) : [];
+      const inboxArmed = armedSessions.length > 0;
+      const available = Boolean(inboxArmed || bin || windowDetected);
+      const transport = inboxArmed ? "zcode_inbox" : windowDetected ? "cua_ui" : bin ? "zcode_cli" : "inbox";
       return {
         engine: "zcode",
         available,
-        installed: Boolean(bin || desktopExe || existsSync(dataDir) || windowDetected),
-        running: windowDetected,
+        installed: Boolean(inboxArmed || bin || desktopExe || existsSync(dataDir) || windowDetected),
+        running: Boolean(inboxArmed || windowDetected),
         supportsPush: available,
-        foregroundPush: windowDetected,
-        queueSupported: false,
+        foregroundPush: Boolean(inboxArmed || windowDetected),
+        queueSupported: Boolean(inboxArmed),
         bundledBin: Boolean(bin || desktopExe),
         windowDetected,
+        armedSessions: armedSessions.map((s) => s.session),
         transport,
-        foregroundHint: windowDetected
+        foregroundHint: inboxArmed
+          ? `Live foreground wakeup & queue via zcode_inbox (${armedSessions.length} armed session${armedSessions.length > 1 ? "s" : ""})`
+          : windowDetected
           ? bin
-            ? "ZCode Desktop window open (CUA foreground push ready; CLI resume via entry.cjs --resume)"
-            : "ZCode Desktop window open (CUA foreground push ready)"
+            ? "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup, or CLI resume via entry.cjs --resume)"
+            : "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup)"
           : bin
-          ? "Bundled ZCode CLI resume ready via entry.cjs --resume (open ZCode window for CUA foreground push)"
-          : "Open ZCode window for CUA foreground push or use registered inbox",
+          ? "Bundled ZCode CLI resume ready via entry.cjs --resume (arm zcode-inbox-watch in a ZCode session for live foreground wakeup)"
+          : "Open ZCode window, arm zcode-inbox-watch, or use registered inbox",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
-        detail: windowDetected
+        detail: inboxArmed
+          ? `ZCode live inbox armed (${armedSessions.length} session${armedSessions.length > 1 ? "s" : ""})`
+          : windowDetected
           ? bin
             ? `ZCode Desktop ready (CUA UI) + CLI (${path.basename(bin)})`
             : "ZCode Desktop window ready (CUA UI)"
@@ -2677,7 +2701,51 @@ export function createZCodeAdapter({ findBin: findBinOverride, spawnCli: spawnCl
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, fromAgent = "", taskId, store }) {
+      if (effectiveInboxRoot) {
+        let armed = targetId
+          ? readArmedZCodeSession(targetId, { inboxRoot: effectiveInboxRoot })
+          : null;
+        if (!armed && !targetId) {
+          const allArmed = listArmedZCodeSessions({ inboxRoot: effectiveInboxRoot });
+          if (cwd && allArmed.length > 0) {
+            const normCwd = path.resolve(cwd).toLowerCase();
+            armed =
+              allArmed.find((a) => a.workspace && path.resolve(a.workspace).toLowerCase() === normCwd) ||
+              allArmed[0];
+          } else {
+            armed = allArmed[0] || null;
+          }
+        }
+        if (armed) {
+          const delivered = await deliverZCodeInboxMessage({
+            sessionId: armed.session,
+            from: fromAgent || "localmcp",
+            title: title || "Agent Notification",
+            body: message,
+            inboxRoot: effectiveInboxRoot,
+            ...(inboxWaitMs !== undefined ? { waitMs: inboxWaitMs } : {}),
+          });
+          if (delivered.ok) {
+            if (taskId && store) {
+              store.updateTask(taskId, {
+                status: "working",
+                statusMessage: `Delivered to ZCode live session (${delivered.sessionId})`,
+                remoteStopSupported: false,
+              });
+            }
+            return {
+              delivered: true,
+              queued: true,
+              sessionId: delivered.sessionId,
+              transport: "zcode_inbox",
+              foregroundVisible: true,
+              output: `Delivered via zcode_inbox (${delivered.status}) to ${delivered.sessionId} (watcherPid=${delivered.watcherPid})`,
+            };
+          }
+        }
+      }
+
       const bin = findBin();
       if (foreground || !bin || !targetId) {
         await winState.refresh();

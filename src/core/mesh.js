@@ -15,7 +15,13 @@ function renderMeshCommandPrefix(skillDir = "") {
   return `node "${scriptPath}"`;
 }
 
-function renderMeshSkillDocs(cmd) {
+function renderZCodeWatchCommandPrefix(skillDir = "") {
+  if (!skillDir) return "node zcode-inbox-watch.mjs";
+  const scriptPath = path.join(path.resolve(skillDir), "zcode-inbox-watch.mjs");
+  return `node "${scriptPath}"`;
+}
+
+function renderMeshSkillDocs(cmd, watchCmd = "node zcode-inbox-watch.mjs") {
   return {
     zh: `---
 name: localmcp-mesh
@@ -51,6 +57,11 @@ ${MESH_MANAGED_MARKER}
    - 注册：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<目录>"] [--role <r>]\`
    - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--title "<标题>"] [--task-id <id>]\`
    - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`
+
+## ZCode 活会话前台唤醒（\`zcode_inbox\`）
+- ZCode 桌面端不暴露外部控制端口；如需让外部智能体实时唤醒并连续排队到某条运行中的 ZCode 会话，**目标 ZCode 会话需先用 Shell 后台模式（\`run_in_background\`）挂起监听**：
+  \`${watchCmd} --session <ZCODE_SESSION_ID>\`
+- 收到一批消息后监听进程会打印 JSON 并退出，触发 ZCode 后台任务完成通知自动开启新一轮；处理完后请重新挂起监听。未挂监听时将自动回退到 CUA / CLI 续跑。
 `,
     en: `---
 name: localmcp-mesh
@@ -86,6 +97,11 @@ ${MESH_MANAGED_MARKER}
    - Register: \`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<dir>"] [--role <r>]\`
    - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--title "<title>"] [--task-id <id>]\`
    - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`
+
+## ZCode Live Session Wakeup (\`zcode_inbox\`)
+- ZCode Desktop exposes no external local control port. To allow external agents to wake and queue messages into an active ZCode session, **the target ZCode session must first arm the watcher with Shell \`run_in_background\`**:
+  \`${watchCmd} --session <ZCODE_SESSION_ID>\`
+- When messages arrive, the watcher prints them as JSON lines and exits to trigger ZCode's native background-task completion wakeup. Re-arm the watcher after handling each batch; unarmed sessions fall back to CUA / CLI resume.
 `,
     ja: `---
 name: localmcp-mesh
@@ -121,6 +137,11 @@ ${MESH_MANAGED_MARKER}
    - 登録：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<ディレクトリ>"] [--role <r>]\`
    - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--title "<タイトル>"] [--task-id <id>]\`
    - 受信箱確認：\`${cmd} inbox <AGENT_ID> [--all]\`
+
+## ZCode ライブセッション起動（\`zcode_inbox\`）
+- ZCode デスクトップは外部制御ポートを公開していません。稼働中の ZCode セッションを外部からリアルタイム起動・キュー投入するには、**対象 ZCode セッション内で Shell の \`run_in_background\` を使って監視プロセスを待機させてください**：
+  \`${watchCmd} --session <ZCODE_SESSION_ID>\`
+- メッセージ到着時に監視プロセスが JSON を出力して終了し、ZCode のバックグラウンド完了通知で自動的に次ターンが起動されます。処理後は再度監視を待機させてください。未待機時は CUA / CLI 再開へフォールバックします。
 `,
   };
 }
@@ -404,16 +425,31 @@ try {
 }
 `;
 
+const ZCODE_INBOX_WATCH_SCRIPT = fs.readFileSync(
+  new URL("../agents/zcode-inbox-watch.mjs", import.meta.url),
+  "utf8"
+);
+const ZCODE_INBOX_SEND_SCRIPT = fs.readFileSync(
+  new URL("../agents/zcode-inbox-send.mjs", import.meta.url),
+  "utf8"
+);
+
 export function buildMeshSkillFiles(localePref = "auto", { skillDir = "" } = {}) {
   const code = resolveRuntimeLocale(localePref);
-  const docs = renderMeshSkillDocs(renderMeshCommandPrefix(skillDir));
+  const docs = renderMeshSkillDocs(
+    renderMeshCommandPrefix(skillDir),
+    renderZCodeWatchCommandPrefix(skillDir)
+  );
   return {
     "SKILL.md": docs[code] || docs.zh,
     "mesh.mjs": MESH_SCRIPT,
+    "zcode-inbox-watch.mjs": ZCODE_INBOX_WATCH_SCRIPT,
+    "zcode-inbox-send.mjs": ZCODE_INBOX_SEND_SCRIPT,
   };
 }
 
-const MANAGED_FILENAMES = ["SKILL.md", "mesh.mjs"];
+const REQUIRED_MANAGED_FILENAMES = ["SKILL.md", "mesh.mjs"];
+const MANAGED_FILENAMES = ["SKILL.md", "mesh.mjs", "zcode-inbox-watch.mjs", "zcode-inbox-send.mjs"];
 const LEGACY_EN_HEADER = "description: Discover local agents, dispatch a requested task and read its receipt through LocalMCP.";
 
 const stat = (file) => fs.lstatSync(file, { throwIfNoEntry: false });
@@ -427,7 +463,10 @@ function owned(dir) {
   if (!stat(skillFile)?.isFile() || !stat(scriptFile)?.isFile()) return false;
   try {
     const entries = fs.readdirSync(dir);
-    if (entries.length !== MANAGED_FILENAMES.length || !MANAGED_FILENAMES.every((f) => entries.includes(f))) {
+    if (
+      !REQUIRED_MANAGED_FILENAMES.every((f) => entries.includes(f)) ||
+      !entries.every((f) => MANAGED_FILENAMES.includes(f))
+    ) {
       return false;
     }
     const md = fs.readFileSync(skillFile, "utf8");
@@ -517,7 +556,10 @@ export function uninstallMesh(dir, home = os.homedir()) {
       fs.unlinkSync(link);
     }
   }
-  for (const key of MANAGED_FILENAMES) fs.unlinkSync(path.join(realDest, key));
+  for (const key of MANAGED_FILENAMES) {
+    const fp = path.join(realDest, key);
+    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+  }
   fs.rmdirSync(realDest);
 }
 
@@ -635,7 +677,10 @@ export function cleanupOwnedMeshEverywhere(dir = "", home = os.homedir()) {
     if (!st || st.isSymbolicLink()) continue;
     try {
       if (owned(target)) {
-        for (const key of MANAGED_FILENAMES) fs.unlinkSync(path.join(target, key));
+        for (const key of MANAGED_FILENAMES) {
+          const fp = path.join(target, key);
+          if (fs.existsSync(fp)) fs.unlinkSync(fp);
+        }
         fs.rmdirSync(target);
         removed += 1;
       }
