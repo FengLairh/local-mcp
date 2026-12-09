@@ -47,6 +47,7 @@ const {
   computeMainProcessHash,
   consumeReconnectMarker,
   ejectMountedLocalMcpDmgs,
+  healWindowsInstalledShortcuts,
   isRunningFromMacDmgVolume,
   isSafeIdleWindow,
   launchMacAppRelaunch,
@@ -256,6 +257,15 @@ class McpDesktopApplication {
           this.applyAutoLaunchSetting(true, this.runtime.settings.silentStartup);
         }
         try {
+          let userDesktopDir = "";
+          try {
+            userDesktopDir = app.getPath("desktop");
+          } catch {}
+          healWindowsInstalledShortcuts({
+            execPath: process.execPath,
+            shellApi: shell,
+            dirs: userDesktopDir ? { userDesktopDir } : {},
+          });
           cleanupLegacyProgramFilesInstall({
             execPath: process.execPath,
             dataDir: this.runtimePaths.dataDir,

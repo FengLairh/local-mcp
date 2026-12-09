@@ -709,20 +709,44 @@ function buildWindowsSilentUpdateScript() {
     "        }",
     "      }",
     "    }",
-    "    if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and ($canonVer -ge $lowerVer)) {",
+    "    if ($targetExe -and (Test-Path -LiteralPath $targetExe)) {",
     "      try {",
     "        $wsh = New-Object -ComObject WScript.Shell",
-    "        foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {",
-    "          if (Test-Path -LiteralPath $lnk) {",
-    "            $sc = $wsh.CreateShortcut($lnk)",
-    "            if ($sc.TargetPath -match '(?i)Programs\\\\local-mcp\\\\LocalMCP\\.exe$') {",
-    "              $sc.TargetPath = $targetExe",
-    "              $sc.WorkingDirectory = $canonicalDir",
-    "              $sc.Save()",
+    "        $hadDeadPubDesk = $false",
+    "        foreach ($pubLnk in @('C:\\Users\\Public\\Desktop\\本地智控.lnk', 'C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\本地智控.lnk')) {",
+    "          if (Test-Path -LiteralPath $pubLnk) {",
+    "            $psc = $wsh.CreateShortcut($pubLnk)",
+    "            $ptp = [string]$psc.TargetPath",
+    "            if (-not $ptp -or -not (Test-Path -LiteralPath $ptp) -or ($ptp -ne $targetExe)) {",
+    "              if ($pubLnk -like '*Desktop*') { $hadDeadPubDesk = $true }",
+    "              Remove-Item -LiteralPath $pubLnk -Force -ErrorAction SilentlyContinue",
     "            }",
     "          }",
     "        }",
+    "        $smLnk = Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'",
+    "        $smSc = if (Test-Path -LiteralPath $smLnk) { $wsh.CreateShortcut($smLnk) } else { $null }",
+    "        if (-not $smSc -or -not $smSc.TargetPath -or -not (Test-Path -LiteralPath $smSc.TargetPath) -or ($smSc.TargetPath -ne $targetExe)) {",
+    "          if (Test-Path -LiteralPath $smLnk) { Remove-Item -LiteralPath $smLnk -Force -ErrorAction SilentlyContinue }",
+    "          $nsc = $wsh.CreateShortcut($smLnk)",
+    "          $nsc.TargetPath = $targetExe",
+    "          $nsc.WorkingDirectory = $installDir",
+    "          $nsc.IconLocation = \"$targetExe,0\"",
+    "          $nsc.Save()",
+    "        }",
+    "        $dkLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'",
+    "        $dkExists = Test-Path -LiteralPath $dkLnk",
+    "        $dkTp = if ($dkExists) { [string]($wsh.CreateShortcut($dkLnk).TargetPath) } else { '' }",
+    "        if (($dkExists -and (-not $dkTp -or -not (Test-Path -LiteralPath $dkTp) -or ($dkTp -ne $targetExe))) -or (-not $dkExists -and $hadDeadPubDesk)) {",
+    "          if ($dkExists) { Remove-Item -LiteralPath $dkLnk -Force -ErrorAction SilentlyContinue }",
+    "          $dsc = $wsh.CreateShortcut($dkLnk)",
+    "          $dsc.TargetPath = $targetExe",
+    "          $dsc.WorkingDirectory = $installDir",
+    "          $dsc.IconLocation = \"$targetExe,0\"",
+    "          $dsc.Save()",
+    "        }",
     "      } catch {}",
+    "    }",
+    "    if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and ($canonVer -ge $lowerVer)) {",
     "      try {",
     "        Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop",
     "        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyLowerDir, 'OnlyErrorDialogs', 'SendToRecycleBin')",
@@ -804,6 +828,130 @@ function launchWindowsSilentInstaller({
     },
   });
   return { scriptPath, vbsPath, targetExe };
+}
+
+function healWindowsInstalledShortcuts({
+  execPath = process.execPath,
+  platform = process.platform,
+  env = process.env,
+  shellApi = null,
+  dirs = {},
+} = {}) {
+  if (platform !== "win32" || !execPath || !shellApi || typeof shellApi.writeShortcutLink !== "function") {
+    return { healed: false, reason: "unsupported" };
+  }
+  const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const canonicalDir = path.win32.normalize(path.join(localAppData, "Programs", "LocalMCP"));
+  const normExec = path.win32.normalize(String(execPath));
+  if (
+    !normExec.toLowerCase().startsWith(`${canonicalDir.toLowerCase()}\\`) ||
+    path.win32.basename(normExec).toLowerCase() !== "localmcp.exe" ||
+    !fs.existsSync(execPath)
+  ) {
+    return { healed: false, reason: "not_canonical_installed_exe" };
+  }
+
+  const userProfile = env.USERPROFILE || os.homedir();
+  const appData = env.APPDATA || path.join(userProfile, "AppData", "Roaming");
+  const publicRoot = env.PUBLIC || "C:\\Users\\Public";
+  const programData = env.ProgramData || "C:\\ProgramData";
+
+  const userDesktopDir = dirs.userDesktopDir || path.join(userProfile, "Desktop");
+  const userProgramsDir =
+    dirs.userProgramsDir || path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs");
+  const publicDesktopDir = dirs.publicDesktopDir || path.join(publicRoot, "Desktop");
+  const publicProgramsDir =
+    dirs.publicProgramsDir || path.join(programData, "Microsoft", "Windows", "Start Menu", "Programs");
+
+  const shortcutFile = "本地智控.lnk";
+  const userDesktopLnk = path.join(userDesktopDir, shortcutFile);
+  const userStartMenuLnk = path.join(userProgramsDir, shortcutFile);
+  const publicDesktopLnk = path.join(publicDesktopDir, shortcutFile);
+  const publicStartMenuLnk = path.join(publicProgramsDir, shortcutFile);
+
+  const inspectLnk = (lnkPath) => {
+    if (!lnkPath || !fs.existsSync(lnkPath)) {
+      return { exists: false, valid: false, target: "" };
+    }
+    try {
+      const info = shellApi.readShortcutLink(lnkPath);
+      const target = String(info?.target || "").trim();
+      if (!target || !fs.existsSync(target)) {
+        return { exists: true, valid: false, target };
+      }
+      const valid = path.win32.normalize(target).toLowerCase() === normExec.toLowerCase();
+      return { exists: true, valid, target };
+    } catch {
+      return { exists: true, valid: false, target: "" };
+    }
+  };
+
+  const workDir = path.dirname(execPath);
+  const details = {
+    target: execPath,
+    cwd: workDir,
+    icon: execPath,
+    iconIndex: 0,
+    description: "本地智控 (LocalMCP)",
+    appUserModelId: "dev.localmcp.desktop",
+  };
+
+  const writeFreshShortcut = (lnkPath) => {
+    fs.mkdirSync(path.dirname(lnkPath), { recursive: true });
+    if (fs.existsSync(lnkPath)) {
+      try {
+        fs.unlinkSync(lnkPath);
+      } catch {}
+    }
+    const ok = shellApi.writeShortcutLink(lnkPath, "create", details);
+    return Boolean(ok);
+  };
+
+  const removedPublic = [];
+  const repaired = [];
+  let hadBrokenPublicDesktop = false;
+
+  for (const pubLnk of [publicDesktopLnk, publicStartMenuLnk]) {
+    const st = inspectLnk(pubLnk);
+    if (st.exists && !st.valid) {
+      if (pubLnk === publicDesktopLnk) hadBrokenPublicDesktop = true;
+      try {
+        fs.unlinkSync(pubLnk);
+        removedPublic.push(pubLnk);
+      } catch {
+        try {
+          if (shellApi.writeShortcutLink(pubLnk, "replace", details)) {
+            repaired.push(pubLnk);
+            if (pubLnk === publicDesktopLnk) hadBrokenPublicDesktop = false;
+          }
+        } catch {}
+      }
+    }
+  }
+
+  const smState = inspectLnk(userStartMenuLnk);
+  if (!smState.exists || !smState.valid) {
+    try {
+      if (writeFreshShortcut(userStartMenuLnk)) {
+        repaired.push(userStartMenuLnk);
+      }
+    } catch {}
+  }
+
+  const dkState = inspectLnk(userDesktopLnk);
+  if ((dkState.exists && !dkState.valid) || (!dkState.exists && hadBrokenPublicDesktop)) {
+    try {
+      if (writeFreshShortcut(userDesktopLnk)) {
+        repaired.push(userDesktopLnk);
+      }
+    } catch {}
+  }
+
+  return {
+    healed: repaired.length > 0 || removedPublic.length > 0,
+    repaired,
+    removedPublic,
+  };
 }
 
 function cleanupLegacyProgramFilesInstall({
@@ -1343,6 +1491,7 @@ module.exports = {
   spawnDetachedWindowsPsScript,
   buildWindowsSilentUpdateScript,
   launchWindowsSilentInstaller,
+  healWindowsInstalledShortcuts,
   cleanupLegacyProgramFilesInstall,
   cleanupLegacyNsisUserInstall,
   buildMacSilentUpdateScript,
