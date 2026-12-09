@@ -677,6 +677,8 @@ function LibraryPage({
                     ? libCopy.statusNotLoggedIn || "未登录"
                     : row.agentIssue === "not_configured"
                     ? libCopy.statusNotConfigured || "未配置"
+                    : row.agentActivationMode === "needs_desktop_open"
+                    ? libCopy.statusNeedsDesktopOpen || "待打开"
                     : "";
                 const statusText =
                   row.status === "session" && issueStatusText

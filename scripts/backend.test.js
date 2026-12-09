@@ -5038,7 +5038,9 @@ test("ZCode adapter routes accurately between L2 CLI and L3 CUA and scanZCodeSes
   assert.equal(winOpenProbe.windowDetected, true);
   assert.equal(winOpenProbe.foregroundPush, true);
   assert.equal(winOpenProbe.queueSupported, false);
-  assert.equal(winOpenProbe.transport, "cua_ui");
+  assert.equal(winOpenProbe.cliReady, true);
+  assert.equal(winOpenProbe.transport, "zcode_cli");
+  assert.equal(winOpenProbe.activationMode, "cli_ready");
 
   // Foreground push uses CUA L3 when foreground=true
   const cuaPush = await zcode.pushMessage({ targetId: "sess_test_1", message: "hello zcode ui", foreground: true, cwd: dir });
@@ -5754,19 +5756,44 @@ test("MCP availability hints (issue + nextStep) cover all issue categories for z
   assert.match(zNotOnPath.nextStep, /zcode\.cmd/i);
   assert.ok(zNotOnPath.nextStep.includes(zEntry3));
 
-  // 5. ZCode: not_running (data dir exists, no CLI entry, no window)
+  // 5. ZCode: bare dataDir without binary -> not_installed; desktop app without CLI/window -> needs_desktop_open
   const zHomeNotRunning = path.join(dir, "zhome-notrunning");
   await mkdir(path.join(zHomeNotRunning, ".zcode"), { recursive: true });
-  const zNotRunning = createZCodeAdapter({
+  const zBareDataDir = createZCodeAdapter({
     findBin: () => "",
     cuaClient: noCuaClient,
     env: baseEnv,
     homeDir: zHomeNotRunning,
     inboxRoot: "",
   }).probe();
-  assert.equal(zNotRunning.installed, true);
-  assert.equal(zNotRunning.available, false);
-  assert.equal(zNotRunning.issue, "not_running");
+  assert.equal(zBareDataDir.installed, false);
+  assert.equal(zBareDataDir.available, false);
+  assert.equal(zBareDataDir.issue, "not_installed");
+  assert.equal(zBareDataDir.activationMode, "not_installed");
+
+  if (process.platform === "win32" || process.platform === "darwin") {
+    const zDesktopBin =
+      process.platform === "win32"
+        ? path.join(baseEnv.LOCALAPPDATA, "Programs", "ZCode", "ZCode.exe")
+        : "/Applications/ZCode.app";
+    if (process.platform === "win32") {
+      await mkdir(path.dirname(zDesktopBin), { recursive: true });
+      await writeFile(zDesktopBin, "MZ", "utf8");
+      const zNotRunning = createZCodeAdapter({
+        cuaClient: noCuaClient,
+        env: baseEnv,
+        homeDir: zHomeNotRunning,
+        inboxRoot: "",
+      }).probe();
+      assert.equal(zNotRunning.installed, true);
+      assert.equal(zNotRunning.desktopInstalled, true);
+      assert.equal(zNotRunning.cliInstalled, false);
+      assert.equal(zNotRunning.available, false);
+      assert.equal(zNotRunning.issue, "not_running");
+      assert.equal(zNotRunning.activationMode, "needs_desktop_open");
+      assert.match(zNotRunning.nextStep, /手动打开/);
+    }
+  }
 
   // 6. Claude: not_installed
   const cHomeEmpty = path.join(dir, "chome-empty");
@@ -7784,6 +7811,201 @@ test("Auth availability prechecks: ZCode v2/runner-home/cli priority, consistent
     const copy = getUiCopy(loc);
     assert.ok(copy.desktop?.library?.statusNotLoggedIn);
     assert.ok(copy.desktop?.library?.statusNotConfigured);
+    assert.ok(copy.desktop?.library?.statusNeedsDesktopOpen);
     assert.ok(copy.createModal?.issueLabels?.quarantined);
   }
+});
+
+test("Channel semantics alignment: no phantom dataDir installs, L1 > L2 > L3 routing priority, Gemini browser distinction, and activationMode enum", async t => {
+  const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
+  const dir = await realpath(await temporary(t));
+  const emptyPathDir = path.join(dir, "empty-path");
+  await mkdir(emptyPathDir, { recursive: true });
+  const cleanEnv = {
+    PATH: emptyPathDir,
+    LOCALAPPDATA: path.join(dir, "empty-localappdata"),
+    APPDATA: path.join(dir, "empty-appdata"),
+    ProgramFiles: path.join(dir, "empty-progfiles"),
+    LOCALMCP_DISABLE_EVERYTHING_PROBE: "1",
+  };
+  const noCuaClient = { listWindows: async () => [], sendToWindow: async () => { throw new Error("no cua"); } };
+
+  // 1. Bare dataDir (e.g. ~/.cursor/skills, ~/.local/share/opencode, ~/.codex) must NOT report installed=true
+  await mkdir(path.join(dir, ".cursor", "skills", "localmcp-mesh"), { recursive: true });
+  await mkdir(path.join(dir, ".local", "share", "opencode"), { recursive: true });
+  await mkdir(path.join(dir, ".codex"), { recursive: true });
+  const cursorPhantom = createDesktopIdeAdapter({
+    engine: "cursor",
+    label: "Cursor",
+    dataDir: path.join(dir, ".cursor"),
+    cliNames: ["cursor-agent"],
+    findCli: () => "",
+    findBundled: () => "",
+    cuaClient: noCuaClient,
+    homeDir: dir,
+    env: cleanEnv,
+  }).probe();
+  assert.equal(cursorPhantom.installed, false);
+  assert.equal(cursorPhantom.desktopInstalled, false);
+  assert.equal(cursorPhantom.cliInstalled, false);
+  assert.equal(cursorPhantom.available, false);
+  assert.equal(cursorPhantom.issue, "not_installed");
+  assert.equal(cursorPhantom.activationMode, "not_installed");
+
+  const ocPhantom = createOpenCodeAdapter({
+    findBin: () => "",
+    probeServer: async () => "",
+    cuaClient: noCuaClient,
+    homeDir: dir,
+    env: cleanEnv,
+  }).probe();
+  assert.equal(ocPhantom.installed, false);
+  assert.equal(ocPhantom.issue, "not_installed");
+  assert.equal(ocPhantom.activationMode, "not_installed");
+
+  // 2. Desktop-only installed (closed window, no CLI) -> needs_desktop_open + explicit nextStep
+  const cursorDesktopOnly = createDesktopIdeAdapter({
+    engine: "cursor",
+    label: "Cursor",
+    dataDir: path.join(dir, ".cursor"),
+    cliNames: [],
+    findCli: () => "",
+    findBundled: () => "/Applications/Cursor.app",
+    cuaClient: noCuaClient,
+    homeDir: dir,
+    env: cleanEnv,
+  }).probe();
+  assert.equal(cursorDesktopOnly.installed, true);
+  assert.equal(cursorDesktopOnly.desktopInstalled, true);
+  assert.equal(cursorDesktopOnly.desktopRunning, false);
+  assert.equal(cursorDesktopOnly.cliInstalled, false);
+  assert.equal(cursorDesktopOnly.available, false);
+  assert.equal(cursorDesktopOnly.issue, "not_running");
+  assert.equal(cursorDesktopOnly.activationMode, "needs_desktop_open");
+  assert.match(cursorDesktopOnly.nextStep, /手动打开 Cursor 桌面版/);
+
+  // 3. L2 ready CLI beats L3 open desktop window (no focus-stealing CUA by default) for Claude, ZCode, Codex
+  const openAllWinCua = {
+    async callTool(name) {
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [
+              { window_id: 1, pid: 101, app_name: "Claude", title: "Claude", bounds: { x: 0, y: 0, width: 1000, height: 700 }, is_on_screen: true, minimized: false, z_index: 5 },
+              { window_id: 2, pid: 102, app_name: "ZCode", title: "ZCode", bounds: { x: 0, y: 0, width: 1000, height: 700 }, is_on_screen: true, minimized: false, z_index: 5 },
+              { window_id: 3, pid: 103, app_name: "Codex", title: "Codex", bounds: { x: 0, y: 0, width: 1000, height: 700 }, is_on_screen: true, minimized: false, z_index: 5 },
+            ],
+          },
+        };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const claudeReadyWithWin = createClaudeAdapter({
+    findBin: () => "/fake/claude",
+    homeDir: dir,
+    env: { ...cleanEnv, ANTHROPIC_API_KEY: "sk-test" },
+    cuaClient: openAllWinCua,
+  });
+  await claudeReadyWithWin.refreshProbe({ force: true });
+  const cp = claudeReadyWithWin.probe();
+  assert.equal(cp.cliReady, true);
+  assert.equal(cp.desktopRunning, true);
+  assert.equal(cp.transport, "claude_cli");
+  assert.equal(cp.activationMode, "cli_ready");
+
+  const zReadyHome = path.join(dir, "zready");
+  await mkdir(path.join(zReadyHome, ".zcode", "v2"), { recursive: true });
+  await writeFile(
+    path.join(zReadyHome, ".zcode", "v2", "provider_config.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      config: {
+        defaultModelSelection: { providerId: "bigmodel", modelId: "glm-5.3" },
+        providerConfigRules: {
+          providerRules: [{ providerId: "bigmodel", enabled: true, config: { access: { type: "api-key", apiKey: "sk-z" } } }],
+        },
+      },
+    }),
+    "utf8"
+  );
+  const zReadyWithWin = createZCodeAdapter({
+    findBin: () => "entry.cjs",
+    homeDir: zReadyHome,
+    env: cleanEnv,
+    cuaClient: openAllWinCua,
+    inboxRoot: "",
+  });
+  await zReadyWithWin.refreshProbe({ force: true });
+  const zp = zReadyWithWin.probe();
+  assert.equal(zp.cliReady, true);
+  assert.equal(zp.desktopRunning, true);
+  assert.equal(zp.transport, "zcode_cli");
+  assert.equal(zp.activationMode, "cli_ready");
+
+  // 4. Gemini window matching ignores IDE/terminal/arbitrary browser pages, and distinguishes Gemini browser tab vs CLI
+  const ideAndDocsCua = {
+    async callTool(name) {
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [
+              { window_id: 11, pid: 201, app_name: "Code", title: "local-mcp - gemini.js", bounds: { x: 0, y: 0, width: 1200, height: 800 }, is_on_screen: true, minimized: false, z_index: 5 },
+              { window_id: 12, pid: 202, app_name: "WindowsTerminal", title: "Gemini CLI Docs", bounds: { x: 0, y: 0, width: 1000, height: 700 }, is_on_screen: true, minimized: false, z_index: 4 },
+              { window_id: 13, pid: 203, app_name: "Google Chrome", title: "GitHub - google-gemini/gemini-cli", bounds: { x: 0, y: 0, width: 1200, height: 800 }, is_on_screen: true, minimized: false, z_index: 3 },
+            ],
+          },
+        };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const gemNoMatch = createGeminiCliAdapter({
+    findBin: () => "",
+    homeDir: dir,
+    env: cleanEnv,
+    cuaClient: ideAndDocsCua,
+  });
+  await gemNoMatch.refreshProbe({ force: true });
+  const gemNoMatchProbe = gemNoMatch.probe();
+  assert.equal(gemNoMatchProbe.installed, false);
+  assert.equal(gemNoMatchProbe.windowDetected, false);
+  assert.equal(gemNoMatchProbe.available, false);
+  assert.equal(gemNoMatchProbe.activationMode, "not_installed");
+
+  const browserGeminiCua = {
+    async callTool(name) {
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [
+              { window_id: 14, pid: 204, app_name: "Google Chrome", title: "Google Gemini - Chrome", bounds: { x: 0, y: 0, width: 1200, height: 800 }, is_on_screen: true, minimized: false, z_index: 6 },
+            ],
+          },
+        };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const gemBrowser = createGeminiCliAdapter({
+    findBin: () => "",
+    homeDir: dir,
+    env: cleanEnv,
+    cuaClient: browserGeminiCua,
+  });
+  await gemBrowser.refreshProbe({ force: true });
+  const gemBrowserProbe = gemBrowser.probe();
+  assert.equal(gemBrowserProbe.installed, false);
+  assert.equal(gemBrowserProbe.desktopInstalled, false);
+  assert.equal(gemBrowserProbe.browserWindowDetected, true);
+  assert.equal(gemBrowserProbe.available, true);
+  assert.equal(gemBrowserProbe.transport, "cua_ui");
+  assert.equal(gemBrowserProbe.activationMode, "desktop_ui_ready");
+  assert.match(gemBrowserProbe.detail, /browser/i);
+
+  // 5. localmcp-mesh SKILL.md documents activationMode and L1 > L2 > L3 routing
+  const meshFiles = buildMeshSkillFiles("zh", { skillDir: dir });
+  assert.ok(meshFiles["SKILL.md"].includes("activationMode"));
+  assert.ok(meshFiles["SKILL.md"].includes("native_live"));
+  assert.ok(meshFiles["SKILL.md"].includes("needs_desktop_open"));
 });

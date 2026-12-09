@@ -6,7 +6,12 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { childEnvironment } from "../core/config.js";
-import { listAllDesktopWindows, matchDesktopWindow, pushViaCua } from "./cua-push.js";
+import {
+  isBrowserAppWindow,
+  listAllDesktopWindows,
+  matchDesktopWindow,
+  pushViaCua,
+} from "./cua-push.js";
 import { sanitizeSensitiveText } from "./store.js";
 import {
   deliverEngineInboxMessage,
@@ -253,6 +258,21 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
   const localAppData = env.LOCALAPPDATA || path.join(home, "AppData", "Local");
   const progFiles = env.ProgramFiles || "C:\\Program Files";
   const map = {
+    antigravity: platform === "win32"
+      ? [path.join(localAppData, "Programs", "antigravity", "Antigravity.exe"), path.join(progFiles, "Antigravity", "Antigravity.exe")]
+      : platform === "darwin"
+      ? ["/Applications/Antigravity.app"]
+      : [],
+    codex: platform === "win32"
+      ? [findNewestGlobFile(path.join(progFiles, "WindowsApps"), "OpenAI.Codex_", ["app", "Codex.exe"]), path.join(localAppData, "Programs", "Codex", "Codex.exe")]
+      : platform === "darwin"
+      ? ["/Applications/Codex.app"]
+      : [],
+    dsh: platform === "win32"
+      ? [path.join(localAppData, "Programs", "DeepSeek Harness", "DeepSeek Harness.exe"), path.join(progFiles, "DeepSeek Harness", "DeepSeek Harness.exe")]
+      : platform === "darwin"
+      ? ["/Applications/DeepSeek Harness.app"]
+      : [],
     claude: platform === "win32"
       ? [findNewestGlobFile(path.join(progFiles, "WindowsApps"), "Claude_", ["app", "claude.exe"]), path.join(localAppData, "AnthropicClaude", "claude.exe")]
       : platform === "darwin"
@@ -281,7 +301,7 @@ export function findBundledAppExecutable(engine, { platform = PLATFORM, home = o
     opencode: platform === "win32"
       ? [path.join(localAppData, "Programs", "OpenCode", "OpenCode.exe")]
       : platform === "darwin"
-      ? ["/Applications/OpenCode.app/Contents/Resources/bin/opencode"]
+      ? ["/Applications/OpenCode.app", "/Applications/OpenCode.app/Contents/Resources/bin/opencode"]
       : [],
   };
   for (const p of map[engine] || []) {
@@ -398,7 +418,7 @@ async function guardMacAppQuarantine({
 }
 
 function createWindowProbeState(engine, { cuaClient } = {}) {
-  let cached = { detected: false, title: "", pid: 0 };
+  let cached = { detected: false, title: "", pid: 0, isBrowser: false };
   return {
     get() {
       return cached;
@@ -408,10 +428,15 @@ function createWindowProbeState(engine, { cuaClient } = {}) {
         const windows = await listAllDesktopWindows({ cuaClient, force });
         const win = matchDesktopWindow(engine, windows);
         cached = win
-          ? { detected: true, title: String(win.title || ""), pid: Number(win.pid) || 0 }
-          : { detected: false, title: "", pid: 0 };
+          ? {
+              detected: true,
+              title: String(win.title || ""),
+              pid: Number(win.pid) || 0,
+              isBrowser: isBrowserAppWindow(win),
+            }
+          : { detected: false, title: "", pid: 0, isBrowser: false };
       } catch {
-        cached = { detected: false, title: "", pid: 0 };
+        cached = { detected: false, title: "", pid: 0, isBrowser: false };
       }
       return cached;
     },
@@ -848,30 +873,38 @@ export function createAntigravityAdapter({
     probe() {
       const lsExe = findLsExe();
       const agyCli = findAgyCli();
+      const desktopExe = lsExe || findBundledAppExecutable("antigravity");
       const hub = lsExe ? findActiveHub() : null;
       const agentApiReady = Boolean(lsExe && hub);
       const win = winState.get();
       const windowDetected = Boolean(agentApiReady || win.detected);
+      const desktopInstalled = Boolean(desktopExe || windowDetected);
+      const desktopRunning = Boolean(hub || win.detected);
       const available = Boolean(agentApiReady || agyCli || windowDetected);
-      return {
+      const transport = agentApiReady ? "agentapi" : agyCli ? "agy_cli" : windowDetected ? "cua_ui" : "none";
+      const baseProbe = {
         engine: "antigravity",
         available,
-        installed: Boolean(lsExe || agyCli || windowDetected),
-        running: Boolean(hub || win.detected),
+        installed: Boolean(desktopExe || agyCli || windowDetected),
+        running: desktopRunning,
+        cliInstalled: Boolean(agyCli),
+        cliReady: Boolean(agyCli),
+        desktopInstalled,
+        desktopRunning,
         supportsPush: available,
         foregroundPush: Boolean(agentApiReady || windowDetected),
         queueSupported: agentApiReady,
         bundledBin: Boolean(lsExe || agyCli),
         windowDetected,
         hasAgyCli: Boolean(agyCli),
-        executable: agentApiReady ? lsExe : agyCli || lsExe || "",
+        executable: agentApiReady ? lsExe : agyCli || desktopExe || "",
         dataDir: resolveAntigravityDaemonDir(),
-        transport: agentApiReady ? "agentapi" : agyCli ? "agy_cli" : windowDetected ? "cua_ui" : "none",
+        transport,
         foregroundHint: agentApiReady
           ? "Live foreground push via Antigravity desktop agentapi"
           : agyCli
           ? "Background headless execution via agy CLI (desktop daemon not running)"
-          : lsExe
+          : desktopInstalled
           ? "Antigravity installed; start desktop app to enable foreground push"
           : "Antigravity not installed",
         detail: agentApiReady && agyCli
@@ -880,10 +913,16 @@ export function createAntigravityAdapter({
           ? "Active Antigravity desktop daemon ready (agentapi)"
           : agyCli
           ? "Antigravity agy CLI ready (headless fallback)"
-          : lsExe
+          : desktopInstalled
           ? "Antigravity installed but daemon not running"
           : "Antigravity not installed",
       };
+      const onPath = agyCli ? Boolean(findExecutableOnPath(["agy"])) : true;
+      const availability = evaluateEngineAvailability(baseProbe, {
+        onPath,
+        cliEntry: agyCli || "",
+      });
+      return applyAvailabilityToProbe(baseProbe, availability);
     },
 
     listSessions({ limit = 10 } = {}) {
@@ -1483,6 +1522,10 @@ export function createCodexAdapter({
     probe() {
       const binRes = resolveCodexBin();
       const bin = binRes.path;
+      const desktopExe =
+        typeof findBinOverride === "function"
+          ? ""
+          : findBundledAppExecutable("codex", { home: effectiveHome, env: effectiveEnv });
       const dataDir = path.join(effectiveHome, ".codex");
       const cachedQueue = bin && cachedQueueBin === bin ? cachedQueueSupport : null;
       const queueReady = cachedQueue === null ? Boolean(bin) : cachedQueue;
@@ -1490,6 +1533,7 @@ export function createCodexAdapter({
       const windowDetected = Boolean(win.detected);
       const codexAuth = bin ? inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
       const cliReady = Boolean(bin && codexAuth?.loggedIn);
+      const desktopInstalled = Boolean(desktopExe || windowDetected);
       const transport = cliReady
         ? queueReady
           ? "codex_queue"
@@ -1501,26 +1545,34 @@ export function createCodexAdapter({
           ? "codex_queue"
           : "codex_exec_resume"
         : "none";
-      const available = Boolean(bin || windowDetected);
+      const available = Boolean(cliReady || windowDetected || bin);
       const baseProbe = {
         engine: "codex",
         available,
-        installed: Boolean(bin || existsSync(dataDir) || windowDetected),
+        installed: Boolean(bin || desktopExe || windowDetected),
         running: windowDetected,
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning: windowDetected,
         supportsPush: available,
-        foregroundPush: Boolean((cliReady && queueReady) || windowDetected || (!codexAuth && bin && queueReady)),
-        queueSupported: Boolean((cliReady && queueReady) || (!codexAuth && bin && queueReady)),
-        bundledBin: Boolean(bin),
+        foregroundPush: Boolean((cliReady && queueReady) || windowDetected),
+        queueSupported: Boolean(cliReady && queueReady),
+        bundledBin: Boolean(bin || desktopExe),
         windowDetected,
         transport,
-        foregroundHint: windowDetected
-          ? "Codex Desktop window open (native queue / CUA foreground available)"
-          : bin
+        foregroundHint: cliReady
           ? queueReady
-            ? "Native thread queue via codex queue --resume (falls back to codex exec resume)"
+            ? windowDetected
+              ? "Codex CLI native thread queue ready (Desktop window also open)"
+              : "Native thread queue via codex queue --resume (falls back to codex exec resume)"
             : "Background resume via codex exec resume"
+          : windowDetected
+          ? "Codex Desktop window open (CUA foreground available)"
+          : desktopInstalled
+          ? "Open Codex Desktop app (or install/login @openai/codex CLI)"
           : "Codex CLI not installed",
-        executable: bin || "",
+        executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail:
           transport === "cua_ui"
@@ -1529,6 +1581,8 @@ export function createCodexAdapter({
             ? queueReady
               ? `Codex CLI detected with native queue (${path.basename(bin)})`
               : `Codex CLI detected (${path.basename(bin)})`
+            : desktopExe
+            ? "Codex Desktop installed (open window to enable CUA UI)"
             : "Codex CLI not installed",
       };
       const availability = evaluateEngineAvailability(baseProbe, {
@@ -1753,9 +1807,22 @@ export function createClaudeAdapter({
       const windowDetected = Boolean(win.detected);
       const armed = getArmedSessions();
       const inboxArmed = armed.length > 0;
+      const claudeAuth = bin
+        ? inspectClaudeAuth({
+            bin,
+            home: effectiveHome,
+            env: effectiveEnv,
+            authStatusFn,
+            skipLiveAuthCommand: typeof authStatusFn !== "function",
+          })
+        : undefined;
+      const cliReady = Boolean(bin && claudeAuth?.loggedIn);
+      const desktopInstalled = Boolean(desktopExe || windowDetected);
       const available = Boolean(inboxArmed || bin || windowDetected);
       const transport = inboxArmed
         ? "claude_inbox"
+        : cliReady
+        ? "claude_cli"
         : windowDetected
         ? "cua_ui"
         : bin
@@ -1764,8 +1831,12 @@ export function createClaudeAdapter({
       const baseProbe = {
         engine: "claude",
         available,
-        installed: Boolean(inboxArmed || bin || desktopExe || existsSync(dataDir) || windowDetected),
+        installed: Boolean(inboxArmed || bin || desktopExe || windowDetected),
         running: inboxArmed || windowDetected,
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning: windowDetected,
         supportsPush: available,
         foregroundPush: inboxArmed || windowDetected,
         queueSupported: inboxArmed,
@@ -1776,32 +1847,29 @@ export function createClaudeAdapter({
         inboxRoot: resolveEngineInboxRoot("claude", inboxRoot),
         foregroundHint: inboxArmed
           ? `Claude Code live inbox armed (${armed.length} session${armed.length > 1 ? "s" : ""}, native wakeup & queue ready)`
+          : cliReady
+          ? windowDetected
+            ? "Claude Code CLI ready (Desktop window also open; pass foreground=true for CUA)"
+            : "Background resume via claude --resume (or arm mesh-inbox-watch.mjs --engine claude for live wakeup)"
           : windowDetected
           ? "Claude Desktop window open (CUA foreground push ready)"
-          : bin
-          ? "Background resume via claude --resume (or arm mesh-inbox-watch.mjs --engine claude for live wakeup)"
+          : desktopInstalled
+          ? "Open Claude Desktop app (or install/login Claude Code CLI)"
           : "Claude Code CLI not installed",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail: inboxArmed
           ? `Claude Code live inbox active (${armed.length} armed session${armed.length > 1 ? "s" : ""})`
+          : cliReady
+          ? `Claude Code CLI ready (${path.basename(bin)})`
+          : transport === "cua_ui"
+          ? "Claude Desktop window ready (CUA UI)"
           : bin
           ? `Claude Code CLI detected (${path.basename(bin)})`
-          : windowDetected
-          ? "Claude Desktop window ready (CUA UI)"
           : desktopExe
           ? "Claude Desktop installed (open window or install Claude Code CLI)"
           : "Claude Code CLI not installed",
       };
-      const claudeAuth = bin
-        ? inspectClaudeAuth({
-            bin,
-            home: effectiveHome,
-            env: effectiveEnv,
-            authStatusFn,
-            skipLiveAuthCommand: typeof authStatusFn !== "function",
-          })
-        : undefined;
       const availability = evaluateEngineAvailability(baseProbe, {
         onPath: binRes.onPath,
         cliEntry: bin,
@@ -1891,9 +1959,19 @@ export function createClaudeAdapter({
       }
 
       const bin = findBin();
-      if (foreground || !bin || !targetId) {
+      const cliAuthed = Boolean(
+        bin &&
+          inspectClaudeAuth({
+            bin,
+            home: effectiveHome,
+            env: effectiveEnv,
+            authStatusFn,
+            skipLiveAuthCommand: typeof authStatusFn !== "function",
+          }).loggedIn
+      );
+      if (foreground || !bin || !cliAuthed || !targetId) {
         await winState.refresh();
-        if (winState.get().detected && (foreground || !bin || !targetId)) {
+        if (winState.get().detected && (foreground || !bin || !cliAuthed || !targetId)) {
           return await pushViaCua({ engine: "claude", message, title, cuaClient });
         }
       }
@@ -1978,38 +2056,49 @@ export function createGeminiCliAdapter({
       const dataDir = path.join(effectiveHome, ".gemini");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
+      const browserWindowDetected = Boolean(windowDetected && win.isBrowser);
+      const desktopRunning = Boolean(windowDetected && !win.isBrowser);
+      const desktopInstalled = desktopRunning;
       const geminiAuth = bin ? inspectGeminiAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
-      const transport =
-        bin && geminiAuth?.loggedIn
-          ? "gemini_cli"
-          : windowDetected
-          ? "cua_ui"
-          : bin
-          ? "gemini_cli"
-          : "none";
-      const available = Boolean(bin || windowDetected);
+      const cliReady = Boolean(bin && geminiAuth?.loggedIn);
+      const transport = cliReady
+        ? "gemini_cli"
+        : windowDetected
+        ? "cua_ui"
+        : bin
+        ? "gemini_cli"
+        : "none";
+      const available = Boolean(cliReady || windowDetected || bin);
       const baseProbe = {
         engine: "gemini",
         available,
-        installed: Boolean(bin || windowDetected),
-        running: windowDetected,
+        installed: Boolean(bin || desktopInstalled),
+        running: desktopRunning,
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning,
+        browserWindowDetected,
         supportsPush: available,
         foregroundPush: windowDetected,
         queueSupported: false,
         bundledBin: Boolean(bin),
         windowDetected,
         transport,
-        foregroundHint:
-          transport === "cua_ui"
-            ? "Gemini window ready (CUA UI)"
-            : bin
-            ? "Background resume via gemini --resume"
-            : "Gemini CLI not installed",
+        foregroundHint: cliReady
+          ? "Background resume via gemini --resume"
+          : browserWindowDetected
+          ? "Gemini browser tab open (CUA foreground push only; @google/gemini-cli not installed)"
+          : desktopRunning
+          ? "Gemini window ready (CUA UI)"
+          : "Gemini CLI not installed",
         executable: bin || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail:
           transport === "cua_ui"
-            ? "Gemini window ready (CUA UI)"
+            ? browserWindowDetected
+              ? "Gemini browser tab open (CUA UI; Gemini CLI not installed)"
+              : "Gemini window ready (CUA UI)"
             : bin
             ? `Gemini CLI detected (${path.basename(bin)})`
             : "Gemini CLI not installed",
@@ -2099,10 +2188,9 @@ export function createOpenCodeAdapter({
       const onPath = Boolean(custom && findExecutableOnPath(["opencode"], { env: effectiveEnv }));
       return { path: custom || "", onPath };
     }
-    const appExe = findBundledAppExecutable("opencode", { home: effectiveHome, env: effectiveEnv });
     const extra = [
-      ...(appExe ? [appExe] : []),
       path.join(effectiveHome, ".opencode", "bin", PLATFORM === "win32" ? "opencode.exe" : "opencode"),
+      ...(PLATFORM === "darwin" ? ["/Applications/OpenCode.app/Contents/Resources/bin/opencode"] : []),
     ];
     return resolveExecutableWithOrigin(["opencode"], extra, { env: effectiveEnv, home: effectiveHome });
   };
@@ -2182,43 +2270,54 @@ export function createOpenCodeAdapter({
     probe() {
       const binRes = resolveOpenCodeBin();
       const bin = binRes.path;
+      const desktopExe =
+        typeof findBinOverride === "function"
+          ? ""
+          : findBundledAppExecutable("opencode", { home: effectiveHome, env: effectiveEnv });
       const dataDir = path.join(effectiveHome, ".local", "share", "opencode");
       const envUrl = String(effectiveEnv.OPENCODE_SERVER_URL || effectiveEnv.OPENCODE_URL || "").trim().replace(/\/+$/, "");
       const activeUrl = cachedServerUrl || (cachedServerAt === 0 ? envUrl : "");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const opencodeAuth = !activeUrl && bin ? inspectOpenCodeAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
+      const cliReady = Boolean(bin && opencodeAuth?.loggedIn);
+      const desktopInstalled = Boolean(desktopExe || activeUrl || windowDetected);
+      const desktopRunning = Boolean(activeUrl || windowDetected);
       const transport = activeUrl
         ? "opencode_http"
-        : bin && opencodeAuth?.loggedIn
+        : cliReady
         ? "opencode_cli"
         : windowDetected
         ? "cua_ui"
         : bin
         ? "opencode_cli"
         : "none";
-      const available = Boolean(activeUrl || bin || windowDetected);
+      const available = Boolean(activeUrl || cliReady || windowDetected || bin);
       const baseProbe = {
         engine: "opencode",
         available,
-        installed: Boolean(
-          bin || activeUrl || existsSync(dataDir) || windowDetected || (PLATFORM === "darwin" && existsSync("/Applications/OpenCode.app"))
-        ),
-        running: Boolean(activeUrl || windowDetected),
+        installed: Boolean(bin || desktopExe || activeUrl || windowDetected),
+        running: desktopRunning,
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning,
         supportsPush: available,
-        foregroundPush: Boolean(activeUrl || windowDetected),
+        foregroundPush: desktopRunning,
         queueSupported: Boolean(activeUrl),
-        bundledBin: Boolean(bin),
+        bundledBin: Boolean(bin || desktopExe),
         windowDetected,
         transport,
         foregroundHint: activeUrl
           ? `Live foreground push via OpenCode HTTP server (${activeUrl})`
+          : cliReady
+          ? "Background execution via opencode run (start opencode serve/web for live foreground push)"
           : windowDetected
           ? "OpenCode Desktop window open (CUA foreground push ready)"
-          : bin
-          ? "Background execution via opencode run (start opencode serve/web for live foreground push)"
+          : desktopInstalled
+          ? "Open OpenCode Desktop app (or install/login opencode-ai CLI)"
           : "OpenCode not installed",
-        executable: bin || activeUrl || "",
+        executable: bin || desktopExe || activeUrl || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail: activeUrl
           ? `OpenCode server active at ${activeUrl}`
@@ -2226,6 +2325,8 @@ export function createOpenCodeAdapter({
           ? "OpenCode Desktop window ready (CUA UI)"
           : bin
           ? `OpenCode CLI detected (${path.basename(bin)})`
+          : desktopExe
+          ? "OpenCode Desktop installed (open window or install opencode CLI)"
           : "OpenCode not installed",
       };
       const availability = evaluateEngineAvailability(baseProbe, {
@@ -2711,6 +2812,10 @@ export function createDshAdapter({
     probe() {
       const binRes = resolveDshBin();
       const bin = binRes.path;
+      const desktopExe =
+        typeof findBinOverride === "function"
+          ? ""
+          : findBundledAppExecutable("dsh", { home: effectiveHome, env: effectiveEnv });
       const dataDir = path.join(resolvedDshHome, "sessions");
       const envUrl = skipImplicitHostScan
         ? ""
@@ -2719,35 +2824,44 @@ export function createDshAdapter({
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const dshAuth = !activeUrl && bin ? inspectDshAuth({ home: effectiveHome, env: effectiveEnv, dshHome: resolvedDshHome }) : undefined;
+      const cliReady = Boolean(bin && dshAuth?.loggedIn);
+      const desktopInstalled = Boolean(desktopExe || activeUrl || windowDetected);
+      const desktopRunning = Boolean(activeUrl || windowDetected);
       const transport = activeUrl
         ? "dsh_http"
-        : bin && dshAuth?.loggedIn
+        : cliReady
         ? "dsh_cli"
         : windowDetected
         ? "cua_ui"
         : bin
         ? "dsh_cli"
         : "none";
-      const available = Boolean(activeUrl || bin || windowDetected);
+      const available = Boolean(activeUrl || cliReady || windowDetected || bin);
       const baseProbe = {
         engine: "dsh",
         available,
-        installed: Boolean(activeUrl || bin || existsSync(dataDir) || windowDetected),
-        running: Boolean(activeUrl || windowDetected),
+        installed: Boolean(activeUrl || bin || desktopExe || windowDetected),
+        running: desktopRunning,
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning,
         supportsPush: available,
-        foregroundPush: Boolean(activeUrl || windowDetected),
+        foregroundPush: desktopRunning,
         queueSupported: Boolean(activeUrl),
-        bundledBin: Boolean(bin),
+        bundledBin: Boolean(bin || desktopExe),
         windowDetected,
         transport,
         foregroundHint: activeUrl
           ? `Live foreground push & queue via DSH HTTP RPC (${activeUrl})`
+          : cliReady
+          ? "Headless CLI resume via dsh --profile headless --session-id (open DeepSeek Harness for live foreground push)"
           : windowDetected
           ? "DeepSeek Harness window open (CUA foreground push ready)"
-          : bin
-          ? "Headless CLI resume via dsh --profile headless --session-id (open DeepSeek Harness for live foreground push)"
+          : desktopInstalled
+          ? "Open DeepSeek Harness Desktop app"
           : "DSH CLI not installed",
-        executable: bin || activeUrl || "",
+        executable: bin || desktopExe || activeUrl || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail: activeUrl
           ? `DSH HTTP RPC active at ${activeUrl}`
@@ -2755,6 +2869,8 @@ export function createDshAdapter({
           ? "DeepSeek Harness window ready (CUA UI)"
           : bin
           ? `DSH CLI detected (${path.basename(bin)})`
+          : desktopExe
+          ? "DeepSeek Harness Desktop installed (open window to enable HTTP RPC / CUA UI)"
           : "DSH CLI not installed",
       };
       const availability = evaluateEngineAvailability(baseProbe, {
@@ -3085,30 +3201,37 @@ export function createWorkBuddyAdapter({
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const wbAuth = bin ? inspectWorkBuddyAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
-      const transport =
-        bin && wbAuth?.loggedIn
-          ? "codebuddy_cli"
-          : windowDetected
-          ? "cua_ui"
-          : bin
-          ? "codebuddy_cli"
-          : "none";
-      const available = Boolean(bin || windowDetected);
+      const cliReady = Boolean(bin && wbAuth?.loggedIn);
+      const desktopInstalled = Boolean(desktopExe || windowDetected);
+      const transport = cliReady
+        ? "codebuddy_cli"
+        : windowDetected
+        ? "cua_ui"
+        : bin
+        ? "codebuddy_cli"
+        : "none";
+      const available = Boolean(cliReady || windowDetected || bin);
       const baseProbe = {
         engine: "workbuddy",
         available,
-        installed: Boolean(bin || desktopExe || existsSync(dataDir) || windowDetected),
+        installed: Boolean(bin || desktopExe || windowDetected),
         running: windowDetected,
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning: windowDetected,
         supportsPush: available,
         foregroundPush: windowDetected,
         queueSupported: false,
         bundledBin: Boolean(bin || desktopExe),
         windowDetected,
         transport,
-        foregroundHint: windowDetected
-          ? "WorkBuddy Desktop window open (CUA foreground push ready)"
-          : bin
+        foregroundHint: cliReady
           ? "Background resume via codebuddy -p --resume"
+          : windowDetected
+          ? "WorkBuddy Desktop window open (CUA foreground push ready)"
+          : desktopInstalled
+          ? "Open WorkBuddy window or install codebuddy CLI"
           : "Open WorkBuddy window or install codebuddy CLI",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
@@ -3308,13 +3431,28 @@ export function createZCodeAdapter({
       const windowDetected = Boolean(win.detected);
       const armedSessions = effectiveInboxRoot ? listArmedZCodeSessions({ inboxRoot: effectiveInboxRoot }) : [];
       const inboxArmed = armedSessions.length > 0;
-      const available = Boolean(inboxArmed || bin || windowDetected);
-      const transport = inboxArmed ? "zcode_inbox" : windowDetected ? "cua_ui" : bin ? "zcode_cli" : "inbox";
+      const zcodeAuth = bin ? inspectZCodeCliAuth({ home: effectiveHome, env: effectiveEnv }) : undefined;
+      const cliReady = Boolean(bin && zcodeAuth?.loggedIn && zcodeAuth?.configured);
+      const desktopInstalled = Boolean(desktopExe || windowDetected);
+      const available = Boolean(inboxArmed || cliReady || windowDetected || bin);
+      const transport = inboxArmed
+        ? "zcode_inbox"
+        : cliReady
+        ? "zcode_cli"
+        : windowDetected
+        ? "cua_ui"
+        : bin
+        ? "zcode_cli"
+        : "inbox";
       const baseProbe = {
         engine: "zcode",
         available,
-        installed: Boolean(inboxArmed || bin || desktopExe || existsSync(dataDir) || windowDetected),
+        installed: Boolean(inboxArmed || bin || desktopExe || windowDetected),
         running: Boolean(inboxArmed || windowDetected),
+        cliInstalled: Boolean(bin),
+        cliReady,
+        desktopInstalled,
+        desktopRunning: windowDetected,
         supportsPush: available,
         foregroundPush: Boolean(inboxArmed || windowDetected),
         queueSupported: Boolean(inboxArmed),
@@ -3324,23 +3462,31 @@ export function createZCodeAdapter({
         transport,
         foregroundHint: inboxArmed
           ? `Live foreground wakeup & queue via zcode_inbox (${armedSessions.length} armed session${armedSessions.length > 1 ? "s" : ""})`
+          : cliReady
+          ? windowDetected
+            ? "ZCode CLI ready (Desktop window also open; pass foreground=true for CUA, or arm zcode-inbox-watch for live wakeup)"
+            : "Bundled ZCode CLI resume ready via entry.cjs --resume (arm zcode-inbox-watch in a ZCode session for live foreground wakeup)"
           : windowDetected
-          ? bin
-            ? "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup, or CLI resume via entry.cjs --resume)"
-            : "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup)"
+          ? "ZCode Desktop window open (CUA foreground push ready; arm zcode-inbox-watch in a ZCode session for live wakeup)"
           : bin
-          ? "Bundled ZCode CLI resume ready via entry.cjs --resume (arm zcode-inbox-watch in a ZCode session for live foreground wakeup; standalone CLI requires 'zcode login bigmodel' and new CLI sessions do not appear live in Desktop sidebar)"
+          ? "ZCode CLI detected (requires 'zcode login bigmodel' before headless dispatch)"
+          : desktopExe
+          ? "Open ZCode Desktop window or arm zcode-inbox-watch"
           : "Open ZCode window, arm zcode-inbox-watch, or use registered inbox",
         executable: bin || desktopExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         detail: inboxArmed
           ? `ZCode live inbox armed (${armedSessions.length} session${armedSessions.length > 1 ? "s" : ""})`
+          : cliReady
+          ? windowDetected
+            ? `ZCode CLI ready (${path.basename(bin)}) + Desktop window open`
+            : `ZCode CLI ready (${path.basename(bin)})`
           : windowDetected
-          ? bin
-            ? `ZCode Desktop ready (CUA UI) + CLI (${path.basename(bin)})`
-            : "ZCode Desktop window ready (CUA UI)"
+          ? "ZCode Desktop window ready (CUA UI)"
           : bin
           ? `ZCode CLI runtime detected (${path.basename(bin)})`
+          : desktopExe
+          ? "ZCode Desktop installed (open window to enable CUA UI)"
           : "ZCode not available",
       };
       const availability = evaluateEngineAvailability(baseProbe, {
@@ -3348,6 +3494,7 @@ export function createZCodeAdapter({
         cliEntry: bin,
         home: effectiveHome,
         env: effectiveEnv,
+        zcodeAuth,
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
@@ -3431,9 +3578,11 @@ export function createZCodeAdapter({
       }
 
       const bin = findBin();
-      if (foreground || !bin || !targetId) {
+      const cliAuth = bin ? inspectZCodeCliAuth({ home: effectiveHome, env: effectiveEnv }) : null;
+      const cliReady = Boolean(cliAuth?.loggedIn && cliAuth?.configured);
+      if (foreground || !bin || !cliReady || !targetId) {
         await winState.refresh();
-        if (winState.get().detected && (foreground || !bin || !targetId)) {
+        if (winState.get().detected && (foreground || !bin || !cliReady || !targetId)) {
           return await pushViaCua({ engine: "zcode", message, title, cuaClient });
         }
       }
@@ -3487,12 +3636,26 @@ export function createDesktopIdeAdapter({
   spawnCli: spawnCliOverride,
   cuaClient,
   checkQuarantine,
+  homeDir: homeDirOverride,
+  env: envOverride,
 }) {
   const winState = createWindowProbeState(engine, { cuaClient });
-  const findHeadlessCli = () =>
-    typeof findCliOverride === "function" ? findCliOverride() : cliNames.length ? findExecutable(cliNames) : "";
+  const effectiveHome = homeDirOverride || os.homedir();
+  const effectiveEnv = envOverride || process.env;
+  const resolveHeadlessCli = () => {
+    if (typeof findCliOverride === "function") {
+      const custom = findCliOverride();
+      const onPath = Boolean(custom && cliNames.length && findExecutableOnPath(cliNames, { env: effectiveEnv }));
+      return { path: custom || "", onPath };
+    }
+    if (!cliNames.length) return { path: "", onPath: true };
+    return resolveExecutableWithOrigin(cliNames, [], { env: effectiveEnv, home: effectiveHome });
+  };
+  const findHeadlessCli = () => resolveHeadlessCli().path;
   const findBundled = () =>
-    typeof findBundledOverride === "function" ? findBundledOverride() : findBundledAppExecutable(engine);
+    typeof findBundledOverride === "function"
+      ? findBundledOverride()
+      : findBundledAppExecutable(engine, { home: effectiveHome, env: effectiveEnv });
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
 
   return {
@@ -3502,16 +3665,22 @@ export function createDesktopIdeAdapter({
       await winState.refresh(opts);
     },
     probe() {
-      const cli = findHeadlessCli();
+      const cliRes = resolveHeadlessCli();
+      const cli = cliRes.path;
       const bundledExe = findBundled();
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
+      const desktopInstalled = Boolean(bundledExe || windowDetected);
       const available = Boolean(cli || windowDetected);
-      const transport = windowDetected ? "cua_ui" : cli ? `${engine}_cli` : "inbox";
-      return {
+      const transport = cli ? `${engine}_cli` : windowDetected ? "cua_ui" : "inbox";
+      const baseProbe = {
         engine,
-        installed: Boolean(cli || bundledExe || existsSync(dataDir) || windowDetected),
+        installed: Boolean(cli || bundledExe || windowDetected),
         running: windowDetected,
+        cliInstalled: Boolean(cli),
+        cliReady: Boolean(cli),
+        desktopInstalled,
+        desktopRunning: windowDetected,
         available,
         supportsPush: available,
         foregroundPush: windowDetected,
@@ -3521,35 +3690,32 @@ export function createDesktopIdeAdapter({
         executable: cli || bundledExe || "",
         dataDir: existsSync(dataDir) ? dataDir : "",
         transport,
-        foregroundHint: windowDetected
-          ? `${label} desktop window open (CUA foreground push ready)`
-          : cli
+        foregroundHint: cli
           ? `${label} headless CLI ready`
-          : `Open ${label} window for CUA foreground push, or use registered inbox + LocalMCP /ui`,
-        detail: windowDetected
-          ? `${label} desktop window ready (CUA foreground push)`
-          : cli
+          : windowDetected
+          ? `${label} desktop window open (CUA foreground push ready)`
+          : desktopInstalled
+          ? `Open ${label} desktop window for CUA foreground push`
+          : `${label} not installed`,
+        detail: cli
           ? `${label} CLI ready (${path.basename(cli)})`
+          : windowDetected
+          ? `${label} desktop window ready (CUA foreground push)`
           : bundledExe
           ? `${label} installed; open window for CUA foreground push or use registered inbox`
           : `${label} not detected`,
       };
+      const availability = evaluateEngineAvailability(baseProbe, {
+        onPath: cli ? cliRes.onPath : true,
+        cliEntry: cli,
+        home: effectiveHome,
+        env: effectiveEnv,
+      });
+      return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, title = "", taskId, store }) {
-      await winState.refresh();
-      if (winState.get().detected) {
-        const cuaRes = await pushViaCua({ engine, message: prompt, title, cuaClient });
-        return {
-          status: "completed",
-          statusMessage: cuaRes.output,
-          remoteStopSupported: false,
-          transport: "cua_ui",
-          foregroundVisible: true,
-          initialOutput: cuaRes.output,
-        };
-      }
+    async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
       const cli = findHeadlessCli();
-      if (cli && taskId && store) {
+      if (!foreground && cli && taskId && store) {
         await guardMacAppQuarantine({ engine, bin: cli, checkQuarantine, allowCuaFallback: false });
         const args = ["-p", prompt, "--output-format", "stream-json"];
         const child = runSpawnCli({ bin: cli, args, cwd, taskId, store });
@@ -3562,15 +3728,23 @@ export function createDesktopIdeAdapter({
           foregroundVisible: false,
         };
       }
-      throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
-    },
-    async pushMessage({ targetId = "", message, title = "", cwd, taskId, store }) {
       await winState.refresh();
       if (winState.get().detected) {
-        return await pushViaCua({ engine, message, title, cuaClient });
+        const cuaRes = await pushViaCua({ engine, message: prompt, title, cuaClient });
+        return {
+          status: "completed",
+          statusMessage: cuaRes.output,
+          remoteStopSupported: false,
+          transport: "cua_ui",
+          foregroundVisible: true,
+          initialOutput: cuaRes.output,
+        };
       }
+      throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
+    },
+    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
       const cli = findHeadlessCli();
-      if (cli && targetId) {
+      if (!foreground && cli && targetId) {
         const guard = await guardMacAppQuarantine({
           engine,
           bin: cli,
@@ -3591,6 +3765,10 @@ export function createDesktopIdeAdapter({
           pid: child.pid || null,
         };
       }
+      await winState.refresh();
+      if (winState.get().detected) {
+        return await pushViaCua({ engine, message, title, cuaClient });
+      }
       throw new Error(`${label} desktop window is not running and no headless CLI was found.`);
     },
     async cancel(task) {
@@ -3606,11 +3784,15 @@ export function discoveryProvider(name, dataDir, candidates = []) {
     supportsPush: false,
     probe() {
       const executable = findExecutable([name], candidates);
-      const installed = Boolean(executable || existsSync(dataDir));
+      const installed = Boolean(executable);
       return {
         engine: name,
         installed,
         running: false,
+        cliInstalled: false,
+        cliReady: false,
+        desktopInstalled: installed,
+        desktopRunning: false,
         available: false,
         supportsPush: false,
         foregroundPush: false,
@@ -3618,6 +3800,7 @@ export function discoveryProvider(name, dataDir, candidates = []) {
         bundledBin: Boolean(executable),
         windowDetected: false,
         transport: "inbox",
+        activationMode: installed ? "needs_desktop_open" : "not_installed",
         foregroundHint: "Closed IDE without official external push IPC; use registered inbox or LocalMCP /ui",
         detail: "Discovery only; use registered inbox or LocalMCP /ui",
         dataDir: existsSync(dataDir) ? dataDir : "",
@@ -3645,6 +3828,8 @@ export function createDefaultProviders(options = {}) {
       cliNames: ["cursor-agent"],
       cuaClient: options.cuaClient,
       checkQuarantine: options.checkQuarantine,
+      homeDir: options.homeDir,
+      env: options.env,
     }),
     createDesktopIdeAdapter({
       engine: "windsurf",
@@ -3653,6 +3838,8 @@ export function createDefaultProviders(options = {}) {
       cliNames: [],
       cuaClient: options.cuaClient,
       checkQuarantine: options.checkQuarantine,
+      homeDir: options.homeDir,
+      env: options.env,
     }),
   ];
   return new Map(list.map((p) => [p.name, p]));

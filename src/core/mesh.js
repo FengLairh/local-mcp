@@ -43,11 +43,17 @@ ${MESH_MANAGED_MARKER}
 
 ## 核心原则：先动态自省，再选择通道
 1. 不要猜测本机安装了哪些智能体或支持哪种推送能力；每次协同前**先运行 \`list\` 动态探测**。
-2. 从 \`list\` 返回的 \`engines\` 与 \`discoveredSessions\` 读取实时能力字段：
-   - \`foregroundPush: true\`（或 \`windowDetected: true\`）：支持原生协议或桌面窗口 CUA 前台直推，可直接传 \`<engine>:<sessionId>\`、UUID 或引擎名用 \`send\` 直发前台对话。
-   - \`queueSupported: true\`：支持原生会话队列连发，可用 \`send\` 连续排队投递。
-   - \`bundledBin: true\` / \`supportsPush: true\`（\`foregroundPush: false\`）：支持内置或 CLI 后台续跑，可用 \`send\` 或 \`dispatch\`。
-   - \`supportsPush: false\`：走注册 \`inbox\` 收件箱模式或引导用户通过 LocalMCP \`/ui\` 协同。
+2. 从 \`list\` 返回的 \`engines\` 与 \`discoveredSessions\` 读取实时通道与能力字段（按「原生实时 > 就绪 CLI > 桌面 CUA」优先路由）：
+   - \`activationMode\`（细粒度状态枚举）：
+     - \`native_live\`：原生实时服务或活会话 \`*_inbox\` 已在线（如 \`agentapi\`、\`dsh_http\`、\`opencode_http\`、\`zcode_inbox\`、\`claude_inbox\`），优先无焦点直发。
+     - \`cli_ready\`：CLI 已安装且凭据/模型就绪（\`cliReady: true\`），默认优先调用 CLI 后台执行/续跑，不因桌面窗口开启而抢焦点。
+     - \`desktop_ui_ready\`：无可用 CLI 但桌面/目标窗口已打开（\`windowDetected: true\`），走 CUA 前台注入。
+     - \`needs_desktop_open\`：仅桌面版已安装（\`desktopInstalled: true\`）且窗口未打开，必须提示用户手动打开对应桌面版。
+     - \`needs_cli_login\`：CLI 已安装但尚未登录/配置（\`available: false\`），按 \`nextStep\` 完成登录后调用。
+     - \`not_installed\`：CLI 与桌面版均未安装。
+   - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：区分 CLI 与桌面程序安装/运行事实。
+   - \`foregroundPush: true\` / \`queueSupported: true\`：支持前台直推或原生连续排队（\`send\`）。
+   - \`supportsPush: false\` 且 \`available: false\`：不要盲目派发；按 \`issue\` / \`nextStep\` 引导前置操作或改走已注册 \`inbox\` / LocalMCP \`/ui\`。
 
 ## 连接与安全
 - 无需 \`cd\`，直接用下方绝对路径命令运行；\`mesh.mjs\` 会自动从本机 \`session.env\` 发现 LocalMCP 回环端点（也可通过 \`LOCALMCP_URL\` 显式覆盖）。
@@ -85,11 +91,17 @@ ${MESH_MANAGED_MARKER}
 
 ## Core Rule: Introspect First, Route by Live Capability
 1. Never assume a fixed list of local coding tools or IPC capabilities; **always run \`list\` first** to introspect live engines and active sessions.
-2. Inspect \`engines\` and \`discoveredSessions\` capability fields before choosing a command:
-   - \`foregroundPush: true\` (or \`windowDetected: true\`): live foreground delivery supported via native IPC or desktop CUA injection; use \`send\` with \`<engine>:<sessionId>\`, UUID, or engine name.
-   - \`queueSupported: true\`: native thread/session queue supported; use \`send\` for consecutive messages.
-   - \`bundledBin: true\` / \`supportsPush: true\` (\`foregroundPush: false\`): bundled runtime or headless CLI resume supported via \`send\` or \`dispatch\`.
-   - \`supportsPush: false\`: route through registered \`inbox\` or LocalMCP \`/ui\`.
+2. Inspect \`engines\` and \`discoveredSessions\` capability fields before choosing a command (routing order: \`native_live\` > \`cli_ready\` > \`desktop_ui_ready\`):
+   - \`activationMode\`:
+     - \`native_live\`: native live RPC or armed \`*_inbox\` online (\`agentapi\`, \`dsh_http\`, \`opencode_http\`, \`zcode_inbox\`, \`claude_inbox\`).
+     - \`cli_ready\`: CLI installed with valid credentials/config (\`cliReady: true\`); preferred over CUA so background CLI calls do not steal focus even when a desktop window is open.
+     - \`desktop_ui_ready\`: no ready CLI, but desktop/target window is open (\`windowDetected: true\`) for CUA foreground delivery.
+     - \`needs_desktop_open\`: desktop app installed (\`desktopInstalled: true\`) with no CLI; user must manually open the desktop app first.
+     - \`needs_cli_login\`: CLI installed without login/model config (\`available: false\`); follow \`nextStep\` to sign in.
+     - \`not_installed\`: neither CLI nor desktop app is installed.
+   - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`: exact installation and runtime facts per channel.
+   - \`foregroundPush: true\` / \`queueSupported: true\`: live foreground delivery or native thread queueing supported via \`send\`.
+   - \`supportsPush: false\` and \`available: false\`: follow \`issue\` / \`nextStep\` remediation or route through registered \`inbox\` / LocalMCP \`/ui\`.
 
 ## Endpoint Discovery & Security
 - Run directly from any directory without \`cd\`; \`mesh.mjs\` auto-discovers the local loopback endpoint from \`session.env\` (or \`LOCALMCP_URL\` override).
@@ -127,11 +139,17 @@ ${MESH_MANAGED_MARKER}
 
 ## 基本方針：先に動的検出し、能力に応じて送信経路を選択
 1. 固定のツール一覧を前提にせず、**まず \`list\` を実行して稼働中のエンジン・セッションと能力を動的確認**してください。
-2. \`engines\` と \`discoveredSessions\` の能力フィールドを見てコマンドを選びます：
-   - \`foregroundPush: true\`（または \`windowDetected: true\`）：ネイティブ IPC やデスクトップ CUA によるフォアグラウンド直接送信に対応。\`send\` で直接送信できます。
-   - \`queueSupported: true\`：ネイティブキュー連続送信に対応。\`send\` で連続投入できます。
-   - \`bundledBin: true\` / \`supportsPush: true\`（\`foregroundPush: false\`）：内蔵ランタイムまたは CLI 再開に対応（\`send\` / \`dispatch\`）。
-   - \`supportsPush: false\`：登録済み \`inbox\` または LocalMCP \`/ui\` を使用します。
+2. \`engines\` と \`discoveredSessions\` のチャネル・能力フィールドを確認して経路を選択します（優先順：\`native_live\` > \`cli_ready\` > \`desktop_ui_ready\`）：
+   - \`activationMode\`：
+     - \`native_live\`：ネイティブライブ RPC または監視中 \`*_inbox\` が稼働中（\`agentapi\` / \`dsh_http\` / \`opencode_http\` / \`zcode_inbox\` / \`claude_inbox\`）。
+     - \`cli_ready\`：CLI 導入済みかつ認証・設定完了（\`cliReady: true\`）。ウィンドウが開いていてもフォーカスを奪わない CLI 呼び出しを優先します。
+     - \`desktop_ui_ready\`：CLI 不可でウィンドウが開いており（\`windowDetected: true\`）、CUA フォアグラウンド送信に対応。
+     - \`needs_desktop_open\`：デスクトップ版のみ導入済み（\`desktopInstalled: true\`）で未起動。先に手動でデスクトップ版を開く必要があります。
+     - \`needs_cli_login\`：CLI 導入済み・未ログイン/未設定（\`available: false\`）。\`nextStep\` に従ってログインしてください。
+     - \`not_installed\`：CLI・デスクトップ版ともに未導入。
+   - \`cliInstalled\` / \`cliReady\` / \`desktopInstalled\` / \`desktopRunning\`：チャネル別の導入・稼働状態。
+   - \`foregroundPush: true\` / \`queueSupported: true\`：フォアグラウンド送信または連続キュー投入（\`send\`）に対応。
+   - \`supportsPush: false\` かつ \`available: false\`：\`issue\` / \`nextStep\` に従って準備するか、登録済み \`inbox\` / LocalMCP \`/ui\` を使用します。
 
 ## 接続先とセキュリティ
 - \`cd\` 不要で下の絶対パスコマンドをそのまま実行できます。\`mesh.mjs\` はローカルの \`session.env\`（または \`LOCALMCP_URL\`）から自動検出します。

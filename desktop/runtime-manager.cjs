@@ -4497,6 +4497,7 @@ class RuntimeManager extends EventEmitter {
         status,
         agentIssue: agentRecord?.issue || null,
         agentNextStep: agentRecord?.nextStep || "",
+        agentActivationMode: agentRecord?.activationMode || "",
         skillDir,
         executable,
         openTargetPath,

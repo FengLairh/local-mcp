@@ -16,6 +16,15 @@ export const ISSUE_CODES = Object.freeze({
   QUARANTINED: "quarantined",
 });
 
+export const ACTIVATION_MODES = Object.freeze({
+  NATIVE_LIVE: "native_live",
+  CLI_READY: "cli_ready",
+  DESKTOP_UI_READY: "desktop_ui_ready",
+  NEEDS_DESKTOP_OPEN: "needs_desktop_open",
+  NEEDS_CLI_LOGIN: "needs_cli_login",
+  NOT_INSTALLED: "not_installed",
+});
+
 const OFFICIAL_INSTALL_HINTS = Object.freeze({
   claude:
     "请先安装 Claude Code CLI：npm install -g @anthropic-ai/claude-code（参考官方文档 https://docs.anthropic.com/en/docs/claude-code ）。",
@@ -875,14 +884,18 @@ export function inspectClaudeAuth({
   return result;
 }
 
-const LIVE_NON_CLI_TRANSPORTS = new Set([
+const LIVE_NATIVE_TRANSPORTS = new Set([
   "agentapi",
   "antigravity_agentapi",
   "dsh_http",
   "opencode_http",
-  "cua_ui",
   "zcode_inbox",
   "claude_inbox",
+]);
+
+const LIVE_NON_CLI_TRANSPORTS = new Set([
+  ...LIVE_NATIVE_TRANSPORTS,
+  "cua_ui",
 ]);
 
 const BLOCKING_ISSUES = new Set([
@@ -893,13 +906,65 @@ const BLOCKING_ISSUES = new Set([
   ISSUE_CODES.QUARANTINED,
 ]);
 
+const DESKTOP_OPEN_LABELS = Object.freeze({
+  antigravity: "Antigravity",
+  codex: "Codex",
+  claude: "Claude",
+  dsh: "DeepSeek Harness（DSH）",
+  workbuddy: "WorkBuddy",
+  zcode: "ZCode",
+  cursor: "Cursor",
+  windsurf: "Windsurf",
+  opencode: "OpenCode",
+  gemini: "Gemini",
+});
+
 export function isBlockingAvailabilityIssue(issue) {
   return Boolean(issue && BLOCKING_ISSUES.has(issue));
 }
 
+export function resolveActivationMode(probe, issue) {
+  if (probe?.available) {
+    if (LIVE_NATIVE_TRANSPORTS.has(probe.transport)) {
+      return ACTIVATION_MODES.NATIVE_LIVE;
+    }
+    if (probe.transport === "cua_ui") {
+      return ACTIVATION_MODES.DESKTOP_UI_READY;
+    }
+    return ACTIVATION_MODES.CLI_READY;
+  }
+  if (!probe?.installed || issue === ISSUE_CODES.NOT_INSTALLED) {
+    return ACTIVATION_MODES.NOT_INSTALLED;
+  }
+  if (issue === ISSUE_CODES.NOT_LOGGED_IN || issue === ISSUE_CODES.NOT_CONFIGURED) {
+    return ACTIVATION_MODES.NEEDS_CLI_LOGIN;
+  }
+  if (probe?.desktopInstalled || issue === ISSUE_CODES.NOT_RUNNING) {
+    return ACTIVATION_MODES.NEEDS_DESKTOP_OPEN;
+  }
+  return ACTIVATION_MODES.NOT_INSTALLED;
+}
+
 export function applyAvailabilityToProbe(baseProbe, availability) {
+  const isCliTransport = /_(?:cli|exec|queue|exec_resume)$/i.test(String(baseProbe?.transport || ""));
   const merged = {
     ...baseProbe,
+    cliInstalled:
+      baseProbe?.cliInstalled !== undefined
+        ? Boolean(baseProbe.cliInstalled)
+        : Boolean(baseProbe?.executable && isCliTransport),
+    cliReady:
+      baseProbe?.cliReady !== undefined
+        ? Boolean(baseProbe.cliReady)
+        : Boolean(baseProbe?.available && isCliTransport),
+    desktopInstalled:
+      baseProbe?.desktopInstalled !== undefined
+        ? Boolean(baseProbe.desktopInstalled)
+        : Boolean(baseProbe?.windowDetected || baseProbe?.running),
+    desktopRunning:
+      baseProbe?.desktopRunning !== undefined
+        ? Boolean(baseProbe.desktopRunning)
+        : Boolean(baseProbe?.windowDetected || baseProbe?.running),
     issue: availability?.issue ?? null,
     nextStep: availability?.nextStep || "",
   };
@@ -909,7 +974,15 @@ export function applyAvailabilityToProbe(baseProbe, availability) {
     merged.foregroundPush = false;
     merged.queueSupported = false;
   }
+  merged.activationMode = resolveActivationMode(merged, merged.issue);
   return merged;
+}
+
+function buildDesktopOpenHint(engine, extraHint = "") {
+  const label = DESKTOP_OPEN_LABELS[String(engine || "").toLowerCase()] || engine;
+  return extraHint
+    ? `${label} 桌面版已安装但未运行，请手动打开 ${label} 桌面版（${extraHint}）。`
+    : `${label} 桌面版已安装但未运行，请手动打开 ${label} 桌面版以启用界面调度。`;
 }
 
 function buildNotOnPathHint(engine, bin) {
@@ -939,7 +1012,7 @@ export function evaluateEngineAvailability(
   } = {}
 ) {
   const engine = String(probe?.engine || "").toLowerCase();
-  if (!probe?.installed) {
+  if (!probe?.installed && !probe?.available) {
     return {
       issue: ISSUE_CODES.NOT_INSTALLED,
       nextStep:
@@ -959,7 +1032,7 @@ export function evaluateEngineAvailability(
       if (!auth.loggedIn) {
         return {
           issue: ISSUE_CODES.NOT_LOGGED_IN,
-          nextStep: `ZCode CLI 尚未登录，请先运行：node "${entry}" login bigmodel（zcode 默认不在 PATH 中，如需在终端直接运行 zcode，可自行在 PATH 目录新建 zcode.cmd 转发到该入口）。`,
+          nextStep: `ZCode CLI 尚未登录，请先运行：node "${entry}" login bigmodel（或手动打开 ZCode 桌面版；zcode 默认不在 PATH 中，如需在终端直接运行 zcode，可自行在 PATH 目录新建 zcode.cmd 转发到该入口）。`,
         };
       }
       if (!auth.configured) {
@@ -979,7 +1052,7 @@ export function evaluateEngineAvailability(
     if (!probe.available) {
       return {
         issue: ISSUE_CODES.NOT_RUNNING,
-        nextStep: "ZCode 桌面端已安装但未运行，请先打开 ZCode 窗口，或在会话内启动 zcode-inbox-watch.mjs 监听。",
+        nextStep: buildDesktopOpenHint("zcode", "或在会话内启动 zcode-inbox-watch.mjs 监听"),
       };
     }
     return { issue: null, nextStep: "" };
@@ -1014,7 +1087,7 @@ export function evaluateEngineAvailability(
     if (!probe.available) {
       return {
         issue: ISSUE_CODES.NOT_RUNNING,
-        nextStep: "Claude 桌面端已安装但未运行，请打开 Claude 窗口或安装 Claude Code CLI（npm install -g @anthropic-ai/claude-code）。",
+        nextStep: buildDesktopOpenHint("claude", "或安装 Claude Code CLI：npm install -g @anthropic-ai/claude-code"),
       };
     }
     return { issue: null, nextStep: "" };
@@ -1105,7 +1178,7 @@ export function evaluateEngineAvailability(
 
   return {
     issue: ISSUE_CODES.NOT_RUNNING,
-    nextStep: `${probe.engine} 已安装但当前未运行，请先打开对应桌面端窗口或启动其本地服务。`,
+    nextStep: buildDesktopOpenHint(probe.engine),
   };
 }
 

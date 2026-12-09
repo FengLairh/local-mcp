@@ -53,10 +53,19 @@ export const DESKTOP_WINDOW_SPECS = Object.freeze({
   },
   gemini: {
     appPatterns: [/^gemini$/i],
-    titlePatterns: [/\bgemini\b/i],
+    titlePatterns: [/^google gemini(?:\s*[-—|]|$)/i, /^gemini\s*[-—|]/i, /gemini\.google\.com/i],
+    allowBrowserTitleMatch: true,
     chatHotkeys: [],
   },
 });
+
+const BROWSER_APP_RE = /^(?:google\s*chrome|chrome|msedge|microsoft\s*edge|edge|firefox|safari|arc|brave|opera|vivaldi)$/i;
+const IDE_OR_TERMINAL_APP_RE = /^(?:code|visual studio code|cursor|windsurf|antigravity|zcode|windowsterminal|windows terminal|powershell|pwsh|cmd|terminal|iterm2?|warp|wezterm|alacritty)$/i;
+
+export function isBrowserAppWindow(win) {
+  const appName = String(win?.app_name || win?.app || "").trim();
+  return Boolean(appName && BROWSER_APP_RE.test(appName));
+}
 
 let cachedWindowsSnapshot = { at: 0, client: null, windows: [] };
 
@@ -145,10 +154,11 @@ export function matchDesktopWindow(engine, windows = []) {
     const bounds = w?.bounds || {};
     const area = (Number(bounds.width) || 0) * (Number(bounds.height) || 0);
     if (bounds.width !== undefined && area > 0 && area < 40_000) return false;
-    return (
-      spec.appPatterns.some((re) => re.test(appName)) ||
-      spec.titlePatterns.some((re) => re.test(title))
-    );
+    const appMatch = spec.appPatterns.some((re) => re.test(appName));
+    if (appMatch) return true;
+    if (IDE_OR_TERMINAL_APP_RE.test(appName)) return false;
+    if (BROWSER_APP_RE.test(appName) && !spec.allowBrowserTitleMatch) return false;
+    return spec.titlePatterns.some((re) => re.test(title));
   });
   if (matches.length === 0) return null;
   matches.sort((a, b) => {
