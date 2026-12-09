@@ -4541,26 +4541,6 @@ export default function App() {
                         {dCopy.settings.aboutDesc}
                       </p>
                       <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
-                        <span className="truncate text-[14px] text-foreground">{dCopy.settings.wechatGroupLabel}</span>
-                        <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
-                          {WECHAT_GROUP_NAME}
-                        </span>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() => {
-                              setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
-                              setCommunityQrTab("wechat");
-                              setManualCommunityOpen(true);
-                            }}
-                          >
-                            {dCopy.settings.scanJoinBtn}
-                          </Button>
-                        </div>
-                      </div>
-                      <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
                         <span className="truncate text-[14px] text-foreground">{dCopy.settings.qqGroupLabel}</span>
                         <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
                           {AUTHOR_QQ_GROUP}
@@ -4617,6 +4597,26 @@ export default function App() {
                             }}
                           >
                             {dCopy.settings.copyBtn}
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="grid h-12 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3">
+                        <span className="truncate text-[14px] text-foreground">{dCopy.settings.wechatGroupLabel}</span>
+                        <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                          {WECHAT_GROUP_NAME}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
+                              setCommunityQrTab("wechat");
+                              setManualCommunityOpen(true);
+                            }}
+                          >
+                            {dCopy.settings.scanJoinBtn}
                           </Button>
                         </div>
                       </div>
@@ -5059,7 +5059,7 @@ export default function App() {
               role="dialog"
               aria-modal="true"
               aria-label={dCopy.community.ariaLabel}
-              className="w-full max-w-[560px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
+              className="w-full max-w-[584px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
               initial={{ opacity: 0, scale: 0.96, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -5095,42 +5095,38 @@ export default function App() {
               </div>
 
               <div className="flex items-start gap-5 p-5">
-                <div className="flex w-[172px] shrink-0 flex-col items-center gap-2">
+                <div className="flex w-[196px] shrink-0 flex-col items-center gap-2">
                   <div className="flex h-8 w-full items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                     {(resolvedLang === "zh"
                       ? [
                           { id: "wechat", label: dCopy.community.tabWechat },
                           { id: "qq", label: dCopy.community.tabQq },
+                          { id: "wechatAuthor", label: dCopy.community.tabWechatAuthor },
                           { id: "x", label: dCopy.community.tabX },
                         ]
                       : [
                           { id: "x", label: dCopy.community.tabX },
                           { id: "wechat", label: dCopy.community.tabWechat },
+                          { id: "wechatAuthor", label: dCopy.community.tabWechatAuthor },
                           { id: "qq", label: dCopy.community.tabQq },
                         ]
-                    ).map((tab) => {
-                      const isTabActive =
-                        tab.id === "wechat"
-                          ? communityQrTab === "wechat" || communityQrTab === "wechatAuthor"
-                          : communityQrTab === tab.id;
-                      return (
-                        <Button
-                          key={tab.id}
-                          type="button"
-                          size="xs"
-                          className="h-full flex-1 px-1.5"
-                          variant={isTabActive ? "default" : "ghost"}
-                          onClick={() => {
-                            if (tab.id === "wechat") {
-                              setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
-                            }
-                            setCommunityQrTab(tab.id);
-                          }}
-                        >
-                          {tab.label}
-                        </Button>
-                      );
-                    })}
+                    ).map((tab) => (
+                      <Button
+                        key={tab.id}
+                        type="button"
+                        size="xs"
+                        className="h-full flex-1 px-1"
+                        variant={communityQrTab === tab.id ? "default" : "ghost"}
+                        onClick={() => {
+                          if (tab.id === "wechat") {
+                            setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
+                          }
+                          setCommunityQrTab(tab.id);
+                        }}
+                      >
+                        {tab.label}
+                      </Button>
+                    ))}
                   </div>
                   <div
                     className={`overflow-hidden rounded-[3px] border border-border p-1.5 shadow-sm ${
@@ -5148,8 +5144,10 @@ export default function App() {
                           : qqGroupQr
                       }
                       alt={
-                        communityQrTab === "wechat" || communityQrTab === "wechatAuthor"
+                        communityQrTab === "wechat"
                           ? dCopy.community.tabWechat
+                          : communityQrTab === "wechatAuthor"
+                          ? dCopy.community.tabWechatAuthor
                           : communityQrTab === "x"
                           ? dCopy.community.tabX
                           : dCopy.community.ariaLabel
@@ -5159,7 +5157,7 @@ export default function App() {
                           setWechatQrSourceIdx((idx) => idx + 1);
                         }
                       }}
-                      className="block size-[152px] select-none object-cover"
+                      className="block size-[160px] select-none object-cover"
                       draggable={false}
                     />
                   </div>
@@ -5197,10 +5195,35 @@ export default function App() {
                   </div>
 
                   <div className="divide-y divide-border rounded-[3px] border border-border bg-muted/25 px-3 text-[13.5px]">
-                    {(resolvedLang === "zh" ? ["wechat", "qq", "x"] : ["x", "wechat", "qq"]).map((rowKey) => {
+                    {(resolvedLang === "zh"
+                      ? ["wechatGroup", "qq", "wechat", "x"]
+                      : ["x", "wechatGroup", "wechat", "qq"]
+                    ).map((rowKey) => {
+                      if (rowKey === "wechatGroup") {
+                        return (
+                          <div key="wechatGroup" className="flex h-8.5 items-center justify-between gap-2">
+                            <span className="text-muted-foreground">{dCopy.community.wechatGroupRowLabel}</span>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-medium text-foreground">
+                                {WECHAT_GROUP_NAME}
+                              </span>
+                              <button
+                                type="button"
+                                className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground"
+                                onClick={() => {
+                                  setWechatQrSourceIdx((idx) => (idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx));
+                                  setCommunityQrTab("wechat");
+                                }}
+                              >
+                                {dCopy.community.scanShortBtn}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
                       if (rowKey === "x") {
                         return (
-                          <div key="x" className="flex h-9 items-center justify-between gap-2">
+                          <div key="x" className="flex h-8.5 items-center justify-between gap-2">
                             <span className="text-muted-foreground">{dCopy.community.xLabel}</span>
                             <div className="flex items-center gap-2">
                               <span className="font-mono font-medium text-foreground">
@@ -5220,7 +5243,7 @@ export default function App() {
                       }
                       if (rowKey === "wechat") {
                         return (
-                          <div key="wechat" className="flex h-9 items-center justify-between gap-2">
+                          <div key="wechat" className="flex h-8.5 items-center justify-between gap-2">
                             <span className="text-muted-foreground">{dCopy.community.wechatLabel}</span>
                             <div className="flex items-center gap-2">
                               <span className="font-mono font-medium text-foreground">
@@ -5248,7 +5271,7 @@ export default function App() {
                         );
                       }
                       return (
-                        <div key="qq" className="flex h-9 items-center justify-between gap-2">
+                        <div key="qq" className="flex h-8.5 items-center justify-between gap-2">
                           <span className="text-muted-foreground">{dCopy.community.qqLabel}</span>
                           <div className="flex items-center gap-2">
                             <span className="font-mono font-medium text-foreground">
