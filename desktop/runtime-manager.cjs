@@ -2586,7 +2586,7 @@ class RuntimeManager extends EventEmitter {
       }
     });
 
-    const ready = await this.waitForHttpReady(`http://127.0.0.1:${port}/health`, 8000, gen);
+    const ready = await this.waitForHttpReady(`http://127.0.0.1:${port}/health`, 8000, gen, child);
     if (!ready || this.disposed || this.generation !== gen) {
       if (this.backendChild === child) {
         this.backendChild = null;
@@ -2786,7 +2786,19 @@ class RuntimeManager extends EventEmitter {
         }
         if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
         try {
-          await this.spawnBackend(swapGen, this.sessionPort);
+          try {
+            await this.spawnBackend(swapGen, this.sessionPort);
+          } catch (firstErr) {
+            if (this.disposed || this.generation !== swapGen) throw firstErr;
+            this.writeAppLog(
+              "warn",
+              `Hot-swap backend v${activated.version} first attempt failed (${firstErr?.message || firstErr}), retrying after 2s`
+            );
+            ensureNodeModulesLink(activated.appDir, this.getBundledAppDir());
+            await new Promise((r) => setTimeout(r, 2000));
+            if (this.disposed || this.generation !== swapGen) throw firstErr;
+            await this.spawnBackend(swapGen, this.sessionPort);
+          }
         } catch (spawnErr) {
           if (this.disposed || this.generation !== swapGen) {
             return this.getSnapshot();
@@ -4381,13 +4393,19 @@ class RuntimeManager extends EventEmitter {
     return { ok: true };
   }
 
-  async waitForHttpReady(url, timeoutMs, gen) {
+  async waitForHttpReady(url, timeoutMs, gen, child = null) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline && this.generation === gen) {
+      if (child && (child.exitCode !== null || child.signalCode !== null)) {
+        return false;
+      }
       try {
         const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
         if (res.ok) return true;
       } catch {}
+      if (child && (child.exitCode !== null || child.signalCode !== null)) {
+        return false;
+      }
       await new Promise((r) => setTimeout(r, 200));
     }
     return false;
