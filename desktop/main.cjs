@@ -1053,6 +1053,8 @@ async function doOpenDir(){
     this.rendererWatcher?.close?.();
     await this.runtime.dispose().catch(() => {});
     try { app.releaseSingleInstanceLock(); } catch {}
+    delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+    delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
     app.relaunch({ args: relaunchArgs });
     app.exit(0);
     return { ok: true, inPlace: false, version: activated.version };
@@ -1260,6 +1262,8 @@ async function doOpenDir(){
           this.rendererWatcher?.close?.();
           await this.runtime.dispose().catch(() => {});
           try { app.releaseSingleInstanceLock(); } catch {}
+          delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+          delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
           app.relaunch({ args: relaunchArgs });
           app.exit(0);
           return { ok: true };

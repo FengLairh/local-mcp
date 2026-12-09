@@ -355,7 +355,7 @@ function isSafeIdleWindow({ dataDir, startedAtMs, isWindowActive, now = new Date
 }
 
 function tryBootHotOverride(bundledDesktopDir) {
-  if (process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE) {
+  if (globalThis.__LOCAL_MCP_HOT_OVERRIDE_BOOTED || process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE) {
     return false;
   }
   try {
@@ -389,11 +389,13 @@ function tryBootHotOverride(bundledDesktopDir) {
     validateExtractedAppDir(active.appDir);
     ensureNodeModulesLink(active.appDir, bundledAppDir);
 
+    globalThis.__LOCAL_MCP_HOT_OVERRIDE_BOOTED = true;
     process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = String(active.version);
     process.env.LOCAL_MCP_BUNDLED_APP_DIR = bundledAppDir;
     require(path.join(active.appDir, "desktop", "main.cjs"));
     return true;
   } catch (err) {
+    delete globalThis.__LOCAL_MCP_HOT_OVERRIDE_BOOTED;
     delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
     try {
       const electron = require("electron");
