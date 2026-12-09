@@ -51,16 +51,62 @@ function hasRequiredRuntimePackages(modulesDir) {
   );
 }
 
+function unlinkJunctionOrSymlink(linkPath) {
+  try {
+    fs.unlinkSync(linkPath);
+  } catch (unlinkErr) {
+    try {
+      fs.rmdirSync(linkPath);
+    } catch {
+      throw unlinkErr;
+    }
+  }
+}
+
+function detachNestedSymlinks(dirPath) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const childPath = path.join(dirPath, name);
+    let st;
+    try {
+      st = fs.lstatSync(childPath);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      unlinkJunctionOrSymlink(childPath);
+    } else if (st.isDirectory()) {
+      detachNestedSymlinks(childPath);
+    }
+  }
+}
+
+function removeTreeSafe(targetPath) {
+  let st;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    unlinkJunctionOrSymlink(targetPath);
+    return;
+  }
+  if (st.isDirectory()) {
+    detachNestedSymlinks(targetPath);
+  }
+  fs.rmSync(targetPath, { recursive: true, force: true });
+}
+
 function removeLinkOrDir(targetPath) {
   try {
-    const st = fs.lstatSync(targetPath);
-    if (st.isSymbolicLink()) {
-      try {
-        fs.unlinkSync(targetPath);
-        return;
-      } catch {}
-    }
-    fs.rmSync(targetPath, { recursive: true, force: true });
+    removeTreeSafe(targetPath);
   } catch {}
 }
 
@@ -133,7 +179,7 @@ function normalizeExtractedBackslashEntries(destDir) {
 }
 
 function extractZipArchive(zipPath, destDir) {
-  fs.rmSync(destDir, { recursive: true, force: true });
+  removeTreeSafe(destDir);
   fs.mkdirSync(destDir, { recursive: true });
 
   if (process.platform === "win32") {
@@ -275,7 +321,7 @@ function activateStagedHotPatch({ dataDir, currentVersion, bundledAppDir }) {
     ]);
     for (const entry of fs.readdirSync(paths.versionsDir, { withFileTypes: true })) {
       if (entry.isDirectory() && !keep.has(entry.name)) {
-        try { fs.rmSync(path.join(paths.versionsDir, entry.name), { recursive: true, force: true }); } catch {}
+        removeLinkOrDir(path.join(paths.versionsDir, entry.name));
       }
     }
   } catch {}
@@ -1138,6 +1184,8 @@ module.exports = {
   computeRuntimeAbi,
   getHotUpdatePaths,
   ensureNodeModulesLink,
+  removeLinkOrDir,
+  removeTreeSafe,
   normalizeExtractedBackslashEntries,
   extractZipArchive,
   validateExtractedAppDir,
