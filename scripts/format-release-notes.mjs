@@ -40,40 +40,40 @@ export function buildReleaseNotesMarkdown({
 
   const lines = [];
 
-  // Top: Direct downloads + 1-line install (always visible, outside language <details>)
-  lines.push("| 平台 / Platform | 下载 / Download | 说明 / Notes |");
+  // Top: Language-neutral direct downloads + 1-line install
+  lines.push("| Platform | Download | Notes |");
   lines.push("| :--- | :--- | :--- |");
-  lines.push(`| **Windows** | [**${winMsiName}**](${winMsiUrl}) | Win 10/11 (x64) 推荐 |`);
-  lines.push(`| **macOS** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon · 未签名若提示已损坏，用下方一行命令或 DMG 内安装助手 |`);
-  lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | 绿色解压版 |`);
+  lines.push(`| **Windows** | [**${winMsiName}**](${winMsiUrl}) | Windows 10/11 (x64) |`);
+  lines.push(`| **macOS** | [**${macDmgName}**](${macDmgUrl}) | Apple Silicon (arm64) |`);
+  lines.push(`| **Windows Portable** | [**${winZipName}**](${winZipUrl}) | Portable ZIP |`);
   lines.push("");
-  lines.push("**macOS 一行安装（推荐，自动解除「已损坏」拦截）**");
+  lines.push("**macOS**");
   lines.push("```bash");
   lines.push("curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash");
   lines.push("```");
   lines.push("");
-  lines.push("**Windows 一行安装 (PowerShell)**");
+  lines.push("**Windows (PowerShell)**");
   lines.push("```powershell");
   lines.push("irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex");
   lines.push("```");
   lines.push("");
 
-  // 1. Simplified Chinese changelog (expanded by default)
-  lines.push("<details open>");
-  lines.push("<summary><b>简体中文 — 更新说明</b></summary>");
+  // 1. English changelog
+  lines.push("<details>");
+  lines.push("<summary><b>English — Release Notes</b></summary>");
   lines.push("");
-  for (const item of zhNotes) {
+  for (const item of enNotes) {
     lines.push(`- ${String(item).trim()}`);
   }
   lines.push("");
   lines.push("</details>");
   lines.push("");
 
-  // 2. English changelog
+  // 2. Simplified Chinese changelog
   lines.push("<details>");
-  lines.push("<summary><b>English — Release Notes</b></summary>");
+  lines.push("<summary><b>简体中文 — 更新说明</b></summary>");
   lines.push("");
-  for (const item of enNotes) {
+  for (const item of zhNotes) {
     lines.push(`- ${String(item).trim()}`);
   }
   lines.push("");
