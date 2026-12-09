@@ -26,6 +26,7 @@ const {
   ejectMountedLocalMcpDmgs,
   isRunningFromMacDmgVolume,
   isSafeIdleWindow,
+  launchMacAppRelaunch,
   launchMacDmgMoveToApplications,
   launchMacSilentInstaller,
   launchMacUninstallScript,
@@ -55,6 +56,7 @@ const IS_SILENT_LAUNCH = process.argv.includes("--silent");
 const IS_SMOKE_TEST = process.argv.includes("--smoke-test");
 const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
 const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
+const IS_SHOW_WINDOW = process.argv.includes("--show-window");
 
 // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
 app.disableHardwareAcceleration();
@@ -199,16 +201,23 @@ class McpDesktopApplication {
   syncWindowOverlayTheme() {}
 
   async bootstrap() {
+    if (!process.env.LOCAL_MCP_SYSTEM_LOCALE) {
+      try {
+        const preferred = app.getPreferredSystemLanguages?.()?.[0] || app.getLocale?.() || "";
+        if (preferred) process.env.LOCAL_MCP_SYSTEM_LOCALE = String(preferred).trim();
+      } catch {}
+    }
     Menu.setApplicationMenu(null);
     try {
       this.uiCopyMod = await import("../src/ui/copy.js");
     } catch {}
     this.registerIpcHandlers();
     this.bindRuntimeEvents();
-    const silent = IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup);
+    const forceVisible = IS_SHOW_WINDOW || (IS_HOT_RELAUNCH && !IS_SILENT_LAUNCH);
+    const silent = !forceVisible && (IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup));
     const lightweight = this.runtime.settings.lightweightModeOnClose !== false;
-    if (!silent || IS_SMOKE_TEST || !lightweight) {
-      this.createMainWindow({ forceShow: false });
+    if (forceVisible || !silent || IS_SMOKE_TEST || !lightweight) {
+      this.createMainWindow({ forceShow: forceVisible });
     } else if (process.platform === "darwin") {
       app.dock?.hide();
     }
@@ -628,6 +637,9 @@ class McpDesktopApplication {
       if ((forceShow || !silent) && !IS_SMOKE_TEST && !this.quitting) {
         if (process.platform === "darwin") {
           app.dock?.show();
+          if (forceShow) {
+            try { app.focus({ steal: true }); } catch {}
+          }
         }
         win.show();
         win.focus();
@@ -1078,12 +1090,21 @@ async function doOpenDir(){
     }
 
     const relaunchArgs = ["--hot-relaunch"];
-    if (forceSilent) relaunchArgs.push("--silent");
+    if (forceSilent) {
+      relaunchArgs.push("--silent");
+    } else {
+      relaunchArgs.push("--show-window");
+    }
     if (this.runtime.phase === "connected") {
       relaunchArgs.push("--reconnect-once");
       writeReconnectMarker(this.runtimePaths.dataDir);
     }
 
+    await this.performAppRelaunch({ relaunchArgs });
+    return { ok: true, inPlace: false, version: activated.version };
+  }
+
+  async performAppRelaunch({ relaunchArgs = [] } = {}) {
     this.quitting = true;
     this.disposedDone = true;
     clearInterval(this.updatePollTimer);
@@ -1093,9 +1114,20 @@ async function doOpenDir(){
     try { app.releaseSingleInstanceLock(); } catch {}
     delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
     delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
+    if (process.platform === "darwin" && this.runtimePaths.mode === "installed") {
+      const appBundlePath = resolveMacAppBundlePath(process.execPath);
+      if (appBundlePath) {
+        launchMacAppRelaunch({
+          currentPid: process.pid,
+          appBundlePath,
+          relaunchArgs,
+        });
+        app.exit(0);
+        return;
+      }
+    }
     app.relaunch({ args: relaunchArgs });
     app.exit(0);
-    return { ok: true, inPlace: false, version: activated.version };
   }
 
   registerIpcHandlers() {
@@ -1247,7 +1279,11 @@ async function doOpenDir(){
             return { ok: true, hotApplied: true, version: hotRes.version || info?.latestVersion };
           }
           const prep = await this.runtime.downloadAndPrepareUpdate();
-          const relaunchArgs = [];
+          const relaunchArgs = ["--hot-relaunch", "--show-window"];
+          if (this.runtime.phase === "connected") {
+            relaunchArgs.push("--reconnect-once");
+            writeReconnectMarker(this.runtimePaths.dataDir);
+          }
           if (
             process.platform === "win32" &&
             (prep.ext === ".exe" || prep.ext === ".msi") &&
@@ -1293,20 +1329,25 @@ async function doOpenDir(){
           return { ok: true };
         case "restartApp": {
           const wasConnected = this.runtime.phase === "connected";
-          const relaunchArgs = process.argv.slice(1).filter((a) => a !== "--silent" && a !== "--reconnect-once");
+          const baseArgs = process.argv
+            .slice(1)
+            .filter(
+              (a) =>
+                a !== "--silent" &&
+                a !== "--reconnect-once" &&
+                a !== "--hot-relaunch" &&
+                a !== "--show-window" &&
+                !String(a).startsWith("-psn_")
+            );
+          const relaunchArgs = [...baseArgs, "--hot-relaunch", "--show-window"];
           if (wasConnected) {
             relaunchArgs.push("--reconnect-once");
             writeReconnectMarker(this.runtimePaths.dataDir);
           }
-          this.quitting = true;
-          this.rendererWatcher?.close?.();
-          await this.runtime.dispose().catch(() => {});
-          try { app.releaseSingleInstanceLock(); } catch {}
-          delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-          delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
-          app.relaunch({ args: relaunchArgs });
-          app.exit(0);
-          return { ok: true };
+          setTimeout(() => {
+            void this.performAppRelaunch({ relaunchArgs });
+          }, 80);
+          return { ok: true, restarting: true };
         }
         case "resetSettingsToDefaults": {
           const snap = this.runtime.resetSettingsToDefaults();
@@ -1459,8 +1500,12 @@ async function doOpenDir(){
           const prep = await this.runtime.downloadAndPrepareUpdate();
           const wasConnected = this.runtime.phase === "connected";
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
-          const relaunchArgs = [];
-          if (!wasVisible) relaunchArgs.push("--silent");
+          const relaunchArgs = ["--hot-relaunch"];
+          if (!wasVisible) {
+            relaunchArgs.push("--silent");
+          } else {
+            relaunchArgs.push("--show-window");
+          }
           if (wasConnected) {
             relaunchArgs.push("--reconnect-once");
             writeReconnectMarker(this.runtimePaths.dataDir);

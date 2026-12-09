@@ -1038,13 +1038,13 @@ function buildMacSilentUpdateScript() {
     "rm -rf \"$__MCP_UPD_STAGE\" \"$__MCP_UPD_ZIP\"",
     "if [ -d \"$LAUNCH_APP\" ]; then",
     "  if [ \"$__MCP_UPD_SILENT\" = \"1\" ] && [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
-    "    /usr/bin/open -g -j -a \"$LAUNCH_APP\" --args --silent --reconnect-once",
+    "    /usr/bin/open -g -j -a \"$LAUNCH_APP\" --args --hot-relaunch --silent --reconnect-once",
     "  elif [ \"$__MCP_UPD_SILENT\" = \"1\" ]; then",
-    "    /usr/bin/open -g -j -a \"$LAUNCH_APP\" --args --silent",
+    "    /usr/bin/open -g -j -a \"$LAUNCH_APP\" --args --hot-relaunch --silent",
     "  elif [ \"$__MCP_UPD_RECONNECT\" = \"1\" ]; then",
-    "    /usr/bin/open -a \"$LAUNCH_APP\" --args --reconnect-once",
+    "    /usr/bin/open -a \"$LAUNCH_APP\" --args --hot-relaunch --show-window --reconnect-once",
     "  else",
-    "    /usr/bin/open -a \"$LAUNCH_APP\"",
+    "    /usr/bin/open -a \"$LAUNCH_APP\" --args --hot-relaunch --show-window",
     "  fi",
     "fi",
     "for v in /Volumes/本地智控* /Volumes/LocalMCP*; do",
@@ -1094,6 +1094,66 @@ function launchMacSilentInstaller({
   });
   child?.unref?.();
   return { scriptPath, stageDir, appBundlePath };
+}
+
+function buildMacAppRelaunchScript() {
+  return [
+    "#!/bin/sh",
+    "i=0",
+    "while [ \"$i\" -lt 80 ]; do",
+    "  if ! kill -0 \"$__MCP_REL_PID\" 2>/dev/null; then",
+    "    break",
+    "  fi",
+    "  sleep 0.15",
+    "  i=$((i + 1))",
+    "done",
+    "sleep 0.2",
+    "if [ -d \"$__MCP_REL_APP\" ]; then",
+    "  if [ \"$__MCP_REL_SILENT\" = \"1\" ] && [ \"$__MCP_REL_RECONNECT\" = \"1\" ]; then",
+    "    /usr/bin/open -n -g -j -a \"$__MCP_REL_APP\" --args --hot-relaunch --silent --reconnect-once",
+    "  elif [ \"$__MCP_REL_SILENT\" = \"1\" ]; then",
+    "    /usr/bin/open -n -g -j -a \"$__MCP_REL_APP\" --args --hot-relaunch --silent",
+    "  elif [ \"$__MCP_REL_RECONNECT\" = \"1\" ]; then",
+    "    /usr/bin/open -n -a \"$__MCP_REL_APP\" --args --hot-relaunch --show-window --reconnect-once",
+    "  else",
+    "    /usr/bin/open -n -a \"$__MCP_REL_APP\" --args --hot-relaunch --show-window",
+    "  fi",
+    "fi",
+    "rm -f \"$0\"",
+  ].join("\n");
+}
+
+function launchMacAppRelaunch({
+  currentPid = process.pid,
+  appBundlePath,
+  relaunchArgs = [],
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  if (!appBundlePath) {
+    throw new Error("Unable to resolve current macOS .app bundle path.");
+  }
+  const scriptPath = path.join(tmpDir, `localmcp-mac-relaunch-${Date.now()}.sh`);
+  fs.writeFileSync(scriptPath, buildMacAppRelaunchScript() + "\n", { encoding: "utf8", mode: 0o700 });
+  fs.chmodSync(scriptPath, 0o700);
+  const args = Array.isArray(relaunchArgs) ? relaunchArgs : [];
+  const childEnv = {
+    ...env,
+    __MCP_REL_PID: String(currentPid),
+    __MCP_REL_APP: appBundlePath,
+    __MCP_REL_SILENT: args.includes("--silent") ? "1" : "0",
+    __MCP_REL_RECONNECT: args.includes("--reconnect-once") ? "1" : "0",
+  };
+  delete childEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  delete childEnv.LOCAL_MCP_BUNDLED_APP_DIR;
+  const child = spawnFn("/bin/sh", [scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    env: childEnv,
+  });
+  child?.unref?.();
+  return { scriptPath, appBundlePath };
 }
 
 function buildWindowsUninstallScript() {
@@ -1287,6 +1347,8 @@ module.exports = {
   cleanupLegacyNsisUserInstall,
   buildMacSilentUpdateScript,
   launchMacSilentInstaller,
+  buildMacAppRelaunchScript,
+  launchMacAppRelaunch,
   buildWindowsUninstallScript,
   launchWindowsUninstallScript,
   buildMacUninstallScript,

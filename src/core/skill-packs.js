@@ -740,6 +740,12 @@ export function listSkillPacks({
   const enabledSet = new Set(Array.isArray(enabledPackIds) ? enabledPackIds : []);
   return BUILTIN_SKILL_PACKS.map((pack) => {
     const copy = pack.i18n[localeCode] || pack.i18n.zh;
+    const i18n = Object.fromEntries(
+      Object.entries(pack.i18n).map(([code, entry]) => [
+        code,
+        { title: entry.title, summary: entry.summary },
+      ])
+    );
     const installed = isSkillPackInstalled(pack.id, { primarySkillDir, homedir });
     return {
       id: pack.id,
@@ -751,6 +757,7 @@ export function listSkillPacks({
       enabled: installed || enabledSet.has(pack.id),
       title: copy.title,
       summary: copy.summary,
+      i18n,
       skillPath: resolvePrimaryPackDir(pack, primarySkillDir, homedir),
     };
   });

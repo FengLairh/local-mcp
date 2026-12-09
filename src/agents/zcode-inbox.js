@@ -16,12 +16,26 @@ function isPidAliveDefault(pid) {
   }
 }
 
+const JSON_RETRY_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
 function readJsonSafe(filePath) {
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const raw = readFileSync(filePath, "utf8");
+      if (!raw.trim() && attempt < 2) {
+        Atomics.wait(JSON_RETRY_WAIT_BUF, 0, 0, 12);
+        continue;
+      }
+      return JSON.parse(raw);
+    } catch {
+      if (attempt < 2 && existsSync(filePath)) {
+        Atomics.wait(JSON_RETRY_WAIT_BUF, 0, 0, 12);
+        continue;
+      }
+      return null;
+    }
   }
+  return null;
 }
 
 export function resolveEngineInboxRoot(engine = "zcode", inboxRootOverride, homeDir = os.homedir()) {

@@ -1046,36 +1046,42 @@ function LibraryPage({
       {isPacksPage && (
         <section className="flex shrink-0 flex-col gap-2">
           <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
-            {skillPacks.map((pack) => (
-              <div
-                key={pack.id}
-                className="flex min-h-12 items-center justify-between gap-4 py-2.5"
-              >
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[14px] font-medium text-foreground">
-                      {pack.title}
-                    </span>
-                    <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                      {pack.skillName}
-                    </span>
-                    {pack.platformBadge && (
-                      <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                        {pack.platformBadge}
+            {skillPacks.map((pack) => {
+              const localPack = (uiLocale && pack.i18n?.[uiLocale]) || pack;
+              return (
+                <div
+                  key={pack.id}
+                  className="flex min-h-12 items-center justify-between gap-4 py-2.5"
+                >
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-medium text-foreground">
+                        {localPack.title}
                       </span>
-                    )}
+                      <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                        {pack.skillName}
+                      </span>
+                      {pack.platformBadge && (
+                        <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                          {pack.platformBadge}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="line-clamp-2 text-[13px] leading-snug text-muted-foreground"
+                      title={localPack.summary}
+                    >
+                      {localPack.summary}
+                    </span>
                   </div>
-                  <span className="truncate text-[13px] text-muted-foreground" title={pack.summary}>
-                    {pack.summary}
-                  </span>
+                  <Switch
+                    checked={Boolean(pack.installed)}
+                    disabled={busy}
+                    onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
+                  />
                 </div>
-                <Switch
-                  checked={Boolean(pack.installed)}
-                  disabled={busy}
-                  onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
-                />
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -1145,6 +1151,7 @@ export default function App() {
   const [remoteQrOpen, setRemoteQrOpen] = useState(false);
   const [agentsOnly, setAgentsOnly] = useState(false);
 
+  const [restartingApp, setRestartingApp] = useState(false);
   const [cleaningCache, setCleaningCache] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetClearGuide, setResetClearGuide] = useState(false);
@@ -4577,7 +4584,7 @@ export default function App() {
                             variant="outline"
                             size="xs"
                             className="min-w-[84px]"
-                            disabled={cleaningCache || resettingFactory || uninstallingApp}
+                            disabled={restartingApp || cleaningCache || resettingFactory || uninstallingApp}
                             onClick={async () => {
                               if (api) {
                                 await api.invoke("reloadMainWindow");
@@ -4593,16 +4600,28 @@ export default function App() {
                             variant="outline"
                             size="xs"
                             className="min-w-[104px]"
-                            disabled={cleaningCache || resettingFactory || uninstallingApp}
+                            disabled={restartingApp || cleaningCache || resettingFactory || uninstallingApp}
                             onClick={async () => {
-                              if (api) {
-                                await api.invoke("restartApp");
-                              } else {
+                              if (!api) {
                                 window.location.reload();
+                                return;
+                              }
+                              setRestartingApp(true);
+                              try {
+                                await api.invoke("restartApp");
+                              } catch (err) {
+                                setRestartingApp(false);
+                                const msg = err?.message || String(err);
+                                pushToast(
+                                  (dCopy.settings.restartFailedToast || "{error}").replace("{error}", msg),
+                                  true
+                                );
                               }
                             }}
                           >
-                            {dCopy.settings.restartAppBtn}
+                            {restartingApp
+                              ? dCopy.settings.restartingAppBtn || dCopy.settings.restartAppBtn
+                              : dCopy.settings.restartAppBtn}
                           </Button>
                         </div>
                       </div>

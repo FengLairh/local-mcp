@@ -7,7 +7,7 @@
   font-weight: 500;
   font-display: swap;
   src: url("./assets/fonts/chakra-petch-500.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+2000-206F;
+  unicode-range: U+0000-0025, U+0027-00FF, U+2000-206F;
 }
 
 @font-face {
@@ -16,7 +16,7 @@
   font-weight: 600;
   font-display: swap;
   src: url("./assets/fonts/chakra-petch-600.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+2000-206F;
+  unicode-range: U+0000-0025, U+0027-00FF, U+2000-206F;
 }
 
 @font-face {
@@ -25,7 +25,7 @@
   font-weight: 700;
   font-display: swap;
   src: url("./assets/fonts/chakra-petch-700.woff2") format("woff2");
-  unicode-range: U+0000-00FF, U+2000-206F;
+  unicode-range: U+0000-0025, U+0027-00FF, U+2000-206F;
 }
 
 @custom-variant dark (&:is(.dark *));

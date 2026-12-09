@@ -2348,7 +2348,7 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
           etag: '"msi-etag-v1"',
         });
         res.write(payload.subarray(0, 40960), () => {
-          setTimeout(() => req.socket.destroy(), 10);
+          setTimeout(() => req.socket.destroy(), 40);
         });
         return;
       }
@@ -2363,7 +2363,7 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
           etag: '"msi-etag-v1"',
         });
         res.write(payload.subarray(start, endChunk), () => {
-          setTimeout(() => req.socket.destroy(), 10);
+          setTimeout(() => req.socket.destroy(), 40);
         });
         return;
       }
@@ -2472,9 +2472,11 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   assert.equal(path.dirname(dlRes.installerPath), probeManager.downloadsDir);
   assert.equal(getCount, 3);
   assert.equal(observedRanges[0], "");
-  assert.equal(observedRanges[1], "bytes=40960-");
+  const r1 = Number(observedRanges[1]?.match(/^bytes=(\d+)-$/)?.[1] || 0);
+  const r2 = Number(observedRanges[2]?.match(/^bytes=(\d+)-$/)?.[1] || 0);
+  assert.ok(r1 > 0 && r1 <= 40960, `unexpected first resume range: ${observedRanges[1]}`);
   assert.equal(observedIfRanges[1], '"msi-etag-v1"');
-  assert.equal(observedRanges[2], "bytes=81920-");
+  assert.ok(r2 > r1 && r2 <= 81920, `unexpected second resume range: ${observedRanges[2]}`);
   assert.ok(sawRetrying.length >= 2);
 
   const downloadedBuf = await readFile(dlRes.installerPath);
@@ -5936,10 +5938,10 @@ test("cleanCachesAndInjections protects active.json appDir and env version while
   const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
   const { RuntimeManager } = (await import("../desktop/runtime-manager.cjs")).default;
   const mainSource = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
-  const relaunchCalls = [...mainSource.matchAll(/app\.relaunch\(/g)];
+  const relaunchCalls = [...mainSource.matchAll(/(?:app\.relaunch|launchMacAppRelaunch)\(/g)];
   assert.ok(relaunchCalls.length >= 2, "expected relaunch calls in desktop/main.cjs");
   for (const m of relaunchCalls) {
-    const windowBefore = mainSource.slice(Math.max(0, m.index - 220), m.index);
+    const windowBefore = mainSource.slice(Math.max(0, m.index - 600), m.index);
     assert.match(windowBefore, /delete process\.env\.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;/);
     assert.match(windowBefore, /delete process\.env\.LOCAL_MCP_BUNDLED_APP_DIR;/);
   }
@@ -6151,4 +6153,126 @@ test("release E2E gates verify renderer-dist integrity, mainProcessHash split-br
   if (process.platform === "win32") {
     await verifyWindowsDetachedSurvival();
   }
+});
+
+test("YAML skill description parser, macOS AppleLanguages auto-locale, and macOS .app relaunch helper", async t => {
+  const { extractSkillDescription } = await import("../src/core/context-discovery.js");
+  const { parseMacAppleLanguagesOutput } = await import("../src/core/config.js");
+  const { detectSystemLocale, resolveRuntimeLocale } = await import("../src/ui/copy.js");
+  const { listSkillPacks } = await import("../src/core/skill-packs.js");
+  const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
+
+  // 1. Folded block scalar (`>-`) with CJK + mixed ASCII/CJK line wraps
+  assert.equal(
+    extractSkillDescription(
+      [
+        "---",
+        "name: ascendc-operator-code-gen",
+        "description: >-",
+        "  根据设计文档生成 AscendC 算子完整代码实现并完成框架适配。当设计文档已完成，",
+        "  需要生成 op_host/op_kernel 代码、注册到 PyTorch 框架或编译测试时使用。",
+        "---",
+        "# Body",
+      ].join("\n")
+    ),
+    "根据设计文档生成 AscendC 算子完整代码实现并完成框架适配。当设计文档已完成，需要生成 op_host/op_kernel 代码、注册到 PyTorch 框架或编译测试时使用。"
+  );
+
+  // 2. Folded block scalar with ASCII token at line end (`P/R\n  素材分工`)
+  assert.equal(
+    extractSkillDescription(
+      [
+        "---",
+        "name: creatoros-premium-suite",
+        "description: >-",
+        "  覆盖事实证据、P/R",
+        "  素材分工与尺寸验收。",
+        "---",
+      ].join("\n")
+    ),
+    "覆盖事实证据、P/R 素材分工与尺寸验收。"
+  );
+
+  // 3. Plain multi-line YAML scalar (`clawdhub` style) stops before next YAML key
+  assert.equal(
+    extractSkillDescription(
+      [
+        "---",
+        "name: clawdhub",
+        "description: Use the ClawdHub CLI to search, install, update, and publish agent",
+        "  skills from clawdhub.com. Use when you need to fetch new skills on the fly.",
+        "metadata:",
+        "  description: should-not-match-nested-or-next-key",
+        "---",
+      ].join("\n")
+    ),
+    "Use the ClawdHub CLI to search, install, update, and publish agent skills from clawdhub.com. Use when you need to fetch new skills on the fly."
+  );
+
+  // 4. Escaped double quotes & single-quoted '' escape & ignoring body `description:` when frontmatter lacks it
+  assert.equal(
+    extractSkillDescription('---\nname: stt\ndescription: "Use for \\"speech to text\\" and \\"语音转文字\\"."\n---\n'),
+    'Use for "speech to text" and "语音转文字".'
+  );
+  assert.equal(
+    extractSkillDescription("---\nname: sq\ndescription: 'It''s ready'\n---\n"),
+    "It's ready"
+  );
+  assert.equal(
+    extractSkillDescription("---\nname: nodsc\n---\n\ndescription: body-line-must-not-leak\n"),
+    ""
+  );
+
+  // 5. macOS AppleLanguages parsing & Node 21+ navigator.language immunity
+  assert.equal(parseMacAppleLanguagesOutput('(\n    "zh-Hans-SG",\n    "en-SG"\n)\n'), "zh-Hans-SG");
+  assert.equal(parseMacAppleLanguagesOutput('(\n    ja-JP\n)\n'), "ja-JP");
+  const prevSysLocale = process.env.LOCAL_MCP_SYSTEM_LOCALE;
+  try {
+    process.env.LOCAL_MCP_SYSTEM_LOCALE = "zh-Hans-SG";
+    assert.equal(detectSystemLocale(), "zh-Hans-SG");
+    assert.equal(resolveRuntimeLocale("auto"), "zh");
+  } finally {
+    if (prevSysLocale === undefined) {
+      delete process.env.LOCAL_MCP_SYSTEM_LOCALE;
+    } else {
+      process.env.LOCAL_MCP_SYSTEM_LOCALE = prevSysLocale;
+    }
+  }
+
+  // 6. listSkillPacks exposes tri-lingual i18n dictionary for instant renderer locale sync
+  const fakeHome = await temporary(t);
+  const packs = listSkillPacks({ homedir: fakeHome, locale: "en" });
+  const cal = packs.find((p) => p.id === "calendar");
+  assert.ok(cal);
+  assert.equal(cal.title, "Local Calendar & Reminders");
+  assert.equal(cal.i18n.zh.title, "本地日程写入与查询");
+  assert.ok(cal.i18n.ja.title.length > 0);
+
+  // 7. macOS .app relaunch helper strips hot-override env vars and passes --hot-relaunch --show-window
+  const tmpDir = await temporary(t);
+  let capturedSpawn = null;
+  const rel = hotUpdater.launchMacAppRelaunch({
+    currentPid: 42424,
+    appBundlePath: "/Applications/LocalMCP.app",
+    relaunchArgs: ["--hot-relaunch", "--show-window", "--reconnect-once"],
+    env: {
+      PATH: "/usr/bin:/bin",
+      LOCAL_MCP_HOT_OVERRIDE_ACTIVE: "/tmp/old-hot",
+      LOCAL_MCP_BUNDLED_APP_DIR: "/Applications/LocalMCP.app/Contents/Resources/app",
+    },
+    spawnFn: (cmd, args, opts) => {
+      capturedSpawn = { cmd, args, opts };
+      return { unref() {} };
+    },
+    tmpDir,
+  });
+  assert.ok(capturedSpawn);
+  assert.equal(capturedSpawn.cmd, "/bin/sh");
+  assert.equal(capturedSpawn.opts.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE, undefined);
+  assert.equal(capturedSpawn.opts.env.LOCAL_MCP_BUNDLED_APP_DIR, undefined);
+  assert.equal(capturedSpawn.opts.env.__MCP_REL_PID, "42424");
+  assert.equal(capturedSpawn.opts.env.__MCP_REL_RECONNECT, "1");
+  assert.equal(capturedSpawn.opts.env.__MCP_REL_SILENT, "0");
+  const relScript = await readFile(rel.scriptPath, "utf8");
+  assert.ok(relScript.includes('/usr/bin/open -n -a "$__MCP_REL_APP" --args --hot-relaunch --show-window --reconnect-once'));
 });

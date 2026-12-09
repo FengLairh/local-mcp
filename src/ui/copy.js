@@ -563,6 +563,8 @@ const ZH_COPY = Object.freeze({
       reloadUiLabel: "重启界面与应用",
       reloadUiBtn: "重启 UI",
       restartAppBtn: "重启应用",
+      restartingAppBtn: "重启中...",
+      restartFailedToast: "重启失败：{error}",
       cleanCacheLabel: "清理技能注入与运行缓存",
       cleanCacheBtn: "立即清理",
       cleanCacheBusyBtn: "清理中...",
@@ -1207,6 +1209,8 @@ const EN_COPY = Object.freeze({
       reloadUiLabel: "Reload UI or Restart App",
       reloadUiBtn: "Reload UI",
       restartAppBtn: "Restart App",
+      restartingAppBtn: "Restarting...",
+      restartFailedToast: "Restart failed: {error}",
       cleanCacheLabel: "Clean Skill Injections & Cache",
       cleanCacheBtn: "Clean Now",
       cleanCacheBusyBtn: "Cleaning...",
@@ -1851,6 +1855,8 @@ const JA_COPY = Object.freeze({
       reloadUiLabel: "UI の再読み込み・アプリ再起動",
       reloadUiBtn: "UI を再起動",
       restartAppBtn: "アプリ再起動",
+      restartingAppBtn: "再起動中...",
+      restartFailedToast: "再起動に失敗しました：{error}",
       cleanCacheLabel: "スキル注入とキャッシュを消去",
       cleanCacheBtn: "今すぐ消去",
       cleanCacheBusyBtn: "消去中...",
@@ -1978,14 +1984,25 @@ export function pickLocalizedNotes(updateInfo, pref = "auto", systemLocale = "")
 
 export function detectSystemLocale() {
   try {
-    if (typeof navigator !== "undefined" && navigator.language) {
+    if (typeof process !== "undefined" && process.env) {
+      const explicit = String(process.env.LOCAL_MCP_SYSTEM_LOCALE || "").trim();
+      if (explicit && !/^(?:c|posix)(?:\.|$)/i.test(explicit)) return explicit;
+    }
+  } catch {}
+  try {
+    if (
+      typeof window !== "undefined" &&
+      typeof document !== "undefined" &&
+      typeof navigator !== "undefined" &&
+      navigator.language
+    ) {
       return String(navigator.language);
     }
   } catch {}
   try {
     if (typeof process !== "undefined" && process.env) {
       const envLang = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || "";
-      if (envLang && !/^c(?:\.|$)/i.test(envLang)) return String(envLang);
+      if (envLang && !/^(?:c|posix)(?:\.|$)/i.test(envLang)) return String(envLang);
     }
   } catch {}
   try {

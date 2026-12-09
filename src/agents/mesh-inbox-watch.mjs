@@ -121,17 +121,25 @@ function main() {
   }
 
   const startedAt = new Date().toISOString();
-  const writeArmed = () => {
+  let lastHeartbeatAt = 0;
+  const writeArmed = (force = false) => {
+    const now = Date.now();
+    if (!force && lastHeartbeatAt > 0 && now - lastHeartbeatAt < 2000 && existsSync(armedPath)) {
+      return;
+    }
     const record = {
       v: 1,
       engine,
       session,
       pid: process.pid,
       startedAt,
-      heartbeatAt: Date.now(),
+      heartbeatAt: now,
       workspace: process.env.CLAUDE_PROJECT_DIR ?? process.env.ZCODE_PROJECT_DIR ?? process.cwd(),
     };
-    writeFileSync(armedPath, JSON.stringify(record, null, 2));
+    const tmpPath = `${armedPath}.${process.pid}.tmp`;
+    writeFileSync(tmpPath, JSON.stringify(record, null, 2));
+    renameSync(tmpPath, armedPath);
+    lastHeartbeatAt = now;
   };
 
   const disarm = () => {

@@ -54,6 +54,136 @@ function cleanSkillDescription(raw) {
   return trimmed;
 }
 
+const CJK_CHAR_OR_PUNCT_RE = /[\u3000-\u303F\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+function smartJoinYamlLines(lines) {
+  let acc = "";
+  for (const rawLine of lines) {
+    const part = String(rawLine || "").trim();
+    if (!part) continue;
+    if (!acc) {
+      acc = part;
+      continue;
+    }
+    const prevChar = acc[acc.length - 1];
+    const nextChar = part[0];
+    const noSpace = CJK_CHAR_OR_PUNCT_RE.test(prevChar) && CJK_CHAR_OR_PUNCT_RE.test(nextChar);
+    acc += noSpace ? part : ` ${part}`;
+  }
+  return acc.replace(/[ \t]+/g, " ").trim();
+}
+
+function unescapeDoubleQuotedYaml(inner) {
+  return String(inner || "")
+    .replace(/\\([\\/"nrt])/g, (_m, ch) => {
+      if (ch === "n" || ch === "r" || ch === "t") return " ";
+      return ch;
+    })
+    .replace(/[ \t]+/g, " ")
+    .trim();
+}
+
+export function extractSkillDescription(rawMarkdown) {
+  const text = String(rawMarkdown ?? "").replace(/^\uFEFF/, "");
+  const fmMatch = text.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/);
+  if (!fmMatch) return "";
+  const lines = fmMatch[1].split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = lines[i].match(/^description:[ \t]*(.*)$/);
+    if (!m) continue;
+    const inline = m[1].trim();
+
+    if (!inline || /^([>|])(?:[+-]|\d+[+-]?|[+-]\d+)?(?:[ \t]+#.*)?$/.test(inline)) {
+      const blockLines = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const next = lines[j];
+        if (next.trim() === "") continue;
+        if (/^[ \t]+/.test(next)) {
+          blockLines.push(next);
+        } else {
+          break;
+        }
+      }
+      return cleanSkillDescription(smartJoinYamlLines(blockLines));
+    }
+
+    if (inline.startsWith('"')) {
+      const findClosingDoubleQuote = (s) => {
+        for (let k = 0; k < s.length; k += 1) {
+          if (s[k] === "\\") {
+            k += 1;
+            continue;
+          }
+          if (s[k] === '"') return k;
+        }
+        return -1;
+      };
+      const firstBody = inline.slice(1);
+      const closeIdx = findClosingDoubleQuote(firstBody);
+      if (closeIdx >= 0) {
+        return unescapeDoubleQuotedYaml(firstBody.slice(0, closeIdx));
+      }
+      const parts = [firstBody];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const nextTrim = lines[j].trim();
+        const idx = findClosingDoubleQuote(nextTrim);
+        if (idx >= 0) {
+          parts.push(nextTrim.slice(0, idx));
+          break;
+        }
+        parts.push(nextTrim);
+      }
+      return unescapeDoubleQuotedYaml(smartJoinYamlLines(parts));
+    }
+
+    if (inline.startsWith("'")) {
+      const findClosingSingleQuote = (s) => {
+        for (let k = 0; k < s.length; k += 1) {
+          if (s[k] === "'") {
+            if (s[k + 1] === "'") {
+              k += 1;
+              continue;
+            }
+            return k;
+          }
+        }
+        return -1;
+      };
+      const firstBody = inline.slice(1);
+      const closeIdx = findClosingSingleQuote(firstBody);
+      if (closeIdx >= 0) {
+        return firstBody.slice(0, closeIdx).replace(/''/g, "'").replace(/[ \t]+/g, " ").trim();
+      }
+      const parts = [firstBody];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const nextTrim = lines[j].trim();
+        const idx = findClosingSingleQuote(nextTrim);
+        if (idx >= 0) {
+          parts.push(nextTrim.slice(0, idx));
+          break;
+        }
+        parts.push(nextTrim);
+      }
+      return smartJoinYamlLines(parts).replace(/''/g, "'").trim();
+    }
+
+    const plainLines = [inline];
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const next = lines[j];
+      if (!next.trim()) break;
+      if (/^[ \t]+\S/.test(next)) {
+        plainLines.push(next);
+      } else {
+        break;
+      }
+    }
+    return cleanSkillDescription(smartJoinYamlLines(plainLines));
+  }
+
+  return "";
+}
+
 export const MAX_PINNED_SKILLS = 10;
 
 function normalizeDisabledSkills(disabledSkills) {
@@ -164,9 +294,7 @@ export function discoverLocalSkills({
           updatedAtMs = memo.updatedAtMs;
         } else {
           try {
-            description = cleanSkillDescription(
-              readFileSync(skillMd, "utf8").match(/^description:[ \t]*(.+)$/m)?.[1] || ""
-            );
+            description = extractSkillDescription(readFileSync(skillMd, "utf8"));
           } catch {}
           updatedAtMs = Math.max(safeMtimeMs(skillDir), safeMtimeMs(skillMd));
           realSkillMemo.set(realMd, { description, updatedAtMs });

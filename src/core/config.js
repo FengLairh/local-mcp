@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
@@ -9,6 +10,40 @@ import { getStandardSkillCandidates } from "./context-discovery.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
+
+export function parseMacAppleLanguagesOutput(rawOutput) {
+  const text = String(rawOutput || "");
+  const quoted = text.match(/"([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*)"/);
+  if (quoted?.[1]) return quoted[1];
+  const bare = text
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^[,(\s]+|[),\s]+$/g, ""))
+    .find((l) => /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)*$/.test(l));
+  return bare || "";
+}
+
+export function ensureMacSystemLocaleEnv(env = process.env) {
+  if (!env || process.platform !== "darwin") return "";
+  const existing = String(env.LOCAL_MCP_SYSTEM_LOCALE || "").trim();
+  if (existing && !/^(?:c|posix)(?:\.|$)/i.test(existing)) return existing;
+  const posixLang = String(env.LC_ALL || env.LC_MESSAGES || env.LANG || "").trim();
+  if (posixLang && !/^(?:c|posix)(?:\.|$)/i.test(posixLang)) return posixLang;
+  try {
+    const out = execFileSync("/usr/bin/defaults", ["read", "-g", "AppleLanguages"], {
+      encoding: "utf8",
+      timeout: 800,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const parsed = parseMacAppleLanguagesOutput(out);
+    if (parsed) {
+      env.LOCAL_MCP_SYSTEM_LOCALE = parsed;
+      return parsed;
+    }
+  } catch {}
+  return "";
+}
+
+ensureMacSystemLocaleEnv();
 
 const DEFAULT_SAFE_EXECUTABLES = [
   "pwd",
