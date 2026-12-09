@@ -625,6 +625,9 @@ const ZH_COPY = Object.freeze({
       triggerAria: "打开快速上手引导",
       title: "快速上手",
       close: "关闭",
+      prevBtn: "上一步",
+      nextBtn: "下一步",
+      skipBtn: "跳过",
       doneBtn: "开始使用",
       steps: {
         connect: {
@@ -1316,6 +1319,9 @@ const EN_COPY = Object.freeze({
       triggerAria: "Open quick guide",
       title: "Quick Start",
       close: "Close",
+      prevBtn: "Back",
+      nextBtn: "Next",
+      skipBtn: "Skip",
       doneBtn: "Get Started",
       steps: {
         connect: {
@@ -2007,6 +2013,9 @@ const JA_COPY = Object.freeze({
       triggerAria: "クイックガイドを開く",
       title: "クイックガイド",
       close: "閉じる",
+      prevBtn: "戻る",
+      nextBtn: "次へ",
+      skipBtn: "スキップ",
       doneBtn: "はじめる",
       steps: {
         connect: {

@@ -4,7 +4,7 @@ import { ArrowUpRight, Shield, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const TUTORIAL_STEP_IDS = ["connect", "domain", "context"];
-const TUTORIAL_ASSET_REV = "20261209v1";
+const TUTORIAL_ASSET_REV = "20261209v2";
 const TUTORIAL_BASE_URLS = [
   "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@assets/tutorials",
   "https://raw.githubusercontent.com/ssesweb/local-mcp/assets/tutorials",
@@ -79,6 +79,7 @@ export function QuickGuideModal({
 
   const lang = ["zh", "en", "ja"].includes(resolvedLang) ? resolvedLang : "en";
   const stepId = TUTORIAL_STEP_IDS[activeIdx] || "connect";
+  const isLastStep = activeIdx >= TUTORIAL_STEP_IDS.length - 1;
   const mediaKey = `${stepId}-${lang}`;
   const mirrorIdx = mirrorIdxByKey[mediaKey] || 0;
   const hasRemoteUrl = mirrorIdx < TUTORIAL_BASE_URLS.length;
@@ -86,6 +87,12 @@ export function QuickGuideModal({
     ? `${TUTORIAL_BASE_URLS[mirrorIdx]}/${stepId}-${lang}.webp?v=${TUTORIAL_ASSET_REV}`
     : "";
   const isImgLoaded = Boolean(loadedByKey[`${mediaKey}@${mirrorIdx}`]);
+
+  useEffect(() => {
+    if (open) {
+      setActiveIdx(0);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -99,10 +106,10 @@ export function QuickGuideModal({
         onCloseOnly?.();
       } else if (e.key === "ArrowDown" || e.key === "ArrowRight") {
         e.preventDefault();
-        setActiveIdx((i) => (i + 1) % TUTORIAL_STEP_IDS.length);
+        setActiveIdx((i) => Math.min(TUTORIAL_STEP_IDS.length - 1, i + 1));
       } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
         e.preventDefault();
-        setActiveIdx((i) => (i - 1 + TUTORIAL_STEP_IDS.length) % TUTORIAL_STEP_IDS.length);
+        setActiveIdx((i) => Math.max(0, i - 1));
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -127,7 +134,7 @@ export function QuickGuideModal({
             role="dialog"
             aria-modal="true"
             aria-label={copy.title}
-            className="w-full max-w-[736px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_28px_72px_-16px_rgba(0,0,0,0.72)]"
+            className="w-full max-w-[792px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_28px_72px_-16px_rgba(0,0,0,0.72)]"
             initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 6 }}
@@ -136,10 +143,10 @@ export function QuickGuideModal({
           >
             <span className="block h-px w-full bg-[#e0ac42]/70 dark:bg-[#dfb053]/65" />
 
-            <div className="grid min-h-[404px] grid-cols-[348px_minmax(0,1fr)]">
+            <div className="grid min-h-[420px] grid-cols-[400px_minmax(0,1fr)]">
               <div className="hg-stage relative flex flex-col items-center justify-between border-r border-border bg-[#121110] p-4">
                 <div className="relative flex w-full flex-1 items-center justify-center overflow-hidden">
-                  <div className="relative flex aspect-[16/13] w-full items-center justify-center overflow-hidden rounded-[2px] border border-white/10 bg-[#151412] shadow-md">
+                  <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-[2px] border border-white/10 bg-[#151412] shadow-md">
                     {(!hasRemoteUrl || !isImgLoaded) && <FallbackSchematic stepId={stepId} />}
                     {hasRemoteUrl && (
                       <img
@@ -158,7 +165,7 @@ export function QuickGuideModal({
                             [mediaKey]: (prev[mediaKey] || 0) + 1,
                           }))
                         }
-                        className={`absolute inset-0 h-full w-full select-none object-cover transition-opacity duration-150 ${
+                        className={`absolute inset-0 h-full w-full select-none object-contain transition-opacity duration-150 ${
                           isImgLoaded ? "opacity-100" : "opacity-0"
                         }`}
                         draggable={false}
@@ -218,15 +225,26 @@ export function QuickGuideModal({
                           />
                         )}
                         <div className="flex cursor-pointer items-baseline justify-between gap-3">
-                          <span
-                            className={`text-[14px] transition-colors ${
-                              active
-                                ? "font-semibold text-foreground"
-                                : "font-normal text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            {item.title}
-                          </span>
+                          <div className="flex min-w-0 items-baseline gap-2">
+                            <span
+                              className={`shrink-0 font-mono text-[13px] tabular-nums ${
+                                active
+                                  ? "text-[#b8821e] dark:text-[#dfb053]"
+                                  : "text-muted-foreground/70"
+                              }`}
+                            >
+                              {`0${idx + 1}`}
+                            </span>
+                            <span
+                              className={`truncate text-[14px] transition-colors ${
+                                active
+                                  ? "font-semibold text-foreground"
+                                  : "font-normal text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              {item.title}
+                            </span>
+                          </div>
                           {active && (
                             <div className="flex shrink-0 items-center gap-2.5">
                               <button
@@ -266,15 +284,56 @@ export function QuickGuideModal({
                   })}
                 </div>
 
-                <div className="flex items-center justify-end pt-1">
-                  <Button
-                    type="button"
-                    size="sm"
-                    className="hg-accent-chip min-w-[104px] border border-foreground/15 font-semibold hover:opacity-90"
-                    onClick={() => onAckAndClose?.()}
-                  >
-                    {copy.doneBtn}
-                  </Button>
+                <div className="flex items-center justify-between gap-3 border-t border-border/60 pt-3.5">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
+                      {`0${activeIdx + 1} / 0${TUTORIAL_STEP_IDS.length}`}
+                    </span>
+                    {!isLastStep && copy.skipBtn && (
+                      <button
+                        type="button"
+                        className="cursor-pointer text-[13px] text-muted-foreground transition-colors hover:text-foreground"
+                        onClick={() => onAckAndClose?.()}
+                      >
+                        {copy.skipBtn}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {activeIdx > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="min-w-[82px]"
+                        onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
+                      >
+                        {copy.prevBtn}
+                      </Button>
+                    )}
+                    {isLastStep ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="hg-accent-chip min-w-[104px] border border-foreground/15 font-semibold hover:opacity-90"
+                        onClick={() => onAckAndClose?.()}
+                      >
+                        {copy.doneBtn}
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="hg-accent-chip min-w-[96px] border border-foreground/15 font-semibold hover:opacity-90"
+                        onClick={() =>
+                          setActiveIdx((i) => Math.min(TUTORIAL_STEP_IDS.length - 1, i + 1))
+                        }
+                      >
+                        {copy.nextBtn}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
