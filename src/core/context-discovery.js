@@ -42,14 +42,44 @@ function safeMtimeMs(targetPath) {
   }
 }
 
+function cleanSkillDescription(raw) {
+  const trimmed = String(raw || "").trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function normalizeDisabledSkills(disabledSkills) {
+  const set = new Set();
+  if (!disabledSkills) return set;
+  const items =
+    Array.isArray(disabledSkills) || disabledSkills instanceof Set
+      ? disabledSkills
+      : String(disabledSkills).split(",");
+  for (const item of items) {
+    const clean = String(item || "").trim().toLowerCase();
+    if (clean) set.add(clean);
+  }
+  return set;
+}
+
 export function discoverLocalSkills({
   homedir = os.homedir(),
   primarySkillDir = "",
   maxSkillsPreview = 15,
   useCache = false,
+  disabledSkills = [],
+  includeDisabled = false,
 } = {}) {
   const primaryPath = path.resolve(primarySkillDir || path.join(homedir, ".agents", "skills"));
-  const cacheKey = `${homedir}|${primaryPath}|${maxSkillsPreview}`;
+  const disabledSet = normalizeDisabledSkills(disabledSkills);
+  const disabledCacheKey = Array.from(disabledSet).sort().join(",");
+  const cacheKey = `${homedir}|${primaryPath}|${maxSkillsPreview}|${includeDisabled ? 1 : 0}|${disabledCacheKey}`;
   if (useCache) {
     const hit = skillsCache.get(cacheKey);
     if (hit && Date.now() - hit.cachedAt < SKILLS_CACHE_TTL_MS && safeMtimeMs(primaryPath) === hit.primaryMtimeMs) {
@@ -109,10 +139,9 @@ export function discoverLocalSkills({
           updatedAtMs = memo.updatedAtMs;
         } else {
           try {
-            description =
-              readFileSync(skillMd, "utf8")
-                .match(/^description:[ \t]*(.+)$/m)?.[1]
-                ?.trim() || "";
+            description = cleanSkillDescription(
+              readFileSync(skillMd, "utf8").match(/^description:[ \t]*(.+)$/m)?.[1] || ""
+            );
           } catch {}
           updatedAtMs = Math.max(safeMtimeMs(skillDir), safeMtimeMs(skillMd));
           realSkillMemo.set(realMd, { description, updatedAtMs });
@@ -124,29 +153,35 @@ export function discoverLocalSkills({
           sourceId: item.id,
           sourceLabel: item.label,
           path: skillMd,
+          dirPath: skillDir,
           updatedAtMs,
           updatedAt: updatedAtMs > 0 ? new Date(updatedAtMs).toISOString() : "",
         };
         skills.push(skillInfo);
-        if (!globalMostRecent || skillInfo.updatedAtMs > globalMostRecent.updatedAtMs) {
-          globalMostRecent = skillInfo;
-        }
       }
       skills.sort((a, b) => b.updatedAtMs - a.updatedAtMs || a.name.localeCompare(b.name));
       realDirMemo.set(realItemDir, skills);
     }
 
-    const latestUpdatedAtMs = Math.max(safeMtimeMs(item.dir), skills[0]?.updatedAtMs || 0);
+    const isExposed = (skill) => !disabledSet.has(String(skill?.name || "").trim().toLowerCase());
+    for (const skillInfo of skills) {
+      if (isExposed(skillInfo) && (!globalMostRecent || skillInfo.updatedAtMs > globalMostRecent.updatedAtMs)) {
+        globalMostRecent = skillInfo;
+      }
+    }
+    const visibleSkills = includeDisabled ? skills : skills.filter(isExposed);
+
+    const latestUpdatedAtMs = Math.max(safeMtimeMs(item.dir), visibleSkills[0]?.updatedAtMs || 0);
     directories.push({
       id: item.id,
       label: item.label,
       path: item.dir,
       linked: lstatSync(item.dir).isSymbolicLink() || meshPointsToPrimary(item.dir, primaryPath),
       hasMesh: skills.some((s) => s.name === "localmcp-mesh"),
-      skillCount: skills.length,
+      skillCount: visibleSkills.length,
       latestUpdatedAtMs,
       latestUpdatedAt: latestUpdatedAtMs > 0 ? new Date(latestUpdatedAtMs).toISOString() : "",
-      _skills: skills,
+      _skills: visibleSkills,
     });
   }
 
@@ -168,8 +203,16 @@ export function discoverLocalSkills({
   };
   const recognized = new Map();
   for (const dir of [primary, ...directories]) {
-    for (const { name, description } of dir._skills) {
-      if (!recognized.has(name)) recognized.set(name, { name, description });
+    for (const s of dir._skills) {
+      if (!recognized.has(s.name)) {
+        recognized.set(s.name, {
+          name: s.name,
+          description: s.description,
+          path: s.path,
+          dirPath: s.dirPath,
+          exposed: !disabledSet.has(String(s.name || "").trim().toLowerCase()),
+        });
+      }
     }
   }
 
@@ -178,6 +221,7 @@ export function discoverLocalSkills({
         name: globalMostRecent.name,
         sourceLabel: globalMostRecent.sourceLabel,
         path: globalMostRecent.path,
+        dirPath: globalMostRecent.dirPath,
         updatedAt: globalMostRecent.updatedAt,
       }
     : null;
@@ -186,7 +230,13 @@ export function discoverLocalSkills({
     skills: [...recognized.values()].sort((a, b) => a.name.localeCompare(b.name)),
     directories: directories.map(({ _skills, latestUpdatedAtMs: _ms, ...rest }) => ({
       ...rest,
-      skills: _skills.map(({ name, description }) => ({ name, description })),
+      skills: _skills.map(({ name, description, path: skillPath, dirPath }) => ({
+        name,
+        description,
+        path: skillPath,
+        dirPath,
+        exposed: !disabledSet.has(String(name || "").trim().toLowerCase()),
+      })),
     })),
     activeDirectory,
     mostRecentSkill,
@@ -270,6 +320,7 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
       : loadGuideState(config.state.guideFilePath);
   const skills = discoverLocalSkills({
     primarySkillDir: config.state.primarySkillDir,
+    disabledSkills: config.state.disabledSkills || [],
     maxSkillsPreview: 10,
     useCache: guideRawOverride === undefined,
   });
@@ -288,9 +339,13 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
   lines.push("", "Default working practices:", ...defaults.map((d) => `- ${d}`));
 
   if (skills.skills.length > 0) {
+    const preview =
+      skills.activeDirectory.skills.length > 0
+        ? skills.activeDirectory.skills
+        : skills.skills.slice(0, 10).map((s) => s.name);
     lines.push(
       "",
-      `Local skills (${skills.skills.length} in ${skills.activeDirectory.path}): ${skills.activeDirectory.skills.join(", ")}`
+      `Local skills (${skills.skills.length} in ${skills.activeDirectory.path}): ${preview.join(", ")}`
     );
   }
 

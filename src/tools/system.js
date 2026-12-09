@@ -247,6 +247,7 @@ export function createSystemTools({ config, auth }) {
         const guide = loadGuideState(config.state.guideFilePath);
         const rawSkills = discoverLocalSkills({
           primarySkillDir: config.state.primarySkillDir,
+          disabledSkills: config.state.disabledSkills || [],
           useCache: true,
         });
         const localSkills = {

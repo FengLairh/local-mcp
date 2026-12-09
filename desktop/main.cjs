@@ -1142,6 +1142,10 @@ async function doOpenDir(){
           return await this.runtime.setSkillPackEnabled(payload?.id, Boolean(payload?.enabled));
         case "setSessionEngineEnabled":
           return await this.runtime.setSessionEngineEnabled(payload?.engine, Boolean(payload?.enabled));
+        case "setSkillExposed":
+          return await this.runtime.setSkillExposed(payload?.name, Boolean(payload?.exposed));
+        case "setSkillsExposedBatch":
+          return await this.runtime.setSkillsExposedBatch(payload?.names, Boolean(payload?.exposed));
         case "getDiagnosticReport":
           return this.buildRecoveryContext(payload?.error || "");
         case "repairViaUpdate": {
@@ -1255,6 +1259,7 @@ async function doOpenDir(){
           return { ok: true, launched: true, ...prep };
         }
         case "setPrimarySkillDir": {
+          const { invalidateDiscoveryCache } = await this.runtime.importAppModule("src", "core", "context-discovery.js");
           const { cleanupOwnedMeshEverywhere, meshInstalled } = await this.runtime.importAppModule("src", "core", "mesh.js");
           const { uninstallSkillPack } = await this.runtime.importAppModule("src", "core", "skill-packs.js");
           const oldPrimary = this.runtime.settings.primarySkillDir;
@@ -1263,7 +1268,7 @@ async function doOpenDir(){
             dir = String(payload.dir).trim();
           } else if (!payload.reset) {
             const result = await dialog.showOpenDialog(this.win, { properties: ["openDirectory"] });
-            if (result.canceled) return;
+            if (result.canceled) return { canceled: true };
             dir = result.filePaths[0];
           }
           const homedir = require("node:os").homedir();
@@ -1284,10 +1289,11 @@ async function doOpenDir(){
               ? nextResolved
               : this.runtime.settings.meshDir || (meshInstalled(oldPrimary) ? prevResolved : "");
           this.runtime.saveSettings({ primarySkillDir: dir, meshDir });
+          invalidateDiscoveryCache();
           await this.runtime.discoverLocalTools({ autoSync: true });
           await this.runtime.notifyActiveBackendReload();
           this.runtime.emitState();
-          return;
+          return { canceled: false };
         }
         case "openAuditFile": {
           const file = path.join(this.runtime.auditDir, "actions.jsonl");
@@ -1414,7 +1420,11 @@ async function doOpenDir(){
               : payload.which === "audit"
               ? this.runtime.auditDir
               : payload.path || this.runtimePaths.dataDir;
-          await shell.openPath(target);
+          if (payload?.reveal && target) {
+            shell.showItemInFolder(target);
+          } else {
+            await shell.openPath(target);
+          }
           return { ok: true };
         }
         default:

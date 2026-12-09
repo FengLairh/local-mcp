@@ -141,7 +141,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
     try {
       if (config.state.guideFilePath) guideMtime = statSync(config.state.guideFilePath).mtimeMs || 0;
     } catch {}
-    const key = `${config.state.configGeneration || 0}|${guideMtime}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${config.state.allowedRoots.join(";")}`;
+    const key = `${config.state.configGeneration || 0}|${guideMtime}|${config.state.serverName}|${config.state.uiLanguage}|${config.state.primarySkillDir}|${(config.state.disabledSkills || []).join(",")}|${config.state.allowedRoots.join(";")}`;
     if (instructionsCache.key === key && now - instructionsCache.at < 5000) {
       return instructionsCache.text;
     }

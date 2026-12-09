@@ -10,6 +10,7 @@ import {
   EyeOff,
   FileText,
   Folder,
+  FolderOpen,
   Minus,
   Monitor,
   Moon,
@@ -200,24 +201,69 @@ function formatToolLocation(row) {
   return compactSkill || "—";
 }
 
+function getPathBasename(rawPath) {
+  const parts = String(rawPath || "")
+    .split(/[\\/]/)
+    .filter(Boolean);
+  return parts[parts.length - 1] || "";
+}
+
+function applyOptimisticExposure(prevLibrary, targetNames, exposed) {
+  if (!prevLibrary) return prevLibrary;
+  const targets = new Set(
+    (Array.isArray(targetNames) ? targetNames : [])
+      .map((s) => String(s || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (targets.size === 0) return prevLibrary;
+  const patchList = (list) =>
+    Array.isArray(list)
+      ? list.map((item) =>
+          targets.has(String(item?.name || "").trim().toLowerCase())
+            ? { ...item, exposed }
+            : item
+        )
+      : list;
+  return {
+    ...prevLibrary,
+    skills: patchList(prevLibrary.skills),
+    directories: Array.isArray(prevLibrary.directories)
+      ? prevLibrary.directories.map((dir) => ({
+          ...dir,
+          skills: patchList(dir.skills),
+        }))
+      : prevLibrary.directories,
+    catalogRows: Array.isArray(prevLibrary.catalogRows)
+      ? prevLibrary.catalogRows.map((row) => ({
+          ...row,
+          dirSkills: patchList(row.dirSkills),
+        }))
+      : prevLibrary.catalogRows,
+  };
+}
+
 function LibraryPage({
   libCopy,
   uiLocale,
   pushToast,
   section = "agents",
-  initialScope = "all",
+  initialScope = "",
   onJumpToSkills,
+  onRefreshGuidePreview,
 }) {
   const [library, setLibrary] = useState(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [showMissing, setShowMissing] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
-  const [selectedScope, setSelectedScope] = useState(initialScope || "all");
+  const [selectedScope, setSelectedScope] = useState(initialScope || "");
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
+  const mutationSeqRef = useRef(0);
 
   useEffect(() => {
-    setSelectedScope(initialScope || "all");
+    if (initialScope) {
+      setSelectedScope(initialScope);
+    }
   }, [initialScope]);
 
   useEffect(() => {
@@ -304,9 +350,104 @@ function LibraryPage({
     setDirPickerOpen(false);
     try {
       await api.invoke("setPrimarySkillDir", { dir: targetDir });
-      setLibrary(await api.invoke("discoverLocalTools"));
+      const next = await api.invoke("discoverLocalTools");
+      setLibrary(next);
+      setSelectedScope(next?.activeDirectory?.id || "all");
+      onRefreshGuidePreview?.();
       pushToast?.((libCopy.defaultDirUpdatedToast || "{name}").replace("{name}", label || targetDir));
     } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChangePrimaryDir() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await api.invoke("setPrimarySkillDir", { reset: false });
+      if (res?.canceled) return;
+      const next = await api.invoke("discoverLocalTools");
+      setLibrary(next);
+      setSelectedScope(next?.activeDirectory?.id || "all");
+      onRefreshGuidePreview?.();
+      const nextName =
+        next?.activeDirectory?.id === "custom"
+          ? getPathBasename(next?.activeDirectory?.path) || next?.activeDirectory?.label
+          : next?.activeDirectory?.label || next?.activeDirectory?.path || "";
+      if (nextName) {
+        pushToast?.((libCopy.defaultDirUpdatedToast || "{name}").replace("{name}", nextName));
+      }
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetPrimaryDir() {
+    setBusy(true);
+    setError("");
+    try {
+      await api.invoke("setPrimarySkillDir", { reset: true });
+      const next = await api.invoke("discoverLocalTools");
+      setLibrary(next);
+      setSelectedScope(next?.activeDirectory?.id || "all");
+      onRefreshGuidePreview?.();
+      const nextName = next?.activeDirectory?.label || next?.activeDirectory?.path || "";
+      if (nextName) {
+        pushToast?.((libCopy.defaultDirUpdatedToast || "{name}").replace("{name}", nextName));
+      }
+    } catch (err) {
+      setError(err.message || String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleSkillExposed(skill, exposed) {
+    if (!skill?.name) return;
+    const prevLibrary = library;
+    const seq = ++mutationSeqRef.current;
+    setError("");
+    setLibrary((curr) => applyOptimisticExposure(curr, [skill.name], exposed));
+    try {
+      const next = await api.invoke("setSkillExposed", { name: skill.name, exposed });
+      if (seq === mutationSeqRef.current) {
+        setLibrary(next);
+      }
+      onRefreshGuidePreview?.();
+      const tpl = exposed ? libCopy.skillExposedToast : libCopy.skillHiddenToast;
+      pushToast?.((tpl || "{name}").replace("{name}", skill.name));
+    } catch (err) {
+      if (seq === mutationSeqRef.current) {
+        setLibrary(prevLibrary);
+      }
+      setError(err.message || String(err));
+    }
+  }
+
+  async function handleToggleSkillsBatch(exposed) {
+    const names = filteredSkills.map((s) => s.name).filter(Boolean);
+    if (names.length === 0) return;
+    const prevLibrary = library;
+    const seq = ++mutationSeqRef.current;
+    setBusy(true);
+    setError("");
+    setLibrary((curr) => applyOptimisticExposure(curr, names, exposed));
+    try {
+      const next = await api.invoke("setSkillsExposedBatch", { names, exposed });
+      if (seq === mutationSeqRef.current) {
+        setLibrary(next);
+      }
+      onRefreshGuidePreview?.();
+      const tpl = exposed ? libCopy.skillsBatchExposedToast : libCopy.skillsBatchHiddenToast;
+      pushToast?.((tpl || "{n}").replace("{n}", String(names.length)));
+    } catch (err) {
+      if (seq === mutationSeqRef.current) {
+        setLibrary(prevLibrary);
+      }
       setError(err.message || String(err));
     } finally {
       setBusy(false);
@@ -328,25 +469,67 @@ function LibraryPage({
     return new Set((primaryDir?.skills || []).map((s) => s.name));
   }, [library?.directories, library?.activeDirectory?.id]);
 
+  const activeDirDisplayName = useMemo(() => {
+    const ad = library?.activeDirectory;
+    if (!ad) return "";
+    if (ad.id === "custom") {
+      return getPathBasename(ad.path) || ad.label || "";
+    }
+    return ad.label || "";
+  }, [library?.activeDirectory]);
+
+  const scopeRows = useMemo(
+    () =>
+      catalogRows.filter(
+        (r) => r.status !== "missing" && (r.isPrimary || r.skillCount > 0 || Boolean(r.engine))
+      ),
+    [catalogRows]
+  );
+
+  const getScopeDisplayName = (row) => {
+    if (!row) return "";
+    if (row.id === "custom") {
+      return getPathBasename(row.skillDir) || row.label;
+    }
+    return row.label;
+  };
+
   const scopeTabs = useMemo(() => {
     const tabs = [
       {
         id: "all",
         label: (libCopy.allSkillsTab || "全部 ({n})").replace("{n}", String(library?.skills?.length || 0)),
+        isDefault: false,
       },
     ];
-    for (const row of detectedAgentRows) {
+    for (const row of scopeRows) {
       tabs.push({
         id: row.id,
-        label: `${row.label} (${row.skillCount})`,
+        label: `${getScopeDisplayName(row)} (${row.skillCount})`,
+        isDefault: Boolean(row.isPrimary),
       });
     }
     return tabs;
-  }, [detectedAgentRows, library?.skills?.length, libCopy.allSkillsTab]);
+  }, [scopeRows, library?.skills?.length, libCopy.allSkillsTab]);
+
+  useEffect(() => {
+    if (!library) return;
+    const defaultScope = library.activeDirectory?.id || "all";
+    if (!selectedScope) {
+      setSelectedScope(defaultScope);
+      return;
+    }
+    if (selectedScope !== "all" && !scopeTabs.some((t) => t.id === selectedScope)) {
+      setSelectedScope(defaultScope);
+    }
+  }, [library, selectedScope, scopeTabs]);
 
   const activeScopeRow = useMemo(
-    () => (selectedScope === "all" ? null : agentRows.find((r) => r.id === selectedScope) || null),
-    [agentRows, selectedScope]
+    () =>
+      selectedScope && selectedScope !== "all"
+        ? catalogRows.find((r) => r.id === selectedScope) || null
+        : null,
+    [catalogRows, selectedScope]
   );
 
   const statusTextMap = {
@@ -369,6 +552,11 @@ function LibraryPage({
         String(s.description || "").toLowerCase().includes(kw)
     );
   }, [activeScopeRow, library?.skills, skillQuery]);
+
+  const exposedCount = useMemo(
+    () => filteredSkills.filter((s) => s.exposed !== false).length,
+    [filteredSkills]
+  );
 
   const isAgentsPage = section === "agents";
   const isSkillsPage = section === "skills";
@@ -559,7 +747,10 @@ function LibraryPage({
                   {libCopy.skillsHeading}
                 </span>
                 <span className="shrink-0 rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                  {libCopy.lockedBadge || "已锁定"}
+                  {(libCopy.defaultSourceBadge || "默认 · {name}").replace(
+                    "{name}",
+                    activeDirDisplayName || "—"
+                  )}
                 </span>
                 <span
                   className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text"
@@ -569,10 +760,23 @@ function LibraryPage({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 min-w-8 gap-1.5 px-2.5"
+                  disabled={busy || !library?.activeDirectory?.path}
+                  title={library?.activeDirectory?.path || ""}
+                  aria-label={libCopy.openDirBtn}
+                  onClick={() => api.invoke("openPath", { path: library.activeDirectory.path })}
+                >
+                  <FolderOpen size={14} strokeWidth={1.8} />
+                  <span>{libCopy.openDirBtn}</span>
+                </Button>
                 {discoveredDirs.length > 0 && (
                   <Popover open={dirPickerOpen} onOpenChange={setDirPickerOpen}>
                     <PopoverTrigger asChild>
-                      <Button size="xs" variant="outline" disabled={busy} className="gap-1 font-mono">
+                      <Button size="sm" variant="outline" disabled={busy} className="gap-1 font-mono">
                         <span>
                           {(libCopy.foundDirsBtn || "已发现 {n} 个").replace(
                             "{n}",
@@ -586,16 +790,20 @@ function LibraryPage({
                       <div className="max-h-72 divide-y divide-border overflow-y-auto">
                         {discoveredDirs.map((dirItem) => {
                           const isCurrent = dirItem.id === library?.activeDirectory?.id;
+                          const dirTitle =
+                            dirItem.id === "custom"
+                              ? getPathBasename(dirItem.path) || dirItem.label
+                              : dirItem.label;
                           return (
                             <button
                               key={dirItem.id}
                               type="button"
-                              onClick={() => handleLockDefaultDir(dirItem.path, dirItem.label)}
+                              onClick={() => handleLockDefaultDir(dirItem.path, dirTitle)}
                               className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[2px] px-2.5 py-2 text-left text-[13.5px] transition-colors hover:bg-muted/50"
                             >
                               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                                 <div className="flex items-center gap-2">
-                                  <span className="font-medium text-foreground">{dirItem.label}</span>
+                                  <span className="font-medium text-foreground">{dirTitle}</span>
                                   <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
                                     {libCopy.skillUnit.replace("{n}", String(dirItem.skillCount || 0))}
                                   </span>
@@ -619,18 +827,18 @@ function LibraryPage({
                   </Popover>
                 )}
                 <Button
-                  size="xs"
+                  size="sm"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => refresh("setPrimarySkillDir", { reset: false })}
+                  onClick={handleChangePrimaryDir}
                 >
                   {libCopy.changeDirBtn}
                 </Button>
                 <Button
-                  size="xs"
+                  size="sm"
                   variant="ghost"
                   disabled={busy}
-                  onClick={() => refresh("setPrimarySkillDir", { reset: true })}
+                  onClick={handleResetPrimaryDir}
                 >
                   {libCopy.resetDirBtn}
                 </Button>
@@ -686,23 +894,48 @@ function LibraryPage({
           {library && (
             <section className="flex shrink-0 flex-col gap-2.5 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
-                <div className="flex items-baseline gap-2.5">
+                <div className="flex flex-wrap items-baseline gap-2.5">
                   <span className="font-mono text-[13px] text-muted-foreground">
                     [ INDEX // {filteredSkills.length} ]
                   </span>
                   <h2 className="text-[16px] font-semibold">
                     {activeScopeRow
-                      ? `${activeScopeRow.label}（${filteredSkills.length}）`
+                      ? `${getScopeDisplayName(activeScopeRow)}（${filteredSkills.length}）`
                       : libCopy.indexHeading.replace("{n}", String(library.skills.length))}
                   </h2>
+                  <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
+                    {(libCopy.exposedCountMeta || "已暴露 {x} / {y}")
+                      .replace("{x}", String(exposedCount))
+                      .replace("{y}", String(filteredSkills.length))}
+                  </span>
                 </div>
-                <Input
-                  type="text"
-                  className="h-8 w-48 text-[13.5px]"
-                  placeholder={libCopy.searchSkillsPlaceholder}
-                  value={skillQuery}
-                  onChange={(e) => setSkillQuery(e.target.value)}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || filteredSkills.length === 0 || exposedCount === filteredSkills.length}
+                    onClick={() => handleToggleSkillsBatch(true)}
+                  >
+                    {libCopy.exposeAllBtn || "全开"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy || filteredSkills.length === 0 || exposedCount === 0}
+                    onClick={() => handleToggleSkillsBatch(false)}
+                  >
+                    {libCopy.hideAllBtn || "全关"}
+                  </Button>
+                  <Input
+                    type="text"
+                    className="h-8 w-48 text-[13.5px]"
+                    placeholder={libCopy.searchSkillsPlaceholder}
+                    value={skillQuery}
+                    onChange={(e) => setSkillQuery(e.target.value)}
+                  />
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {scopeTabs.map((tab) => {
@@ -712,13 +945,21 @@ function LibraryPage({
                       key={tab.id}
                       type="button"
                       onClick={() => setSelectedScope(tab.id)}
-                      className={`cursor-pointer rounded-[2px] border px-2.5 py-1 font-mono text-[13px] transition-colors ${
+                      className={`inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-[2px] border px-2.5 py-1 font-mono text-[13px] transition-colors ${
                         active
                           ? "border-[#e0ac42] bg-[#e0ac42]/15 font-semibold text-[#b8821e] dark:border-[#dfb053] dark:bg-[#dfb053]/15 dark:text-[#dfb053]"
                           : "border-border bg-muted/20 text-muted-foreground hover:bg-muted/40 hover:text-foreground"
                       }`}
                     >
-                      {tab.label}
+                      {tab.isDefault && (
+                        <span className="size-1.5 shrink-0 rounded-full bg-[#e0ac42] dark:bg-[#dfb053]" />
+                      )}
+                      <span>{tab.label}</span>
+                      {tab.isDefault && (
+                        <span className="text-[13px] opacity-85">
+                          · {libCopy.defaultTag || "默认"}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -726,13 +967,22 @@ function LibraryPage({
               <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
                 {filteredSkills.map((skill) => {
                   const isShared = activeScopeRow && primarySkillNameSet.has(skill.name);
+                  const isExposed = skill.exposed !== false;
+                  const openTarget = skill.dirPath || skill.path || "";
                   return (
                     <div
                       key={skill.name}
-                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] items-baseline gap-4 py-2.5 text-[14px]"
+                      className="flex min-h-11 items-center justify-between gap-3 py-2 text-[14px]"
                     >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="break-all font-medium">{skill.name}</span>
+                      <div className="flex w-[220px] min-w-0 shrink-0 items-center gap-2">
+                        <span
+                          className={`min-w-0 truncate font-mono text-[13.5px] font-medium ${
+                            isExposed ? "text-foreground" : "text-muted-foreground/70"
+                          }`}
+                          title={skill.name}
+                        >
+                          {skill.name}
+                        </span>
                         {activeScopeRow && (
                           <span className="shrink-0 rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
                             {isShared
@@ -741,9 +991,42 @@ function LibraryPage({
                           </span>
                         )}
                       </div>
-                      <span className="truncate text-muted-foreground" title={skill.description}>
-                        {skill.description}
+                      <span
+                        className={`min-w-0 max-w-[460px] flex-1 truncate text-[13.5px] ${
+                          isExposed ? "text-muted-foreground" : "text-muted-foreground/60"
+                        }`}
+                        title={skill.description || ""}
+                      >
+                        {skill.description || "—"}
                       </span>
+                      <div className="flex shrink-0 items-center justify-end gap-2">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+                          disabled={!openTarget}
+                          title={openTarget}
+                          aria-label={libCopy.openSkillDirAria || libCopy.openDirBtn}
+                          onClick={() =>
+                            api.invoke(
+                              "openPath",
+                              skill.dirPath
+                                ? { path: skill.dirPath }
+                                : { path: skill.path, reveal: true }
+                            )
+                          }
+                        >
+                          <FolderOpen size={15} strokeWidth={1.8} />
+                        </Button>
+                        <Switch
+                          className="before:absolute before:inset-x-0 before:-inset-y-1.5 before:content-['']"
+                          checked={isExposed}
+                          disabled={busy}
+                          aria-label={skill.name}
+                          onCheckedChange={(checked) => handleToggleSkillExposed(skill, checked)}
+                        />
+                      </div>
                     </div>
                   );
                 })}
@@ -759,7 +1042,7 @@ function LibraryPage({
 export default function App() {
   const [state, setState] = useState(null);
   const [view, setView] = useState("connect");
-  const [skillScopeJump, setSkillScopeJump] = useState("all");
+  const [skillScopeJump, setSkillScopeJump] = useState("");
   const [isDark, setIsDark] = useState(false);
   const [clockText, setClockText] = useState("00:00");
   const [guideText, setGuideText] = useState("");
@@ -1296,6 +1579,16 @@ export default function App() {
     }
   }, [view, logSource]);
 
+  const refreshGuidePreview = () => {
+    if (!api) return;
+    api
+      .invoke("previewGuide", { content: guideText })
+      .then((res) => {
+        if (res) setGuidePreview(res);
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     if (view !== "guide" || !api) return undefined;
     let active = true;
@@ -1311,7 +1604,14 @@ export default function App() {
       active = false;
       clearTimeout(timer);
     };
-  }, [view, guideText, state?.settings?.deviceName, state?.allowedRoots?.length]);
+  }, [
+    view,
+    guideText,
+    state?.settings?.deviceName,
+    state?.allowedRoots?.length,
+    state?.settings?.primarySkillDir,
+    JSON.stringify(state?.settings?.disabledSkills || []),
+  ]);
 
   useEffect(() => {
     if (view !== "settings" || !state) return;
@@ -1750,7 +2050,10 @@ export default function App() {
                       : "font-normal text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   }`}
                   aria-current={active ? "page" : undefined}
-                  onClick={() => setView(item.id)}
+                  onClick={() => {
+                    if (item.id === "skills") setSkillScopeJump("");
+                    setView(item.id);
+                  }}
                 >
                   {active && (
                     <motion.span
@@ -2613,7 +2916,7 @@ export default function App() {
                   uiLocale={resolvedLang}
                   pushToast={pushToast}
                   onJumpToSkills={(scopeId) => {
-                    setSkillScopeJump(scopeId || "all");
+                    setSkillScopeJump(scopeId || "");
                     setView("skills");
                   }}
                 />
@@ -2627,6 +2930,7 @@ export default function App() {
                   libCopy={dCopy.library}
                   uiLocale={resolvedLang}
                   pushToast={pushToast}
+                  onRefreshGuidePreview={refreshGuidePreview}
                 />
               )}
 

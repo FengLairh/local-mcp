@@ -48,7 +48,7 @@ import { createSessionController } from "../src/ui/sessions.js";
 import { createToolRegistry } from "../src/tools/registry.js";
 import { createRuntimeConfig } from "../src/core/config.js";
 import { installMesh, uninstallMesh, meshInstalled } from "../src/core/mesh.js";
-import { discoverLocalSkills } from "../src/core/context-discovery.js";
+import { buildServerInstructions, discoverLocalSkills, invalidateDiscoveryCache } from "../src/core/context-discovery.js";
 import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
 
@@ -4284,4 +4284,148 @@ test("Dynamic localmcp-mesh skill avoids hardcoded tool lists, embeds absolute p
     task_id: "task-123",
   });
   assert.deepEqual(recordedCalls[7].args, { action: "inbox", from_agent: "worker-1", include_read: true });
+});
+
+test("skills exposure toggles isolate MCP instructions and computer_status without modifying disk files", async t => {
+  const fakeHome = await temporary(t);
+  const codexDir = path.join(fakeHome, ".codex", "skills");
+  const alphaDir = path.join(codexDir, "alpha-skill");
+  const betaDir = path.join(codexDir, "beta-skill");
+  const gammaDir = path.join(fakeHome, ".claude", "skills", "gamma-skill");
+  await mkdir(alphaDir, { recursive: true });
+  await mkdir(betaDir, { recursive: true });
+  await mkdir(gammaDir, { recursive: true });
+
+  const alphaMd = '---\nname: alpha-skill\ndescription: "Quoted double description"\n---\nAlpha body\n';
+  const betaMd = "---\nname: beta-skill\ndescription: 'Quoted single description'\n---\nBeta body\n";
+  const gammaMd = "---\nname: gamma-skill\ndescription: Plain description\n---\nGamma body\n";
+  await writeFile(path.join(alphaDir, "SKILL.md"), alphaMd, "utf8");
+  await delay(20);
+  await writeFile(path.join(betaDir, "SKILL.md"), betaMd, "utf8");
+  await delay(20);
+  await writeFile(path.join(gammaDir, "SKILL.md"), gammaMd, "utf8");
+
+  const fullDiscovered = discoverLocalSkills({
+    homedir: fakeHome,
+    primarySkillDir: codexDir,
+    disabledSkills: ["gamma-skill"],
+    includeDisabled: true,
+  });
+  assert.equal(fullDiscovered.skills.length, 3);
+  const alphaEntry = fullDiscovered.skills.find((s) => s.name === "alpha-skill");
+  const betaEntry = fullDiscovered.skills.find((s) => s.name === "beta-skill");
+  const gammaEntry = fullDiscovered.skills.find((s) => s.name === "gamma-skill");
+  assert.equal(alphaEntry.description, "Quoted double description");
+  assert.equal(alphaEntry.dirPath, alphaDir);
+  assert.equal(alphaEntry.exposed, true);
+  assert.equal(betaEntry.description, "Quoted single description");
+  assert.equal(betaEntry.dirPath, betaDir);
+  assert.equal(gammaEntry.exposed, false);
+  assert.equal(fullDiscovered.mostRecentSkill.name, "beta-skill");
+  assert.equal(fullDiscovered.mostRecentSkill.dirPath, betaDir);
+
+  const filteredDiscovered = discoverLocalSkills({
+    homedir: fakeHome,
+    primarySkillDir: codexDir,
+    disabledSkills: ["beta-skill", "gamma-skill"],
+  });
+  assert.deepEqual(filteredDiscovered.skills.map((s) => s.name), ["alpha-skill"]);
+  assert.deepEqual(filteredDiscovered.activeDirectory.skills, ["alpha-skill"]);
+  assert.equal(filteredDiscovered.activeDirectory.skillCount, 1);
+  assert.equal(filteredDiscovered.mostRecentSkill.name, "alpha-skill");
+
+  const sandboxDir = await temporary(t);
+  const primaryCustomDir = path.join(sandboxDir, "skills-primary");
+  const uid = randomUUID().slice(0, 8);
+  const exposedName = `test-exposed-${uid}`;
+  const hiddenName = `test-hidden-${uid}`;
+  await mkdir(path.join(primaryCustomDir, exposedName), { recursive: true });
+  await mkdir(path.join(primaryCustomDir, hiddenName), { recursive: true });
+  const exposedMd = `---\nname: ${exposedName}\ndescription: "Exposed skill"\n---\n`;
+  const hiddenMd = `---\nname: ${hiddenName}\ndescription: "Hidden skill"\n---\n`;
+  await writeFile(path.join(primaryCustomDir, exposedName, "SKILL.md"), exposedMd, "utf8");
+  await writeFile(path.join(primaryCustomDir, hiddenName, "SKILL.md"), hiddenMd, "utf8");
+
+  const envPath = path.join(sandboxDir, ".env");
+  await writeFile(
+    envPath,
+    [
+      `SECRET_KEY=test-secret-key-${uid}`,
+      `PRIMARY_SKILL_DIR=${JSON.stringify(primaryCustomDir)}`,
+      "DISABLED_SKILLS=",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const config = createRuntimeConfig({
+    cwd: sandboxDir,
+    env: { DOTENV_CONFIG_PATH: envPath, PRIMARY_SKILL_DIR: undefined, DISABLED_SKILLS: undefined },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(sandboxDir, "tasks"), defaultCwd: sandboxDir, providers: new Map() }),
+  });
+
+  const authCtx = { kind: "secret-key" };
+  const initialInstructions = registry.getInstructions();
+  assert.ok(initialInstructions.includes(exposedName));
+  assert.ok(initialInstructions.includes(hiddenName));
+
+  const initialStatus = (
+    await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)
+  ).structuredContent;
+  assert.ok(initialStatus.localSkills.skills.includes(exposedName));
+  assert.ok(initialStatus.localSkills.skills.includes(hiddenName));
+  assert.ok(initialStatus.localSkills.activeDirectory.skills.includes(hiddenName));
+
+  await writeFile(
+    envPath,
+    [
+      `SECRET_KEY=test-secret-key-${uid}`,
+      `PRIMARY_SKILL_DIR=${JSON.stringify(primaryCustomDir)}`,
+      `DISABLED_SKILLS=${JSON.stringify(hiddenName)}`,
+    ].join("\n"),
+    "utf8"
+  );
+  assert.equal(config.reload({ force: true }), true);
+  invalidateDiscoveryCache();
+
+  const reloadedInstructions = registry.getInstructions();
+  assert.ok(reloadedInstructions.includes(exposedName));
+  assert.ok(!reloadedInstructions.includes(hiddenName));
+
+  const reloadedStatus = (
+    await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)
+  ).structuredContent;
+  assert.ok(reloadedStatus.localSkills.skills.includes(exposedName));
+  assert.ok(!reloadedStatus.localSkills.skills.includes(hiddenName));
+  assert.ok(!reloadedStatus.localSkills.activeDirectory.skills.includes(hiddenName));
+  assert.equal(reloadedStatus.localSkills.totalCount, initialStatus.localSkills.totalCount - 1);
+
+  const dataDir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir });
+  manager.saveSettings({ primarySkillDir: primaryCustomDir });
+  const afterHide = await manager.setSkillExposed(hiddenName, false, { homedir: fakeHome });
+  assert.equal(afterHide.skills.find((s) => s.name === hiddenName)?.exposed, false);
+  assert.equal(afterHide.skills.find((s) => s.name === exposedName)?.exposed, true);
+  const previewAfterHide = await manager.buildInstructionPreview("");
+  assert.ok(!previewAfterHide.instructions.includes(hiddenName));
+  assert.ok(previewAfterHide.instructions.includes(exposedName));
+
+  const afterBatchOff = await manager.setSkillsExposedBatch([exposedName, hiddenName], false, { homedir: fakeHome });
+  assert.equal(afterBatchOff.skills.find((s) => s.name === exposedName)?.exposed, false);
+  assert.equal(afterBatchOff.skills.find((s) => s.name === hiddenName)?.exposed, false);
+  const previewAllOff = await manager.buildInstructionPreview("");
+  assert.ok(!previewAllOff.instructions.includes(exposedName));
+  assert.ok(!previewAllOff.instructions.includes(hiddenName));
+
+  const afterBatchOn = await manager.setSkillsExposedBatch([exposedName, hiddenName], true, { homedir: fakeHome });
+  assert.equal(afterBatchOn.skills.find((s) => s.name === exposedName)?.exposed, true);
+  assert.equal(afterBatchOn.skills.find((s) => s.name === hiddenName)?.exposed, true);
+
+  assert.equal(await readFile(path.join(primaryCustomDir, exposedName, "SKILL.md"), "utf8"), exposedMd);
+  assert.equal(await readFile(path.join(primaryCustomDir, hiddenName, "SKILL.md"), "utf8"), hiddenMd);
+  assert.equal(buildServerInstructions({ config }).includes(hiddenName), false);
 });
