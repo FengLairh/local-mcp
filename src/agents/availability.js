@@ -43,6 +43,49 @@ function readJsonSafe(filePath) {
   }
 }
 
+function readTextSafe(filePath) {
+  try {
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return "";
+  }
+}
+
+function hasNonEmptyString(val) {
+  return typeof val === "string" && val.trim().length > 0;
+}
+
+function hasCredentialValue(val) {
+  if (hasNonEmptyString(val)) return true;
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    return Boolean(
+      val.$wbEncrypted ||
+        hasNonEmptyString(val.envelope) ||
+        hasCredentialValue(val.accessToken) ||
+        hasCredentialValue(val.access_token) ||
+        hasCredentialValue(val.token) ||
+        hasCredentialValue(val.apiKey) ||
+        hasCredentialValue(val.api_key) ||
+        hasCredentialValue(val.authToken) ||
+        hasCredentialValue(val.refreshToken) ||
+        hasCredentialValue(val.refresh_token) ||
+        hasCredentialValue(val.key) ||
+        hasCredentialValue(val.access)
+    );
+  }
+  return false;
+}
+
+function resolveUserPath(rawPath, home = os.homedir()) {
+  const trimmed = String(rawPath || "").trim();
+  if (!trimmed) return "";
+  if (trimmed === "~") return home;
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(home, trimmed.slice(2));
+  }
+  return path.resolve(trimmed);
+}
+
 export function findExecutableOnPath(baseNames, { env = process.env, platform = PLATFORM } = {}) {
   const rawPath = String(env?.PATH || env?.Path || "");
   if (!rawPath) return "";
@@ -191,44 +234,584 @@ export function resolveExecutableWithOrigin(
   return { path: "", onPath: false, source: "none" };
 }
 
+function hasZCodeV2CredentialEntry(key, val) {
+  const k = String(key || "").trim();
+  if (!k) return false;
+  if (/^zcodefeedbackclientid$/i.test(k) || /^oauth:active_provider$/i.test(k)) {
+    return false;
+  }
+  if (/^oauth:[^:]+:(access_token|refresh_token|token)$/i.test(k)) {
+    return hasCredentialValue(val);
+  }
+  if (/^(account-provider:|project-key-location:|bot:[^:]+:credential|zcodejwttoken)/i.test(k)) {
+    return hasCredentialValue(val);
+  }
+  if (val && typeof val === "object") {
+    return hasCredentialValue(val);
+  }
+  return false;
+}
+
+function inspectZCodeV2Dir({
+  dir,
+  providerConfigPathOverride = "",
+  credentialsPathOverride = "",
+} = {}) {
+  const providerConfigPath = providerConfigPathOverride || path.join(dir, "provider_config.json");
+  const credentialsPath = credentialsPathOverride || path.join(dir, "credentials.json");
+  const configJsonPath = path.join(dir, "config.json");
+  const settingJsonPath = path.join(dir, "setting.json");
+
+  let foundAnyFile = false;
+  let hasCred = false;
+  let hasModel = false;
+
+  const cfg = existsSync(providerConfigPath) ? readJsonSafe(providerConfigPath) : null;
+  if (cfg && typeof cfg === "object") {
+    foundAnyFile = true;
+    const root = cfg.config && typeof cfg.config === "object" ? cfg.config : cfg;
+    const disabledProviderIds = new Set();
+
+    const providerRules = Array.isArray(root.providerConfigRules?.providerRules)
+      ? root.providerConfigRules.providerRules
+      : [];
+    for (const rule of providerRules) {
+      if (!rule || typeof rule !== "object") continue;
+      if (rule.enabled === false) {
+        if (rule.providerId) disabledProviderIds.add(rule.providerId);
+        continue;
+      }
+      if (
+        hasCredentialValue(rule.config?.access) ||
+        hasCredentialValue(rule.config) ||
+        hasCredentialValue(rule)
+      ) {
+        hasCred = true;
+      }
+    }
+
+    const legacyProviders =
+      cfg.providers && typeof cfg.providers === "object" ? Object.values(cfg.providers) : [];
+    if (
+      legacyProviders.some(
+        (p) =>
+          p &&
+          typeof p === "object" &&
+          p.enabled !== false &&
+          Boolean(
+            hasNonEmptyString(p.apiKey) ||
+              hasNonEmptyString(p.api_key) ||
+              hasNonEmptyString(p.token) ||
+              hasNonEmptyString(p.accessToken) ||
+              hasNonEmptyString(p.authToken) ||
+              p.loggedIn
+          )
+      )
+    ) {
+      hasCred = true;
+    }
+
+    const sel = root.defaultModelSelection || cfg.defaultModelSelection;
+    if (
+      Boolean(
+        sel?.providerId ||
+          sel?.provider ||
+          sel?.modelId ||
+          sel?.model ||
+          cfg.defaultModel ||
+          cfg.model
+      )
+    ) {
+      hasModel = true;
+    }
+
+    if (!hasModel) {
+      const modelRules = [
+        ...(Array.isArray(root.modelConfigRules?.providerModelRules)
+          ? root.modelConfigRules.providerModelRules
+          : []),
+        ...(Array.isArray(root.modelConfigRules?.manualProviderModelRules)
+          ? root.modelConfigRules.manualProviderModelRules
+          : []),
+      ];
+      if (
+        modelRules.some(
+          (m) =>
+            m &&
+            typeof m === "object" &&
+            m.enabled !== false &&
+            m.config?.enabled !== false &&
+            (!m.providerId || !disabledProviderIds.has(m.providerId))
+        )
+      ) {
+        hasModel = true;
+      }
+    }
+  }
+
+  const creds = existsSync(credentialsPath) ? readJsonSafe(credentialsPath) : null;
+  if (creds && typeof creds === "object") {
+    foundAnyFile = true;
+    if (Object.entries(creds).some(([k, v]) => hasZCodeV2CredentialEntry(k, v))) {
+      hasCred = true;
+    }
+  }
+
+  const v2Config = existsSync(configJsonPath) ? readJsonSafe(configJsonPath) : null;
+  if (v2Config && typeof v2Config === "object") {
+    foundAnyFile = true;
+    const providerMap =
+      v2Config.provider && typeof v2Config.provider === "object" ? Object.values(v2Config.provider) : [];
+    for (const p of providerMap) {
+      if (!p || typeof p !== "object" || p.enabled === false) continue;
+      if (
+        hasNonEmptyString(p.options?.apiKey) ||
+        hasNonEmptyString(p.options?.api_key) ||
+        hasNonEmptyString(p.apiKey)
+      ) {
+        hasCred = true;
+        if (p.models && typeof p.models === "object" && Object.keys(p.models).length > 0) {
+          hasModel = true;
+        }
+      }
+    }
+  }
+
+  const setting = existsSync(settingJsonPath) ? readJsonSafe(settingJsonPath) : null;
+  if (!hasModel && hasCred && setting && typeof setting === "object") {
+    const familyKeys = setting.modelProviderFamilySelectedKeys;
+    if (familyKeys && typeof familyKeys === "object" && Object.keys(familyKeys).length > 0) {
+      hasModel = true;
+    }
+  }
+
+  return { foundAnyFile, hasCred, hasModel };
+}
+
+function inspectZCodeLegacyCliDir(dir) {
+  const providerConfigPath = path.join(dir, "provider_config.json");
+  const authPath = path.join(dir, "auth.json");
+  let foundAnyFile = false;
+  let hasCred = false;
+  let hasModel = false;
+
+  const cfg = existsSync(providerConfigPath) ? readJsonSafe(providerConfigPath) : null;
+  if (cfg && typeof cfg === "object") {
+    foundAnyFile = true;
+    if (
+      Boolean(
+        cfg.defaultModelSelection?.provider ||
+          cfg.defaultModelSelection?.providerId ||
+          cfg.defaultModelSelection?.model ||
+          cfg.defaultModelSelection?.modelId ||
+          cfg.defaultModel ||
+          cfg.model
+      )
+    ) {
+      hasModel = true;
+    }
+    const providers = cfg.providers && typeof cfg.providers === "object" ? Object.values(cfg.providers) : [];
+    if (
+      providers.some(
+        (p) =>
+          p &&
+          typeof p === "object" &&
+          p.enabled !== false &&
+          Boolean(
+            hasNonEmptyString(p.apiKey) ||
+              hasNonEmptyString(p.api_key) ||
+              hasNonEmptyString(p.token) ||
+              hasNonEmptyString(p.accessToken) ||
+              hasNonEmptyString(p.authToken) ||
+              p.loggedIn
+          )
+      )
+    ) {
+      hasCred = true;
+    }
+  }
+
+  const authData = existsSync(authPath) ? readJsonSafe(authPath) : null;
+  if (authData && typeof authData === "object") {
+    foundAnyFile = true;
+    if (Object.values(authData).some((v) => hasCredentialValue(v))) {
+      hasCred = true;
+    }
+  }
+
+  return { foundAnyFile, hasCred, hasModel };
+}
+
 export function inspectZCodeCliAuth({ home = os.homedir(), env = process.env } = {}) {
-  if (env?.ZHIPU_API_KEY || env?.GLM_API_KEY || env?.BIGMODEL_API_KEY) {
+  if (
+    hasNonEmptyString(env?.ZHIPU_API_KEY) ||
+    hasNonEmptyString(env?.GLM_API_KEY) ||
+    hasNonEmptyString(env?.BIGMODEL_API_KEY)
+  ) {
     return { configured: true, loggedIn: true, reason: "env_api_key" };
   }
-  const providerConfigPath = path.join(home, ".zcode", "cli", "provider_config.json");
-  const cfg = existsSync(providerConfigPath) ? readJsonSafe(providerConfigPath) : null;
-  if (!cfg || typeof cfg !== "object") {
+
+  const baseDir = env?.ZCODE_DATA_BASE_DIR?.trim() ? resolveUserPath(env.ZCODE_DATA_BASE_DIR, home) : home;
+  const v2OverrideCfg = env?.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim()
+    ? resolveUserPath(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, home)
+    : "";
+  const v2OverrideCred = env?.ZCODE_CREDENTIALS_FILE?.trim()
+    ? resolveUserPath(env.ZCODE_CREDENTIALS_FILE, home)
+    : "";
+
+  const v2Res = inspectZCodeV2Dir({
+    dir: path.join(baseDir, ".zcode", "v2"),
+    providerConfigPathOverride: v2OverrideCfg,
+    credentialsPathOverride: v2OverrideCred,
+  });
+
+  let foundAnyFile = v2Res.foundAnyFile;
+  let hasCred = v2Res.hasCred;
+  let hasModel = v2Res.hasModel;
+
+  if (!hasCred || !hasModel) {
+    const runnerRes = inspectZCodeV2Dir({
+      dir: path.join(baseDir, ".zcode", "runner-home", ".zcode", "v2"),
+    });
+    foundAnyFile = foundAnyFile || runnerRes.foundAnyFile;
+    hasCred = hasCred || runnerRes.hasCred;
+    hasModel = hasModel || runnerRes.hasModel;
+  }
+
+  if (!hasCred || !hasModel) {
+    const cliRes = inspectZCodeLegacyCliDir(path.join(baseDir, ".zcode", "cli"));
+    foundAnyFile = foundAnyFile || cliRes.foundAnyFile;
+    hasCred = hasCred || cliRes.hasCred;
+    hasModel = hasModel || cliRes.hasModel;
+  }
+
+  if (!foundAnyFile) {
     return { configured: false, loggedIn: false, reason: "missing_provider_config" };
   }
-  const hasDefaultModel = Boolean(
-    cfg.defaultModelSelection?.provider ||
-      cfg.defaultModelSelection?.model ||
-      cfg.defaultModel ||
-      cfg.model
-  );
-  const providers = cfg.providers && typeof cfg.providers === "object" ? Object.values(cfg.providers) : [];
-  const hasProviderCred = providers.some(
-    (p) =>
-      p &&
-      typeof p === "object" &&
-      Boolean(p.apiKey || p.api_key || p.token || p.accessToken || p.authToken || p.loggedIn)
-  );
-  const authFile = path.join(home, ".zcode", "cli", "auth.json");
-  const authData = existsSync(authFile) ? readJsonSafe(authFile) : null;
-  const hasAuthFileCred = Boolean(
-    authData &&
-      typeof authData === "object" &&
-      Object.values(authData).some((v) => v && (typeof v === "string" || v.apiKey || v.token || v.accessToken))
-  );
-
-  const loggedIn = Boolean(hasProviderCred || hasAuthFileCred);
-  if (!loggedIn) {
-    return { configured: hasDefaultModel, loggedIn: false, reason: "missing_credentials" };
+  if (!hasCred) {
+    return { configured: hasModel, loggedIn: false, reason: "missing_credentials" };
   }
-  if (!hasDefaultModel) {
+  if (!hasModel) {
     return { configured: false, loggedIn: true, reason: "missing_default_model" };
   }
   return { configured: true, loggedIn: true, reason: "ok" };
+}
+
+export function inspectCodexAuth({ home = os.homedir(), env = process.env } = {}) {
+  if (hasNonEmptyString(env?.OPENAI_API_KEY) || hasNonEmptyString(env?.CODEX_API_KEY)) {
+    return { loggedIn: true, reason: "env_api_key" };
+  }
+  const codexHome = env?.CODEX_HOME?.trim()
+    ? resolveUserPath(env.CODEX_HOME, home)
+    : path.join(home, ".codex");
+  const authPath = path.join(codexHome, "auth.json");
+  const auth = existsSync(authPath) ? readJsonSafe(authPath) : null;
+  if (auth && typeof auth === "object") {
+    if (
+      hasNonEmptyString(auth.OPENAI_API_KEY) ||
+      hasNonEmptyString(auth.CODEX_API_KEY) ||
+      hasNonEmptyString(auth.apiKey) ||
+      hasNonEmptyString(auth.token) ||
+      hasNonEmptyString(auth.accessToken) ||
+      hasNonEmptyString(auth.tokens?.access_token) ||
+      hasNonEmptyString(auth.tokens?.refresh_token) ||
+      hasNonEmptyString(auth.tokens?.id_token)
+    ) {
+      return { loggedIn: true, reason: "auth_json" };
+    }
+  }
+  return { loggedIn: false, reason: "no_credentials" };
+}
+
+const DSH_KNOWN_ENV_KEYS = [
+  "DEEPSEEK_API_KEY",
+  "ZAI_API_KEY",
+  "ZAI_CODING_CN_API_KEY",
+  "OPENCODE_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "MOONSHOT_API_KEY",
+  "MINIMAX_API_KEY",
+  "MINIMAX_CN_API_KEY",
+  "AI_GATEWAY_API_KEY",
+  "HF_TOKEN",
+];
+
+function stripYamlScalarQuotes(rawValue) {
+  const s = String(rawValue || "").trim();
+  if (!s || s === "null" || s === "~" || s === "{}" || s === "[]") return "";
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return s.slice(1, -1).trim();
+  }
+  const commentIdx = s.indexOf(" #");
+  const cleaned = (commentIdx !== -1 ? s.slice(0, commentIdx) : s).trim();
+  if (!cleaned || cleaned === "null" || cleaned === "~") return "";
+  return cleaned;
+}
+
+function collectDshProfileEnvNames(resolvedDshHome) {
+  const names = new Set(DSH_KNOWN_ENV_KEYS);
+  for (const prof of ["headless", "desktop", "web"]) {
+    const patchPath = path.join(resolvedDshHome, "profiles", prof, "cordis.patch.yml");
+    const raw = existsSync(patchPath) ? readTextSafe(patchPath) : "";
+    if (!raw) continue;
+    const re = /^\s*apiKeyEnv\s*:\s*(.+)$/gm;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      const envName = stripYamlScalarQuotes(m[1]);
+      if (envName && /^[A-Z0-9_]+$/i.test(envName)) {
+        names.add(envName);
+      }
+    }
+  }
+  return Array.from(names);
+}
+
+function parseDotEnvHasAnyKey(dotenvPath, allowedKeys) {
+  const raw = existsSync(dotenvPath) ? readTextSafe(dotenvPath) : "";
+  if (!raw) return false;
+  const allowSet = new Set(allowedKeys);
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().replace(/^export\s+/, "");
+    const val = stripYamlScalarQuotes(trimmed.slice(eq + 1));
+    if (val && (allowSet.has(key) || /_(?:API_KEY|TOKEN)$/i.test(key))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function inspectDshAuth({ home = os.homedir(), env = process.env, dshHome } = {}) {
+  const resolvedDshHome = dshHome
+    ? resolveUserPath(dshHome, home)
+    : env?.DSH_HOME?.trim()
+    ? resolveUserPath(env.DSH_HOME, home)
+    : path.join(home, ".dsh");
+
+  const candidateEnvKeys = collectDshProfileEnvNames(resolvedDshHome);
+  for (const k of candidateEnvKeys) {
+    if (hasNonEmptyString(env?.[k])) {
+      return { loggedIn: true, reason: "env_api_key" };
+    }
+  }
+
+  const credsYamlPath = path.join(resolvedDshHome, ".credentials.yaml");
+  const rawYaml = existsSync(credsYamlPath) ? readTextSafe(credsYamlPath) : "";
+  if (rawYaml) {
+    const envNameSet = new Set(candidateEnvKeys);
+    let inDeepseekAccount = false;
+    let accountIndent = 0;
+    for (const rawLine of rawYaml.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const indent = rawLine.length - rawLine.trimStart().length;
+
+      if (inDeepseekAccount && indent <= accountIndent) {
+        inDeepseekAccount = false;
+      }
+
+      const m = trimmed.match(/^(['"]?)([^:'"]+)\1\s*:\s*(.*)$/);
+      if (!m) continue;
+      const key = m[2].trim();
+      const val = stripYamlScalarQuotes(m[3]);
+
+      if (/^deepseek-account(?:-platform)?\/default$/i.test(key)) {
+        inDeepseekAccount = true;
+        accountIndent = indent;
+        continue;
+      }
+      if (inDeepseekAccount && key === "token" && val) {
+        return { loggedIn: true, reason: "credentials_yaml_account" };
+      }
+      if (val && (envNameSet.has(key) || /^[A-Z0-9_]+_(?:API_KEY|TOKEN)$/.test(key))) {
+        return { loggedIn: true, reason: "credentials_yaml_key" };
+      }
+    }
+  }
+
+  if (parseDotEnvHasAnyKey(path.join(resolvedDshHome, ".env"), candidateEnvKeys)) {
+    return { loggedIn: true, reason: "dotenv_file" };
+  }
+
+  return { loggedIn: false, reason: "no_credentials" };
+}
+
+export function inspectWorkBuddyAuth({ home = os.homedir(), env = process.env, platform = PLATFORM } = {}) {
+  if (hasNonEmptyString(env?.CODEBUDDY_AUTH_TOKEN)) {
+    return { loggedIn: true, reason: "env_auth_token" };
+  }
+  const apiKeyDisabled = String(env?.CODEBUDDY_API_KEY_DISABLED || "") === "1";
+  if (!apiKeyDisabled && (hasNonEmptyString(env?.CODEBUDDY_API_KEY) || hasNonEmptyString(env?.WORKBUDDY_API_KEY))) {
+    return { loggedIn: true, reason: "env_api_key" };
+  }
+
+  const helperDisabled = String(env?.CODEBUDDY_API_KEY_HELPER_DISABLED || "") === "1";
+  for (const dirName of [".codebuddy", ".workbuddy"]) {
+    const settings = readJsonSafe(path.join(home, dirName, "settings.json"));
+    if (!settings || typeof settings !== "object") continue;
+    if (!helperDisabled && hasNonEmptyString(settings.apiKeyHelper)) {
+      return { loggedIn: true, reason: "settings_api_key_helper" };
+    }
+    if (
+      hasNonEmptyString(settings.env?.CODEBUDDY_AUTH_TOKEN) ||
+      (!apiKeyDisabled &&
+        (hasNonEmptyString(settings.env?.CODEBUDDY_API_KEY) ||
+          hasNonEmptyString(settings.env?.WORKBUDDY_API_KEY)))
+    ) {
+      return { loggedIn: true, reason: "settings_env" };
+    }
+  }
+
+  const extBaseCandidates = [];
+  if (platform === "win32") {
+    if (hasNonEmptyString(env?.LOCALAPPDATA)) {
+      extBaseCandidates.push(path.join(env.LOCALAPPDATA, "CodeBuddyExtension"));
+    }
+    extBaseCandidates.push(path.join(home, "AppData", "Local", "CodeBuddyExtension"));
+  } else if (platform === "darwin") {
+    extBaseCandidates.push(path.join(home, "Library", "Application Support", "CodeBuddyExtension"));
+  } else {
+    if (hasNonEmptyString(env?.XDG_DATA_HOME)) {
+      extBaseCandidates.push(path.join(env.XDG_DATA_HOME, "CodeBuddyExtension"));
+    }
+    extBaseCandidates.push(path.join(home, ".local", "share", "CodeBuddyExtension"));
+  }
+
+  const seenDirs = new Set();
+  for (const base of extBaseCandidates) {
+    if (!base) continue;
+    const authDir = path.join(base, "Data", "Public", "auth");
+    if (seenDirs.has(authDir) || !existsSync(authDir)) continue;
+    seenDirs.add(authDir);
+    let files = [];
+    try {
+      const entries = readdirSync(authDir).filter((n) => n.endsWith(".info"));
+      const preferred = ["Tencent-Cloud.coding-copilot.info", "workbuddy-desktop.info"];
+      files = [
+        ...preferred.filter((p) => entries.includes(p)),
+        ...entries.filter((e) => !preferred.includes(e)),
+      ];
+    } catch {
+      files = [];
+    }
+    for (const fname of files) {
+      const infoPath = path.join(authDir, fname);
+      if (existsSync(`${infoPath}.logged-out`)) continue;
+      const data = readJsonSafe(infoPath);
+      if (!data || typeof data !== "object") continue;
+      if (
+        hasCredentialValue(data.auth?.accessToken) ||
+        hasCredentialValue(data.auth?.token) ||
+        hasCredentialValue(data.auth?.refreshToken) ||
+        (hasNonEmptyString(data.account?.uid) && Array.isArray(data.accounts) && data.accounts.length > 0)
+      ) {
+        return { loggedIn: true, reason: "extension_auth_info" };
+      }
+    }
+  }
+
+  for (const dirName of [".codebuddy", ".workbuddy"]) {
+    const authData = readJsonSafe(path.join(home, dirName, "auth.json"));
+    if (authData && typeof authData === "object" && Object.values(authData).some((v) => hasCredentialValue(v))) {
+      return { loggedIn: true, reason: "auth_json" };
+    }
+  }
+
+  return { loggedIn: false, reason: "no_credentials" };
+}
+
+const OPENCODE_ENV_KEYS = [
+  "OPENCODE_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "ZHIPU_API_KEY",
+  "GROQ_API_KEY",
+  "XAI_API_KEY",
+  "MISTRAL_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+];
+
+export function inspectOpenCodeAuth({ home = os.homedir(), env = process.env } = {}) {
+  for (const key of OPENCODE_ENV_KEYS) {
+    if (hasNonEmptyString(env?.[key])) {
+      return { loggedIn: true, reason: "env_api_key" };
+    }
+  }
+
+  const dataHome = hasNonEmptyString(env?.XDG_DATA_HOME)
+    ? resolveUserPath(env.XDG_DATA_HOME, home)
+    : path.join(home, ".local", "share");
+  const authPath = path.join(dataHome, "opencode", "auth.json");
+  const authData = existsSync(authPath) ? readJsonSafe(authPath) : null;
+  if (authData && typeof authData === "object") {
+    if (Object.values(authData).some((v) => hasCredentialValue(v))) {
+      return { loggedIn: true, reason: "auth_json" };
+    }
+  }
+
+  const configHome = hasNonEmptyString(env?.XDG_CONFIG_HOME)
+    ? resolveUserPath(env.XDG_CONFIG_HOME, home)
+    : path.join(home, ".config");
+  const cfgCandidates = [
+    env?.OPENCODE_CONFIG?.trim() ? resolveUserPath(env.OPENCODE_CONFIG, home) : "",
+    path.join(configHome, "opencode", "opencode.json"),
+    path.join(configHome, "opencode", "opencode.jsonc"),
+  ].filter(Boolean);
+  for (const cfgPath of cfgCandidates) {
+    if (!existsSync(cfgPath)) continue;
+    const cfg = readJsonSafe(cfgPath);
+    if (cfg && typeof cfg === "object" && cfg.provider && typeof cfg.provider === "object") {
+      const hasInlineKey = Object.values(cfg.provider).some(
+        (p) => p && typeof p === "object" && (hasNonEmptyString(p.options?.apiKey) || hasNonEmptyString(p.apiKey))
+      );
+      if (hasInlineKey) {
+        return { loggedIn: true, reason: "opencode_config" };
+      }
+    }
+  }
+
+  return { loggedIn: false, reason: "no_credentials" };
+}
+
+export function inspectGeminiAuth({ home = os.homedir(), env = process.env } = {}) {
+  if (
+    hasNonEmptyString(env?.GEMINI_API_KEY) ||
+    hasNonEmptyString(env?.GOOGLE_API_KEY) ||
+    hasNonEmptyString(env?.GOOGLE_APPLICATION_CREDENTIALS) ||
+    (String(env?.GOOGLE_GENAI_USE_VERTEXAI || "").toLowerCase() === "true" &&
+      hasNonEmptyString(env?.GOOGLE_CLOUD_PROJECT))
+  ) {
+    return { loggedIn: true, reason: "env_api_key" };
+  }
+
+  const geminiDir = path.join(home, ".gemini");
+  const oauthCreds = readJsonSafe(path.join(geminiDir, "oauth_creds.json"));
+  if (
+    oauthCreds &&
+    typeof oauthCreds === "object" &&
+    (hasNonEmptyString(oauthCreds.access_token) ||
+      hasNonEmptyString(oauthCreds.refresh_token) ||
+      hasNonEmptyString(oauthCreds.id_token))
+  ) {
+    return { loggedIn: true, reason: "oauth_creds" };
+  }
+
+  const accounts = readJsonSafe(path.join(geminiDir, "google_accounts.json"));
+  if (accounts && typeof accounts === "object" && hasNonEmptyString(accounts.active)) {
+    return { loggedIn: true, reason: "google_accounts" };
+  }
+
+  return { loggedIn: false, reason: "no_credentials" };
 }
 
 export function inspectClaudeAuth({
@@ -292,6 +875,50 @@ export function inspectClaudeAuth({
   return result;
 }
 
+const LIVE_NON_CLI_TRANSPORTS = new Set([
+  "agentapi",
+  "antigravity_agentapi",
+  "dsh_http",
+  "opencode_http",
+  "cua_ui",
+  "zcode_inbox",
+  "claude_inbox",
+]);
+
+const BLOCKING_ISSUES = new Set([
+  ISSUE_CODES.NOT_INSTALLED,
+  ISSUE_CODES.NOT_LOGGED_IN,
+  ISSUE_CODES.NOT_CONFIGURED,
+  ISSUE_CODES.NOT_RUNNING,
+  ISSUE_CODES.QUARANTINED,
+]);
+
+export function isBlockingAvailabilityIssue(issue) {
+  return Boolean(issue && BLOCKING_ISSUES.has(issue));
+}
+
+export function applyAvailabilityToProbe(baseProbe, availability) {
+  const merged = {
+    ...baseProbe,
+    issue: availability?.issue ?? null,
+    nextStep: availability?.nextStep || "",
+  };
+  if (isBlockingAvailabilityIssue(merged.issue)) {
+    merged.available = false;
+    merged.supportsPush = false;
+    merged.foregroundPush = false;
+    merged.queueSupported = false;
+  }
+  return merged;
+}
+
+function buildNotOnPathHint(engine, bin) {
+  return {
+    issue: ISSUE_CODES.NOT_ON_PATH,
+    nextStep: `已定位 ${engine} 可执行文件（${bin}），但不在当前 PATH 中（LocalMCP 已自动按完整路径调用）；如需在终端直接运行，请将 "${path.dirname(bin)}" 加入系统 PATH。`,
+  };
+}
+
 export function evaluateEngineAvailability(
   probe,
   {
@@ -299,8 +926,15 @@ export function evaluateEngineAvailability(
     cliEntry = "",
     home = os.homedir(),
     env = process.env,
+    dshHome = "",
+    platform = PLATFORM,
     zcodeAuth,
     claudeAuth,
+    codexAuth,
+    dshAuth,
+    workbuddyAuth,
+    opencodeAuth,
+    geminiAuth,
     skipLiveAuthCommand = false,
   } = {}
 ) {
@@ -314,10 +948,11 @@ export function evaluateEngineAvailability(
     };
   }
 
+  if (LIVE_NON_CLI_TRANSPORTS.has(probe?.transport) && (probe?.available || probe?.windowDetected || probe?.running)) {
+    return { issue: null, nextStep: "" };
+  }
+
   if (engine === "zcode") {
-    if (probe.transport === "zcode_inbox") {
-      return { issue: null, nextStep: "" };
-    }
     const entry = cliEntry || (probe.executable && /\.cjs$/i.test(probe.executable) ? probe.executable : "");
     if (entry) {
       const auth = zcodeAuth || inspectZCodeCliAuth({ home, env });
@@ -351,11 +986,8 @@ export function evaluateEngineAvailability(
   }
 
   if (engine === "claude") {
-    if (probe.transport === "claude_inbox") {
-      return { issue: null, nextStep: "" };
-    }
     const bin = cliEntry || probe.executable || "";
-    if (bin && !/Claude\.app|claude\.exe$/i.test(path.basename(bin)) || (bin && probe.transport === "claude_cli")) {
+    if ((bin && !/Claude\.app|claude\.exe$/i.test(path.basename(bin))) || (bin && probe.transport === "claude_cli")) {
       const auth =
         claudeAuth ||
         inspectClaudeAuth({
@@ -388,13 +1020,85 @@ export function evaluateEngineAvailability(
     return { issue: null, nextStep: "" };
   }
 
-  if (probe.available) {
-    const liveTransports = new Set(["antigravity_agentapi", "dsh_http", "cua_ui", "zcode_inbox", "claude_inbox"]);
-    if (probe.executable && onPath === false && !liveTransports.has(probe.transport)) {
+  const bin = cliEntry || probe.executable || "";
+  if (engine === "codex" && bin && /^codex_/i.test(String(probe?.transport || ""))) {
+    const auth = codexAuth || inspectCodexAuth({ home, env });
+    if (!auth.loggedIn) {
+      const loginCmd = onPath ? "codex login" : `"${bin}" login`;
       return {
-        issue: ISSUE_CODES.NOT_ON_PATH,
-        nextStep: `已定位 ${probe.engine} 可执行文件（${probe.executable}），但不在当前 PATH 中（LocalMCP 已自动按完整路径调用）；如需在终端直接运行，请将 "${path.dirname(probe.executable)}" 加入系统 PATH。`,
+        issue: ISSUE_CODES.NOT_LOGGED_IN,
+        nextStep: `Codex CLI 尚未登录，请先运行 ${loginCmd}（或配置环境变量 OPENAI_API_KEY / CODEX_API_KEY）。`,
       };
+    }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin);
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "dsh" && bin && probe?.transport === "dsh_cli") {
+    const auth = dshAuth || inspectDshAuth({ home, env, dshHome });
+    if (!auth.loggedIn) {
+      return {
+        issue: ISSUE_CODES.NOT_LOGGED_IN,
+        nextStep:
+          "DSH CLI 尚未配置模型凭据，请先打开 DeepSeek Harness 桌面端完成登录，或配置 ~/.dsh/.credentials.yaml / 环境变量 DEEPSEEK_API_KEY。",
+      };
+    }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin);
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "workbuddy" && bin && probe?.transport === "codebuddy_cli") {
+    const auth = workbuddyAuth || inspectWorkBuddyAuth({ home, env, platform });
+    if (!auth.loggedIn) {
+      const loginCmd = onPath ? "codebuddy login" : `"${bin}" login`;
+      return {
+        issue: ISSUE_CODES.NOT_LOGGED_IN,
+        nextStep: `WorkBuddy / CodeBuddy CLI 尚未登录，请先运行 ${loginCmd}（或配置环境变量 CODEBUDDY_API_KEY / CODEBUDDY_AUTH_TOKEN）。`,
+      };
+    }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin);
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "opencode" && bin && probe?.transport === "opencode_cli") {
+    const auth = opencodeAuth || inspectOpenCodeAuth({ home, env });
+    if (!auth.loggedIn) {
+      const loginCmd = onPath ? "opencode auth login" : `"${bin}" auth login`;
+      return {
+        issue: ISSUE_CODES.NOT_LOGGED_IN,
+        nextStep: `OpenCode CLI 尚未配置模型凭据，请先运行 ${loginCmd}（或配置环境变量 OPENCODE_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY）。`,
+      };
+    }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin);
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (engine === "gemini" && bin && probe?.transport === "gemini_cli") {
+    const auth = geminiAuth || inspectGeminiAuth({ home, env });
+    if (!auth.loggedIn) {
+      const loginCmd = onPath ? "gemini" : `"${bin}"`;
+      return {
+        issue: ISSUE_CODES.NOT_LOGGED_IN,
+        nextStep: `Gemini CLI 尚未登录，请先交互运行 ${loginCmd} 完成登录，或配置环境变量 GEMINI_API_KEY。`,
+      };
+    }
+    if (onPath === false) {
+      return buildNotOnPathHint(probe.engine, bin);
+    }
+    return { issue: null, nextStep: "" };
+  }
+
+  if (probe.available) {
+    if (probe.executable && onPath === false && !LIVE_NON_CLI_TRANSPORTS.has(probe.transport)) {
+      return buildNotOnPathHint(probe.engine, probe.executable);
     }
     return { issue: null, nextStep: "" };
   }

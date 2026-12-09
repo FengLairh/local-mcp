@@ -1822,6 +1822,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         windowDetected: Boolean(p.windowDetected),
         transport: p.transport || "none",
         foregroundHint: p.foregroundHint || "",
+        issue: p.issue ?? null,
+        nextStep: p.nextStep || "",
       })),
     };
   }
@@ -1849,8 +1851,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     }
 
     const provider = agentHub.providers.get(session.engine);
-    if (!provider || !provider.probe().available || typeof provider.pushMessage !== "function") {
-      throw new Error("当前工具不支持直接继续对话");
+    const probe = provider?.probe();
+    if (!provider || !probe?.available || typeof provider.pushMessage !== "function") {
+      throw new Error(probe?.nextStep || "当前工具不支持直接继续对话");
     }
 
     const task = agentHub.store.createTask({

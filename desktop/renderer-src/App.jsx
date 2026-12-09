@@ -672,7 +672,16 @@ function LibraryPage({
                   : "—";
                 const compactDir = compactHomePath(row.skillDir) || "—";
                 const countText = libCopy.skillUnit.replace("{n}", String(row.skillCount));
-                const statusText = statusTextMap[row.status] || libCopy.statusDetected;
+                const issueStatusText =
+                  row.agentIssue === "not_logged_in"
+                    ? libCopy.statusNotLoggedIn || "未登录"
+                    : row.agentIssue === "not_configured"
+                    ? libCopy.statusNotConfigured || "未配置"
+                    : "";
+                const statusText =
+                  row.status === "session" && issueStatusText
+                    ? issueStatusText
+                    : statusTextMap[row.status] || libCopy.statusDetected;
                 const isRunning = row.status === "running";
                 const isMissing = row.status === "missing";
                 return (
@@ -744,6 +753,7 @@ function LibraryPage({
                           ? "text-muted-foreground"
                           : "text-foreground"
                       }`}
+                      title={row.agentNextStep || ""}
                     >
                       {countText} / {statusText}
                     </span>

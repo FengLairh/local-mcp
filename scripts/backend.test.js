@@ -263,9 +263,15 @@ test("CLI provider persists the parsed result of a real child process", async t 
     await writeFile(path.join(dir, "gemini"), script, { mode: 0o700 });
   }
   const previous = process.env.PATH;
+  const previousGeminiKey = process.env.GEMINI_API_KEY;
   process.env.PATH = dir + path.delimiter + previous;
-  t.after(() => { process.env.PATH = previous; });
-  const hub = createAgentHub({ baseDir: dir, defaultCwd: dir });
+  process.env.GEMINI_API_KEY = "test-gemini-fixture-key";
+  t.after(() => {
+    process.env.PATH = previous;
+    if (previousGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousGeminiKey;
+  });
+  const hub = createAgentHub({ baseDir: dir, defaultCwd: dir, homeDir: dir });
   const job = await hub.dispatchTask({ engine: "gemini", prompt: "fixture" });
   const id = job.task.taskId;
   const deadline = Date.now() + 5000;
@@ -4069,6 +4075,8 @@ test("Codex adapter prefers native codex queue --resume and degrades to codex ex
 
   const codex = createCodexAdapter({
     findBin: () => "codex.exe",
+    homeDir: dir,
+    env: { OPENAI_API_KEY: "sk-test-codex-fixture" },
     probeQueue: () => true,
     execCli: async (bin, args, opts) => {
       execCalls.push({ bin, args, opts });
@@ -4146,6 +4154,8 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
 
   const opencode = createOpenCodeAdapter({
     findBin: () => "opencode",
+    homeDir: dir,
+    env: { OPENCODE_API_KEY: "sk-test-opencode-fixture" },
     probeServer: async () => (opencodeOnline ? "http://127.0.0.1:4096" : ""),
     fetchImpl: async (url, init) => {
       fetchCalls.push({ url, method: init?.method, body: init?.body ? JSON.parse(init.body) : null });
@@ -4182,6 +4192,8 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
 
   const dsh = createDshAdapter({
     findBin: () => "dsh.cmd",
+    homeDir: dir,
+    env: { DEEPSEEK_API_KEY: "sk-test-dsh-fixture" },
     spawnCli: (opts) => {
       spawnCalls.push({ engine: "dsh", ...opts });
       return { pid: process.pid };
@@ -4196,6 +4208,8 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
 
   const workbuddy = createWorkBuddyAdapter({
     findBin: () => "codebuddy.exe",
+    homeDir: dir,
+    env: { CODEBUDDY_API_KEY: "sk-test-cb-fixture" },
     spawnCli: (opts) => {
       spawnCalls.push({ engine: "workbuddy", ...opts });
       return { pid: process.pid };
@@ -4210,6 +4224,8 @@ test("OpenCode, DSH, WorkBuddy/CodeBuddy, Gemini CLI and closed-IDE adapters rep
 
   const gemini = createGeminiCliAdapter({
     findBin: () => "gemini",
+    homeDir: dir,
+    env: { GEMINI_API_KEY: "test-gemini-fixture-key" },
     spawnCli: (opts) => {
       spawnCalls.push({ engine: "gemini", ...opts });
       return { pid: process.pid };
@@ -4256,6 +4272,8 @@ test("AgentHub lists multi-engine sessions, routes <engine>:<sessionId> follow-u
   const pushed = [];
   const codex = createCodexAdapter({
     findBin: () => "codex.exe",
+    homeDir,
+    env: { OPENAI_API_KEY: "sk-test-codex-fixture" },
     probeQueue: () => true,
     execCli: async (_bin, args) => {
       pushed.push(args);
@@ -4495,7 +4513,11 @@ test("L2 bundled desktop runtime discovery and ZCode .cjs execution work without
   assert.ok(findBundledZCodeCandidates({ platform: "win32", home, env: fakeEnv }).includes(zcodeShim));
   assert.ok(findBundledDshCandidates({ platform: "win32", home, env: fakeEnv }).includes(winDsh));
 
-  const zcode = createZCodeAdapter({ findBin: () => zcodeShim });
+  const zcode = createZCodeAdapter({
+    findBin: () => zcodeShim,
+    homeDir: home,
+    env: { ZHIPU_API_KEY: "sk-test-zhipu-fixture" },
+  });
   const probed = zcode.probe();
   assert.equal(probed.bundledBin, true);
   assert.equal(probed.available, true);
@@ -4892,6 +4914,8 @@ test("DSH L1 native HTTP RPC foreground push authenticates via HMAC cookie, queu
   const dsh = createDshAdapter({
     findBin: () => "dsh.cmd",
     dshHome,
+    homeDir: dir,
+    env: { DEEPSEEK_API_KEY: "sk-test-dsh-fixture" },
     serverUrls: [serverUrl],
     spawnCli: (opts) => {
       spawnCalls.push(opts);
@@ -5000,6 +5024,8 @@ test("ZCode adapter routes accurately between L2 CLI and L3 CUA and scanZCodeSes
   const spawnCalls = [];
   const zcode = createZCodeAdapter({
     findBin: () => "entry.cjs",
+    homeDir,
+    env: { ZHIPU_API_KEY: "sk-test-zhipu-fixture" },
     cuaClient: mockCua,
     spawnCli: (opts) => {
       spawnCalls.push(opts);
@@ -5148,6 +5174,8 @@ test("ZCode zcode_inbox live wakeup arms watcher, delivers atomically, marks per
   const noCua = { async callTool() { return { structuredContent: { windows: [] } }; } };
   const zcode = createZCodeAdapter({
     findBin: () => "entry.cjs",
+    homeDir,
+    env: { ZHIPU_API_KEY: "sk-test-zhipu-fixture" },
     cuaClient: noCua,
     inboxRoot,
     inboxWaitMs: 3000,
@@ -5378,7 +5406,12 @@ test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, fall
     ].join("\n"),
     "utf8"
   );
-  const zcodeUnauth = createZCodeAdapter({ findBin: () => unauthShim, inboxRoot: "" });
+  const zcodeUnauth = createZCodeAdapter({
+    findBin: () => unauthShim,
+    homeDir: fakeHome,
+    env: { ZHIPU_API_KEY: "sk-test-zhipu-fixture" },
+    inboxRoot: "",
+  });
   const hubUnauth = createAgentHub({ baseDir: path.join(dir, "hub1"), defaultCwd: dir, providers: new Map([["zcode", zcodeUnauth]]) });
   const r1 = await hubUnauth.dispatchTask({ engine: "zcode", prompt: "hi", wait_seconds: 5 });
   assert.equal(r1.task.status, "failed");
@@ -5395,7 +5428,12 @@ test("Option C: mesh.mjs skips dead desktop port, auto-starts headless CLI, fall
     ].join("\n"),
     "utf8"
   );
-  const zcode429 = createZCodeAdapter({ findBin: () => rateLimitShim, inboxRoot: "" });
+  const zcode429 = createZCodeAdapter({
+    findBin: () => rateLimitShim,
+    homeDir: fakeHome,
+    env: { ZHIPU_API_KEY: "sk-test-zhipu-fixture" },
+    inboxRoot: "",
+  });
   const hub429 = createAgentHub({ baseDir: path.join(dir, "hub2"), defaultCwd: dir, providers: new Map([["zcode", zcode429]]) });
   const r2 = await hub429.dispatchTask({ engine: "zcode", prompt: "hi", wait_seconds: 5 });
   assert.equal(r2.task.status, "failed");
@@ -5569,7 +5607,12 @@ test("Claude Code live inbox wakeup (claude_inbox), per-session inboxArmed, mesh
       "console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'claude ok' }));",
     ].join("\n")
   );
-  const claudeOk = createClaudeAdapter({ findBin: () => okBin, cuaClient: noCuaClient });
+  const claudeOk = createClaudeAdapter({
+    findBin: () => okBin,
+    cuaClient: noCuaClient,
+    homeDir: fakeHome,
+    env: { ANTHROPIC_API_KEY: "sk-test-claude-fixture" },
+  });
   const hubOk = createAgentHub({ baseDir: path.join(dir, "hub-ok"), defaultCwd: process.cwd(), providers: new Map([["claude", claudeOk]]) });
   const okRes = await hubOk.dispatchTask({ engine: "claude", prompt: "hi", wait_seconds: 5 });
   assert.equal(okRes.task.status, "completed");
@@ -5583,7 +5626,12 @@ test("Claude Code live inbox wakeup (claude_inbox), per-session inboxArmed, mesh
       "setTimeout(() => {}, 1500);",
     ].join("\n")
   );
-  const claudeUnauth = createClaudeAdapter({ findBin: () => unauthBin, cuaClient: noCuaClient });
+  const claudeUnauth = createClaudeAdapter({
+    findBin: () => unauthBin,
+    cuaClient: noCuaClient,
+    homeDir: fakeHome,
+    env: { ANTHROPIC_API_KEY: "sk-test-claude-fixture" },
+  });
   const hubUnauth = createAgentHub({ baseDir: path.join(dir, "hub-unauth"), defaultCwd: process.cwd(), providers: new Map([["claude", claudeUnauth]]) });
   const unauthRes = await hubUnauth.dispatchTask({ engine: "claude", prompt: "hi", wait_seconds: 5 });
   assert.equal(unauthRes.task.status, "failed");
@@ -5599,7 +5647,12 @@ test("Claude Code live inbox wakeup (claude_inbox), per-session inboxArmed, mesh
       "setTimeout(() => {}, 1500);",
     ].join("\n")
   );
-  const claude429 = createClaudeAdapter({ findBin: () => rlBin, cuaClient: noCuaClient });
+  const claude429 = createClaudeAdapter({
+    findBin: () => rlBin,
+    cuaClient: noCuaClient,
+    homeDir: fakeHome,
+    env: { ANTHROPIC_API_KEY: "sk-test-claude-fixture" },
+  });
   const hub429 = createAgentHub({ baseDir: path.join(dir, "hub-429"), defaultCwd: process.cwd(), providers: new Map([["claude", claude429]]) });
   const rlRes = await hub429.dispatchTask({ engine: "claude", prompt: "hi", wait_seconds: 5 });
   assert.equal(rlRes.task.status, "failed");
@@ -6303,6 +6356,8 @@ test("macOS safe probe: candidate paths avoid Contents/MacOS and probe() execute
   let spawnedCodex = 0;
   const codex = createCodexAdapter({
     findBin: () => "/Applications/Codex.app/Contents/Resources/codex",
+    homeDir: home,
+    env: { OPENAI_API_KEY: "sk-test-codex-fixture" },
     probeQueue: () => {
       probeQueueCalls += 1;
       return false;
@@ -6506,6 +6561,8 @@ test("macOS quarantine helper and multi-engine dispatch/pushMessage gracefully d
   });
   const codexClosed = createCodexAdapter({
     findBin: () => "/Applications/Codex.app/Contents/Resources/codex",
+    homeDir: dir,
+    env: { OPENAI_API_KEY: "sk-test-codex-fixture" },
     probeQueue: () => {
       codexBinExecutions += 1;
       return true;
@@ -7291,5 +7348,442 @@ test("Issue #6: cloudflare_auth verification failure, registration timeout, stal
       } catch {}
     }
     await manager.dispose();
+  }
+});
+
+test("Auth availability prechecks: ZCode v2/runner-home/cli priority, consistent available=false blocking in hub.dispatchTask, and zero-execution checks for DSH/Codex/WorkBuddy/OpenCode/Gemini", async t => {
+  const {
+    inspectZCodeCliAuth,
+    inspectCodexAuth,
+    inspectDshAuth,
+    inspectWorkBuddyAuth,
+    inspectOpenCodeAuth,
+    inspectGeminiAuth,
+  } = await import("../src/agents/availability.js");
+  const { getUiCopy } = await import("../src/ui/copy.js");
+
+  const dir = await realpath(await temporary(t));
+  const emptyPathDir = path.join(dir, "empty-path");
+  const onPathDir = path.join(dir, "on-path");
+  await mkdir(emptyPathDir, { recursive: true });
+  await mkdir(onPathDir, { recursive: true });
+
+  const noCuaClient = { listWindows: async () => [], sendToWindow: async () => { throw new Error("no cua"); } };
+  const baseEnv = {
+    PATH: emptyPathDir,
+    LOCALAPPDATA: path.join(dir, "empty-localappdata"),
+    APPDATA: path.join(dir, "empty-appdata"),
+    ProgramFiles: path.join(dir, "empty-progfiles"),
+    LOCALMCP_DISABLE_EVERYTHING_PROBE: "1",
+  };
+
+  // 1. ZCode v2 credentials.json + provider_config.json (with modelConfigRules enabled, without defaultModelSelection)
+  const zV2Home = path.join(dir, "zcode-v2-home");
+  const zV2Entry = path.join(zV2Home, ".zcode", "cli-shim", "entry.cjs");
+  const zV2Dir = path.join(zV2Home, ".zcode", "v2");
+  await mkdir(path.dirname(zV2Entry), { recursive: true });
+  await mkdir(zV2Dir, { recursive: true });
+  await writeFile(zV2Entry, "// fake zcode entry\n", "utf8");
+  await writeFile(
+    path.join(zV2Dir, "provider_config.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      config: {
+        providerOrder: ["opencode-go-chat"],
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "opencode-go-chat",
+              enabled: true,
+              config: { access: { type: "api-key", apiKey: "sk-test-v2-fixture" } },
+            },
+          ],
+        },
+        modelConfigRules: {
+          providerModelRules: [
+            { modelId: "glm-5.3", providerId: "opencode-go-chat", config: { enabled: true } },
+          ],
+        },
+      },
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(zV2Dir, "credentials.json"),
+    JSON.stringify({ "oauth:bigmodel:access_token": "tok-test-v2-fixture" }),
+    "utf8"
+  );
+  const v2Auth = inspectZCodeCliAuth({ home: zV2Home, env: baseEnv });
+  assert.deepEqual(v2Auth, { configured: true, loggedIn: true, reason: "ok" });
+
+  const zV2Probe = createZCodeAdapter({
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zV2Home,
+    inboxRoot: "",
+  }).probe();
+  assert.equal(zV2Probe.available, true);
+  assert.equal(zV2Probe.supportsPush, true);
+  assert.equal(zV2Probe.issue, "not_on_path");
+
+  // 2. ZCode v2 with only telemetry client id & no provider credentials -> not_logged_in AND available=false, supportsPush=false
+  const zV2UnauthHome = path.join(dir, "zcode-v2-unauth");
+  const zV2UnauthEntry = path.join(zV2UnauthHome, ".zcode", "cli-shim", "entry.cjs");
+  await mkdir(path.dirname(zV2UnauthEntry), { recursive: true });
+  await mkdir(path.join(zV2UnauthHome, ".zcode", "v2"), { recursive: true });
+  await writeFile(zV2UnauthEntry, "// fake zcode entry\n", "utf8");
+  await writeFile(
+    path.join(zV2UnauthHome, ".zcode", "v2", "credentials.json"),
+    JSON.stringify({ zcodefeedbackclientid: "device-only-id", "oauth:active_provider": "bigmodel" }),
+    "utf8"
+  );
+  let spawnBlockedCount = 0;
+  const zUnauthAdapter = createZCodeAdapter({
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zV2UnauthHome,
+    inboxRoot: "",
+    spawnCli: () => {
+      spawnBlockedCount += 1;
+      return { pid: process.pid };
+    },
+  });
+  const zUnauthProbe = zUnauthAdapter.probe();
+  assert.equal(zUnauthProbe.installed, true);
+  assert.equal(zUnauthProbe.issue, "not_logged_in");
+  assert.equal(zUnauthProbe.available, false);
+  assert.equal(zUnauthProbe.supportsPush, false);
+  assert.equal(zUnauthProbe.foregroundPush, false);
+  assert.equal(zUnauthProbe.queueSupported, false);
+
+  // 3. ZCode runner-home fallback when primary v2 lacks defaultModelSelection and modelConfigRules
+  const zRunnerHome = path.join(dir, "zcode-runner-home");
+  await mkdir(path.join(zRunnerHome, ".zcode", "v2"), { recursive: true });
+  await mkdir(path.join(zRunnerHome, ".zcode", "runner-home", ".zcode", "v2"), { recursive: true });
+  await writeFile(
+    path.join(zRunnerHome, ".zcode", "v2", "credentials.json"),
+    JSON.stringify({ "oauth:bigmodel:access_token": "tok-runner-fixture" }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(zRunnerHome, ".zcode", "runner-home", ".zcode", "v2", "provider_config.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      config: {
+        defaultModelSelection: { providerId: "zai-coding", modelId: "glm-5.3-flash" },
+      },
+    }),
+    "utf8"
+  );
+  assert.deepEqual(inspectZCodeCliAuth({ home: zRunnerHome, env: baseEnv }), {
+    configured: true,
+    loggedIn: true,
+    reason: "ok",
+  });
+
+  // 4. ZCode v2 with credentials but NO models and NO defaultModelSelection -> not_configured + available=false
+  const zNoModelHome = path.join(dir, "zcode-v2-nomodel");
+  const zNoModelEntry = path.join(zNoModelHome, ".zcode", "cli-shim", "entry.cjs");
+  await mkdir(path.dirname(zNoModelEntry), { recursive: true });
+  await mkdir(path.join(zNoModelHome, ".zcode", "v2"), { recursive: true });
+  await writeFile(zNoModelEntry, "// fake\n", "utf8");
+  await writeFile(
+    path.join(zNoModelHome, ".zcode", "v2", "provider_config.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            { providerId: "bigmodel", enabled: true, config: { access: { type: "api-key", apiKey: "sk-only-key" } } },
+          ],
+        },
+        modelConfigRules: { providerModelRules: [] },
+      },
+    }),
+    "utf8"
+  );
+  const zNoModelAdapter = createZCodeAdapter({
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zNoModelHome,
+    inboxRoot: "",
+  });
+  const zNoModelProbe = zNoModelAdapter.probe();
+  assert.equal(zNoModelProbe.issue, "not_configured");
+  assert.equal(zNoModelProbe.available, false);
+  assert.equal(zNoModelProbe.supportsPush, false);
+
+  // 5. ZCode with open Desktop window (cua_ui) remains available even when CLI is unauthenticated
+  const openWinCua = {
+    async callTool(name) {
+      if (name === "list_windows") {
+        return {
+          structuredContent: {
+            windows: [
+              { window_id: 901, pid: 7001, app_name: "ZCode", title: "ZCode", bounds: { x: 0, y: 0, width: 1000, height: 700 }, is_on_screen: true, minimized: false, z_index: 5 },
+            ],
+          },
+        };
+      }
+      return { structuredContent: { ok: true } };
+    },
+  };
+  const zOpenWin = createZCodeAdapter({
+    cuaClient: openWinCua,
+    env: baseEnv,
+    homeDir: zV2UnauthHome,
+    inboxRoot: "",
+  });
+  await zOpenWin.refreshProbe({ force: true });
+  const zOpenWinProbe = zOpenWin.probe();
+  assert.equal(zOpenWinProbe.transport, "cua_ui");
+  assert.equal(zOpenWinProbe.available, true);
+  assert.equal(zOpenWinProbe.supportsPush, true);
+  assert.equal(zOpenWinProbe.issue, null);
+
+  // 6. Helper to create canary executables that fail test if executed during probe() / listAgents()
+  const execMarker = path.join(dir, "canary-executed.marker");
+  const makeCanaryBin = async (name) => {
+    const jsFile = path.join(dir, `${name}.canary.cjs`);
+    await writeFile(jsFile, `require("node:fs").writeFileSync(${JSON.stringify(execMarker)}, "${name}");\n`, "utf8");
+    if (process.platform === "win32") {
+      const cmd = path.join(onPathDir, `${name}.cmd`);
+      await writeFile(cmd, `@echo off\r\n"${process.execPath}" "${jsFile}" %*\r\n`, "utf8");
+      return cmd;
+    }
+    const sh = path.join(onPathDir, name);
+    await writeFile(sh, `#!/bin/sh\n"${process.execPath}" "${jsFile}" "$@"\n`, "utf8");
+    await chmod(sh, 0o755);
+    return sh;
+  };
+  const dshCanary = await makeCanaryBin("dsh");
+  const codexCanary = await makeCanaryBin("codex");
+  const cbCanary = await makeCanaryBin("codebuddy");
+  const ocCanary = await makeCanaryBin("opencode");
+  const gemCanary = await makeCanaryBin("gemini");
+  const probeEnv = { ...baseEnv, PATH: onPathDir };
+
+  // 7. DSH static auth precheck: unauth -> not_logged_in + available=false; .credentials.yaml / custom cordis.patch.yml -> available=true
+  const dshEmptyHome = path.join(dir, "dsh-empty");
+  await mkdir(path.join(dshEmptyHome, ".dsh"), { recursive: true });
+  assert.equal(inspectDshAuth({ home: dshEmptyHome, env: probeEnv }).loggedIn, false);
+  const dshUnauth = createDshAdapter({
+    findBin: () => dshCanary,
+    homeDir: dshEmptyHome,
+    env: probeEnv,
+    cuaClient: noCuaClient,
+    spawnCli: () => { spawnBlockedCount += 1; return { pid: process.pid }; },
+  });
+  const dshUnauthProbe = dshUnauth.probe();
+  assert.equal(dshUnauthProbe.issue, "not_logged_in");
+  assert.equal(dshUnauthProbe.available, false);
+  assert.equal(dshUnauthProbe.supportsPush, false);
+
+  // 7a. DSH .credentials.yaml with deepseek-account-platform/default token
+  const dshAcctHome = path.join(dir, "dsh-acct");
+  await mkdir(path.join(dshAcctHome, ".dsh"), { recursive: true });
+  await writeFile(
+    path.join(dshAcctHome, ".dsh", ".credentials.yaml"),
+    [
+      "version: 1",
+      "records:",
+      "  client-connection/browser-session:",
+      "    kind: secret",
+      "    payload:",
+      "      secret: browser-only",
+      "  deepseek-account-platform/default:",
+      "    kind: token",
+      "    payload:",
+      "      version: 1",
+      "      token: dsh-grant-fixture",
+    ].join("\n"),
+    "utf8"
+  );
+  assert.equal(inspectDshAuth({ home: dshAcctHome, env: probeEnv }).loggedIn, true);
+
+  // 7b. DSH custom apiKeyEnv declared in profiles/headless/cordis.patch.yml
+  const dshCustomHome = path.join(dir, "dsh-custom-env");
+  await mkdir(path.join(dshCustomHome, ".dsh", "profiles", "headless"), { recursive: true });
+  await writeFile(
+    path.join(dshCustomHome, ".dsh", "profiles", "headless", "cordis.patch.yml"),
+    "- id: llm-pi-ai\n  config:\n    providers:\n      custom:\n        apiKeyEnv: MY_CUSTOM_DSH_KEY\n",
+    "utf8"
+  );
+  assert.equal(inspectDshAuth({ home: dshCustomHome, env: probeEnv }).loggedIn, false);
+  assert.equal(inspectDshAuth({ home: dshCustomHome, env: { ...probeEnv, MY_CUSTOM_DSH_KEY: "custom-val" } }).loggedIn, true);
+
+  // 8. Codex static auth precheck: null tokens/key -> not_logged_in; tokens.access_token -> ready
+  const codexEmptyHome = path.join(dir, "codex-empty");
+  await mkdir(path.join(codexEmptyHome, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(codexEmptyHome, ".codex", "auth.json"),
+    JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: null }),
+    "utf8"
+  );
+  assert.equal(inspectCodexAuth({ home: codexEmptyHome, env: probeEnv }).loggedIn, false);
+  const codexUnauth = createCodexAdapter({
+    findBin: () => codexCanary,
+    homeDir: codexEmptyHome,
+    env: probeEnv,
+    cuaClient: noCuaClient,
+    spawnCli: () => { spawnBlockedCount += 1; return { pid: process.pid }; },
+  });
+  assert.equal(codexUnauth.probe().issue, "not_logged_in");
+  assert.equal(codexUnauth.probe().available, false);
+  assert.equal(codexUnauth.probe().supportsPush, false);
+
+  const codexReadyHome = path.join(dir, "codex-ready");
+  await mkdir(path.join(codexReadyHome, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(codexReadyHome, ".codex", "auth.json"),
+    JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: "codex-tok-fixture" } }),
+    "utf8"
+  );
+  assert.equal(inspectCodexAuth({ home: codexReadyHome, env: probeEnv }).loggedIn, true);
+
+  // 9. WorkBuddy / CodeBuddy static auth precheck: CodeBuddyExtension/Data/Public/auth/*.info & .logged-out marker
+  const wbHome = path.join(dir, "wb-home");
+  const wbLocalAppData = path.join(dir, "wb-localappdata");
+  const wbPlatform = process.platform;
+  const wbAuthDir =
+    wbPlatform === "win32"
+      ? path.join(wbLocalAppData, "CodeBuddyExtension", "Data", "Public", "auth")
+      : wbPlatform === "darwin"
+      ? path.join(wbHome, "Library", "Application Support", "CodeBuddyExtension", "Data", "Public", "auth")
+      : path.join(wbHome, ".local", "share", "CodeBuddyExtension", "Data", "Public", "auth");
+  await mkdir(wbAuthDir, { recursive: true });
+  const wbEnv = { ...probeEnv, LOCALAPPDATA: wbLocalAppData };
+  const wbInfoFile = path.join(wbAuthDir, "Tencent-Cloud.coding-copilot.info");
+  assert.equal(inspectWorkBuddyAuth({ home: wbHome, env: wbEnv, platform: wbPlatform }).loggedIn, false);
+
+  const wbUnauth = createWorkBuddyAdapter({
+    findBin: () => cbCanary,
+    homeDir: wbHome,
+    env: wbEnv,
+    cuaClient: noCuaClient,
+    spawnCli: () => { spawnBlockedCount += 1; return { pid: process.pid }; },
+  });
+  assert.equal(wbUnauth.probe().issue, "not_logged_in");
+  assert.equal(wbUnauth.probe().available, false);
+  assert.equal(wbUnauth.probe().supportsPush, false);
+
+  await writeFile(
+    wbInfoFile,
+    JSON.stringify({
+      account: { uid: "u-fixture" },
+      auth: { accessToken: { $wbEncrypted: 1, envelope: "enc-fixture" } },
+      accounts: [{ uid: "u-fixture" }],
+    }),
+    "utf8"
+  );
+  assert.equal(inspectWorkBuddyAuth({ home: wbHome, env: wbEnv, platform: wbPlatform }).loggedIn, true);
+  await writeFile(`${wbInfoFile}.logged-out`, "marker", "utf8");
+  assert.equal(inspectWorkBuddyAuth({ home: wbHome, env: wbEnv, platform: wbPlatform }).loggedIn, false);
+
+  // 10. OpenCode & Gemini CLI static auth prechecks (separate unauth vs ready homes)
+  const ocUnauthHome = path.join(dir, "oc-unauth-home");
+  const ocReadyHome = path.join(dir, "oc-ready-home");
+  await mkdir(path.join(ocUnauthHome, ".local", "share", "opencode"), { recursive: true });
+  await mkdir(path.join(ocReadyHome, ".local", "share", "opencode"), { recursive: true });
+  assert.equal(inspectOpenCodeAuth({ home: ocUnauthHome, env: probeEnv }).loggedIn, false);
+  const ocUnauth = createOpenCodeAdapter({
+    findBin: () => ocCanary,
+    homeDir: ocUnauthHome,
+    env: probeEnv,
+    probeServer: async () => "",
+    cuaClient: noCuaClient,
+    spawnCli: () => { spawnBlockedCount += 1; return { pid: process.pid }; },
+  });
+  assert.equal(ocUnauth.probe().issue, "not_logged_in");
+  assert.equal(ocUnauth.probe().available, false);
+  assert.equal(ocUnauth.probe().supportsPush, false);
+  await writeFile(
+    path.join(ocReadyHome, ".local", "share", "opencode", "auth.json"),
+    JSON.stringify({ "opencode-go": { type: "api", key: "oc-key-fixture" } }),
+    "utf8"
+  );
+  assert.equal(inspectOpenCodeAuth({ home: ocReadyHome, env: probeEnv }).loggedIn, true);
+
+  const gemUnauthHome = path.join(dir, "gem-unauth-home");
+  const gemReadyHome = path.join(dir, "gem-ready-home");
+  await mkdir(path.join(gemUnauthHome, ".gemini"), { recursive: true });
+  await mkdir(path.join(gemReadyHome, ".gemini"), { recursive: true });
+  await writeFile(path.join(gemUnauthHome, ".gemini", "google_accounts.json"), JSON.stringify({ active: null }), "utf8");
+  assert.equal(inspectGeminiAuth({ home: gemUnauthHome, env: probeEnv }).loggedIn, false);
+  const gemUnauth = createGeminiCliAdapter({
+    findBin: () => gemCanary,
+    homeDir: gemUnauthHome,
+    env: probeEnv,
+    cuaClient: noCuaClient,
+    spawnCli: () => { spawnBlockedCount += 1; return { pid: process.pid }; },
+  });
+  assert.equal(gemUnauth.probe().issue, "not_logged_in");
+  assert.equal(gemUnauth.probe().available, false);
+  assert.equal(gemUnauth.probe().supportsPush, false);
+  await writeFile(
+    path.join(gemReadyHome, ".gemini", "google_accounts.json"),
+    JSON.stringify({ active: "dev@example.com" }),
+    "utf8"
+  );
+  assert.equal(inspectGeminiAuth({ home: gemReadyHome, env: probeEnv }).loggedIn, true);
+
+  // 11. Hub pre-dispatch blocks unauthenticated engines with structured error, skips them in pickAutoEngine, and forwards issue/nextStep to /ui
+  const codexReady = createCodexAdapter({
+    findBin: () => codexCanary,
+    homeDir: codexReadyHome,
+    env: probeEnv,
+    cuaClient: noCuaClient,
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(dir, "hub-auth"),
+    defaultCwd: dir,
+    homeDir: dir,
+    providers: new Map([
+      ["zcode", zUnauthAdapter],
+      ["dsh", dshUnauth],
+      ["workbuddy", wbUnauth],
+      ["opencode", ocUnauth],
+      ["gemini", gemUnauth],
+      ["codex", codexReady],
+    ]),
+  });
+
+  const listed = await hub.listAgents({ include_sessions: false });
+  assert.equal(hub.pickAutoEngine(), "codex");
+  for (const eng of ["zcode", "dsh", "workbuddy", "opencode", "gemini"]) {
+    const rec = listed.engines.find((e) => e.engine === eng);
+    assert.equal(rec.available, false);
+    assert.equal(rec.supportsPush, false);
+    assert.equal(rec.issue, "not_logged_in");
+    await assert.rejects(
+      () => hub.dispatchTask({ engine: eng, prompt: "should block before spawn", cwd: dir }),
+      (err) => err.issue === "not_logged_in" && err.engine === eng && Boolean(err.nextStep)
+    );
+    await assert.rejects(
+      () => hub.dispatchTask({ target: `${eng}:sess-blocked-1`, prompt: "should block session push", cwd: dir }),
+      (err) => err.issue === "not_logged_in" && err.engine === eng && Boolean(err.nextStep)
+    );
+  }
+  assert.equal(spawnBlockedCount, 0);
+  await assert.rejects(() => stat(execMarker), "Zero binaries may be executed during probe()/listAgents()");
+
+  // 12. /ui sessionController exposes issue & nextStep on engines, and zh/en/ja copy defines statusNotLoggedIn/statusNotConfigured
+  const uiCfg = createRuntimeConfig({
+    cwd: dir,
+    env: { ALLOWED_ROOTS: dir, ALLOW_AGENTS: "true" },
+  });
+  const uiCtl = createSessionController({ config: uiCfg, agentHub: hub, homeDir: dir });
+  t.after(() => uiCtl.close());
+  const uiList = uiCtl.listSessions({});
+  const uiZcode = uiList.engines.find((e) => e.engine === "zcode");
+  assert.equal(uiZcode.available, false);
+  assert.equal(uiZcode.issue, "not_logged_in");
+  assert.ok(uiZcode.nextStep);
+
+  for (const loc of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.desktop?.library?.statusNotLoggedIn);
+    assert.ok(copy.desktop?.library?.statusNotConfigured);
+    assert.ok(copy.createModal?.issueLabels?.quarantined);
   }
 });

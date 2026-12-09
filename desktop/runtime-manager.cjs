@@ -4495,6 +4495,8 @@ class RuntimeManager extends EventEmitter {
         sessionEnabled: Boolean(entry.engine && !disabledSet.has(String(entry.engine).toLowerCase())),
         detected,
         status,
+        agentIssue: agentRecord?.issue || null,
+        agentNextStep: agentRecord?.nextStep || "",
         skillDir,
         executable,
         openTargetPath,

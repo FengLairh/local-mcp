@@ -2,7 +2,12 @@ import { EventEmitter } from "node:events";
 import os from "node:os";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
-import { createStructuredError, evaluateEngineAvailability, findExecutableOnPath } from "./availability.js";
+import {
+  applyAvailabilityToProbe,
+  createStructuredError,
+  evaluateEngineAvailability,
+  findExecutableOnPath,
+} from "./availability.js";
 import {
   scanAntigravitySessions,
   scanClaudeSessions,
@@ -96,13 +101,19 @@ export class AgentHub {
     for (const provider of this.providers.values()) {
       const raw = provider.probe();
       if (raw && (raw.issue !== undefined || raw.nextStep !== undefined)) {
-        out.push({
-          ...raw,
-          issue: raw.issue ?? null,
-          nextStep: raw.nextStep ?? "",
-        });
+        out.push(
+          applyAvailabilityToProbe(raw, {
+            issue: raw.issue ?? null,
+            nextStep: raw.nextStep ?? "",
+          })
+        );
       } else if (raw) {
-        const binName = raw.engine === "antigravity" ? ["agy"] : [raw.engine];
+        const binName =
+          raw.engine === "antigravity"
+            ? ["agy"]
+            : raw.engine === "workbuddy"
+            ? ["codebuddy", "cbc", "workbuddy"]
+            : [raw.engine];
         const onPath = raw.executable ? Boolean(findExecutableOnPath(binName)) : true;
         const availability = evaluateEngineAvailability(raw, {
           onPath,
@@ -110,7 +121,7 @@ export class AgentHub {
           home: this.homeDir,
           skipLiveAuthCommand: true,
         });
-        out.push({ ...raw, ...availability });
+        out.push(applyAvailabilityToProbe(raw, availability));
       }
     }
     this._probeCache = { at: now, value: out };
@@ -474,8 +485,23 @@ export class AgentHub {
       if (typeof provider?.refreshProbe === "function") {
         await provider.refreshProbe().catch(() => {});
       }
-      if (!provider || !provider.probe().available || typeof provider.pushMessage !== "function") {
-        throw new Error(`Engine '${sessionSpec.engine}' is unavailable for session push (${sessionSpec.sessionId}).`);
+      const latestProbe = provider?.probe();
+      if (!provider || !latestProbe?.available || typeof provider.pushMessage !== "function") {
+        const availability = latestProbe
+          ? latestProbe.issue !== undefined
+            ? { issue: latestProbe.issue, nextStep: latestProbe.nextStep || "" }
+            : evaluateEngineAvailability(latestProbe, { home: this.homeDir, skipLiveAuthCommand: true })
+          : evaluateEngineAvailability({ engine: sessionSpec.engine, installed: false, available: false });
+        throw createStructuredError(
+          `Engine '${sessionSpec.engine}' is unavailable for session push (${sessionSpec.sessionId})${
+            latestProbe?.detail ? `: ${latestProbe.detail}` : ""
+          }.`,
+          {
+            engine: sessionSpec.engine,
+            issue: availability.issue || "not_running",
+            nextStep: availability.nextStep || "",
+          }
+        );
       }
       chosenEngine = sessionSpec.engine;
       const shortAgent =
@@ -544,10 +570,12 @@ export class AgentHub {
         cleanEngine || (targetIsEngine ? (cleanTarget.toLowerCase() === "auto" ? "auto" : normalizedTargetEngine) : "") || chosenEngine || "auto";
       const resolvedEngine = requestedEngine === "auto" ? this.pickAutoEngine() : requestedEngine;
       if (!resolvedEngine || !this.providers.has(resolvedEngine)) {
-        const available = this.probeEngines()
-          .filter((e) => e.available)
-          .map((e) => e.engine);
-        const availability = evaluateEngineAvailability({ engine: requestedEngine, installed: false, available: false });
+        const probes = this.probeEngines();
+        const available = probes.filter((e) => e.available).map((e) => e.engine);
+        const blockedInstalled = requestedEngine === "auto" ? probes.find((e) => e.installed && e.issue) : null;
+        const availability = blockedInstalled
+          ? { issue: blockedInstalled.issue, nextStep: blockedInstalled.nextStep || "" }
+          : evaluateEngineAvailability({ engine: requestedEngine, installed: false, available: false });
         throw createStructuredError(
           `No available local agent engine matched '${requestedEngine}'. Available engines: ${
             available.length ? available.join(", ") : "none"
@@ -946,7 +974,9 @@ export class AgentHub {
           delivery = "inbox_fallback";
         }
       } else {
-        pushError = `Engine '${pushEngine}' unavailable for push`;
+        pushError = probe.issue
+          ? `Engine '${pushEngine}' unavailable for push (${probe.issue}): ${probe.nextStep || probe.detail || ""}`.trim()
+          : `Engine '${pushEngine}' unavailable for push`;
         delivery = "inbox_fallback";
       }
     }
