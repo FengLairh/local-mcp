@@ -11,6 +11,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Layers,
   Minus,
   Monitor,
   Moon,
@@ -564,6 +565,7 @@ function LibraryPage({
 
   const isAgentsPage = section === "agents";
   const isSkillsPage = section === "skills";
+  const isPacksPage = section === "packs";
 
   return (
     <motion.section
@@ -578,10 +580,14 @@ function LibraryPage({
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
         <div className="flex items-baseline gap-2.5">
           <span className="font-mono text-[13px] text-muted-foreground">
-            {isAgentsPage ? "[ 04 // AGENTS ]" : "[ 06 // SKILLS ]"}
+            {isAgentsPage ? "[ 04 // AGENTS ]" : isPacksPage ? "[ 07 // PACKS ]" : "[ 06 // SKILLS ]"}
           </span>
           <h2 className="text-[16px] font-semibold">
-            {isAgentsPage ? libCopy.agentsHeading : libCopy.skillsPageHeading || libCopy.skillsHeading}
+            {isAgentsPage
+              ? libCopy.agentsHeading
+              : isPacksPage
+              ? libCopy.packsHeading
+              : libCopy.skillsPageHeading || libCopy.skillsHeading}
           </h2>
         </div>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => refresh()}>
@@ -852,51 +858,6 @@ function LibraryPage({
             </div>
           </div>
 
-          {skillPacks.length > 0 && (
-            <section className="flex shrink-0 flex-col gap-2">
-              <div className="flex items-baseline gap-2.5">
-                <span className="font-mono text-[13px] text-muted-foreground">
-                  [ PACKS // {skillPacks.length} ]
-                </span>
-                <h3 className="text-[14.5px] font-semibold text-foreground">
-                  {libCopy.packsHeading}
-                </h3>
-              </div>
-              <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
-                {skillPacks.map((pack) => (
-                  <div
-                    key={pack.id}
-                    className="flex min-h-12 items-center justify-between gap-4 py-2.5"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[14px] font-medium text-foreground">
-                          {pack.title}
-                        </span>
-                        <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
-                          {pack.skillName}
-                        </span>
-                        {pack.platformBadge && (
-                          <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
-                            {pack.platformBadge}
-                          </span>
-                        )}
-                      </div>
-                      <span className="truncate text-[13px] text-muted-foreground" title={pack.summary}>
-                        {pack.summary}
-                      </span>
-                    </div>
-                    <Switch
-                      checked={Boolean(pack.installed)}
-                      disabled={busy}
-                      onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
-                    />
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
           {library && (
             <section className="flex shrink-0 flex-col gap-2.5 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-2.5">
@@ -1040,6 +1001,43 @@ function LibraryPage({
             </section>
           )}
         </>
+      )}
+
+      {isPacksPage && (
+        <section className="flex shrink-0 flex-col gap-2">
+          <div className="hg-panel divide-y divide-border rounded-[3px] px-4">
+            {skillPacks.map((pack) => (
+              <div
+                key={pack.id}
+                className="flex min-h-12 items-center justify-between gap-4 py-2.5"
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14px] font-medium text-foreground">
+                      {pack.title}
+                    </span>
+                    <span className="rounded-[2px] border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[13px] text-muted-foreground">
+                      {pack.skillName}
+                    </span>
+                    {pack.platformBadge && (
+                      <span className="rounded-[2px] border border-[#e0ac42]/50 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] text-[#b8821e] dark:border-[#dfb053]/45 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
+                        {pack.platformBadge}
+                      </span>
+                    )}
+                  </div>
+                  <span className="truncate text-[13px] text-muted-foreground" title={pack.summary}>
+                    {pack.summary}
+                  </span>
+                </div>
+                <Switch
+                  checked={Boolean(pack.installed)}
+                  disabled={busy}
+                  onCheckedChange={(checked) => handleToggleSkillPack(pack, checked)}
+                />
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </motion.section>
   );
@@ -2020,7 +2018,8 @@ export default function App() {
     { id: "agents", code: "04", label: dCopy.nav.agents, icon: Bot },
     { id: "guide", code: "05", label: dCopy.nav.guide, icon: FileText },
     { id: "skills", code: "06", label: dCopy.nav.skills, icon: Package },
-    { id: "logs", code: "07", label: dCopy.nav.logs, icon: Terminal },
+    { id: "packs", code: "07", label: dCopy.nav.packs, icon: Layers },
+    { id: "logs", code: "08", label: dCopy.nav.logs, icon: Terminal },
   ];
 
   const localizedNotes = pickLocalizedNotes(state.updateInfo, langPref);
@@ -3012,6 +3011,16 @@ export default function App() {
                 />
               )}
 
+              {view === "packs" && (
+                <LibraryPage
+                  key="library-packs"
+                  section="packs"
+                  libCopy={dCopy.library}
+                  uiLocale={resolvedLang}
+                  pushToast={pushToast}
+                />
+              )}
+
               {view === "guide" && (
                 <motion.section
                   key="guide"
@@ -3166,7 +3175,7 @@ export default function App() {
                                       void applySource("file", file.path);
                                     }
                                   }}
-                                  className={`grid w-full cursor-pointer grid-cols-[12px_104px_96px_minmax(0,1fr)_52px_68px] items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors ${
+                                  className={`grid w-full cursor-pointer grid-cols-[12px_104px_96px_minmax(0,1fr)_32px_68px] items-center gap-2.5 px-3.5 py-2.5 text-left transition-colors ${
                                     isActive ? "bg-[#e0ac42]/10 dark:bg-[#dfb053]/12" : "hover:bg-muted/30"
                                   }`}
                                 >
@@ -3203,10 +3212,13 @@ export default function App() {
                                     <Button
                                       type="button"
                                       variant="ghost"
-                                      size="xs"
+                                      size="icon-sm"
+                                      className="size-7 text-muted-foreground hover:text-foreground"
+                                      title={file.path}
+                                      aria-label={dCopy.guide.sourceOpenBtn}
                                       onClick={() => api.invoke("openPath", { path: file.path })}
                                     >
-                                      {dCopy.guide.sourceOpenBtn}
+                                      <FolderOpen size={15} strokeWidth={1.8} />
                                     </Button>
                                   </div>
                                   <span className="shrink-0 text-right font-mono text-[13px] text-muted-foreground tabular-nums">
@@ -3349,7 +3361,7 @@ export default function App() {
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
-                      [ 07 // LOGS ]
+                      [ 08 // LOGS ]
                     </span>
                     <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-card p-0.5">
                       {[
@@ -4381,7 +4393,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="min-w-[84px]"
+                            className="min-w-[104px]"
                             disabled={cleaningCache || resettingFactory || uninstallingApp}
                             onClick={async () => {
                               if (api) {
