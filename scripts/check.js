@@ -53,6 +53,50 @@ if (existsSync("version.json")) {
       process.exit(1);
     }
   }
+  for (const [dlKey, dlUrl] of Object.entries(vj.downloads || {})) {
+    if (!String(dlUrl || "").includes(`/v${ver}/`)) {
+      console.error(`Version drift in version.json downloads.${dlKey}: expected /v${ver}/ in ${dlUrl}`);
+      process.exit(1);
+    }
+  }
+}
+
+const rendererIndex = path.join("desktop", "renderer-dist", "index.html");
+if (existsSync(rendererIndex)) {
+  const assetsDir = path.join("desktop", "renderer-dist", "assets");
+  const assetFiles = existsSync(assetsDir) ? readdirSync(assetsDir) : [];
+  const indexJs = assetFiles.filter((f) => /^index-[A-Za-z0-9_-]+\.js$/.test(f));
+  if (indexJs.length !== 1) {
+    console.error(`Stale or missing renderer bundle in desktop/renderer-dist/assets: found [${indexJs.join(", ")}] (run: npm run desktop:ui)`);
+    process.exit(1);
+  }
+  const html = readFileSync(rendererIndex, "utf8");
+  for (const m of html.matchAll(/(?:src|href)="\.\/assets\/([^"?#]+)"/g)) {
+    if (!existsSync(path.join(assetsDir, m[1]))) {
+      console.error(`desktop/renderer-dist/index.html references missing asset: ${m[1]}`);
+      process.exit(1);
+    }
+  }
+}
+
+if (process.platform === "win32") {
+  for (const psFile of ["scripts/install.ps1", "desktop/win-uninstall-cleanup.ps1"]) {
+    if (!existsSync(psFile)) continue;
+    const astRes = spawnSync(
+      "powershell.exe",
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "$t=$null;$e=$null;[System.Management.Automation.Language.Parser]::ParseFile($env:__PS_FILE,[ref]$t,[ref]$e)|Out-Null;if($e.Count -gt 0){$e|ForEach-Object{Write-Error $_.Message};exit 1}",
+      ],
+      { stdio: "inherit", windowsHide: true, env: { ...process.env, __PS_FILE: path.resolve(psFile) } }
+    );
+    if (astRes.status !== 0) process.exit(astRes.status ?? 1);
+  }
 }
 
 console.log(`Syntax & version links OK: ${files.length} files (v${ver})`);

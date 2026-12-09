@@ -68,11 +68,11 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
 
   // 2. Remove previous version files before installing new unversioned assets (prevents stale renderer-dist/index.html)
   if (/<MajorUpgrade\b[^>]*>/.test(next)) {
-    if (/Schedule="[^"]*"/.test(next)) {
-      next = next.replace(/Schedule="[^"]*"/, 'Schedule="afterInstallInitialize"');
-    } else {
-      next = next.replace(/<MajorUpgrade\b/, '<MajorUpgrade Schedule="afterInstallInitialize"');
-    }
+    next = next.replace(/<MajorUpgrade\b([^>]*)\/>/, (_full, attrs) => {
+      let a = String(attrs || "");
+      a = a.replace(/\s+Schedule="[^"]*"/g, "").replace(/\s+AllowSameVersionUpgrades="[^"]*"/g, "").replace(/\s+IgnoreRemoveFailure="[^"]*"/g, "");
+      return `<MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreRemoveFailure="yes"${a}/>`;
+    });
   }
 
   // 3. Inject uninstall cleanup & pre-validate process closer into InstallExecuteSequence / InstallUISequence
@@ -134,11 +134,17 @@ function injectWixUninstallCleanup(wxsXml, options = {}) {
   }
 
   if (options.streamlineWizard) {
-    // Skip redundant InstallScopeDlg & InstallDirDlg for single-user installer:
+    // Skip redundant InstallScopeDlg & InstallDirDlg for single-user installer while preserving
+    // per-user ALLUSERS="" reset + FindRelatedProducts re-evaluation so interactive upgrades detect existing installs:
     // WelcomeDlg -> VerifyReadyDlg -> ProgressDlg -> ExitDialog
     next = next.replace(
       /<Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallScopeDlg"([^>]*)>NOT Installed<\/Publish>/,
-      '<Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg"$1>NOT Installed</Publish>'
+      [
+        '<Publish Dialog="WelcomeDlg" Control="Next" Property="WixAppFolder" Value="WixPerUserFolder" Order="1">NOT Installed</Publish>',
+        '        <Publish Dialog="WelcomeDlg" Control="Next" Property="ALLUSERS" Value="{}" Order="1">NOT Installed</Publish>',
+        '        <Publish Dialog="WelcomeDlg" Control="Next" Event="DoAction" Value="FindRelatedProducts" Order="1">NOT Installed</Publish>',
+        '        <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg"$1>NOT Installed</Publish>',
+      ].join("\n")
     );
     next = next.replace(
       /<Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallScopeDlg"([^>]*)>NOT Installed<\/Publish>/,

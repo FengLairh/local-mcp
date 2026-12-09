@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const { computeRuntimeAbi } = require("../desktop/hot-updater.cjs");
+const { computeRuntimeAbi, computeMainProcessHash } = require("../desktop/hot-updater.cjs");
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
@@ -142,9 +142,11 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
   const zipBytes = fs.readFileSync(patchPath);
   const patchSha256 = createHash("sha256").update(zipBytes).digest("hex");
   const runtimeAbi = computeRuntimeAbi(prodPkg, resolveElectronVersion(rootPkg));
+  const mainProcessHash = computeMainProcessHash(ROOT_DIR);
   const manifest = {
     version,
     runtimeAbi,
+    mainProcessHash,
     patchFile,
     patchSize: zipBytes.length,
     patchSha256,

@@ -13,7 +13,7 @@ const {
   shell,
   Tray,
 } = require("electron");
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -21,6 +21,7 @@ const {
   activateStagedHotPatch,
   cleanupLegacyNsisUserInstall,
   cleanupLegacyProgramFilesInstall,
+  computeMainProcessHash,
   consumeReconnectMarker,
   ejectMountedLocalMcpDmgs,
   isRunningFromMacDmgVolume,
@@ -1001,6 +1002,28 @@ async function doOpenDir(){
         args: silentStartup ? ["--silent"] : [],
       });
     } catch {}
+    if (process.platform === "win32" && this.runtimePaths?.mode === "installed" && !IS_SMOKE_TEST) {
+      const regExe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+      const runKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+      const normCurrent = path.win32.normalize(process.execPath).toLowerCase();
+      execFile(regExe, ["query", runKey], { windowsHide: true, timeout: 4000 }, (err, stdout) => {
+        if (err || !stdout) return;
+        for (const rawLine of String(stdout).split(/\r?\n/)) {
+          const m = rawLine.match(/^\s{2,}(.+?)\s+REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+          if (!m) continue;
+          const valName = m[1].trim();
+          const valData = m[2].trim();
+          if (!/localmcp\.exe/i.test(valData)) continue;
+          const exeMatch = valData.match(/"([^"]*localmcp\.exe)"|(\S*localmcp\.exe)/i);
+          const exeCandidate = exeMatch ? (exeMatch[1] || exeMatch[2] || "") : "";
+          if (!exeCandidate) continue;
+          const normCand = path.win32.normalize(exeCandidate).toLowerCase();
+          if (normCand !== normCurrent) {
+            execFile(regExe, ["delete", runKey, "/v", valName, "/f"], { windowsHide: true, timeout: 4000 }, () => {});
+          }
+        }
+      });
+    }
   }
 
   async applyOrRelaunchHotUpdate({ forceSilent = false } = {}) {
@@ -1013,8 +1036,19 @@ async function doOpenDir(){
       throw new Error("No staged hot update available to activate.");
     }
 
-    // Preserve active tunnel (especially ephemeral temporary domains!) and secret key by hot-swapping backend + UI in place!
-    if (this.runtime.phase === "connected") {
+    const currMainHash = computeMainProcessHash(APP_DIR);
+    const nextMainHash = computeMainProcessHash(activated.appDir);
+    const mainProcessChanged = Boolean(currMainHash && nextMainHash && currMainHash !== nextMainHash);
+    const providerId = String(
+      this.runtime.effectiveProvider || this.runtime.settings?.tunnelProvider || ""
+    ).trim();
+    const hasStableEndpoint =
+      this.runtime.settings?.connectionMode === "local" ||
+      providerId === "cloudflare_auth" ||
+      providerId === "frp_custom";
+
+    // Preserve active tunnel in place when main-process entry files are unchanged (or on ephemeral random tunnels)
+    if (this.runtime.phase === "connected" && (!mainProcessChanged || !hasStableEndpoint)) {
       await this.runtime.hotSwapBackendAndVersion(activated);
       this.overrideRendererIndex = path.join(activated.appDir, "desktop", "renderer-dist", "index.html");
       const nextPreload = path.join(activated.appDir, "desktop", "preload.cjs");
@@ -1045,6 +1079,10 @@ async function doOpenDir(){
 
     const relaunchArgs = ["--hot-relaunch"];
     if (forceSilent) relaunchArgs.push("--silent");
+    if (this.runtime.phase === "connected") {
+      relaunchArgs.push("--reconnect-once");
+      writeReconnectMarker(this.runtimePaths.dataDir);
+    }
 
     this.quitting = true;
     this.disposedDone = true;

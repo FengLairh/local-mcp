@@ -1154,8 +1154,13 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
     spawnFn: () => ({ unref() {} }),
     tmpDir: dir,
   });
-  assert.ok(winMsiRes.targetExe.endsWith(path.join("Programs", "local-mcp", "LocalMCP.exe")));
-  await mkdir(path.join(dir, "LocalAppData", "Programs", "LocalMCP"), { recursive: true });
+  assert.ok(winMsiRes.targetExe.endsWith(path.join("Programs", "LocalMCP", "LocalMCP.exe")));
+  const canonicalAppDir = path.join(dir, "LocalAppData", "Programs", "LocalMCP", "resources", "app");
+  const legacyLowerAppDir = path.join(dir, "LocalAppData", "Programs", "local-mcp", "resources", "app");
+  await mkdir(canonicalAppDir, { recursive: true });
+  await mkdir(legacyLowerAppDir, { recursive: true });
+  await writeFile(path.join(canonicalAppDir, "package.json"), JSON.stringify({ version: "0.2.3" }), "utf8");
+  await writeFile(path.join(legacyLowerAppDir, "package.json"), JSON.stringify({ version: "0.1.12" }), "utf8");
   const nsisClean = hu.cleanupLegacyNsisUserInstall({
     execPath: winMsiRes.targetExe,
     dataDir: dir,
@@ -1165,8 +1170,22 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
     tmpDir: dir,
   });
   assert.equal(nsisClean.triggered, true);
+  // Safety guard: never delete lowercase dir if its version is somehow newer than current
+  await writeFile(path.join(legacyLowerAppDir, "package.json"), JSON.stringify({ version: "9.9.9" }), "utf8");
+  const nsisRefuseNewer = hu.cleanupLegacyNsisUserInstall({
+    execPath: winMsiRes.targetExe,
+    dataDir: dir,
+    platform: "win32",
+    env: { LOCALAPPDATA: path.join(dir, "LocalAppData") },
+    spawnFn: () => ({ unref() {} }),
+    tmpDir: dir,
+  });
+  assert.equal(nsisRefuseNewer.triggered, false);
+  assert.equal(nsisRefuseNewer.reason, "legacy_dir_has_newer_version");
+
   const winScript = await readFile(winRes.scriptPath, "utf8");
   assert.ok(winScript.includes("'@('/S')'") === false && winScript.includes("@('/S')"));
+  assert.ok(winScript.includes("win-updater.log"));
   assert.equal(spawned[0].opts.env.__MCP_UPD_PID, "42424");
   assert.ok(spawned[0].opts.env.__MCP_UPD_ARGS_JSON.includes("--reconnect-once"));
 
@@ -1183,6 +1202,7 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
     tmpDir: dir,
   });
   assert.equal(clean1.triggered, true);
+  assert.equal(spawned[1].cmd, "wscript.exe");
   const clean2 = hu.cleanupLegacyProgramFilesInstall({
     execPath: winRes.targetExe,
     dataDir: dir,
@@ -1199,7 +1219,10 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
     currentPid: 51515,
     appBundlePath: "/Applications/本地智控.app",
     relaunchArgs: ["--reconnect-once"],
-    env: {},
+    env: {
+      LOCAL_MCP_HOT_OVERRIDE_ACTIVE: "0.2.2",
+      LOCAL_MCP_BUNDLED_APP_DIR: "/Applications/LocalMCP.app/Contents/Resources/app",
+    },
     spawnFn: fakeSpawn,
     tmpDir: dir,
   });
@@ -1208,6 +1231,8 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
   assert.ok(macScript.includes("/usr/bin/xattr -cr"));
   assert.equal(spawned[2].opts.env.__MCP_UPD_APP, "/Applications/本地智控.app");
   assert.equal(spawned[2].opts.env.__MCP_UPD_RECONNECT, "1");
+  assert.equal(spawned[2].opts.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE, undefined);
+  assert.equal(spawned[2].opts.env.LOCAL_MCP_BUNDLED_APP_DIR, undefined);
 });
 
 test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking unauthenticated MCP and exposing OAuth discovery on named tunnels", async t => {
@@ -2813,6 +2838,9 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Product Id="*" Name="本地智控" UpgradeCode="00000000-0000-0000-0000-000000000000" Version="0.1.10" Manufacturer="Test">
     <MajorUpgrade AllowDowngrades="no"/>
+    <UI>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallScopeDlg" Order="2">NOT Installed</Publish>
+    </UI>
     <CustomAction Id="runAfterFinish" FileKey="mainExecutable" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait"/>
     <InstallExecuteSequence>
       <Custom Action="runAfterFinish" After="InstallFinalize">NOT Installed AND UILevel >= 4</Custom>
@@ -2820,12 +2848,16 @@ test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uni
   </Product>
 </Wix>`;
 
-  const patched = injectWixUninstallCleanup(sampleWithSeq);
+  const patched = injectWixUninstallCleanup(sampleWithSeq, { streamlineWizard: true });
   assert.ok(patched.includes('Schedule="afterInstallInitialize"'));
+  assert.ok(patched.includes('AllowSameVersionUpgrades="yes"'));
+  assert.ok(patched.includes('IgnoreRemoveFailure="yes"'));
+  assert.ok(patched.includes('Property="ALLUSERS" Value="{}"'));
+  assert.ok(patched.includes('Event="DoAction" Value="FindRelatedProducts"'));
   assert.ok(patched.includes('Id="cleanupOnUninstall"'));
   assert.ok(patched.includes("win-uninstall-cleanup.ps1"));
   assert.ok(patched.includes('<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>'));
-  assert.equal(injectWixUninstallCleanup(patched), patched, "injection must be idempotent");
+  assert.equal(injectWixUninstallCleanup(patched, { streamlineWizard: true }), patched, "injection must be idempotent");
 
   const sampleNoSeq = `<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -6094,4 +6126,29 @@ test("pinnedSkills prioritizes up to 10 skills in discovery and MCP instructions
     },
   });
   assert.match(instructions, /skill-12/);
+});
+
+test("release E2E gates verify renderer-dist integrity, mainProcessHash split-brain detection, and real wscript detached survival", async t => {
+  const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
+  const { verifyRendererDistIntegrity, verifyWindowsDetachedSurvival } = await import("./verify-release-e2e.mjs");
+
+  verifyRendererDistIntegrity(root, "repo-root");
+
+  const fakeApp = await temporary(t);
+  await mkdir(path.join(fakeApp, "desktop"), { recursive: true });
+  await writeFile(path.join(fakeApp, "desktop", "main.cjs"), "// v1\r\n", "utf8");
+  await writeFile(path.join(fakeApp, "desktop", "preload.cjs"), "// p1\n", "utf8");
+  await writeFile(path.join(fakeApp, "desktop", "hot-updater.cjs"), "// h1\n", "utf8");
+  const h1 = hotUpdater.computeMainProcessHash(fakeApp);
+  assert.ok(h1.length === 16);
+  // CRLF vs LF normalization must produce identical hash across Windows & Unix
+  await writeFile(path.join(fakeApp, "desktop", "main.cjs"), "// v1\n", "utf8");
+  assert.equal(hotUpdater.computeMainProcessHash(fakeApp), h1);
+  // Real main-process code change must change mainProcessHash
+  await writeFile(path.join(fakeApp, "desktop", "main.cjs"), "// v2-new-ipc\n", "utf8");
+  assert.notEqual(hotUpdater.computeMainProcessHash(fakeApp), h1);
+
+  if (process.platform === "win32") {
+    await verifyWindowsDetachedSurvival();
+  }
 });

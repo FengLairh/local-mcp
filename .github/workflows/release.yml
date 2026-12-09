@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run only: build installers and upload Actions artifacts without creating or modifying GitHub Release"
+        description: "Dry run only: build installers, run E2E upgrade gates, and upload Actions artifacts without publishing"
         type: boolean
         default: true
       tag:
@@ -31,44 +31,39 @@ env:
   RELEASE_FORCE_PINNED_BINS: "1"
 
 jobs:
-  publish-npm:
+  pack-npm:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Pack & Verify npm CLI
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          registry-url: https://registry.npmjs.org
+      - name: Check syntax & version consistency
+        run: npm run check
       - name: Prepare CLI package
         id: cli
         run: echo "dir=$(node scripts/pack-npm.js)" >> "$GITHUB_OUTPUT"
-      - name: Verify package
+      - name: Create verified CLI tarball
         working-directory: ${{ steps.cli.outputs.dir }}
-        run: npm pack --dry-run
-      - name: Publish CLI
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
-        working-directory: ${{ steps.cli.outputs.dir }}
-        shell: bash
         run: |
-          set -euo pipefail
-          PKG_NAME="$(node -p "require('./package.json').name")"
-          PKG_VER="$(node -p "require('./package.json').version")"
-          if npm view "${PKG_NAME}@${PKG_VER}" version >/dev/null 2>&1; then
-            echo "${PKG_NAME}@${PKG_VER} is already published on npm; skipping publish."
-            exit 0
-          fi
-          npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          npm pack --dry-run
+          mkdir -p "$GITHUB_WORKSPACE/npm-out"
+          npm pack --pack-destination "$GITHUB_WORKSPACE/npm-out"
+      - name: Upload packed CLI tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-npm
+          path: npm-out/*.tgz
+          retention-days: 14
+          if-no-files-found: error
 
   build-windows:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build Windows x64 + Hot-Patch & Publish Release
+    name: Build & E2E-Verify Windows x64 + Hot-Patch
     runs-on: windows-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -84,17 +79,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Syntax check and run tests
+      - name: Syntax check and run unit tests
         run: |
           npm run check
           npm test
 
-      - name: Build Windows NSIS Setup, Portable ZIP, and Hot-Patch Bundle
+      - name: Build Windows MSI, Portable ZIP, and Hot-Patch Bundle
         run: npm run desktop:release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Windows and Hot-Patch release artifacts
+      - name: Verify Windows artifacts, Hot-Patch boot, Detached Updater & N-1 -> N MSI Upgrade
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -151,6 +146,15 @@ jobs:
             $zip.Dispose()
           }
 
+          node scripts/verify-release-e2e.mjs `
+            --platform win32 `
+            --app-dir (Join-Path $unpackedDir "resources\app") `
+            --exe (Join-Path $unpackedDir "LocalMCP.exe") `
+            --msi $setupPath `
+            --patch-zip $patchZip `
+            --patch-manifest $patchManifest `
+            --test-msi-upgrade
+
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           Copy-Item $setupPath -Destination "release-out/"
           Copy-Item $zipPath -Destination "release-out/"
@@ -159,8 +163,8 @@ jobs:
           Copy-Item $patchZip -Destination "release-out/"
           Copy-Item $patchManifest -Destination "release-out/"
           $hashes = Get-FileHash "release-out/*" -Algorithm SHA256
-          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS.txt" -Encoding UTF8
-          Get-Content "release-out/SHA256SUMS.txt"
+          $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS-win.txt" -Encoding UTF8
+          Get-Content "release-out/SHA256SUMS-win.txt"
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
@@ -170,43 +174,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Publish Windows & Hot-Patch to GitHub Release immediately
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_EVENT_NAME -eq "push") {
-            $tagName = $env:GITHUB_REF_NAME
-          } elseif ($env:INPUT_TAG) {
-            $tagName = $env:INPUT_TAG
-          } else {
-            $tagName = "v$pkgVer"
-          }
-
-          node scripts/format-release-notes.mjs --tag $tagName --sums "release-out/SHA256SUMS.txt" --out "release-notes.md"
-
-          $files = Get-ChildItem "release-out/*" -File | ForEach-Object { $_.FullName }
-          gh release view $tagName *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tagName $files --clobber
-            gh release edit $tagName --title "LocalMCP $tagName" --notes-file "release-notes.md"
-          } else {
-            gh release create $tagName $files --title "LocalMCP $tagName" --notes-file "release-notes.md"
-          }
-          node scripts/prune-old-releases.mjs --apply --active-version $pkgVer
-
   build-macos:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build macOS arm64 (DMG) & Attach to Release
+    name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
     runs-on: macos-latest
-    continue-on-error: true
-    timeout-minutes: 30
-    permissions:
-      contents: write
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -222,17 +194,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Syntax check and run tests
+      - name: Syntax check and run unit tests
         run: |
           npm run check
           npm test
 
-      - name: Build macOS arm64 DMG
+      - name: Build macOS arm64 DMG & ZIP
         run: npm run desktop:release-mac
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify macOS release artifact and bundled binaries
+      - name: Verify macOS artifacts, bundled binaries, and packaged server boot
         shell: bash
         run: |
           set -euo pipefail
@@ -272,13 +244,20 @@ jobs:
             fi
           done
 
+          APP_EXE="$(find "$APP_DIR/Contents/MacOS" -maxdepth 1 -type f -perm +111 | head -n 1)"
+          test -n "$APP_EXE"
+          node scripts/verify-release-e2e.mjs \
+            --platform darwin \
+            --app-dir "$APP_DIR/Contents/Resources/app" \
+            --exe "$APP_EXE"
+
           mkdir -p release-out
           cp "$DMG_PATH" "$ZIP_PATH" release-out/
           cp "$DMG_PATH" "release-out/LocalMCP-mac-arm64.dmg"
           (cd release-out && shasum -a 256 LocalMCP-* > SHA256SUMS-mac.txt)
           cat release-out/SHA256SUMS-mac.txt
 
-      - name: Upload macOS release artifact
+      - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-macos
@@ -286,8 +265,30 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Attach macOS DMG to GitHub Release
-        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false) }}
+  publish-release:
+    needs: [pack-npm, build-windows, build-macos]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) }}
+    name: Atomic Publish (GitHub Release + Merged Checksums + npm)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: verified-artifacts
+
+      - name: Merge checksums & atomically publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
@@ -303,32 +304,45 @@ jobs:
             TAG_NAME="v${PKG_VER}"
           fi
 
-          for i in $(seq 1 36); do
-            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-              if gh release download "$TAG_NAME" -p "SHA256SUMS.txt" -D release-out --clobber >/dev/null 2>&1; then
-                awk '
-                  FNR == NR {
-                    if (NF >= 2) mac[$2] = $0
-                    next
-                  }
-                  {
-                    if (NF >= 2 && !($2 in mac)) print $0
-                  }
-                  END {
-                    for (k in mac) print mac[k]
-                  }
-                ' release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt | sort -k2 > release-out/SHA256SUMS.merged.txt
-                mv release-out/SHA256SUMS.merged.txt release-out/SHA256SUMS.txt
-              else
-                cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
-              fi
-              gh release upload "$TAG_NAME" release-out/* --clobber
-              exit 0
-            fi
-            sleep 10
-          done
-          cp release-out/SHA256SUMS-mac.txt release-out/SHA256SUMS.txt
-          gh release create "$TAG_NAME" release-out/* --title "LocalMCP ${TAG_NAME}" --notes "LocalMCP ${TAG_NAME}"
+          mkdir -p publish-assets
+          cp verified-artifacts/release-windows/* publish-assets/
+          cp verified-artifacts/release-macos/* publish-assets/
+
+          cat publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt \
+            | tr -d '\r' \
+            | awk 'NF >= 2 && !seen[$2]++ { print $1 "  " $2 }' \
+            | sort -k2 > publish-assets/SHA256SUMS.txt
+          rm -f publish-assets/SHA256SUMS-win.txt
+          cat publish-assets/SHA256SUMS.txt
+
+          node scripts/format-release-notes.mjs \
+            --tag "$TAG_NAME" \
+            --sums "publish-assets/SHA256SUMS.txt" \
+            --out "release-notes.md"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" publish-assets/* --clobber
+            gh release edit "$TAG_NAME" --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md" --draft=false --latest
+          else
+            gh release create "$TAG_NAME" publish-assets/* --title "LocalMCP ${TAG_NAME}" --notes-file "release-notes.md" --latest
+          fi
+
+          node scripts/prune-old-releases.mjs --apply --active-version "$PKG_VER"
+
+      - name: Publish verified CLI tarball to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TGZ_PATH="$(ls verified-artifacts/release-npm/*.tgz | head -n 1)"
+          test -f "$TGZ_PATH"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if npm view "localmcp-cli@${PKG_VER}" version >/dev/null 2>&1; then
+            echo "localmcp-cli@${PKG_VER} is already published on npm; skipping publish."
+            exit 0
+          fi
+          npm publish "$TGZ_PATH" --access public
 
   sync-latest-aliases:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.aliases_only == true }}

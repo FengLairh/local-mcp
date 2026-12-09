@@ -21,8 +21,8 @@ msiexec /i LocalMCP-win-x64.msi /qn /norestart
 ```
 
 Standard executable and data paths:
-- Executable (MSI default): `%LOCALAPPDATA%\Programs\local-mcp\LocalMCP.exe`
-- Executable (legacy/fallback): `%LOCALAPPDATA%\Programs\LocalMCP\LocalMCP.exe`
+- Executable (MSI default): `%LOCALAPPDATA%\Programs\LocalMCP\LocalMCP.exe`
+- Executable (legacy <=0.1.12): `%LOCALAPPDATA%\Programs\local-mcp\LocalMCP.exe`
 - User data directory (installed): `%APPDATA%\local-mcp`
 - User data directory (portable): `<exe-dir>\data`
 

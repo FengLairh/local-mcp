@@ -117,11 +117,27 @@ if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
   throw "msiexec installation failed with exit code $($proc.ExitCode)."
 }
 
-$msiDir = Join-Path $env:LOCALAPPDATA 'Programs\local-mcp'
-$legacyNsisDir = Join-Path $env:LOCALAPPDATA 'Programs\LocalMCP'
-$installDir = if (Test-Path -LiteralPath (Join-Path $msiDir 'LocalMCP.exe')) { $msiDir } else { $legacyNsisDir }
+$canonicalDir = Join-Path $env:LOCALAPPDATA 'Programs\LocalMCP'
+$legacyLowerDir = Join-Path $env:LOCALAPPDATA 'Programs\local-mcp'
+function Get-AppPkgVer([string]$dir) {
+  $pkgPath = Join-Path $dir 'resources\app\package.json'
+  if (-not (Test-Path -LiteralPath $pkgPath)) { return [version]'0.0.0' }
+  try {
+    $raw = (Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    return [version](([string]$raw) -replace '^[^0-9]*', '')
+  } catch { return [version]'0.0.0' }
+}
+$canonVer = Get-AppPkgVer $canonicalDir
+$lowerVer = Get-AppPkgVer $legacyLowerDir
+$installDir = if ((Test-Path -LiteralPath (Join-Path $canonicalDir 'LocalMCP.exe')) -and ($canonVer -ge $lowerVer)) {
+  $canonicalDir
+} elseif (Test-Path -LiteralPath (Join-Path $legacyLowerDir 'LocalMCP.exe')) {
+  $legacyLowerDir
+} else {
+  $canonicalDir
+}
 
-foreach ($candDir in @($installDir, $legacyNsisDir)) {
+foreach ($candDir in @($canonicalDir, $legacyLowerDir)) {
   if (Test-Path -LiteralPath $candDir) {
     Get-ChildItem -LiteralPath $candDir -Filter 'Uninstall *.exe' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     $normDir = $candDir.TrimEnd('\').ToLowerInvariant()
@@ -140,15 +156,15 @@ foreach ($candDir in @($installDir, $legacyNsisDir)) {
 }
 
 $targetExe = Join-Path $installDir 'LocalMCP.exe'
-if ($installDir -eq $msiDir -and (Test-Path -LiteralPath $legacyNsisDir)) {
+if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and ($canonVer -ge $lowerVer)) {
   try {
     $wsh = New-Object -ComObject WScript.Shell
     foreach ($lnk in @((Join-Path ([Environment]::GetFolderPath('Desktop')) '本地智控.lnk'), (Join-Path ([Environment]::GetFolderPath('Programs')) '本地智控.lnk'))) {
       if (Test-Path -LiteralPath $lnk) {
         $sc = $wsh.CreateShortcut($lnk)
-        if ($sc.TargetPath -match 'Programs\\LocalMCP\\LocalMCP\.exe$') {
+        if ($sc.TargetPath -match '(?i)Programs\\local-mcp\\LocalMCP\.exe$') {
           $sc.TargetPath = $targetExe
-          $sc.WorkingDirectory = $msiDir
+          $sc.WorkingDirectory = $canonicalDir
           $sc.Save()
         }
       }
@@ -156,9 +172,9 @@ if ($installDir -eq $msiDir -and (Test-Path -LiteralPath $legacyNsisDir)) {
   } catch {}
   try {
     Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop
-    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyNsisDir, 'OnlyErrorDialogs', 'SendToRecycleBin')
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyLowerDir, 'OnlyErrorDialogs', 'SendToRecycleBin')
   } catch {
-    Remove-Item -LiteralPath $legacyNsisDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $legacyLowerDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
 
