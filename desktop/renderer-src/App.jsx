@@ -16,6 +16,7 @@ import {
   Monitor,
   Moon,
   Package,
+  Pin,
   Power,
   QrCode,
   Shield,
@@ -429,6 +430,28 @@ function LibraryPage({
       if (seq === mutationSeqRef.current) {
         setLibrary(prevLibrary);
       }
+      setError(err.message || String(err));
+    }
+  }
+
+  async function handleToggleSkillPinned(skill, pinned) {
+    if (!skill?.name) return;
+    const seq = ++mutationSeqRef.current;
+    setError("");
+    try {
+      const next = await api.invoke("setSkillPinned", { name: skill.name, pinned });
+      if (next?.pinLimitReached) {
+        const limit = String(next.maxPinnedSkills || 10);
+        pushToast?.((libCopy.skillPinLimitToast || "最多置顶 {n} 个常用技能").replace("{n}", limit));
+        return;
+      }
+      if (seq === mutationSeqRef.current) {
+        setLibrary(next);
+      }
+      onRefreshGuidePreview?.();
+      const tpl = pinned ? libCopy.skillPinnedToast : libCopy.skillUnpinnedToast;
+      pushToast?.((tpl || "{name}").replace("{name}", skill.name));
+    } catch (err) {
       setError(err.message || String(err));
     }
   }
@@ -966,7 +989,24 @@ function LibraryPage({
                       >
                         {skill.description || "—"}
                       </span>
-                      <div className="flex shrink-0 items-center justify-end gap-2">
+                      <div className="flex shrink-0 items-center justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className={`size-8 shrink-0 ${
+                            skill.pinned
+                              ? "bg-[#e0ac42]/12 text-[#b8821e] hover:bg-[#e0ac42]/20 hover:text-[#b8821e] dark:bg-[#dfb053]/15 dark:text-[#dfb053] dark:hover:bg-[#dfb053]/25"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                          disabled={busy}
+                          title={skill.pinned ? libCopy.unpinSkillAria : libCopy.pinSkillAria}
+                          aria-label={skill.pinned ? libCopy.unpinSkillAria : libCopy.pinSkillAria}
+                          aria-pressed={Boolean(skill.pinned)}
+                          onClick={() => handleToggleSkillPinned(skill, !skill.pinned)}
+                        >
+                          <Pin size={14} strokeWidth={1.9} />
+                        </Button>
                         <Button
                           type="button"
                           variant="ghost"
@@ -1636,6 +1676,7 @@ export default function App() {
     state?.allowedRoots?.length,
     state?.settings?.primarySkillDir,
     JSON.stringify(state?.settings?.disabledSkills || []),
+    JSON.stringify(state?.settings?.pinnedSkills || []),
   ]);
 
   useEffect(() => {

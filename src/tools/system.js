@@ -248,6 +248,7 @@ export function createSystemTools({ config, auth }) {
         const rawSkills = discoverLocalSkills({
           primarySkillDir: config.state.primarySkillDir,
           disabledSkills: config.state.disabledSkills || [],
+          pinnedSkills: config.state.pinnedSkills || [],
           useCache: true,
         });
         const localSkills = {

@@ -6029,3 +6029,64 @@ test("hot-updater safely re-stages over linked node_modules, clears override env
   await assert.rejects(() => stat(oldVerDir));
   assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
 });
+
+test("pinnedSkills prioritizes up to 10 skills in discovery and MCP instructions while enforcing cap", async t => {
+  const { discoverLocalSkills, buildServerInstructions } = await import("../src/core/context-discovery.js");
+  const { RuntimeManager } = (await import("../desktop/runtime-manager.cjs")).default;
+
+  const sandbox = await temporary(t);
+  const fakeHome = path.join(sandbox, "home");
+  const skillRoot = path.join(fakeHome, ".agents", "skills");
+  for (let i = 1; i <= 12; i++) {
+    const name = `skill-${String(i).padStart(2, "0")}`;
+    const dir = path.join(skillRoot, name);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Desc ${i}\n---\n`, "utf8");
+  }
+
+  const rmgr = new RuntimeManager(root, {
+    dataDir: path.join(sandbox, "data"),
+    binDir: path.join(sandbox, "bin"),
+  });
+  rmgr.saveSettings({ primarySkillDir: skillRoot });
+
+  let lastRes = null;
+  for (let i = 12; i >= 3; i--) {
+    lastRes = await rmgr.setSkillPinned(`skill-${String(i).padStart(2, "0")}`, true, { homedir: fakeHome });
+    assert.equal(Boolean(lastRes.pinLimitReached), false);
+  }
+  const overCap = await rmgr.setSkillPinned("skill-01", true, { homedir: fakeHome });
+  assert.equal(overCap.pinLimitReached, true);
+  assert.equal(overCap.maxPinnedSkills, 10);
+  assert.equal(rmgr.settings.pinnedSkills.length, 10);
+
+  const discovered = discoverLocalSkills({
+    homedir: fakeHome,
+    primarySkillDir: skillRoot,
+    pinnedSkills: ["skill-12", "skill-11"],
+    maxSkillsPreview: 3,
+  });
+  assert.equal(discovered.skills[0].name, "skill-11");
+  assert.equal(discovered.skills[0].pinned, true);
+  assert.equal(discovered.skills[1].name, "skill-12");
+  assert.equal(discovered.skills[1].pinned, true);
+  assert.ok(discovered.activeDirectory.skills.includes("skill-12"));
+  assert.ok(discovered.activeDirectory.skills.includes("skill-11"));
+
+  const instructions = buildServerInstructions({
+    config: {
+      state: {
+        platform: process.platform,
+        serverName: "PinBox",
+        version: "0.1.19",
+        allowedRoots: [sandbox],
+        guideFilePath: path.join(sandbox, "GUIDE.md"),
+        primarySkillDir: skillRoot,
+        disabledSkills: [],
+        pinnedSkills: ["skill-12"],
+        uiLanguage: "zh",
+      },
+    },
+  });
+  assert.match(instructions, /skill-12/);
+});

@@ -158,6 +158,11 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean),
+    pinnedSkills: String(env.PINNED_SKILLS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 10),
     disabledSessionEngines: String(env.DISABLED_SESSION_ENGINES || "")
       .split(",")
       .map((s) => s.trim().toLowerCase())
@@ -222,6 +227,11 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
+      state.pinnedSkills = String(pick("PINNED_SKILLS") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 10);
       state.disabledSessionEngines = String(pick("DISABLED_SESSION_ENGINES") || "")
         .split(",")
         .map((s) => s.trim().toLowerCase())

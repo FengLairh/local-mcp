@@ -54,6 +54,8 @@ function cleanSkillDescription(raw) {
   return trimmed;
 }
 
+export const MAX_PINNED_SKILLS = 10;
+
 function normalizeDisabledSkills(disabledSkills) {
   const set = new Set();
   if (!disabledSkills) return set;
@@ -68,18 +70,41 @@ function normalizeDisabledSkills(disabledSkills) {
   return set;
 }
 
+function normalizePinnedSkills(pinnedSkills) {
+  const seen = new Set();
+  const list = [];
+  if (!pinnedSkills) return list;
+  const items =
+    Array.isArray(pinnedSkills) || pinnedSkills instanceof Set
+      ? pinnedSkills
+      : String(pinnedSkills).split(",");
+  for (const item of items) {
+    const clean = String(item || "").trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      list.push(clean);
+      if (list.length >= MAX_PINNED_SKILLS) break;
+    }
+  }
+  return list;
+}
+
 export function discoverLocalSkills({
   homedir = os.homedir(),
   primarySkillDir = "",
   maxSkillsPreview = 15,
   useCache = false,
   disabledSkills = [],
+  pinnedSkills = [],
   includeDisabled = false,
 } = {}) {
   const primaryPath = path.resolve(primarySkillDir || path.join(homedir, ".agents", "skills"));
   const disabledSet = normalizeDisabledSkills(disabledSkills);
+  const pinnedList = normalizePinnedSkills(pinnedSkills);
+  const pinnedSet = new Set(pinnedList);
   const disabledCacheKey = Array.from(disabledSet).sort().join(",");
-  const cacheKey = `${homedir}|${primaryPath}|${maxSkillsPreview}|${includeDisabled ? 1 : 0}|${disabledCacheKey}`;
+  const pinnedCacheKey = pinnedList.join(",");
+  const cacheKey = `${homedir}|${primaryPath}|${maxSkillsPreview}|${includeDisabled ? 1 : 0}|${disabledCacheKey}|${pinnedCacheKey}`;
   if (useCache) {
     const hit = skillsCache.get(cacheKey);
     if (hit && Date.now() - hit.cachedAt < SKILLS_CACHE_TTL_MS && safeMtimeMs(primaryPath) === hit.primaryMtimeMs) {
@@ -164,12 +189,18 @@ export function discoverLocalSkills({
     }
 
     const isExposed = (skill) => !disabledSet.has(String(skill?.name || "").trim().toLowerCase());
+    const isPinned = (skill) => pinnedSet.has(String(skill?.name || "").trim().toLowerCase());
     for (const skillInfo of skills) {
       if (isExposed(skillInfo) && (!globalMostRecent || skillInfo.updatedAtMs > globalMostRecent.updatedAtMs)) {
         globalMostRecent = skillInfo;
       }
     }
-    const visibleSkills = includeDisabled ? skills : skills.filter(isExposed);
+    const visibleSkills = (includeDisabled ? skills : skills.filter(isExposed)).slice().sort((a, b) => {
+      const pa = isPinned(a) ? 0 : 1;
+      const pb = isPinned(b) ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return b.updatedAtMs - a.updatedAtMs || a.name.localeCompare(b.name);
+    });
 
     const latestUpdatedAtMs = Math.max(safeMtimeMs(item.dir), visibleSkills[0]?.updatedAtMs || 0);
     directories.push({
@@ -205,12 +236,14 @@ export function discoverLocalSkills({
   for (const dir of [primary, ...directories]) {
     for (const s of dir._skills) {
       if (!recognized.has(s.name)) {
+        const lowerName = String(s.name || "").trim().toLowerCase();
         recognized.set(s.name, {
           name: s.name,
           description: s.description,
           path: s.path,
           dirPath: s.dirPath,
-          exposed: !disabledSet.has(String(s.name || "").trim().toLowerCase()),
+          exposed: !disabledSet.has(lowerName),
+          pinned: pinnedSet.has(lowerName),
         });
       }
     }
@@ -227,16 +260,24 @@ export function discoverLocalSkills({
     : null;
 
   const result = {
-    skills: [...recognized.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    skills: [...recognized.values()].sort(
+      (a, b) => (a.pinned ? 0 : 1) - (b.pinned ? 0 : 1) || a.name.localeCompare(b.name)
+    ),
     directories: directories.map(({ _skills, latestUpdatedAtMs: _ms, ...rest }) => ({
       ...rest,
-      skills: _skills.map(({ name, description, path: skillPath, dirPath }) => ({
-        name,
-        description,
-        path: skillPath,
-        dirPath,
-        exposed: !disabledSet.has(String(name || "").trim().toLowerCase()),
-      })),
+      skills: _skills
+        .map(({ name, description, path: skillPath, dirPath }) => {
+          const lowerName = String(name || "").trim().toLowerCase();
+          return {
+            name,
+            description,
+            path: skillPath,
+            dirPath,
+            exposed: !disabledSet.has(lowerName),
+            pinned: pinnedSet.has(lowerName),
+          };
+        })
+        .sort((a, b) => (a.pinned ? 0 : 1) - (b.pinned ? 0 : 1) || a.name.localeCompare(b.name)),
     })),
     activeDirectory,
     mostRecentSkill,
@@ -500,6 +541,7 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
   const skills = discoverLocalSkills({
     primarySkillDir: config.state.primarySkillDir,
     disabledSkills: config.state.disabledSkills || [],
+    pinnedSkills: config.state.pinnedSkills || [],
     maxSkillsPreview: 10,
     useCache: guideRawOverride === undefined,
   });

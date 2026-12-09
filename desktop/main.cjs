@@ -1192,6 +1192,8 @@ async function doOpenDir(){
           return await this.runtime.setSkillExposed(payload?.name, Boolean(payload?.exposed));
         case "setSkillsExposedBatch":
           return await this.runtime.setSkillsExposedBatch(payload?.names, Boolean(payload?.exposed));
+        case "setSkillPinned":
+          return await this.runtime.setSkillPinned(payload?.name, Boolean(payload?.pinned));
         case "getDiagnosticReport":
           return this.buildRecoveryContext(payload?.error || "");
         case "repairViaUpdate": {

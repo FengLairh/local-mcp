@@ -1364,6 +1364,7 @@ class RuntimeManager extends EventEmitter {
       autoInjectMesh: true,
       enabledSkillPacks: [],
       disabledSkills: [],
+      pinnedSkills: [],
       disabledSessionEngines: [],
       launchAtStartup: false,
       silentStartup: false,
@@ -1453,6 +1454,9 @@ class RuntimeManager extends EventEmitter {
             : [],
           disabledSkills: Array.isArray(saved.disabledSkills)
             ? Array.from(new Set(saved.disabledSkills.map((s) => String(s || "").trim()).filter(Boolean)))
+            : [],
+          pinnedSkills: Array.isArray(saved.pinnedSkills)
+            ? Array.from(new Set(saved.pinnedSkills.map((s) => String(s || "").trim()).filter(Boolean))).slice(0, 10)
             : [],
           disabledSessionEngines: Array.isArray(saved.disabledSessionEngines)
             ? Array.from(new Set(saved.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
@@ -1638,6 +1642,11 @@ class RuntimeManager extends EventEmitter {
         new Set(diskObj.disabledSkills.map((s) => String(s || "").trim()).filter(Boolean))
       );
     }
+    if (has("pinnedSkills") && Array.isArray(diskObj.pinnedSkills)) {
+      next.pinnedSkills = Array.from(
+        new Set(diskObj.pinnedSkills.map((s) => String(s || "").trim()).filter(Boolean))
+      ).slice(0, 10);
+    }
     if (has("disabledSessionEngines") && Array.isArray(diskObj.disabledSessionEngines)) {
       next.disabledSessionEngines = Array.from(
         new Set(diskObj.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean))
@@ -1738,6 +1747,12 @@ class RuntimeManager extends EventEmitter {
     if (rest.disabledSkills !== undefined) {
       rest.disabledSkills = Array.isArray(rest.disabledSkills)
         ? Array.from(new Set(rest.disabledSkills.map((s) => String(s || "").trim()).filter(Boolean)))
+        : [];
+    }
+
+    if (rest.pinnedSkills !== undefined) {
+      rest.pinnedSkills = Array.isArray(rest.pinnedSkills)
+        ? Array.from(new Set(rest.pinnedSkills.map((s) => String(s || "").trim()).filter(Boolean))).slice(0, 10)
         : [];
     }
 
@@ -2266,6 +2281,7 @@ class RuntimeManager extends EventEmitter {
         autoScanDrives: Boolean(this.settings.autoScanDrives),
         autoInjectMesh: this.settings.autoInjectMesh !== false,
         disabledSkills: Array.isArray(this.settings.disabledSkills) ? [...this.settings.disabledSkills] : [],
+        pinnedSkills: Array.isArray(this.settings.pinnedSkills) ? [...this.settings.pinnedSkills] : [],
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
@@ -2336,6 +2352,7 @@ class RuntimeManager extends EventEmitter {
       "CONNECTION_MODE=" + this.settings.connectionMode,
       `PRIMARY_SKILL_DIR=${JSON.stringify(this.settings.primarySkillDir || "")}`,
       `DISABLED_SKILLS=${JSON.stringify((this.settings.disabledSkills || []).join(","))}`,
+      `PINNED_SKILLS=${JSON.stringify((this.settings.pinnedSkills || []).join(","))}`,
       `DISABLED_SESSION_ENGINES=${JSON.stringify((this.settings.disabledSessionEngines || []).join(","))}`,
       `TUNNEL_MODE=${tunnelMode}`,
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
@@ -2524,6 +2541,7 @@ class RuntimeManager extends EventEmitter {
       CONNECTION_MODE: this.settings.connectionMode,
       PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
       DISABLED_SKILLS: (this.settings.disabledSkills || []).join(","),
+      PINNED_SKILLS: (this.settings.pinnedSkills || []).join(","),
       DISABLED_SESSION_ENGINES: (this.settings.disabledSessionEngines || []).join(","),
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
@@ -3954,6 +3972,7 @@ class RuntimeManager extends EventEmitter {
           homedir,
           primarySkillDir: this.settings.primarySkillDir || "",
           disabledSkills: this.settings.disabledSkills || [],
+          pinnedSkills: this.settings.pinnedSkills || [],
           uiLanguage: this.settings.language || "auto",
         },
       },
@@ -4080,6 +4099,34 @@ class RuntimeManager extends EventEmitter {
     return await this.discoverLocalTools({ autoSync: false, homedir });
   }
 
+  async setSkillPinned(name, pinned, { homedir = os.homedir() } = {}) {
+    const clean = String(name || "").trim();
+    if (!clean) throw new Error("Missing skill name.");
+    const key = clean.toLowerCase();
+    const maxPinned = 10;
+    const next = new Map(
+      (Array.isArray(this.settings.pinnedSkills) ? this.settings.pinnedSkills : [])
+        .map((s) => String(s || "").trim())
+        .filter(Boolean)
+        .map((s) => [s.toLowerCase(), s])
+    );
+    if (pinned) {
+      if (!next.has(key) && next.size >= maxPinned) {
+        const current = await this.discoverLocalTools({ autoSync: false, homedir });
+        return { ...current, pinLimitReached: true, maxPinnedSkills: maxPinned };
+      }
+      next.set(key, clean);
+    } else {
+      next.delete(key);
+    }
+    this.saveSettings({ pinnedSkills: Array.from(next.values()).slice(0, maxPinned) });
+    const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
+    invalidateDiscoveryCache();
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return await this.discoverLocalTools({ autoSync: false, homedir });
+  }
+
   async discoverLocalTools({ autoSync = true, homedir = os.homedir() } = {}) {
     const { discoverLocalSkills } = await this.importAppModule("src", "core", "context-discovery.js");
     const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule("src", "core", "tool-catalog.js");
@@ -4115,6 +4162,7 @@ class RuntimeManager extends EventEmitter {
       homedir,
       primarySkillDir: this.settings.primarySkillDir,
       disabledSkills: this.settings.disabledSkills || [],
+      pinnedSkills: this.settings.pinnedSkills || [],
       includeDisabled: true,
     });
     const installed = meshInstalled(this.settings.meshDir || this.settings.primarySkillDir, homedir);
@@ -4222,6 +4270,8 @@ class RuntimeManager extends EventEmitter {
       installed,
       autoInjectMesh: autoInject,
       disabledSkills: Array.isArray(this.settings.disabledSkills) ? [...this.settings.disabledSkills] : [],
+      pinnedSkills: Array.isArray(this.settings.pinnedSkills) ? [...this.settings.pinnedSkills] : [],
+      maxPinnedSkills: 10,
       disabledSessionEngines: Array.from(disabledSet),
       skillPacks,
       agents,
