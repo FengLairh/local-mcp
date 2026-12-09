@@ -1347,6 +1347,7 @@ class RuntimeManager extends EventEmitter {
       autoScanDrives: true,
       autoInjectMesh: true,
       enabledSkillPacks: [],
+      disabledSkills: [],
       disabledSessionEngines: [],
       launchAtStartup: false,
       silentStartup: false,
@@ -1433,6 +1434,9 @@ class RuntimeManager extends EventEmitter {
           autoInjectMesh: saved.autoInjectMesh !== false,
           enabledSkillPacks: Array.isArray(saved.enabledSkillPacks)
             ? Array.from(new Set(saved.enabledSkillPacks.map((s) => String(s || "").trim()).filter(Boolean)))
+            : [],
+          disabledSkills: Array.isArray(saved.disabledSkills)
+            ? Array.from(new Set(saved.disabledSkills.map((s) => String(s || "").trim()).filter(Boolean)))
             : [],
           disabledSessionEngines: Array.isArray(saved.disabledSessionEngines)
             ? Array.from(new Set(saved.disabledSessionEngines.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean)))
@@ -1542,6 +1546,12 @@ class RuntimeManager extends EventEmitter {
       if (zone && rest.cfAuthHostname === undefined) {
         rest.cfAuthHostname = cleanedPrefix ? `${cleanedPrefix}.${zone}` : zone;
       }
+    }
+
+    if (rest.disabledSkills !== undefined) {
+      rest.disabledSkills = Array.isArray(rest.disabledSkills)
+        ? Array.from(new Set(rest.disabledSkills.map((s) => String(s || "").trim()).filter(Boolean)))
+        : [];
     }
 
     if (rest.disabledSessionEngines !== undefined) {
@@ -2043,6 +2053,7 @@ class RuntimeManager extends EventEmitter {
         autoUpdate: this.settings.autoUpdate !== false,
         autoScanDrives: Boolean(this.settings.autoScanDrives),
         autoInjectMesh: this.settings.autoInjectMesh !== false,
+        disabledSkills: Array.isArray(this.settings.disabledSkills) ? [...this.settings.disabledSkills] : [],
         launchAtStartup: Boolean(this.settings.launchAtStartup),
         silentStartup: Boolean(this.settings.silentStartup),
         lightweightModeOnClose: this.settings.lightweightModeOnClose !== false,
@@ -2112,6 +2123,7 @@ class RuntimeManager extends EventEmitter {
       "MCP_PATH=/mcp",
       "CONNECTION_MODE=" + this.settings.connectionMode,
       `PRIMARY_SKILL_DIR=${JSON.stringify(this.settings.primarySkillDir || "")}`,
+      `DISABLED_SKILLS=${JSON.stringify((this.settings.disabledSkills || []).join(","))}`,
       `DISABLED_SESSION_ENGINES=${JSON.stringify((this.settings.disabledSessionEngines || []).join(","))}`,
       `TUNNEL_MODE=${tunnelMode}`,
       `PUBLIC_MCP_URL=${publicMcpUrl}`,
@@ -2296,6 +2308,7 @@ class RuntimeManager extends EventEmitter {
       MCP_PATH: "/mcp",
       CONNECTION_MODE: this.settings.connectionMode,
       PRIMARY_SKILL_DIR: this.settings.primarySkillDir || "",
+      DISABLED_SKILLS: (this.settings.disabledSkills || []).join(","),
       DISABLED_SESSION_ENGINES: (this.settings.disabledSessionEngines || []).join(","),
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
@@ -3710,6 +3723,8 @@ class RuntimeManager extends EventEmitter {
           allowedRoots: this.settings.allowedRoots,
           guideFilePath: this.guidePath,
           primarySkillDir: this.settings.primarySkillDir || "",
+          disabledSkills: this.settings.disabledSkills || [],
+          uiLanguage: this.settings.language || "auto",
         },
       },
       ...(guideRawOverride !== undefined ? { guideRawOverride: String(guideRawOverride) } : {}),
@@ -3785,6 +3800,49 @@ class RuntimeManager extends EventEmitter {
     return await this.discoverLocalTools({ autoSync: false, homedir });
   }
 
+  async setSkillExposed(name, exposed, { homedir = os.homedir() } = {}) {
+    const clean = String(name || "").trim();
+    if (!clean) throw new Error("Missing skill name.");
+    const key = clean.toLowerCase();
+    const next = new Map(
+      (Array.isArray(this.settings.disabledSkills) ? this.settings.disabledSkills : [])
+        .map((s) => String(s || "").trim())
+        .filter(Boolean)
+        .map((s) => [s.toLowerCase(), s])
+    );
+    if (exposed) next.delete(key);
+    else next.set(key, clean);
+    this.saveSettings({ disabledSkills: Array.from(next.values()) });
+    const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
+    invalidateDiscoveryCache();
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return await this.discoverLocalTools({ autoSync: false, homedir });
+  }
+
+  async setSkillsExposedBatch(names, exposed, { homedir = os.homedir() } = {}) {
+    const list = Array.isArray(names)
+      ? names.map((s) => String(s || "").trim()).filter(Boolean)
+      : [];
+    const next = new Map(
+      (Array.isArray(this.settings.disabledSkills) ? this.settings.disabledSkills : [])
+        .map((s) => String(s || "").trim())
+        .filter(Boolean)
+        .map((s) => [s.toLowerCase(), s])
+    );
+    for (const item of list) {
+      const key = item.toLowerCase();
+      if (exposed) next.delete(key);
+      else next.set(key, item);
+    }
+    this.saveSettings({ disabledSkills: Array.from(next.values()) });
+    const { invalidateDiscoveryCache } = await this.importAppModule("src", "core", "context-discovery.js");
+    invalidateDiscoveryCache();
+    await this.notifyActiveBackendReload();
+    this.emitState();
+    return await this.discoverLocalTools({ autoSync: false, homedir });
+  }
+
   async discoverLocalTools({ autoSync = true, homedir = os.homedir() } = {}) {
     const { discoverLocalSkills } = await this.importAppModule("src", "core", "context-discovery.js");
     const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule("src", "core", "tool-catalog.js");
@@ -3816,7 +3874,12 @@ class RuntimeManager extends EventEmitter {
       });
     }
 
-    const skills = discoverLocalSkills({ homedir, primarySkillDir: this.settings.primarySkillDir });
+    const skills = discoverLocalSkills({
+      homedir,
+      primarySkillDir: this.settings.primarySkillDir,
+      disabledSkills: this.settings.disabledSkills || [],
+      includeDisabled: true,
+    });
     const installed = meshInstalled(this.settings.meshDir || this.settings.primarySkillDir, homedir);
     const skillPacks = listSkillPacks({
       primarySkillDir: this.settings.primarySkillDir,
@@ -3921,6 +3984,7 @@ class RuntimeManager extends EventEmitter {
       ...skills,
       installed,
       autoInjectMesh: autoInject,
+      disabledSkills: Array.isArray(this.settings.disabledSkills) ? [...this.settings.disabledSkills] : [],
       disabledSessionEngines: Array.from(disabledSet),
       skillPacks,
       agents,

@@ -154,6 +154,10 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
     port: Number(env.PORT ?? 8787),
     connectionMode: env.CONNECTION_MODE === "local" ? "local" : "tunnel",
     primarySkillDir: expandHome(env.PRIMARY_SKILL_DIR || ""),
+    disabledSkills: String(env.DISABLED_SKILLS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
     disabledSessionEngines: String(env.DISABLED_SESSION_ENGINES || "")
       .split(",")
       .map((s) => s.trim().toLowerCase())
@@ -212,6 +216,10 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
       state.requireOAuthApprovalPin = pick("OAUTH_REQUIRE_APPROVAL_PIN") === "1";
       state.publicMcpUrl = String(pick("PUBLIC_MCP_URL") ?? "").trim();
       state.primarySkillDir = expandHome(pick("PRIMARY_SKILL_DIR") || "");
+      state.disabledSkills = String(pick("DISABLED_SKILLS") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
       state.disabledSessionEngines = String(pick("DISABLED_SESSION_ENGINES") || "")
         .split(",")
         .map((s) => s.trim().toLowerCase())
