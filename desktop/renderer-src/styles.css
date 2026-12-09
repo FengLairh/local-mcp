@@ -231,6 +231,10 @@
   z-index: 2;
 }
 
+.hg-stage .overflow-y-auto {
+  scrollbar-gutter: stable;
+}
+
 .hg-crosshair-x,
 .hg-crosshair-y {
   position: absolute;
