@@ -139,7 +139,11 @@ function safeRemoveDirSync(dirPath) {
     if (fs.existsSync(nmPath)) {
       const st = fs.lstatSync(nmPath);
       if (st.isSymbolicLink()) {
-        fs.unlinkSync(nmPath);
+        try {
+          fs.unlinkSync(nmPath);
+        } catch {
+          try { fs.rmdirSync(nmPath); } catch {}
+        }
       }
     }
   } catch {}
@@ -1166,6 +1170,7 @@ module.exports = {
   computeRuntimeAbi,
   getHotUpdatePaths,
   ensureNodeModulesLink,
+  safeRemoveDirSync,
   normalizeExtractedBackslashEntries,
   extractZipArchive,
   validateExtractedAppDir,

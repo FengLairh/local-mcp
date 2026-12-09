@@ -5894,3 +5894,60 @@ test("discoverGlobalInstructionFiles deduplicates links, picks latest mtime in a
   assert.ok(globalIdx > 0, "global .md should be injected");
   assert.ok(appendIdx > globalIdx, "GUIDE.md should be appended after global .md");
 });
+
+test("cleanCachesAndInjections protects active.json appDir and env version while safely removing stale junction dirs", async t => {
+  const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
+  const { RuntimeManager } = (await import("../desktop/runtime-manager.cjs")).default;
+  const mainSource = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  const relaunchCalls = [...mainSource.matchAll(/app\.relaunch\(/g)];
+  assert.ok(relaunchCalls.length >= 2, "expected relaunch calls in desktop/main.cjs");
+  for (const m of relaunchCalls) {
+    const windowBefore = mainSource.slice(Math.max(0, m.index - 220), m.index);
+    assert.match(windowBefore, /delete process\.env\.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;/);
+    assert.match(windowBefore, /delete process\.env\.LOCAL_MCP_BUNDLED_APP_DIR;/);
+  }
+
+  const sandbox = await temporary(t);
+  const cleanDataDir = path.join(sandbox, "data");
+  const fakeHome = path.join(sandbox, "home");
+  const bundledAppDir = path.join(sandbox, "bundled");
+  const bundledModules = path.join(bundledAppDir, "node_modules");
+  await mkdir(path.join(bundledModules, "@modelcontextprotocol"), { recursive: true });
+  await mkdir(path.join(bundledModules, "dotenv"), { recursive: true });
+  await writeFile(path.join(bundledModules, "dotenv", "package.json"), "{\"name\":\"dotenv\"}", "utf8");
+  await mkdir(fakeHome, { recursive: true });
+
+  const hotPaths = hotUpdater.getHotUpdatePaths(cleanDataDir);
+  const activeVerDir = path.join(hotPaths.versionsDir, "v0.1.19");
+  const envVerDir = path.join(hotPaths.versionsDir, "v0.1.18");
+  const oldVerDir = path.join(hotPaths.versionsDir, "v0.1.17");
+  for (const dir of [activeVerDir, envVerDir, oldVerDir]) {
+    await mkdir(path.join(dir, "desktop"), { recursive: true });
+    await writeFile(path.join(dir, "desktop", "main.cjs"), "// stub", "utf8");
+    hotUpdater.ensureNodeModulesLink(dir, bundledAppDir);
+  }
+  await writeFile(
+    hotPaths.activeFile,
+    JSON.stringify({ version: "0.1.19", appDir: activeVerDir }, null, 2),
+    "utf8"
+  );
+
+  const prevOverride = process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = "0.1.18";
+  try {
+    const rmgr = new RuntimeManager(root, {
+      dataDir: cleanDataDir,
+      binDir: path.join(sandbox, "bin"),
+    });
+    const res = await rmgr.cleanCachesAndInjections({ homedir: fakeHome });
+    assert.equal(res.ok, true);
+  } finally {
+    if (prevOverride === undefined) delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+    else process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = prevOverride;
+  }
+
+  assert.ok((await stat(path.join(activeVerDir, "desktop", "main.cjs"))).isFile());
+  assert.ok((await stat(path.join(envVerDir, "desktop", "main.cjs"))).isFile());
+  await assert.rejects(() => stat(oldVerDir));
+  assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
+});

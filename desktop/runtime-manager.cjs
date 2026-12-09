@@ -27,6 +27,7 @@ const {
   ensureNodeModulesLink,
   getHotUpdatePaths,
   isLegacyProgramFilesInstall,
+  safeRemoveDirSync,
   stageHotPatch,
 } = require("./hot-updater.cjs");
 const {
@@ -1922,22 +1923,36 @@ class RuntimeManager extends EventEmitter {
             const full = path.join(hotBaseDir, entry);
             const entryBytes = this._measurePathBytes(full);
             try {
-              fs.rmSync(full, { recursive: true, force: true });
-              freedBytes += entryBytes;
+              if (safeRemoveDirSync(full)) {
+                freedBytes += entryBytes;
+              }
             } catch {}
           }
         }
       } else {
         const protectedDirs = new Set();
-        const activeEnvDir = String(process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE || "").trim();
-        if (activeEnvDir) {
-          protectedDirs.add(normKey(activeEnvDir));
+        const protectVersionName = (rawVer) => {
+          const cleanVer = String(rawVer || "").replace(/^v/i, "").trim();
+          if (cleanVer && /^\d+\.\d+\.\d+/.test(cleanVer)) {
+            protectedDirs.add(normKey(path.join(hotPaths.versionsDir, `v${cleanVer}`)));
+          }
+        };
+        const activeEnvRaw = String(process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE || "").trim();
+        if (activeEnvRaw) {
+          protectedDirs.add(normKey(activeEnvRaw));
+          protectVersionName(activeEnvRaw);
         }
         try {
           if (fs.existsSync(hotPaths.activeFile)) {
             const activeMeta = JSON.parse(fs.readFileSync(hotPaths.activeFile, "utf8"));
+            if (activeMeta?.appDir) {
+              protectedDirs.add(normKey(activeMeta.appDir));
+            }
             if (activeMeta?.dir) {
               protectedDirs.add(normKey(activeMeta.dir));
+            }
+            if (activeMeta?.version) {
+              protectVersionName(activeMeta.version);
             }
           }
         } catch {}
@@ -1956,8 +1971,9 @@ class RuntimeManager extends EventEmitter {
             if (protectedDirs.has(normKey(full))) continue;
             const bytes = this._measurePathBytes(full);
             try {
-              fs.rmSync(full, { recursive: true, force: true });
-              freedBytes += bytes;
+              if (safeRemoveDirSync(full)) {
+                freedBytes += bytes;
+              }
             } catch {}
           }
         }
@@ -1967,8 +1983,9 @@ class RuntimeManager extends EventEmitter {
           const full = path.join(hotBaseDir, entry);
           const bytes = this._measurePathBytes(full);
           try {
-            fs.rmSync(full, { recursive: true, force: true });
-            freedBytes += bytes;
+            if (safeRemoveDirSync(full)) {
+              freedBytes += bytes;
+            }
           } catch {}
         }
       }
