@@ -5951,3 +5951,81 @@ test("cleanCachesAndInjections protects active.json appDir and env version while
   await assert.rejects(() => stat(oldVerDir));
   assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
 });
+
+test("hot-updater safely re-stages over linked node_modules, clears override env before relaunch, and protects active appDir on cache cleanup", async t => {
+  const outDir = await temporary(t);
+  const dataDir = await temporary(t);
+  const bundledAppDir = await temporary(t);
+  const bundledModules = path.join(bundledAppDir, "node_modules");
+  await mkdir(path.join(bundledModules, "@modelcontextprotocol", "sdk"), { recursive: true });
+  await mkdir(path.join(bundledModules, "dotenv"), { recursive: true });
+  await writeFile(path.join(bundledModules, "@modelcontextprotocol", "sdk", "package.json"), '{"name":"@modelcontextprotocol/sdk"}');
+  await writeFile(path.join(bundledModules, "dotenv", "package.json"), '{"name":"dotenv"}');
+
+  // 1. Re-staging the same version over an existing extracted dir containing a node_modules junction/symlink
+  const { patchPath, manifest } = buildHotPatchBundle({ outDir });
+  const zipBuffer = await readFile(patchPath);
+  const firstStaged = hotUpdater.stageHotPatch({
+    zipBuffer,
+    expectedSha256: manifest.patchSha256,
+    targetVersion: "9.9.9",
+    expectedRuntimeAbi: manifest.runtimeAbi,
+    currentVersion: "0.0.1",
+    currentRuntimeAbi: manifest.runtimeAbi,
+    dataDir,
+    bundledAppDir,
+  });
+  const secondStaged = hotUpdater.stageHotPatch({
+    zipBuffer,
+    expectedSha256: manifest.patchSha256,
+    targetVersion: "9.9.9",
+    expectedRuntimeAbi: manifest.runtimeAbi,
+    currentVersion: "0.0.1",
+    currentRuntimeAbi: manifest.runtimeAbi,
+    dataDir,
+    bundledAppDir,
+  });
+  assert.equal(secondStaged.appDir, firstStaged.appDir);
+  assert.ok((await stat(path.join(secondStaged.appDir, "desktop", "main.cjs"))).isFile());
+  assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
+
+  // 2. main.cjs clears LOCAL_MCP_HOT_OVERRIDE_ACTIVE before app.relaunch so relaunched process honors active.json
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  const relaunchIdx = mainSrc.indexOf("app.relaunch(");
+  const clearEnvIdx = mainSrc.indexOf("delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE");
+  assert.ok(relaunchIdx > 0, "expected app.relaunch in desktop/main.cjs");
+  assert.ok(
+    clearEnvIdx > 0 && clearEnvIdx < relaunchIdx,
+    "desktop/main.cjs must clear LOCAL_MCP_HOT_OVERRIDE_ACTIVE before app.relaunch()"
+  );
+
+  // 3. cleanCachesAndInjections protects active.json.appDir & version-env dir and removes old linked dirs safely
+  const cleanDataDir = await temporary(t);
+  const fakeHome = await temporary(t);
+  const { versionsDir, activeFile } = hotUpdater.getHotUpdatePaths(cleanDataDir);
+  const activeVerDir = path.join(versionsDir, "v0.1.18");
+  const envVerDir = path.join(versionsDir, "v0.1.17");
+  const oldVerDir = path.join(versionsDir, "v0.1.15");
+  for (const dir of [activeVerDir, envVerDir, oldVerDir]) {
+    await mkdir(path.join(dir, "desktop"), { recursive: true });
+    await writeFile(path.join(dir, "desktop", "main.cjs"), "// stub");
+    hotUpdater.ensureNodeModulesLink(dir, bundledAppDir);
+  }
+  await writeFile(activeFile, JSON.stringify({ version: "0.1.18", appDir: activeVerDir }, null, 2));
+
+  const prevOverride = process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = "0.1.17";
+  try {
+    const rmgr = new RuntimeManager(root, { dataDir: cleanDataDir });
+    const res = await rmgr.cleanCachesAndInjections({ homedir: fakeHome });
+    assert.equal(res.ok, true);
+  } finally {
+    if (prevOverride === undefined) delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+    else process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = prevOverride;
+  }
+
+  assert.ok((await stat(path.join(activeVerDir, "desktop", "main.cjs"))).isFile());
+  assert.ok((await stat(path.join(envVerDir, "desktop", "main.cjs"))).isFile());
+  await assert.rejects(() => stat(oldVerDir));
+  assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
+});

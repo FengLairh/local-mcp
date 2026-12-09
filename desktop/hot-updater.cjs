@@ -51,16 +51,62 @@ function hasRequiredRuntimePackages(modulesDir) {
   );
 }
 
+function unlinkJunctionOrSymlink(linkPath) {
+  try {
+    fs.unlinkSync(linkPath);
+  } catch (unlinkErr) {
+    try {
+      fs.rmdirSync(linkPath);
+    } catch {
+      throw unlinkErr;
+    }
+  }
+}
+
+function detachNestedSymlinks(dirPath) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dirPath);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const childPath = path.join(dirPath, name);
+    let st;
+    try {
+      st = fs.lstatSync(childPath);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      unlinkJunctionOrSymlink(childPath);
+    } else if (st.isDirectory()) {
+      detachNestedSymlinks(childPath);
+    }
+  }
+}
+
+function removeTreeSafe(targetPath) {
+  let st;
+  try {
+    st = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    unlinkJunctionOrSymlink(targetPath);
+    return;
+  }
+  if (st.isDirectory()) {
+    detachNestedSymlinks(targetPath);
+  }
+  fs.rmSync(targetPath, { recursive: true, force: true });
+}
+
 function removeLinkOrDir(targetPath) {
   try {
-    const st = fs.lstatSync(targetPath);
-    if (st.isSymbolicLink()) {
-      try {
-        fs.unlinkSync(targetPath);
-        return;
-      } catch {}
-    }
-    fs.rmSync(targetPath, { recursive: true, force: true });
+    removeTreeSafe(targetPath);
   } catch {}
 }
 
@@ -135,20 +181,7 @@ function normalizeExtractedBackslashEntries(destDir) {
 function safeRemoveDirSync(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return true;
   try {
-    const nmPath = path.join(dirPath, "node_modules");
-    if (fs.existsSync(nmPath)) {
-      const st = fs.lstatSync(nmPath);
-      if (st.isSymbolicLink()) {
-        try {
-          fs.unlinkSync(nmPath);
-        } catch {
-          try { fs.rmdirSync(nmPath); } catch {}
-        }
-      }
-    }
-  } catch {}
-  try {
-    fs.rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeTreeSafe(dirPath);
     return !fs.existsSync(dirPath);
   } catch {
     return false;
@@ -1171,6 +1204,8 @@ module.exports = {
   getHotUpdatePaths,
   ensureNodeModulesLink,
   safeRemoveDirSync,
+  removeLinkOrDir,
+  removeTreeSafe,
   normalizeExtractedBackslashEntries,
   extractZipArchive,
   validateExtractedAppDir,

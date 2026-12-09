@@ -1916,7 +1916,9 @@ class RuntimeManager extends EventEmitter {
       if (!preserveActiveHotDir) {
         const bytes = this._measurePathBytes(hotBaseDir);
         try {
-          fs.rmSync(hotBaseDir, { recursive: true, force: true });
+          if (!safeRemoveDirSync(hotBaseDir)) {
+            throw new Error("safeRemoveDirSync failed");
+          }
           freedBytes += bytes;
         } catch {
           for (const entry of fs.readdirSync(hotBaseDir)) {
@@ -1933,7 +1935,7 @@ class RuntimeManager extends EventEmitter {
         const protectedDirs = new Set();
         const protectVersionName = (rawVer) => {
           const cleanVer = String(rawVer || "").replace(/^v/i, "").trim();
-          if (cleanVer && /^\d+\.\d+\.\d+/.test(cleanVer)) {
+          if (cleanVer && !/[\\/]/.test(cleanVer)) {
             protectedDirs.add(normKey(path.join(hotPaths.versionsDir, `v${cleanVer}`)));
           }
         };
@@ -1945,11 +1947,8 @@ class RuntimeManager extends EventEmitter {
         try {
           if (fs.existsSync(hotPaths.activeFile)) {
             const activeMeta = JSON.parse(fs.readFileSync(hotPaths.activeFile, "utf8"));
-            if (activeMeta?.appDir) {
-              protectedDirs.add(normKey(activeMeta.appDir));
-            }
-            if (activeMeta?.dir) {
-              protectedDirs.add(normKey(activeMeta.dir));
+            for (const cand of [activeMeta?.appDir, activeMeta?.dir]) {
+              if (cand) protectedDirs.add(normKey(cand));
             }
             if (activeMeta?.version) {
               protectVersionName(activeMeta.version);
