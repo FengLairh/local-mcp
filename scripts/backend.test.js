@@ -4314,9 +4314,12 @@ test("L2 bundled desktop runtime discovery and ZCode .cjs execution work without
     await mkdir(path.dirname(f), { recursive: true });
     await writeFile(f, "stub");
   }
+  const zcodeLog = path.join(dir, "zcode-calls.jsonl");
   await mkdir(path.dirname(zcodeShim), { recursive: true });
   await writeFile(zcodeShim, [
+    "const fs = require('node:fs');",
     "const args = process.argv.slice(2);",
+    `fs.appendFileSync(${JSON.stringify(zcodeLog)}, JSON.stringify(args) + '\\n');`,
     "if (args.includes('--resume')) { console.log(JSON.stringify({ sessionId: 'sess_z2', result: 'zcode resumed: ' + args[args.length - 1] })); }",
     "else { console.log(JSON.stringify({ sessionId: 'sess_z1', result: 'zcode ok: ' + args[args.length - 1] })); }",
   ].join("\n"));
@@ -4344,6 +4347,21 @@ test("L2 bundled desktop runtime discovery and ZCode .cjs execution work without
   const pushed = await hub.notifyOrInbox({ action: "send", to_agent: "zcode:sess_z1", message: "step 2" });
   assert.equal(pushed.delivery, "push");
   assert.equal(pushed.transport, "zcode_cli");
+
+  let callLines = [];
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const raw = await readFile(zcodeLog, "utf8");
+      callLines = raw.trim().split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+      if (callLines.length >= 2) break;
+    } catch {}
+    await delay(50);
+  }
+  assert.equal(callLines.length, 2);
+  assert.ok(callLines[1].includes("--resume"));
+  assert.ok(callLines[1].includes("sess_z1"));
+  assert.ok(callLines[1].includes("step 2"));
+  await delay(150);
 });
 
 test("L3 CUA foreground injection locates chat input, escalates background_unavailable, and routes closed desktop windows", async t => {
