@@ -1,35 +1,35 @@
 {
-  "version": "0.1.17",
+  "version": "0.1.18",
   "releasedAt": "2026-12-09",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "升级多引擎前台直发与连发协同：Antigravity 优先走桌面端原生 agentapi（支持 --as-user 前台直发与旧版自动降级，并修复已有会话跨会话推送环境隔离与旧回复基线误判），Codex 优先原生 codex queue --resume 并平滑降级 codex exec resume",
-    "扩展多引擎续跑与会话发现路由：新增 OpenCode（HTTP 实时前台直推 + CLI 回退）、升级 DSH 与 WorkBuddy/CodeBuddy、补齐 Gemini CLI --resume 续跑，支持 agent_list 多引擎会话发现与 <engine>:<sessionId> 直接连发并联动 /ui SSE 实时刷新",
-    "重构全局 localmcp-mesh 技能为运行时动态能力自省模式：三语 SKILL.md 去除静态工具清单并自动写入无需 cd 的绝对路径，mesh.mjs 完整支持 8 个子命令、无硬编码协议版本且全程脱敏 secret-key"
+    "建立统一 L1/L2/L3 多引擎阶梯路由：优先原生协议（agentapi / codex queue / OpenCode HTTP），缺失独立 CLI 时自动发现桌面应用内嵌运行时（WindowsApps Codex/Claude、ZCode .cjs、DeepSeek Harness CLI 等），无热推 IPC 的桌面窗口支持 CUA UI 前台注入并暴露 bundledBin 与 windowDetected 状态",
+    "强化桌面窗口 CUA 自动化推送与资源回收：支持 UIA 聊天输入框定位、background_unavailable 自动升级 foreground 激活与剪贴板中英文写入恢复，并优化 cua-driver 子进程句柄空闲释放与 LocalMCP 安装目录发现",
+    "升级 05 技能页默认主目录锁定与 MCP 技能暴露精细开关（仅隔离指令/状态暴露而不改动磁盘文件），同步在三语 localmcp-mesh 技能文档中补齐新引擎能力引导"
   ],
   "notesI18n": {
     "zh": [
-      "升级多引擎前台直发与连发协同：Antigravity 优先走桌面端原生 agentapi（支持 --as-user 前台直发与旧版自动降级，并修复已有会话跨会话推送环境隔离与旧回复基线误判），Codex 优先原生 codex queue --resume 并平滑降级 codex exec resume",
-      "扩展多引擎续跑与会话发现路由：新增 OpenCode（HTTP 实时前台直推 + CLI 回退）、升级 DSH 与 WorkBuddy/CodeBuddy、补齐 Gemini CLI --resume 续跑，支持 agent_list 多引擎会话发现与 <engine>:<sessionId> 直接连发并联动 /ui SSE 实时刷新",
-      "重构全局 localmcp-mesh 技能为运行时动态能力自省模式：三语 SKILL.md 去除静态工具清单并自动写入无需 cd 的绝对路径，mesh.mjs 完整支持 8 个子命令、无硬编码协议版本且全程脱敏 secret-key"
+      "建立统一 L1/L2/L3 多引擎阶梯路由：优先原生协议（agentapi / codex queue / OpenCode HTTP），缺失独立 CLI 时自动发现桌面应用内嵌运行时（WindowsApps Codex/Claude、ZCode .cjs、DeepSeek Harness CLI 等），无热推 IPC 的桌面窗口支持 CUA UI 前台注入并暴露 bundledBin 与 windowDetected 状态",
+      "强化桌面窗口 CUA 自动化推送与资源回收：支持 UIA 聊天输入框定位、background_unavailable 自动升级 foreground 激活与剪贴板中英文写入恢复，并优化 cua-driver 子进程句柄空闲释放与 LocalMCP 安装目录发现",
+      "升级 05 技能页默认主目录锁定与 MCP 技能暴露精细开关（仅隔离指令/状态暴露而不改动磁盘文件），同步在三语 localmcp-mesh 技能文档中补齐新引擎能力引导"
     ],
     "en": [
-      "Upgraded multi-engine foreground push & follow-up orchestration: Antigravity now prefers desktop agentapi with --as-user live foreground delivery, legacy fallback, isolated env and baseline anti-stale protection; Codex prefers native codex queue --resume with graceful codex exec resume fallback",
-      "Expanded multi-engine session discovery & routing: added OpenCode (live HTTP foreground push + CLI fallback), upgraded DSH and WorkBuddy/CodeBuddy, enabled Gemini CLI --resume, unified <engine>:<sessionId> direct messaging, and wired real-time /ui SSE refresh",
-      "Refactored global localmcp-mesh skill to dynamic runtime capability introspection: trilingual SKILL.md embeds no-cd absolute script paths without hardcoded tool lists, and mesh.mjs supports all 8 subcommands without hardcoded protocol versions while strictly redacting secret-key"
+      "Added unified L1/L2/L3 multi-engine routing ladder: native local protocols first, automatic bundled desktop runtime discovery without PATH CLIs (WindowsApps Codex/Claude, ZCode .cjs, DeepSeek Harness CLI), CUA UI foreground injection for open desktop IDEs, plus bundledBin and windowDetected metadata",
+      "Hardened desktop CUA foreground push and lifecycle hygiene: UIA chat-box matching, automatic background_unavailable escalation to foreground input, Unicode clipboard injection with restore, and idle-unref lifecycle cleanup for bundled cua-driver",
+      "Upgraded Skills page primary directory lock and per-skill MCP exposure toggles (isolating instructions and computer_status without mutating disk files), while updating trilingual localmcp-mesh capability guidance"
     ],
     "ja": [
-      "マルチエンジンのフォアグラウンド即時送信・連続追問を強化：Antigravity はデスクトップ版 agentapi（--as-user 即時送信・旧版自動フォールバック・環境分離・旧返信誤判定防止）を優先し、Codex はネイティブ codex queue --resume 優先＋codex exec resume 自動降格に対応",
-      "マルチエンジンのセッション検出と継続送信を拡張：OpenCode（HTTP リアルタイム送信＋CLI フォールバック）を追加し、DSH・WorkBuddy/CodeBuddy・Gemini CLI --resume に対応。<engine>:<sessionId> 指定送信と /ui SSE 即時更新を連携",
-      "グローバル localmcp-mesh スキルを動的機能イントロスペクション方式へ刷新：3 言語 SKILL.md から固定ツール一覧を廃止して cd 不要の絶対パスを自動埋め込み、mesh.mjs は 8 サブコマンド全対応・プロトコル版固定廃止・secret-key 完全秘匿を実現"
+      "L1/L2/L3 統合多エンジンルーティングを構築：ネイティブプロトコル優先に加え、独立 CLI 不在時はデスクトップアプリ内蔵ランタイム（WindowsApps Codex/Claude、ZCode .cjs、DeepSeek Harness CLI）を自動検出し、開いているデスクトップウィンドウへの CUA UI フォアグラウンド送信と bundledBin・windowDetected 表示に対応",
+      "デスクトップ CUA 自動送信とプロセス制御を強化：UIA チャット入力欄の特定、background_unavailable 時の自動フォアグラウンド昇格、クリップボード経由の多言語入力復元、および cua-driver アイドル解放を実装",
+      "05 スキルページの既定ディレクトリ固定と MCP スキル公開の個別制御（ディスクを変更せず instructions と computer_status のみ制御）を追加し、3 言語 localmcp-mesh ドキュメントを最新化"
     ]
   },
   "downloads": {
-    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/patch-LocalMCP-0.1.17-app-patch.zip",
-    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/patch-manifest.json",
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.17/LocalMCP-0.1.17-mac-arm64.dmg"
+    "patch": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/patch-LocalMCP-0.1.18-app-patch.zip",
+    "patchManifest": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/patch-manifest.json",
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.1.18/LocalMCP-0.1.18-mac-arm64.dmg"
   }
 }
