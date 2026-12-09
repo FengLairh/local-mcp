@@ -5564,3 +5564,244 @@ test("Claude Code live inbox wakeup (claude_inbox), per-session inboxArmed, mesh
 
   await delay(450);
 });
+
+test("MCP availability hints (issue + nextStep) cover all issue categories for zcode and claude using isolated fixtures", async t => {
+  const { buildMeshSkillFiles } = await import("../src/core/mesh.js");
+  const { resolveExecutableWithOrigin } = await import("../src/agents/availability.js");
+  const dir = await realpath(await temporary(t));
+  const emptyPathDir = path.join(dir, "empty-path");
+  const onPathDir = path.join(dir, "on-path");
+  const offPathDir = path.join(dir, "off-path");
+  await mkdir(emptyPathDir, { recursive: true });
+  await mkdir(onPathDir, { recursive: true });
+  await mkdir(offPathDir, { recursive: true });
+
+  const noCuaClient = { listWindows: async () => [], sendToWindow: async () => { throw new Error("no cua"); } };
+  const baseEnv = {
+    PATH: emptyPathDir,
+    LOCALAPPDATA: path.join(dir, "empty-localappdata"),
+    APPDATA: path.join(dir, "empty-appdata"),
+    ProgramFiles: path.join(dir, "empty-progfiles"),
+    LOCALMCP_DISABLE_EVERYTHING_PROBE: "1",
+  };
+
+  // 1. ZCode: not_installed
+  const zHomeEmpty = path.join(dir, "zhome-empty");
+  await mkdir(zHomeEmpty, { recursive: true });
+  const zNotInstalled = createZCodeAdapter({
+    findBin: () => "",
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zHomeEmpty,
+    inboxRoot: "",
+  }).probe();
+  assert.equal(zNotInstalled.installed, false);
+  assert.equal(zNotInstalled.issue, "not_installed");
+  assert.match(zNotInstalled.nextStep, /zcode\.bigmodel\.cn/i);
+
+  // 2. ZCode: not_logged_in (entry.cjs exists, no provider_config.json)
+  const zHomeUnauth = path.join(dir, "zhome-unauth");
+  const zEntry = path.join(zHomeUnauth, ".zcode", "cli-shim", "entry.cjs");
+  await mkdir(path.dirname(zEntry), { recursive: true });
+  await writeFile(zEntry, "// fake entry\n", "utf8");
+  const zNotLoggedIn = createZCodeAdapter({
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zHomeUnauth,
+    inboxRoot: "",
+  }).probe();
+  assert.equal(zNotLoggedIn.installed, true);
+  assert.equal(zNotLoggedIn.executable, zEntry);
+  assert.equal(zNotLoggedIn.issue, "not_logged_in");
+  assert.match(zNotLoggedIn.nextStep, /login bigmodel/i);
+  assert.ok(zNotLoggedIn.nextStep.includes(zEntry));
+
+  // 3. ZCode: not_configured (credentials present, missing defaultModelSelection)
+  const zHomeNoModel = path.join(dir, "zhome-nomodel");
+  const zEntry2 = path.join(zHomeNoModel, ".zcode", "cli-shim", "entry.cjs");
+  const zCfgPath2 = path.join(zHomeNoModel, ".zcode", "cli", "provider_config.json");
+  await mkdir(path.dirname(zEntry2), { recursive: true });
+  await mkdir(path.dirname(zCfgPath2), { recursive: true });
+  await writeFile(zEntry2, "// fake entry\n", "utf8");
+  await writeFile(zCfgPath2, JSON.stringify({ providers: { bigmodel: { apiKey: "test-key" } } }), "utf8");
+  const zNotConfigured = createZCodeAdapter({
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zHomeNoModel,
+    inboxRoot: "",
+  }).probe();
+  assert.equal(zNotConfigured.issue, "not_configured");
+  assert.match(zNotConfigured.nextStep, /defaultModelSelection/i);
+
+  // 4. ZCode: not_on_path (logged in + configured, entry.cjs exists, zcode not on PATH)
+  const zHomeReadyOffPath = path.join(dir, "zhome-offpath");
+  const zEntry3 = path.join(zHomeReadyOffPath, ".zcode", "cli-shim", "entry.cjs");
+  const zCfgPath3 = path.join(zHomeReadyOffPath, ".zcode", "cli", "provider_config.json");
+  await mkdir(path.dirname(zEntry3), { recursive: true });
+  await mkdir(path.dirname(zCfgPath3), { recursive: true });
+  await writeFile(zEntry3, "// fake entry\n", "utf8");
+  await writeFile(
+    zCfgPath3,
+    JSON.stringify({
+      defaultModelSelection: { provider: "bigmodel", model: "glm-4.5" },
+      providers: { bigmodel: { apiKey: "test-key" } },
+    }),
+    "utf8"
+  );
+  const zNotOnPath = createZCodeAdapter({
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zHomeReadyOffPath,
+    inboxRoot: "",
+  }).probe();
+  assert.equal(zNotOnPath.issue, "not_on_path");
+  assert.match(zNotOnPath.nextStep, /zcode\.cmd/i);
+  assert.ok(zNotOnPath.nextStep.includes(zEntry3));
+
+  // 5. ZCode: not_running (data dir exists, no CLI entry, no window)
+  const zHomeNotRunning = path.join(dir, "zhome-notrunning");
+  await mkdir(path.join(zHomeNotRunning, ".zcode"), { recursive: true });
+  const zNotRunning = createZCodeAdapter({
+    findBin: () => "",
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: zHomeNotRunning,
+    inboxRoot: "",
+  }).probe();
+  assert.equal(zNotRunning.installed, true);
+  assert.equal(zNotRunning.available, false);
+  assert.equal(zNotRunning.issue, "not_running");
+
+  // 6. Claude: not_installed
+  const cHomeEmpty = path.join(dir, "chome-empty");
+  await mkdir(cHomeEmpty, { recursive: true });
+  const cNotInstalled = createClaudeAdapter({
+    findBin: () => "",
+    cuaClient: noCuaClient,
+    env: baseEnv,
+    homeDir: cHomeEmpty,
+  }).probe();
+  assert.equal(cNotInstalled.installed, false);
+  assert.equal(cNotInstalled.issue, "not_installed");
+  assert.match(cNotInstalled.nextStep, /@anthropic-ai\/claude-code/i);
+
+  // 7. Claude: not_logged_in
+  const binExt = process.platform === "win32" ? ".cmd" : "";
+  const claudeOnPathBin = path.join(onPathDir, `claude${binExt}`);
+  await writeFile(claudeOnPathBin, "echo ok\n", "utf8");
+  const cNotLoggedIn = createClaudeAdapter({
+    cuaClient: noCuaClient,
+    env: { ...baseEnv, PATH: onPathDir },
+    homeDir: cHomeEmpty,
+    authStatusFn: () => ({ loggedIn: false }),
+  }).probe();
+  assert.equal(cNotLoggedIn.installed, true);
+  assert.equal(cNotLoggedIn.issue, "not_logged_in");
+  assert.match(cNotLoggedIn.nextStep, /claude login/i);
+
+  // 8. Claude: not_on_path (discovered via NPM_CONFIG_PREFIX, logged in via env key)
+  const claudeOffPathBin = path.join(offPathDir, `claude${binExt}`);
+  await writeFile(claudeOffPathBin, "echo ok\n", "utf8");
+  const cNotOnPath = createClaudeAdapter({
+    cuaClient: noCuaClient,
+    env: { ...baseEnv, NPM_CONFIG_PREFIX: offPathDir, ANTHROPIC_API_KEY: "sk-test-fixture" },
+    homeDir: cHomeEmpty,
+  }).probe();
+  assert.equal(cNotOnPath.executable, claudeOffPathBin);
+  assert.equal(cNotOnPath.issue, "not_on_path");
+  assert.ok(cNotOnPath.nextStep.includes(offPathDir));
+
+  // 9. Claude: ready (on PATH + logged in -> issue === null)
+  const cReady = createClaudeAdapter({
+    cuaClient: noCuaClient,
+    env: { ...baseEnv, PATH: onPathDir, ANTHROPIC_API_KEY: "sk-test-fixture" },
+    homeDir: cHomeEmpty,
+  }).probe();
+  assert.equal(cReady.issue, null);
+  assert.equal(cReady.nextStep, "");
+
+  // 10. resolveExecutableWithOrigin optional everything-search fallback (mocked)
+  if (process.platform === "win32") {
+    const evBin = path.join(dir, "ev-tool.exe");
+    const evScript = path.join(dir, "fake-search.py");
+    await writeFile(evBin, "MZ", "utf8");
+    await writeFile(evScript, "# fake", "utf8");
+    const evRes = resolveExecutableWithOrigin(["ev-tool"], [], {
+      env: { PATH: emptyPathDir, LOCALMCP_EVERYTHING_SEARCH_SCRIPT: evScript },
+      home: cHomeEmpty,
+      allowEverything: true,
+      execSyncFn: () => `${evBin}\n`,
+    });
+    assert.equal(evRes.path, evBin);
+    assert.equal(evRes.onPath, false);
+    assert.equal(evRes.source, "everything");
+  }
+
+  // 11. MCP tool response surfaces structured issue + nextStep on unavailable engine dispatch
+  const stateDir = path.join(dir, "state");
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: { SECRET_KEY: randomUUID(), ALLOW_AGENTS: "1" },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(stateDir, "tasks"),
+    defaultCwd: dir,
+    homeDir: cHomeEmpty,
+    providers: new Map([
+      [
+        "claude",
+        createClaudeAdapter({
+          findBin: () => "",
+          cuaClient: noCuaClient,
+          env: baseEnv,
+          homeDir: cHomeEmpty,
+        }),
+      ],
+    ]),
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: path.join(stateDir, "audit") }),
+    agentHub: hub,
+  });
+  const dispatchErr = await registry.callTool(
+    { params: { name: "agent_dispatch", arguments: { engine: "claude", prompt: "hello" } } },
+    { kind: "secret-key" }
+  );
+  assert.equal(dispatchErr.isError, true);
+  assert.equal(dispatchErr.structuredContent?.issue, "not_installed");
+  assert.match(dispatchErr.structuredContent?.nextStep || "", /@anthropic-ai\/claude-code/i);
+
+  // 12. mesh.mjs returns non-zero exit + structured JSON { issue: "not_running", nextStep } when LocalMCP unreachable
+  const skillDir = path.join(dir, "skill");
+  await mkdir(skillDir, { recursive: true });
+  const files = buildMeshSkillFiles("zh", { skillDir });
+  for (const [name, content] of Object.entries(files)) {
+    await writeFile(path.join(skillDir, name), content, "utf8");
+  }
+  const meshEnv = {
+    ...process.env,
+    USERPROFILE: cHomeEmpty,
+    HOME: cHomeEmpty,
+    APPDATA: path.join(cHomeEmpty, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(cHomeEmpty, "AppData", "Local"),
+    LOCALMCP_NO_AUTOSTART: "1",
+  };
+  delete meshEnv.LOCALMCP_URL;
+  let meshErrObj = null;
+  try {
+    await execFileAsync(process.execPath, [path.join(skillDir, "mesh.mjs"), "list"], {
+      env: meshEnv,
+      timeout: 10_000,
+      windowsHide: true,
+    });
+  } catch (err) {
+    assert.notEqual(err.code, 0);
+    meshErrObj = JSON.parse(String(err.stderr || "").trim());
+  }
+  assert.ok(meshErrObj);
+  assert.equal(meshErrObj.ok, false);
+  assert.equal(meshErrObj.issue, "not_running");
+  assert.match(meshErrObj.nextStep, /localmcp|@local-mcp\/cli/i);
+});

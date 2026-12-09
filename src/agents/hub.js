@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import os from "node:os";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
+import { createStructuredError, evaluateEngineAvailability, findExecutableOnPath } from "./availability.js";
 import {
   scanAntigravitySessions,
   scanClaudeSessions,
@@ -93,7 +94,24 @@ export class AgentHub {
     }
     const out = [];
     for (const provider of this.providers.values()) {
-      out.push(provider.probe());
+      const raw = provider.probe();
+      if (raw && (raw.issue !== undefined || raw.nextStep !== undefined)) {
+        out.push({
+          ...raw,
+          issue: raw.issue ?? null,
+          nextStep: raw.nextStep ?? "",
+        });
+      } else if (raw) {
+        const binName = raw.engine === "antigravity" ? ["agy"] : [raw.engine];
+        const onPath = raw.executable ? Boolean(findExecutableOnPath(binName)) : true;
+        const availability = evaluateEngineAvailability(raw, {
+          onPath,
+          cliEntry: raw.executable || "",
+          home: this.homeDir,
+          skipLiveAuthCommand: true,
+        });
+        out.push({ ...raw, ...availability });
+      }
     }
     this._probeCache = { at: now, value: out };
     return out;
@@ -521,18 +539,29 @@ export class AgentHub {
         const available = this.probeEngines()
           .filter((e) => e.available)
           .map((e) => e.engine);
-        throw new Error(
+        const availability = evaluateEngineAvailability({ engine: requestedEngine, installed: false, available: false });
+        throw createStructuredError(
           `No available local agent engine matched '${requestedEngine}'. Available engines: ${
             available.length ? available.join(", ") : "none"
-          }.`
+          }.`,
+          { engine: requestedEngine, issue: availability.issue, nextStep: availability.nextStep }
         );
       }
       const provider = this.providers.get(resolvedEngine);
       if (typeof provider.refreshProbe === "function") {
         await provider.refreshProbe().catch(() => {});
       }
-      if (!provider.probe().available) {
-        throw new Error(`Engine '${resolvedEngine}' is not available: ${provider.probe().detail}`);
+      const latestProbe = provider.probe();
+      if (!latestProbe.available) {
+        const availability =
+          latestProbe.issue !== undefined
+            ? { issue: latestProbe.issue, nextStep: latestProbe.nextStep || "" }
+            : evaluateEngineAvailability(latestProbe, { home: this.homeDir, skipLiveAuthCommand: true });
+        throw createStructuredError(`Engine '${resolvedEngine}' is not available: ${latestProbe.detail}`, {
+          engine: resolvedEngine,
+          issue: availability.issue || "not_running",
+          nextStep: availability.nextStep || "",
+        });
       }
 
       task = this.store.createTask({

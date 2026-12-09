@@ -18,6 +18,14 @@ import {
   resolveEngineInboxRoot,
   resolveZCodeInboxRoot,
 } from "./zcode-inbox.js";
+import {
+  createStructuredError,
+  evaluateEngineAvailability,
+  findExecutableOnPath,
+  findNvmAndNpmGlobalDirs,
+  inspectClaudeAuth,
+  resolveExecutableWithOrigin,
+} from "./availability.js";
 
 const execFileAsync = promisify(execFile);
 const PLATFORM = os.platform();
@@ -127,7 +135,7 @@ function findExecutable(baseNames, extraCandidates = []) {
     if (cand && existsSync(cand)) return cand;
   }
   const exts = PLATFORM === "win32" ? [".exe", ".cmd", ".bat", ""] : [""];
-  const dirs = commonBinDirs();
+  const dirs = Array.from(new Set([...commonBinDirs(), ...findNvmAndNpmGlobalDirs()]));
   for (const dir of dirs) {
     for (const base of baseNames) {
       for (const ext of exts) {
@@ -1449,10 +1457,26 @@ export function createClaudeAdapter({
   cuaClient,
   inboxRoot,
   inboxWaitMs,
+  env: envOverride,
+  homeDir: homeDirOverride,
+  authStatusFn,
 } = {}) {
   const winState = createWindowProbeState("claude", { cuaClient });
-  const findBin = () =>
-    typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["claude"], findBundledClaudeCandidates());
+  const effectiveEnv = envOverride || process.env;
+  const effectiveHome = homeDirOverride || os.homedir();
+  const resolveClaudeBin = () => {
+    if (typeof findBinOverride === "function") {
+      const custom = findBinOverride();
+      const onPath = Boolean(custom && findExecutableOnPath(["claude"], { env: effectiveEnv }));
+      return { path: custom || "", onPath };
+    }
+    return resolveExecutableWithOrigin(
+      ["claude"],
+      findBundledClaudeCandidates({ home: effectiveHome, env: effectiveEnv }),
+      { env: effectiveEnv, home: effectiveHome, allowEverything: true }
+    );
+  };
+  const findBin = () => resolveClaudeBin().path;
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
   const skipImplicitInboxScan =
     !inboxRoot &&
@@ -1525,9 +1549,10 @@ export function createClaudeAdapter({
       await winState.refresh(opts);
     },
     probe() {
-      const bin = findBin();
-      const desktopExe = typeof findBinOverride === "function" ? "" : findBundledAppExecutable("claude");
-      const dataDir = path.join(os.homedir(), ".claude");
+      const binRes = resolveClaudeBin();
+      const bin = binRes.path;
+      const desktopExe = typeof findBinOverride === "function" ? "" : findBundledAppExecutable("claude", { home: effectiveHome, env: effectiveEnv });
+      const dataDir = path.join(effectiveHome, ".claude");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const armed = getArmedSessions();
@@ -1540,7 +1565,7 @@ export function createClaudeAdapter({
         : bin
         ? "claude_cli"
         : "none";
-      return {
+      const baseProbe = {
         engine: "claude",
         available,
         installed: Boolean(inboxArmed || bin || desktopExe || existsSync(dataDir) || windowDetected),
@@ -1572,6 +1597,23 @@ export function createClaudeAdapter({
           ? "Claude Desktop installed (open window or install Claude Code CLI)"
           : "Claude Code CLI not installed",
       };
+      const claudeAuth = bin
+        ? inspectClaudeAuth({
+            bin,
+            home: effectiveHome,
+            env: effectiveEnv,
+            authStatusFn,
+            skipLiveAuthCommand: typeof findBinOverride === "function" && typeof authStatusFn !== "function",
+          })
+        : undefined;
+      const availability = evaluateEngineAvailability(baseProbe, {
+        onPath: binRes.onPath,
+        cliEntry: bin,
+        home: effectiveHome,
+        env: effectiveEnv,
+        claudeAuth,
+      });
+      return { ...baseProbe, ...availability };
     },
     async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
       const bin = findBin();
@@ -2760,10 +2802,25 @@ export function createZCodeAdapter({
   cuaClient,
   inboxRoot: inboxRootOverride,
   inboxWaitMs,
+  env: envOverride,
+  homeDir: homeDirOverride,
 } = {}) {
   const winState = createWindowProbeState("zcode", { cuaClient });
-  const findBin = () =>
-    typeof findBinOverride === "function" ? findBinOverride() : findExecutable(["zcode"], findBundledZCodeCandidates());
+  const effectiveEnv = envOverride || process.env;
+  const effectiveHome = homeDirOverride || os.homedir();
+  const resolveZCodeBin = () => {
+    if (typeof findBinOverride === "function") {
+      const custom = findBinOverride();
+      const onPath = Boolean(custom && findExecutableOnPath(["zcode"], { env: effectiveEnv }));
+      return { path: custom || "", onPath };
+    }
+    return resolveExecutableWithOrigin(
+      ["zcode"],
+      findBundledZCodeCandidates({ home: effectiveHome, env: effectiveEnv }),
+      { env: effectiveEnv, home: effectiveHome, allowEverything: false }
+    );
+  };
+  const findBin = () => resolveZCodeBin().path;
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
   const skipImplicitInboxScan =
     inboxRootOverride === undefined &&
@@ -2828,16 +2885,17 @@ export function createZCodeAdapter({
       await winState.refresh(opts);
     },
     probe() {
-      const bin = findBin();
-      const desktopExe = typeof findBinOverride === "function" ? "" : findBundledAppExecutable("zcode");
-      const dataDir = path.join(os.homedir(), ".zcode");
+      const binRes = resolveZCodeBin();
+      const bin = binRes.path;
+      const desktopExe = typeof findBinOverride === "function" ? "" : findBundledAppExecutable("zcode", { home: effectiveHome, env: effectiveEnv });
+      const dataDir = path.join(effectiveHome, ".zcode");
       const win = winState.get();
       const windowDetected = Boolean(win.detected);
       const armedSessions = effectiveInboxRoot ? listArmedZCodeSessions({ inboxRoot: effectiveInboxRoot }) : [];
       const inboxArmed = armedSessions.length > 0;
       const available = Boolean(inboxArmed || bin || windowDetected);
       const transport = inboxArmed ? "zcode_inbox" : windowDetected ? "cua_ui" : bin ? "zcode_cli" : "inbox";
-      return {
+      const baseProbe = {
         engine: "zcode",
         available,
         installed: Boolean(inboxArmed || bin || desktopExe || existsSync(dataDir) || windowDetected),
@@ -2870,6 +2928,13 @@ export function createZCodeAdapter({
           ? `ZCode CLI runtime detected (${path.basename(bin)})`
           : "ZCode not available",
       };
+      const availability = evaluateEngineAvailability(baseProbe, {
+        onPath: binRes.onPath,
+        cliEntry: bin,
+        home: effectiveHome,
+        env: effectiveEnv,
+      });
+      return { ...baseProbe, ...availability };
     },
     async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
       const bin = findBin();

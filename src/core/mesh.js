@@ -610,8 +610,16 @@ try {
       console.log(JSON.stringify(direct, null, 2));
       process.exit(0);
     }
-    const extra = direct?.directFallbackError ? " Direct zcode_inbox fallback failed: " + direct.directFallbackError : "";
-    throw new Error("No running LocalMCP Desktop or headless CLI daemon found and auto-start was unavailable." + extra);
+    const extra = direct?.directFallbackError ? " Direct inbox fallback failed: " + direct.directFallbackError : "";
+    const notRunningPayload = {
+      ok: false,
+      issue: "not_running",
+      error: "No running LocalMCP Desktop or headless CLI daemon found and auto-start was unavailable." + extra,
+      nextStep:
+        "LocalMCP 服务未运行且自动拉起失败。请先启动 LocalMCP 桌面端，或在终端运行无头服务：npx @local-mcp/cli start --full-control --tunnel local --daemon（或运行本机 localmcp start --full-control --tunnel local --daemon）。",
+    };
+    console.error(redactSecrets(JSON.stringify(notRunningPayload, null, 2), activeSecret));
+    process.exit(1);
   }
   activeSecret = target.secretKey;
   const headers = {
@@ -621,20 +629,34 @@ try {
   if (target.secretKey) {
     headers["x-secret-key"] = target.secretKey;
   }
-  const response = await fetch(target.url, {
-    method: "POST",
-    redirect: "error",
-    headers,
-    body: JSON.stringify({
-      id: 1,
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: {
-        name: toolName,
-        arguments: toolArgs,
-      },
-    }),
-  });
+  let response;
+  try {
+    response = await fetch(target.url, {
+      method: "POST",
+      redirect: "error",
+      headers,
+      body: JSON.stringify({
+        id: 1,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: {
+          name: toolName,
+          arguments: toolArgs,
+        },
+      }),
+    });
+  } catch (fetchErr) {
+    const fetchMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+    const errPayload = {
+      ok: false,
+      issue: "not_running",
+      error: "Failed to reach LocalMCP endpoint (" + target.url + "): " + fetchMsg,
+      nextStep:
+        "LocalMCP 本地服务当前不可达。请检查 LocalMCP 桌面端是否正在运行，或在终端执行：npx @local-mcp/cli start --full-control --tunnel local --daemon。",
+    };
+    console.error(redactSecrets(JSON.stringify(errPayload, null, 2), activeSecret));
+    process.exit(1);
+  }
   if (!response.ok) throw new Error("LocalMCP HTTP " + response.status);
   const data = await response.json();
   if (data.error || data.result?.isError) process.exitCode = 1;
