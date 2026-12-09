@@ -1138,11 +1138,14 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
     installerPath: path.join(dir, "setup.bin"),
     currentPid: 42424,
     relaunchArgs: ["--silent", "--reconnect-once"],
-    env: { LOCALAPPDATA: path.join(dir, "LocalAppData") },
+    env: { LOCALAPPDATA: path.join(dir, "LocalAppData"), LOCAL_MCP_HOT_OVERRIDE_ACTIVE: "0.1.19" },
     spawnFn: fakeSpawn,
     tmpDir: dir,
   });
   assert.ok(winRes.targetExe.endsWith(path.join("Programs", "LocalMCP", "LocalMCP.exe")));
+  assert.equal(spawned[0].cmd, "wscript.exe");
+  assert.equal(spawned[0].opts.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE, undefined);
+  assert.ok((await stat(winRes.vbsPath)).isFile());
   const winMsiRes = hu.launchWindowsSilentInstaller({
     installerPath: path.join(dir, "LocalMCP-win-x64.msi"),
     currentPid: 42425,

@@ -708,8 +708,29 @@ function buildWindowsSilentUpdateScript() {
     "  }",
     "  Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue",
     "}",
+    "if ($env:__MCP_UPD_VBS) { Remove-Item -LiteralPath $env:__MCP_UPD_VBS -Force -ErrorAction SilentlyContinue }",
     "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
   ].join("\r\n");
+}
+
+function spawnDetachedWindowsPsScript({ scriptPath, env = process.env, spawnFn = spawn }) {
+  const vbsPath = `${scriptPath}.vbs`;
+  const vbsBody = [
+    'Set sh = CreateObject("WScript.Shell")',
+    'sh.Run "powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & WScript.Arguments(0) & """", 0, False',
+  ].join("\r\n") + "\r\n";
+  fs.writeFileSync(vbsPath, vbsBody, "ascii");
+  const childEnv = { ...env, __MCP_UPD_VBS: vbsPath };
+  delete childEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  delete childEnv.LOCAL_MCP_BUNDLED_APP_DIR;
+  const child = spawnFn("wscript.exe", ["//B", "//NoLogo", vbsPath, scriptPath], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env: childEnv,
+  });
+  child?.unref?.();
+  return { vbsPath, child };
 }
 
 function launchWindowsSilentInstaller({
@@ -725,24 +746,18 @@ function launchWindowsSilentInstaller({
   const targetExe = path.join(localAppData, "Programs", isMsi ? "local-mcp" : "LocalMCP", "LocalMCP.exe");
   const scriptPath = path.join(tmpDir, `localmcp-win-update-${Date.now()}.ps1`);
   fs.writeFileSync(scriptPath, "\uFEFF" + buildWindowsSilentUpdateScript() + "\r\n", "utf8");
-  const child = spawnFn(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: {
-        ...env,
-        __MCP_UPD_PID: String(currentPid),
-        __MCP_UPD_INSTALLER: installerPath,
-        __MCP_UPD_TARGET_EXE: targetExe,
-        __MCP_UPD_ARGS_JSON: JSON.stringify(Array.isArray(relaunchArgs) ? relaunchArgs : []),
-      },
-    }
-  );
-  child?.unref?.();
-  return { scriptPath, targetExe };
+  const { vbsPath } = spawnDetachedWindowsPsScript({
+    scriptPath,
+    spawnFn,
+    env: {
+      ...env,
+      __MCP_UPD_PID: String(currentPid),
+      __MCP_UPD_INSTALLER: installerPath,
+      __MCP_UPD_TARGET_EXE: targetExe,
+      __MCP_UPD_ARGS_JSON: JSON.stringify(Array.isArray(relaunchArgs) ? relaunchArgs : []),
+    },
+  });
+  return { scriptPath, vbsPath, targetExe };
 }
 
 function cleanupLegacyProgramFilesInstall({
@@ -1099,6 +1114,7 @@ function buildWindowsUninstallScript() {
     "if ($purgeAll -and $dataDir -and (Test-Path -LiteralPath $dataDir)) {",
     "  Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue",
     "}",
+    "if ($env:__MCP_UPD_VBS) { Remove-Item -LiteralPath $env:__MCP_UPD_VBS -Force -ErrorAction SilentlyContinue }",
     "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
   ].join("\r\n");
 }
@@ -1114,24 +1130,18 @@ function launchWindowsUninstallScript({
 }) {
   const scriptPath = path.join(tmpDir, `localmcp-win-uninstall-${Date.now()}.ps1`);
   fs.writeFileSync(scriptPath, "\uFEFF" + buildWindowsUninstallScript() + "\r\n", "utf8");
-  const child = spawnFn(
-    "powershell.exe",
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: {
-        ...env,
-        __MCP_UNINST_PID: String(currentPid),
-        __MCP_UNINST_INSTALL_DIR: String(installDir || ""),
-        __MCP_UNINST_DATA_DIR: String(dataDir || ""),
-        __MCP_UNINST_PURGE: purgeAllData ? "1" : "0",
-      },
-    }
-  );
-  child?.unref?.();
-  return { scriptPath, installDir, dataDir, purgeAllData: Boolean(purgeAllData) };
+  const { vbsPath } = spawnDetachedWindowsPsScript({
+    scriptPath,
+    spawnFn,
+    env: {
+      ...env,
+      __MCP_UNINST_PID: String(currentPid),
+      __MCP_UNINST_INSTALL_DIR: String(installDir || ""),
+      __MCP_UNINST_DATA_DIR: String(dataDir || ""),
+      __MCP_UNINST_PURGE: purgeAllData ? "1" : "0",
+    },
+  });
+  return { scriptPath, vbsPath, installDir, dataDir, purgeAllData: Boolean(purgeAllData) };
 }
 
 function buildMacUninstallScript() {
