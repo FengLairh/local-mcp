@@ -231,19 +231,30 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
   };
 
   let lastEnvMtimeMs = -1;
+  let lastEnvSize = -1;
   let lastReloadCheckAt = 0;
+  const secretRotatedListeners = new Set();
   state.configGeneration = 1;
+
+  function onSecretRotated(listener) {
+    if (typeof listener !== "function") return () => {};
+    secretRotatedListeners.add(listener);
+    return () => secretRotatedListeners.delete(listener);
+  }
 
   function reload({ force = false } = {}) {
     const now = Date.now();
-    if (!force && now - lastReloadCheckAt < 2000) return false;
+    if (!force && now - lastReloadCheckAt < 50) return false;
     lastReloadCheckAt = now;
     try {
       if (!existsSync(state.envFilePath)) return false;
-      const mtimeMs = statSync(state.envFilePath).mtimeMs;
-      if (!force && mtimeMs === lastEnvMtimeMs) return false;
+      const st = statSync(state.envFilePath);
+      if (!force && st.mtimeMs === lastEnvMtimeMs && st.size === lastEnvSize) return false;
       const parsed = dotenv.parse(readFileSync(state.envFilePath, "utf8"));
-      lastEnvMtimeMs = mtimeMs;
+      lastEnvMtimeMs = st.mtimeMs;
+      lastEnvSize = st.size;
+      const prevSecret = state.secretKey;
+      const prevPin = state.controlPin;
 
       const pick = (key) => (Object.prototype.hasOwnProperty.call(parsed, key) ? parsed[key] : env[key]);
       state.allowWrites = pick("ALLOW_WRITES") === "1";
@@ -285,6 +296,18 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
         state.safeExecutables = parseSafeExecutables(pick("SAFE_EXECUTABLES"));
       }
       state.configGeneration += 1;
+      if (prevSecret !== state.secretKey || prevPin !== state.controlPin) {
+        for (const listener of secretRotatedListeners) {
+          try {
+            listener({
+              prevSecret,
+              nextSecret: state.secretKey,
+              prevPin,
+              nextPin: state.controlPin,
+            });
+          } catch {}
+        }
+      }
       return true;
     } catch {
       return false;
@@ -388,6 +411,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
   return {
     state,
     reload,
+    onSecretRotated,
     hasConfiguredControlPin,
     getCapabilities,
     resolveAllowedPath,

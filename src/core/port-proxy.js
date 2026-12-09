@@ -289,9 +289,35 @@ export function createPortProxy({ config }) {
       entry.relay = null;
       ws.close(1000);
     }
+    if (entry.sockets) {
+      for (const closeSocket of entry.sockets) {
+        try { closeSocket(); } catch {}
+      }
+      entry.sockets.clear();
+    }
+    if (entry.activeHttp) {
+      for (const abortHttp of entry.activeHttp) {
+        try { abortHttp(); } catch {}
+      }
+      entry.activeHttp.clear();
+    }
   }
 
+  function revokeStaleSecretTunnels() {
+    if (config?.state?.connectionMode === "local") return;
+    const currentSecret = String(config?.state?.secretKey || "");
+    for (const [token, entry] of tunnels.entries()) {
+      if (entry.secretKey !== currentSecret) {
+        teardownRelay(entry, "Connector secret key rotated.");
+        tunnels.delete(token);
+      }
+    }
+  }
+
+  config?.onSecretRotated?.(() => revokeStaleSecretTunnels());
+
   const pruneExpired = (now = Date.now()) => {
+    revokeStaleSecretTunnels();
     for (const [token, entry] of tunnels) {
       if (entry.expiresAtMs <= now) {
         teardownRelay(entry, "Reverse tunnel expired.");
@@ -376,6 +402,9 @@ export function createPortProxy({ config }) {
         lastPollAtMs: 0,
         pending: new Map(),
         reqSeq: 0,
+        secretKey: String(config?.state?.secretKey || ""),
+        sockets: new Set(),
+        activeHttp: new Set(),
       };
       tunnels.set(token, entry);
       return { ...formatEntry(entry, { includeSecret: true }), reused: false, activeCount: tunnels.size };
@@ -394,6 +423,7 @@ export function createPortProxy({ config }) {
       if (entry.mode === "local" && entry.port === p) {
         entry.ttlMinutes = cleanTtl;
         entry.expiresAtMs = now + cleanTtl * 60_000;
+        entry.secretKey = String(config?.state?.secretKey || "");
         if (cleanLabel) entry.label = cleanLabel;
         return { ...formatEntry(entry), reused: true, activeCount: tunnels.size };
       }
@@ -412,6 +442,9 @@ export function createPortProxy({ config }) {
       ttlMinutes: cleanTtl,
       createdAtMs: now,
       expiresAtMs: now + cleanTtl * 60_000,
+      secretKey: String(config?.state?.secretKey || ""),
+      sockets: new Set(),
+      activeHttp: new Set(),
     };
     tunnels.set(token, entry);
     return { ...formatEntry(entry), reused: false, activeCount: tunnels.size };
@@ -437,6 +470,7 @@ export function createPortProxy({ config }) {
       const p = Number(port);
       for (const [k, entry] of tunnels) {
         if (entry.mode === "local" && entry.port === p) {
+          teardownRelay(entry);
           tunnels.delete(k);
           removed.push(formatEntry(entry));
         }
@@ -708,6 +742,12 @@ export function createPortProxy({ config }) {
       }
     });
 
+    const abortHttp = () => {
+      try { upstreamReq.destroy(); } catch {}
+      try { if (!res.writableEnded) res.destroy(); } catch {}
+    };
+    entry.activeHttp?.add(abortHttp);
+    res.on("close", () => entry.activeHttp?.delete(abortHttp));
     req.on("aborted", () => upstreamReq.destroy());
     req.pipe(upstreamReq);
     return true;
@@ -820,9 +860,13 @@ export function createPortProxy({ config }) {
     });
 
     const teardown = () => {
+      entry.sockets?.delete(teardown);
       try { upstream.destroy(); } catch {}
       try { socket.destroy(); } catch {}
     };
+    entry.sockets?.add(teardown);
+    upstream.on("close", () => entry.sockets?.delete(teardown));
+    socket.on("close", () => entry.sockets?.delete(teardown));
     upstream.on("error", () => {
       try { socket.write("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"); } catch {}
       teardown();

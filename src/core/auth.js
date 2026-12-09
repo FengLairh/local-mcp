@@ -756,6 +756,17 @@ export function createAuthService({ config }) {
   const oauthCodes = new Map();
   const oauthTokens = new Map();
 
+  function getAuthFingerprint() {
+    const sk = String(config?.state?.secretKey || "");
+    const pin = String(config?.state?.controlPin || "");
+    return createHash("sha256").update(`localmcp-auth-fp:${sk}\0${pin}`).digest("hex");
+  }
+
+  config?.onSecretRotated?.(() => {
+    oauthCodes.clear();
+    oauthTokens.clear();
+  });
+
   function getClientsStorePath() {
     const dir = config?.state?.artifactDir;
     return dir ? path.join(dir, "oauth-clients.json") : "";
@@ -797,7 +808,8 @@ export function createAuthService({ config }) {
   function getTokenSigningKey(kind = "access") {
     const base = String(config?.state?.secretKey || "");
     if (!base) return "";
-    return createHash("sha256").update(`localmcp-oauth-${kind}:${base}`).digest();
+    const pin = String(config?.state?.controlPin || "");
+    return createHash("sha256").update(`localmcp-oauth-${kind}:${base}\0${pin}`).digest();
   }
 
   function signStatelessOAuthToken(kind, { clientId, scope, expiresAt }) {
@@ -891,8 +903,12 @@ export function createAuthService({ config }) {
         return { kind: "oauth", scope: stateless.scope, clientId: stateless.clientId };
       }
       const record = oauthTokens.get(token);
-      if (record && record.expiresAt > Date.now()) {
-        return { kind: "oauth", scope: record.scope, clientId: record.clientId };
+      if (record) {
+        if (record.expiresAt <= Date.now() || record.authFingerprint !== getAuthFingerprint()) {
+          oauthTokens.delete(token);
+        } else {
+          return { kind: "oauth", scope: record.scope, clientId: record.clientId };
+        }
       }
     }
     return { kind: "anonymous", scope: "" };
@@ -1071,6 +1087,7 @@ export function createAuthService({ config }) {
         codeChallengeMethod,
         scope,
         expiresAt: Date.now() + 5 * 60 * 1000,
+        authFingerprint: getAuthFingerprint(),
       });
       const dest = new URL(redirectUri);
       dest.searchParams.set("code", code);
@@ -1128,6 +1145,7 @@ export function createAuthService({ config }) {
           clientId: verified.clientId,
           scope: verified.scope,
           expiresAt,
+          authFingerprint: getAuthFingerprint(),
         });
         sendJson(res, 200, {
           access_token: nextAccess,
@@ -1150,7 +1168,7 @@ export function createAuthService({ config }) {
 
       const record = oauthCodes.get(code);
       oauthCodes.delete(code);
-      if (!record || record.expiresAt <= Date.now()) {
+      if (!record || record.expiresAt <= Date.now() || record.authFingerprint !== getAuthFingerprint()) {
         sendJson(res, 400, { error: "invalid_grant", error_description: "Code expired or invalid." });
         return;
       }
@@ -1178,6 +1196,7 @@ export function createAuthService({ config }) {
         clientId,
         scope: record.scope,
         expiresAt,
+        authFingerprint: getAuthFingerprint(),
       });
 
       sendJson(res, 200, {
