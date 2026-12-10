@@ -10219,7 +10219,9 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
   assert.doesNotMatch(mainSrc, /^\s*app\.disableHardwareAcceleration\(\);/m);
   assert.doesNotMatch(mainSrc, /win\.on\(["']will-move["']/);
-  assert.match(mainSrc, /hookWindowMessage\(0x0231/);
+  assert.doesNotMatch(mainSrc, /hookWindowMessage\(0x0231/);
+  assert.match(mainSrc, /win\.on\(["']maximize["']/);
+  assert.match(mainSrc, /win\.on\(["']unmaximize["']/);
   assert.match(perfProfile.DISABLED_CHROMIUM_FEATURES, /CalculateNativeWinOcclusion/);
   assert.match(mainSrc, /titleBarStyle:\s*isMac\s*\?\s*["']hiddenInset["']\s*:\s*["']hidden["']/);
   assert.match(mainSrc, /transparent:\s*false/);
@@ -10241,6 +10243,12 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   assert.match(appSrc, /state\.updateInfo\?\.hasUpdate\s*&&\s*localizedNotes\.length\s*>\s*0/);
   assert.match(appSrc, /function PerfHud/);
   assert.doesNotMatch(appSrc, /setProperty\(["']--sx["']/);
+
+  const cssSrc = await readFile(path.join(root, "desktop", "renderer-src", "styles.css"), "utf8");
+  assert.doesNotMatch(cssSrc, /#root\s*\{[^}]*app-region:\s*no-drag/s);
+  assert.match(cssSrc, /\.win-dragbar\s*\{[^}]*order:\s*-1/s);
+  assert.match(cssSrc, /--hg-core-size:\s*clamp\(/);
+  assert.match(cssSrc, /\.hg-page-flow\s*\{/);
 
   const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
   const dupRoot = await temporary(t);

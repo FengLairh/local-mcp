@@ -145,7 +145,7 @@ const SessionClock = React.memo(function SessionClock({ connectedAt }) {
   return (
     <span
       ref={ref}
-      className="relative z-10 font-mono text-[24px] font-semibold tracking-tight tabular-nums"
+      className="hg-core-clock relative z-10 font-mono font-semibold tracking-tight tabular-nums"
     >
       {formatDuration(connectedAt)}
     </span>
@@ -189,7 +189,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
         const dt = now - lastFrameTs;
         if (warmup > 0) {
           warmup -= 1;
-        } else if (dt > 0.5 && dt < 500) {
+        } else if (dt > 0.5 && dt < 250) {
           samples[cursor] = dt;
           cursor = (cursor + 1) % capacity;
           if (count < capacity) count += 1;
@@ -782,7 +782,7 @@ function LibraryPage({
   return (
     <section
       key={section}
-      className="hg-view-enter flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto p-6"
+      className="hg-view-enter hg-page-flow-wide flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto"
       aria-busy={busy}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
@@ -1398,6 +1398,7 @@ export default function App() {
   const perfLiteRef = useRef(false);
   const lastSignalKickRef = useRef(0);
   const [recentSignal, setRecentSignal] = useState(null);
+  const [isMaximized, setIsMaximized] = useState(false);
   const recentSignalTimerRef = useRef(null);
 
   const hasState = Boolean(state);
@@ -1418,10 +1419,9 @@ export default function App() {
   useEffect(() => {
     let winFocused = true;
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
-    let winDragging = false;
 
     const applyPause = () => {
-      const paused = !winFocused || !winVisible || winDragging || document.hidden;
+      const paused = !winFocused || !winVisible || document.hidden;
       perfPausedRef.current = paused;
       document.documentElement.classList.toggle("perf-paused", paused);
       if (paused && stageRef.current) {
@@ -1435,19 +1435,17 @@ export default function App() {
     };
     const onBlur = () => {
       winFocused = false;
-      winDragging = false;
       applyPause();
     };
     const onVisibility = () => {
       winVisible = !document.hidden;
-      if (document.hidden) winDragging = false;
       applyPause();
     };
     const offActivity = api?.onWindowActivity?.((act) => {
       if (!act || typeof act !== "object") return;
       if (typeof act.focused === "boolean") winFocused = act.focused;
       if (typeof act.visible === "boolean") winVisible = act.visible;
-      if (typeof act.dragging === "boolean") winDragging = act.dragging;
+      if (typeof act.maximized === "boolean") setIsMaximized(act.maximized);
       applyPause();
     });
 
@@ -2213,100 +2211,9 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
-      <header className={`win-dragbar${state.platform === "darwin" ? " is-mac" : ""}`}>
-        <div className="flex h-full items-center">
-          {state.platform === "darwin" && <span className="mac-divider" aria-hidden="true" />}
-          <div className="flex items-center gap-2.5">
-            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
-              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
-            </span>
-            <span className="text-[14px] font-semibold tracking-tight text-foreground">
-              {UI_COPY.brand.name}
-            </span>
-            <span className="font-mono text-[13px] text-muted-foreground">
-              // LocalMCP · {isDark ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode}
-            </span>
-          </div>
-        </div>
-
-        <div className={`flex h-full items-center ${state.platform === "darwin" ? "pr-1" : ""}`}>
-          <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
-            <button
-              type="button"
-              aria-label={dCopy.quickGuide.triggerAria}
-              title={dCopy.quickGuide.triggerAria}
-              onClick={() => setManualGuideOpen(true)}
-              className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
-            >
-              <BookOpen
-                size={ICON_SIZE.xs}
-                strokeWidth={ICON_STROKE}
-                className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
-              />
-              <span>{dCopy.quickGuide.triggerLabel}</span>
-            </button>
-
-            <span className="h-3.5 w-px shrink-0 bg-border" aria-hidden="true" />
-
-            <span
-              className={`inline-flex h-6 items-center gap-1.5 font-mono text-[13px] leading-none font-semibold tracking-wide ${
-                state.phase === "connected"
-                  ? "text-[#b8821e] dark:text-[#dfb053]"
-                  : state.phase === "error"
-                  ? "text-destructive"
-                  : "text-muted-foreground"
-              }`}
-            >
-              <span
-                className={`size-1.5 shrink-0 rounded-full ${
-                  state.phase === "connected"
-                    ? "bg-[#e0ac42] dark:bg-[#dfb053]"
-                    : state.phase === "error"
-                    ? "bg-destructive"
-                    : "bg-muted-foreground/60"
-                }`}
-              />
-              <span>[ {statusTag} ]</span>
-            </span>
-          </div>
-
-          {state.platform !== "darwin" && (
-            <div className="win-controls">
-              <button
-                type="button"
-                className="win-btn"
-                aria-label={dCopy.win.minimize}
-                onClick={() => api.invoke("winMinimize")}
-              >
-                <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-              </button>
-              <button
-                type="button"
-                className="win-btn"
-                aria-label={dCopy.win.maximize}
-                onClick={() => api.invoke("winToggleMaximize")}
-              >
-                <Square size={11} strokeWidth={ICON_STROKE} className={ICON_CLS.winSquare} />
-              </button>
-              <button
-                type="button"
-                className="win-btn is-close"
-                aria-label={dCopy.win.hideToTray}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  api.invoke("winClose");
-                }}
-              >
-                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-
       <div className="flex min-h-0 flex-1">
         <aside
-          className="hg-rail flex w-[168px] shrink-0 flex-col border-r border-border"
+          className="hg-rail flex shrink-0 flex-col border-r border-border"
           aria-label={dCopy.nav.ariaLabel}
         >
           <div className="flex flex-col border-b border-border py-1.5">
@@ -2438,7 +2345,7 @@ export default function App() {
             {view === "connect" && (
               <section
                 key="connect"
-                className="hg-view-enter relative z-10 flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
+                className="hg-view-enter hg-connect-stage relative z-10 flex h-full min-h-0 items-center justify-center"
               >
                   <div className="flex flex-col items-center">
                     <div ref={coreFrameRef} className={coreFrameClass}>
@@ -2550,19 +2457,19 @@ export default function App() {
                           <Power
                             size={ICON_SIZE.hero}
                             strokeWidth={ICON_STROKE}
-                            className={
+                            className={`hg-core-icon ${
                               state.phase === "connected"
                                 ? "text-[#e0ac42] dark:text-[#dfb053]"
                                 : state.phase === "error"
                                 ? "text-destructive"
                                 : "text-foreground/85"
-                            }
+                            }`}
                           />
                         </span>
                         {state.phase === "connected" ? (
                           <SessionClock connectedAt={state.connectedAt} />
                         ) : (
-                          <span className="relative z-10 text-[16px] font-semibold tracking-[0.06em]">
+                          <span className="hg-core-title relative z-10 font-semibold tracking-[0.06em]">
                             {coreTitle}
                           </span>
                         )}
@@ -2579,7 +2486,7 @@ export default function App() {
                           <span className="hg-core-divider relative z-10" aria-hidden="true" />
                         )}
 
-                        <span className="relative z-10 max-w-[146px] truncate text-[13px] opacity-75">
+                        <span className="hg-core-hint relative z-10 max-w-[78%] truncate opacity-75">
                           {coreHint}
                         </span>
                       </button>
@@ -2615,7 +2522,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="hg-panel relative z-10 flex max-h-full w-[344px] flex-col overflow-hidden rounded-[2px]">
+                  <div className="hg-panel hg-connect-panel relative z-10 flex max-h-full flex-col overflow-hidden rounded-[2px]">
                     <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
                         <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
@@ -2636,7 +2543,7 @@ export default function App() {
                       </span>
                     </div>
 
-                    <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-2.5">
+                    <div className="hg-connect-body relative z-10 flex min-h-0 flex-1 flex-col overflow-y-auto">
                       <div
                         role="group"
                         aria-label={dCopy.connect.modeAria}
@@ -3056,7 +2963,7 @@ export default function App() {
               {view === "perms" && (
                 <section
                   key="perms"
-                  className="hg-view-enter flex h-full flex-col gap-4 overflow-y-auto p-6"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
                 >
                   <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
                     <span className="font-mono text-[13px] text-muted-foreground">
@@ -3086,7 +2993,7 @@ export default function App() {
               {view === "dirs" && (
                 <section
                   key="dirs"
-                  className="hg-view-enter flex h-full flex-col gap-4 overflow-y-auto p-6"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
                 >
                   <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
@@ -3213,7 +3120,7 @@ export default function App() {
               {view === "guide" && (
                 <section
                   key="guide"
-                  className="hg-view-enter flex h-full min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto p-6"
+                  className="hg-view-enter hg-page-flow flex h-full min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto"
                 >
                   <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
@@ -3694,7 +3601,7 @@ export default function App() {
               {view === "logs" && (
                 <section
                   key="logs"
-                  className="hg-view-enter flex h-full flex-col gap-3 p-6"
+                  className="hg-view-enter hg-page-flow-wide flex h-full flex-col gap-3"
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
@@ -3904,7 +3811,7 @@ export default function App() {
               {view === "settings" && (
                 <section
                   key="settings"
-                  className="hg-view-enter flex h-full flex-col gap-4 overflow-y-auto p-6"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-4 overflow-y-auto"
                 >
                   <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
                     <span className="font-mono text-[13px] text-muted-foreground">
@@ -5090,6 +4997,118 @@ export default function App() {
           </footer>
         </main>
       </div>
+
+      <header className={`win-dragbar${state.platform === "darwin" ? " is-mac" : ""}`}>
+        <div className="win-drag-passive flex h-full items-center">
+          {state.platform === "darwin" && <span className="mac-divider" aria-hidden="true" />}
+          <div className="flex items-center gap-2.5">
+            <span className="hg-accent-chip inline-flex size-5 items-center justify-center rounded-[2px]">
+              <Terminal size={12} strokeWidth={ICON_STROKE_BRAND} />
+            </span>
+            <span className="text-[14px] font-semibold tracking-tight text-foreground">
+              {UI_COPY.brand.name}
+            </span>
+            <span className="font-mono text-[13px] text-muted-foreground">
+              // LocalMCP · {isDark ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode}
+            </span>
+          </div>
+        </div>
+
+        <div className={`flex h-full items-center ${state.platform === "darwin" ? "pr-1" : ""}`}>
+          <div className={`flex h-full items-center gap-3 ${state.platform === "darwin" ? "" : "pr-2.5"}`}>
+            <button
+              type="button"
+              aria-label={dCopy.quickGuide.triggerAria}
+              title={dCopy.quickGuide.triggerAria}
+              onClick={() => setManualGuideOpen(true)}
+              className="win-no-drag inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[2px] border border-transparent px-2 font-mono text-[13px] leading-none tracking-wide text-muted-foreground transition-colors hover:border-border hover:bg-accent/65 hover:text-foreground"
+            >
+              <BookOpen
+                size={ICON_SIZE.xs}
+                strokeWidth={ICON_STROKE}
+                className={`${ICON_CLS.xs} text-[#b8821e]/90 dark:text-[#dfb053]/90`}
+              />
+              <span>{dCopy.quickGuide.triggerLabel}</span>
+            </button>
+
+            <span className="win-drag-passive h-3.5 w-px shrink-0 bg-border" aria-hidden="true" />
+
+            <span
+              className={`win-drag-passive inline-flex h-6 items-center gap-1.5 font-mono text-[13px] leading-none font-semibold tracking-wide ${
+                state.phase === "connected"
+                  ? "text-[#b8821e] dark:text-[#dfb053]"
+                  : state.phase === "error"
+                  ? "text-destructive"
+                  : "text-muted-foreground"
+              }`}
+            >
+              <span
+                className={`size-1.5 shrink-0 rounded-full ${
+                  state.phase === "connected"
+                    ? "bg-[#e0ac42] dark:bg-[#dfb053]"
+                    : state.phase === "error"
+                    ? "bg-destructive"
+                    : "bg-muted-foreground/60"
+                }`}
+              />
+              <span>[ {statusTag} ]</span>
+            </span>
+          </div>
+
+          {state.platform !== "darwin" && (
+            <div className="win-controls">
+              <button
+                type="button"
+                className="win-btn"
+                aria-label={dCopy.win.minimize}
+                onClick={() => api.invoke("winMinimize")}
+              >
+                <Minus size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+              </button>
+              <button
+                type="button"
+                className="win-btn"
+                aria-label={isMaximized ? dCopy.win.restore || dCopy.win.maximize : dCopy.win.maximize}
+                onClick={async () => {
+                  const res = await api.invoke("winToggleMaximize");
+                  if (typeof res?.maximized === "boolean") {
+                    setIsMaximized(res.maximized);
+                  }
+                }}
+              >
+                {isMaximized ? (
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={ICON_STROKE}
+                    strokeLinecap="square"
+                    aria-hidden="true"
+                  >
+                    <path d="M3.5 3.5V1.5H10.5V8.5H8.5" />
+                    <rect x="1.5" y="3.5" width="7" height="7" />
+                  </svg>
+                ) : (
+                  <Square size={11} strokeWidth={ICON_STROKE} className={ICON_CLS.winSquare} />
+                )}
+              </button>
+              <button
+                type="button"
+                className="win-btn is-close"
+                aria-label={dCopy.win.hideToTray}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  api.invoke("winClose");
+                }}
+              >
+                <X size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
 
       {/* Remote Web Cockpit QR Modal */}
       <QuickGuideModal

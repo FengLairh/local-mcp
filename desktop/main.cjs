@@ -182,7 +182,7 @@ class McpDesktopApplication {
     this.macDmgPromptShown = false;
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
-    this.winActivity = { focused: false, visible: false, dragging: false };
+    this.winActivity = { focused: false, visible: false, maximized: false };
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
     this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
     const paths = resolveRuntimePaths();
@@ -265,7 +265,7 @@ class McpDesktopApplication {
     if (
       next.focused === this.winActivity.focused &&
       next.visible === this.winActivity.visible &&
-      next.dragging === this.winActivity.dragging
+      next.maximized === this.winActivity.maximized
     ) {
       return;
     }
@@ -730,18 +730,15 @@ class McpDesktopApplication {
       },
     });
     this.win = win;
-    this.winActivity = { focused: false, visible: false, dragging: false };
+    this.winActivity = { focused: false, visible: false, maximized: false };
 
-    if (process.platform === "win32" && typeof win.hookWindowMessage === "function") {
-      try {
-        win.hookWindowMessage(0x0231, () => {
-          this.emitWindowActivity({ dragging: true });
-        });
-        win.hookWindowMessage(0x0232, () => {
-          this.emitWindowActivity({ dragging: false });
-        });
-      } catch {}
-    }
+    win.on("maximize", () => {
+      this.emitWindowActivity({ maximized: true });
+    });
+
+    win.on("unmaximize", () => {
+      this.emitWindowActivity({ maximized: false });
+    });
 
     win.once("ready-to-show", () => {
       if (this.win !== win || win.isDestroyed()) return;
@@ -830,22 +827,22 @@ class McpDesktopApplication {
     });
 
     win.on("hide", () => {
-      this.emitWindowActivity({ visible: false, focused: false, dragging: false });
+      this.emitWindowActivity({ visible: false, focused: false });
     });
 
     win.on("minimize", () => {
-      this.emitWindowActivity({ visible: false, focused: false, dragging: false });
+      this.emitWindowActivity({ visible: false, focused: false });
     });
 
     win.on("restore", () => {
-      this.emitWindowActivity({ visible: true, dragging: false });
+      this.emitWindowActivity({ visible: true, maximized: win.isMaximized() });
     });
 
     win.on("closed", () => {
       if (this.win === win) {
         this.win = null;
       }
-      this.winActivity = { focused: false, visible: false, dragging: false };
+      this.winActivity = { focused: false, visible: false, maximized: false };
       this.scheduleTrayMemoryReclaim();
     });
 
@@ -854,7 +851,7 @@ class McpDesktopApplication {
       this.emitWindowActivity({
         focused: win.isFocused(),
         visible: win.isVisible(),
-        dragging: false,
+        maximized: win.isMaximized(),
       });
     });
 
@@ -1482,10 +1479,13 @@ async function doOpenDir(){
         case "winMinimize":
           this.win?.minimize();
           return { ok: true };
-        case "winToggleMaximize":
+        case "winToggleMaximize": {
           if (this.win?.isMaximized()) this.win.unmaximize();
           else this.win?.maximize();
-          return { ok: true, maximized: Boolean(this.win?.isMaximized()) };
+          const maximized = Boolean(this.win?.isMaximized());
+          this.emitWindowActivity({ maximized });
+          return { ok: true, maximized };
+        }
         case "winClose":
           this.win?.close();
           return { ok: true };

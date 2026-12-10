@@ -225,6 +225,7 @@ const ZH_COPY = Object.freeze({
     win: {
       minimize: "最小化",
       maximize: "最大化",
+      restore: "还原",
       hideToTray: "隐藏到托盘",
       reloadTitle: "桌面桥接刚刚完成热切换，请刷新窗口恢复连接",
       reloadBtn: "立即刷新窗口",
@@ -959,6 +960,7 @@ const EN_COPY = Object.freeze({
     win: {
       minimize: "Minimize",
       maximize: "Maximize",
+      restore: "Restore",
       hideToTray: "Hide to Tray",
       reloadTitle: "Desktop bridge hot-swapped; reload window to reconnect",
       reloadBtn: "Reload Window",
@@ -1693,6 +1695,7 @@ const JA_COPY = Object.freeze({
     win: {
       minimize: "最小化",
       maximize: "最大化",
+      restore: "元のサイズに戻す",
       hideToTray: "トレイに格納",
       reloadTitle: "ホット更新が完了しました。ウィンドウを再読み込みしてください",
       reloadBtn: "再読み込み",

@@ -97,6 +97,38 @@
   --panel-shadow: 0 6px 20px -10px rgba(22, 21, 19, 0.10);
   --font-sans: "Chakra Petch", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --font-mono: "Chakra Petch", "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
+
+  --hg-rail-w: 168px;
+  --hg-core-size: 268px;
+  --hg-disc-size: 182px;
+  --hg-ripple-size: 192px;
+  --hg-connect-panel-w: 344px;
+  --hg-connect-gap: 36px;
+  --hg-connect-pad-x: 16px;
+  --hg-connect-pad-y: 10px;
+  --hg-core-clock-size: 24px;
+  --hg-core-title-size: 16px;
+  --hg-core-hint-size: 13px;
+  --hg-core-icon-size: 26px;
+  --hg-page-pad: 24px;
+}
+
+@media (min-width: 1120px) and (min-height: 660px) {
+  :root {
+    --hg-rail-w: clamp(184px, 13.5vw, 232px);
+    --hg-core-size: clamp(296px, min(28vw, 46vh), 432px);
+    --hg-disc-size: calc(var(--hg-core-size) * 0.679);
+    --hg-ripple-size: calc(var(--hg-core-size) * 0.716);
+    --hg-connect-panel-w: clamp(396px, 31vw, 560px);
+    --hg-connect-gap: clamp(44px, 5.5vw, 96px);
+    --hg-connect-pad-x: clamp(18px, 1.5vw, 24px);
+    --hg-connect-pad-y: clamp(12px, 1.1vw, 18px);
+    --hg-core-clock-size: clamp(26px, 2.2vw, 36px);
+    --hg-core-title-size: clamp(17px, 1.35vw, 22px);
+    --hg-core-hint-size: clamp(13.5px, 0.9vw, 15px);
+    --hg-core-icon-size: clamp(28px, 2.2vw, 38px);
+    --hg-page-pad: clamp(24px, 2.4vw, 40px);
+  }
 }
 
 .dark {
@@ -151,7 +183,6 @@
     background: var(--background);
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
-    -webkit-app-region: no-drag;
     user-select: none;
   }
   .font-mono {
@@ -181,20 +212,30 @@
 }
 
 .win-dragbar {
-  height: 36px;
+  position: relative;
+  z-index: 30;
+  order: -1;
+  height: 40px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding-left: 12px;
   border-bottom: 1px solid var(--border);
   background: var(--rail-bg);
+  app-region: drag;
   -webkit-app-region: drag;
+  -webkit-user-select: none;
+  user-select: none;
   flex-shrink: 0;
 }
 
 .win-dragbar.is-mac {
   padding-left: 78px;
   padding-right: 12px;
+}
+
+.win-drag-passive {
+  pointer-events: none;
 }
 
 .mac-divider {
@@ -207,12 +248,14 @@
 .win-controls {
   display: flex;
   height: 100%;
+  app-region: no-drag;
   -webkit-app-region: no-drag;
 }
 
 .win-no-drag,
 .win-dragbar button,
 .win-dragbar input {
+  app-region: no-drag;
   -webkit-app-region: no-drag;
 }
 
@@ -241,7 +284,41 @@
 }
 
 .hg-rail {
+  width: var(--hg-rail-w);
   background: var(--rail-bg);
+}
+
+.hg-connect-stage {
+  gap: var(--hg-connect-gap);
+  padding: 12px var(--hg-page-pad);
+}
+
+.hg-connect-panel {
+  width: var(--hg-connect-panel-w);
+}
+
+.hg-connect-body {
+  padding: var(--hg-connect-pad-y) var(--hg-connect-pad-x);
+}
+
+.hg-page-flow {
+  padding: var(--hg-page-pad);
+}
+
+.hg-page-flow > * {
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+}
+
+.hg-page-flow-wide {
+  padding: var(--hg-page-pad);
+}
+
+.hg-page-flow-wide > * {
+  width: 100%;
+  max-width: 1380px;
+  margin-inline: auto;
 }
 
 .hg-stage {
@@ -330,8 +407,8 @@
 
 .hg-core-frame {
   position: relative;
-  width: 268px;
-  height: 268px;
+  width: var(--hg-core-size);
+  height: var(--hg-core-size);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -350,8 +427,8 @@
 
 .hg-ripple-ring {
   position: absolute;
-  width: 192px;
-  height: 192px;
+  width: var(--hg-ripple-size);
+  height: var(--hg-ripple-size);
   border-radius: 50%;
   border: 1.5px solid rgba(224, 172, 66, 0.45);
   opacity: 0;
@@ -384,8 +461,8 @@
 
 .hg-signal-ring {
   position: absolute;
-  width: 192px;
-  height: 192px;
+  width: var(--hg-ripple-size);
+  height: var(--hg-ripple-size);
   border-radius: 50%;
   border: 2px solid var(--hg-signal-color, #dfb053);
   opacity: 0;
@@ -501,8 +578,8 @@
 .hg-core-disc {
   position: relative;
   z-index: 2;
-  width: 182px;
-  height: 182px;
+  width: var(--hg-disc-size);
+  height: var(--hg-disc-size);
   border-radius: 50%;
   border: 1.5px solid var(--border-strong);
   background: var(--core-bg);
@@ -517,6 +594,23 @@
   overflow: hidden;
   box-shadow: 0 8px 20px -12px rgba(17, 18, 20, 0.22), inset 0 0 0 4px var(--stage-bg);
   transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.hg-core-icon {
+  width: var(--hg-core-icon-size);
+  height: var(--hg-core-icon-size);
+}
+
+.hg-core-clock {
+  font-size: var(--hg-core-clock-size);
+}
+
+.hg-core-title {
+  font-size: var(--hg-core-title-size);
+}
+
+.hg-core-hint {
+  font-size: var(--hg-core-hint-size);
 }
 
 .dark .hg-core-disc {
