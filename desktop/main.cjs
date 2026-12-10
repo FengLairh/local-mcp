@@ -182,7 +182,7 @@ class McpDesktopApplication {
     this.macDmgPromptShown = false;
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
-    this.winActivity = { focused: false, visible: false };
+    this.winActivity = { focused: false, visible: false, dragging: false };
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
     this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
     const paths = resolveRuntimePaths();
@@ -264,7 +264,8 @@ class McpDesktopApplication {
     const next = { ...this.winActivity, ...patch };
     if (
       next.focused === this.winActivity.focused &&
-      next.visible === this.winActivity.visible
+      next.visible === this.winActivity.visible &&
+      next.dragging === this.winActivity.dragging
     ) {
       return;
     }
@@ -729,7 +730,18 @@ class McpDesktopApplication {
       },
     });
     this.win = win;
-    this.winActivity = { focused: false, visible: false };
+    this.winActivity = { focused: false, visible: false, dragging: false };
+
+    if (process.platform === "win32" && typeof win.hookWindowMessage === "function") {
+      try {
+        win.hookWindowMessage(0x0231, () => {
+          this.emitWindowActivity({ dragging: true });
+        });
+        win.hookWindowMessage(0x0232, () => {
+          this.emitWindowActivity({ dragging: false });
+        });
+      } catch {}
+    }
 
     win.once("ready-to-show", () => {
       if (this.win !== win || win.isDestroyed()) return;
@@ -818,22 +830,22 @@ class McpDesktopApplication {
     });
 
     win.on("hide", () => {
-      this.emitWindowActivity({ visible: false, focused: false });
+      this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
 
     win.on("minimize", () => {
-      this.emitWindowActivity({ visible: false, focused: false });
+      this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
 
     win.on("restore", () => {
-      this.emitWindowActivity({ visible: true });
+      this.emitWindowActivity({ visible: true, dragging: false });
     });
 
     win.on("closed", () => {
       if (this.win === win) {
         this.win = null;
       }
-      this.winActivity = { focused: false, visible: false };
+      this.winActivity = { focused: false, visible: false, dragging: false };
       this.scheduleTrayMemoryReclaim();
     });
 
@@ -842,6 +854,7 @@ class McpDesktopApplication {
       this.emitWindowActivity({
         focused: win.isFocused(),
         visible: win.isVisible(),
+        dragging: false,
       });
     });
 

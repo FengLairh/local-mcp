@@ -12,6 +12,7 @@ const LOW_SPEC_MAX_CPU_CORES = 4;
 const LOW_SPEC_MAX_MEM_GB = 8.5;
 
 const DISABLED_CHROMIUM_FEATURES = [
+  "CalculateNativeWinOcclusion",
   "SpareRendererForSitePerProcess",
   "BackForwardCache",
   "MediaRouter",
@@ -169,7 +170,6 @@ function applyChromiumStartupSwitches(app, { userDataDir = "", env = process.env
     app.commandLine.appendSwitch("disable-gpu-memory-buffer-video-frames");
     if (!gpuFallbackActive) {
       app.commandLine.appendSwitch("enable-gpu-rasterization");
-      app.commandLine.appendSwitch("enable-zero-copy");
     }
     app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
   } catch {}

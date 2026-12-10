@@ -1418,9 +1418,10 @@ export default function App() {
   useEffect(() => {
     let winFocused = true;
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
+    let winDragging = false;
 
     const applyPause = () => {
-      const paused = !winFocused || !winVisible || document.hidden;
+      const paused = !winFocused || !winVisible || winDragging || document.hidden;
       perfPausedRef.current = paused;
       document.documentElement.classList.toggle("perf-paused", paused);
       if (paused && stageRef.current) {
@@ -1434,16 +1435,19 @@ export default function App() {
     };
     const onBlur = () => {
       winFocused = false;
+      winDragging = false;
       applyPause();
     };
     const onVisibility = () => {
       winVisible = !document.hidden;
+      if (document.hidden) winDragging = false;
       applyPause();
     };
     const offActivity = api?.onWindowActivity?.((act) => {
       if (!act || typeof act !== "object") return;
       if (typeof act.focused === "boolean") winFocused = act.focused;
       if (typeof act.visible === "boolean") winVisible = act.visible;
+      if (typeof act.dragging === "boolean") winDragging = act.dragging;
       applyPause();
     });
 

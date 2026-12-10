@@ -10219,6 +10219,8 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
   assert.doesNotMatch(mainSrc, /^\s*app\.disableHardwareAcceleration\(\);/m);
   assert.doesNotMatch(mainSrc, /win\.on\(["']will-move["']/);
+  assert.match(mainSrc, /hookWindowMessage\(0x0231/);
+  assert.match(perfProfile.DISABLED_CHROMIUM_FEATURES, /CalculateNativeWinOcclusion/);
   assert.match(mainSrc, /titleBarStyle:\s*isMac\s*\?\s*["']hiddenInset["']\s*:\s*["']hidden["']/);
   assert.match(mainSrc, /transparent:\s*false/);
   assert.match(mainSrc, /spellcheck:\s*false/);
