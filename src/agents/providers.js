@@ -1455,8 +1455,8 @@ export function createAntigravityAdapter({
   };
 }
 
-async function execCliCommand(bin, args, { cwd, timeoutMs = 20_000 } = {}) {
-  const resolved = resolveCliInvocation(bin, args);
+async function execCliCommand(bin, args, { cwd, timeoutMs = 20_000, env } = {}) {
+  const resolved = resolveCliInvocation(bin, args, childEnvironment(env));
   const { stdout, stderr } = await execFileAsync(resolved.bin, resolved.args, {
     cwd: cwd || process.cwd(),
     env: resolved.env,
@@ -1470,8 +1470,8 @@ async function execCliCommand(bin, args, { cwd, timeoutMs = 20_000 } = {}) {
   };
 }
 
-function spawnAsyncCli({ bin, args, cwd, taskId, store, parseLine, parseStderr = false, wholeDocument = false, onDone }) {
-  const resolved = resolveCliInvocation(bin, args);
+function spawnAsyncCli({ bin, args, cwd, env, taskId, store, parseLine, parseStderr = false, wholeDocument = false, onDone }) {
+  const resolved = resolveCliInvocation(bin, args, childEnvironment(env));
   const child = spawn(resolved.bin, resolved.args, {
     cwd: cwd || process.cwd(),
     shell: false,
@@ -1652,7 +1652,7 @@ export function createCodexAdapter({
       supported = Boolean(probeQueueOverride(bin));
     } else {
       try {
-        const resolved = resolveCliInvocation(bin, ["queue", "--help"]);
+        const resolved = resolveCliInvocation(bin, ["queue", "--help"], childEnvironment(effectiveEnv));
         const out = execFileSync(resolved.bin, resolved.args, {
           encoding: "utf8",
           timeout: 2500,
@@ -1785,12 +1785,12 @@ export function createCodexAdapter({
       if (!bin) throw new Error("Codex CLI is not installed on this machine.");
       await guardMacAppQuarantine({ engine: "codex", bin, checkQuarantine, allowCuaFallback: false });
       const resolvedCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
-      if (resolvedCwd) ensureCodexProjectRegistered(resolvedCwd, effectiveHome);
+      if (resolvedCwd) ensureCodexProjectRegistered(resolvedCwd, effectiveHome, { env: effectiveEnv });
       const args = ["exec", "--json", "--skip-git-repo-check"];
       if (model) args.push("-m", model);
       if (resolvedCwd) args.push("-C", resolvedCwd);
       args.push(prompt);
-      const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, taskId, store, parseLine: parseCodexLine });
+      const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
       return {
         pid: child.pid || null,
         status: "working",
@@ -1826,7 +1826,7 @@ export function createCodexAdapter({
         const queueArgs = ["queue", "--thread", targetId, "--message", message, "--resume"];
         if (cwd) queueArgs.push("-C", cwd);
         try {
-          const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd, timeoutMs: 15_000 });
+          const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd, timeoutMs: 15_000, env: effectiveEnv });
           const output = `${stdout}\n${stderr}`.trim().slice(0, 400);
           if (taskId && store) {
             store.updateTask(taskId, {
@@ -1848,7 +1848,7 @@ export function createCodexAdapter({
       }
 
       const args = ["exec", "resume", "--skip-git-repo-check", targetId, "--json", message];
-      const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseCodexLine });
+      const child = runSpawnCli({ bin, args, cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
       return {
         delivered: true,
         transport: "codex_exec_resume",

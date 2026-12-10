@@ -1065,74 +1065,94 @@ async function initializeMcpSession(target, caller) {
 }
 
 let activeSecret = "";
-try {
-  const spec = buildToolRequest(process.argv.slice(2));
-  const caller = detectCallerInfo(spec.flags);
-  const target = await discoverLocalMcpTarget(spec.toolArgs?.cwd || spec.flags?.cwd || "");
-  if (!target) {
-    const direct = spec.mode === "legacy_tool" ? tryDirectZCodeInboxFallback(spec.toolName, spec.toolArgs) : null;
-    if (direct?.ok) {
-      console.log(JSON.stringify(direct, null, 2));
-      process.exit(0);
-    }
-    const extra = direct?.directFallbackError ? " Direct inbox fallback failed: " + direct.directFallbackError : "";
-    const notRunningPayload = {
-      ok: false,
-      issue: "not_running",
-      error: "No running LocalMCP Desktop or headless CLI daemon found and auto-start was unavailable." + extra,
-      nextStep:
-        "LocalMCP 服务未运行且自动拉起失败。请先启动 LocalMCP 桌面端，或在终端运行无头服务：npx localmcp-cli start --full-control --tunnel local --daemon（或运行本机 localmcp start --full-control --tunnel local --daemon）。",
-    };
-    console.error(redactSecrets(JSON.stringify(notRunningPayload, null, 2), activeSecret));
-    process.exit(1);
-  }
-  activeSecret = target.secretKey;
-
+async function main() {
   try {
-    if (spec.mode === "status") {
-      const healthUrl = new URL("/health", target.url).toString();
-      const fetchHealth = (useAuth) => {
-        const headers = { "x-localmcp-caller": caller.id };
-        if ((useAuth || !isLoopbackUrl(healthUrl)) && target.secretKey) {
-          headers.authorization = "Bearer " + target.secretKey;
-        }
-        return fetch(healthUrl, {
-          method: "GET",
-          redirect: "error",
-          headers,
-        });
+    const spec = buildToolRequest(process.argv.slice(2));
+    const caller = detectCallerInfo(spec.flags);
+    const target = await discoverLocalMcpTarget(spec.toolArgs?.cwd || spec.flags?.cwd || "");
+    if (!target) {
+      const direct = spec.mode === "legacy_tool" ? tryDirectZCodeInboxFallback(spec.toolName, spec.toolArgs) : null;
+      if (direct?.ok) {
+        console.log(JSON.stringify(direct, null, 2));
+        return;
+      }
+      const extra = direct?.directFallbackError ? " Direct inbox fallback failed: " + direct.directFallbackError : "";
+      const notRunningPayload = {
+        ok: false,
+        issue: "not_running",
+        error: "No running LocalMCP Desktop or headless CLI daemon found and auto-start was unavailable." + extra,
+        nextStep:
+          "LocalMCP 服务未运行且自动拉起失败。请先启动 LocalMCP 桌面端，或在终端运行无头服务：npx localmcp-cli start --full-control --tunnel local --daemon（或运行本机 localmcp start --full-control --tunnel local --daemon）。",
       };
-      let healthRes = await fetchHealth(Boolean(target._requireAuth));
-      if (healthRes.status === 401 && !target._requireAuth && target.secretKey) {
-        target._requireAuth = true;
-        healthRes = await fetchHealth(true);
-      }
-      if (!healthRes.ok) throw new Error("LocalMCP /health HTTP " + healthRes.status);
-      const health = await healthRes.json();
-      console.log(redactSecrets(JSON.stringify({ ok: true, endpoint: target.url, caller, health }, null, 2), activeSecret));
-      process.exit(0);
+      console.error(redactSecrets(JSON.stringify(notRunningPayload, null, 2), activeSecret));
+      process.exitCode = 1;
+      return;
     }
+    activeSecret = target.secretKey;
 
-    if (spec.mode === "tools" || spec.mode === "schema") {
-      const sessionId = await initializeMcpSession(target, caller);
-      const { data } = await postJsonRpc(target, caller, "tools/list", {}, sessionId);
-      if (data.error) {
-        process.exitCode = 1;
-        console.log(redactSecrets(JSON.stringify(data.error, null, 2), activeSecret));
-        process.exit(1);
+    try {
+      if (spec.mode === "status") {
+        const healthUrl = new URL("/health", target.url).toString();
+        const fetchHealth = (useAuth) => {
+          const headers = { "x-localmcp-caller": caller.id };
+          if ((useAuth || !isLoopbackUrl(healthUrl)) && target.secretKey) {
+            headers.authorization = "Bearer " + target.secretKey;
+          }
+          return fetch(healthUrl, {
+            method: "GET",
+            redirect: "error",
+            headers,
+          });
+        };
+        let healthRes = await fetchHealth(Boolean(target._requireAuth));
+        if (healthRes.status === 401 && !target._requireAuth && target.secretKey) {
+          target._requireAuth = true;
+          healthRes = await fetchHealth(true);
+        }
+        if (!healthRes.ok) throw new Error("LocalMCP /health HTTP " + healthRes.status);
+        const health = await healthRes.json();
+        console.log(redactSecrets(JSON.stringify({ ok: true, endpoint: target.url, caller, health }, null, 2), activeSecret));
+        return;
       }
-      const rawTools = Array.isArray(data.result?.tools) ? data.result.tools : [];
-      if (spec.mode === "schema") {
-        const match = rawTools.find((t) => t.name === spec.toolName);
-        if (!match) {
+
+      if (spec.mode === "tools" || spec.mode === "schema") {
+        const sessionId = await initializeMcpSession(target, caller);
+        const { data } = await postJsonRpc(target, caller, "tools/list", {}, sessionId);
+        if (data.error) {
           process.exitCode = 1;
+          console.log(redactSecrets(JSON.stringify(data.error, null, 2), activeSecret));
+          return;
+        }
+        const rawTools = Array.isArray(data.result?.tools) ? data.result.tools : [];
+        if (spec.mode === "schema") {
+          const match = rawTools.find((t) => t.name === spec.toolName);
+          if (!match) {
+            process.exitCode = 1;
+            console.log(
+              redactSecrets(
+                JSON.stringify(
+                  {
+                    ok: false,
+                    error: "Tool not found: " + spec.toolName,
+                    availableTools: rawTools.map((t) => t.name),
+                  },
+                  null,
+                  2
+                ),
+                activeSecret
+              )
+            );
+            return;
+          }
           console.log(
             redactSecrets(
               JSON.stringify(
                 {
-                  ok: false,
-                  error: "Tool not found: " + spec.toolName,
-                  availableTools: rawTools.map((t) => t.name),
+                  ok: true,
+                  endpoint: target.url,
+                  name: match.name,
+                  description: match.description,
+                  inputSchema: match.inputSchema,
                 },
                 null,
                 2
@@ -1140,17 +1160,32 @@ try {
               activeSecret
             )
           );
-          process.exit(1);
+          return;
         }
+
+        const kw = String(spec.flags.filter || "").trim().toLowerCase();
+        const filtered = kw
+          ? rawTools.filter(
+              (t) =>
+                String(t.name || "").toLowerCase().includes(kw) ||
+                String(t.description || "").toLowerCase().includes(kw)
+            )
+          : rawTools;
+        const listOut = spec.flags.full
+          ? filtered
+          : filtered.map((t) => ({
+              name: t.name,
+              description: String(t.description || "").replace(/\\s+/g, " ").trim(),
+            }));
         console.log(
           redactSecrets(
             JSON.stringify(
               {
                 ok: true,
                 endpoint: target.url,
-                name: match.name,
-                description: match.description,
-                inputSchema: match.inputSchema,
+                ...(sessionId ? { sessionId } : {}),
+                count: listOut.length,
+                tools: listOut,
               },
               null,
               2
@@ -1158,106 +1193,75 @@ try {
             activeSecret
           )
         );
-        process.exit(0);
+        return;
       }
 
-      const kw = String(spec.flags.filter || "").trim().toLowerCase();
-      const filtered = kw
-        ? rawTools.filter(
-            (t) =>
-              String(t.name || "").toLowerCase().includes(kw) ||
-              String(t.description || "").toLowerCase().includes(kw)
-          )
-        : rawTools;
-      const listOut = spec.flags.full
-        ? filtered
-        : filtered.map((t) => ({
-            name: t.name,
-            description: String(t.description || "").replace(/\\s+/g, " ").trim(),
-          }));
-      console.log(
-        redactSecrets(
-          JSON.stringify(
-            {
+      if (spec.mode === "call") {
+        const sessionId = await initializeMcpSession(target, caller);
+        let toolSchema = null;
+        if (spec.flags.argList.length > 0) {
+          try {
+            const listRes = await postJsonRpc(target, caller, "tools/list", {}, sessionId);
+            const found = listRes.data?.result?.tools?.find((t) => t.name === spec.toolName);
+            if (found?.inputSchema) toolSchema = found.inputSchema;
+          } catch {}
+        }
+        const callArgs = parseCallArguments(spec.rawJsonArg, spec.flags.argList, toolSchema);
+        if (spec.flags.from && callArgs.from_agent === undefined) callArgs.from_agent = String(spec.flags.from);
+        if (spec.flags.session && callArgs.from_session === undefined) callArgs.from_session = String(spec.flags.session);
+        if (spec.flags["reply-to"] && callArgs.reply_to === undefined) callArgs.reply_to = String(spec.flags["reply-to"]);
+
+        const { data } = await postJsonRpc(
+          target,
+          caller,
+          "tools/call",
+          { name: spec.toolName, arguments: callArgs },
+          sessionId
+        );
+        if (data.error || data.result?.isError) process.exitCode = 1;
+        const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
+        console.log(redactSecrets(output, activeSecret));
+        return;
+      }
+
+      const { data } = await postJsonRpc(target, caller, "tools/call", {
+        name: spec.toolName,
+        arguments: spec.toolArgs,
+      });
+      if (data.error || data.result?.isError) process.exitCode = 1;
+      const rawPayload = data.error || data.result?.structuredContent || data.result;
+      const outputObj =
+        spec.mode === "projects" && !data.error && !data.result?.isError
+          ? {
               ok: true,
               endpoint: target.url,
-              ...(sessionId ? { sessionId } : {}),
-              count: listOut.length,
-              tools: listOut,
-            },
-            null,
-            2
-          ),
-          activeSecret
-        )
-      );
-      process.exit(0);
-    }
-
-    if (spec.mode === "call") {
-      const sessionId = await initializeMcpSession(target, caller);
-      let toolSchema = null;
-      if (spec.flags.argList.length > 0) {
-        try {
-          const listRes = await postJsonRpc(target, caller, "tools/list", {}, sessionId);
-          const found = listRes.data?.result?.tools?.find((t) => t.name === spec.toolName);
-          if (found?.inputSchema) toolSchema = found.inputSchema;
-        } catch {}
-      }
-      const callArgs = parseCallArguments(spec.rawJsonArg, spec.flags.argList, toolSchema);
-      if (spec.flags.from && callArgs.from_agent === undefined) callArgs.from_agent = String(spec.flags.from);
-      if (spec.flags.session && callArgs.from_session === undefined) callArgs.from_session = String(spec.flags.session);
-      if (spec.flags["reply-to"] && callArgs.reply_to === undefined) callArgs.reply_to = String(spec.flags["reply-to"]);
-
-      const { data } = await postJsonRpc(
-        target,
-        caller,
-        "tools/call",
-        { name: spec.toolName, arguments: callArgs },
-        sessionId
-      );
-      if (data.error || data.result?.isError) process.exitCode = 1;
-      const output = JSON.stringify(data.error || data.result?.structuredContent || data.result, null, 2);
+              count: Array.isArray(rawPayload?.projects) ? rawPayload.projects.length : 0,
+              projects: Array.isArray(rawPayload?.projects) ? rawPayload.projects : [],
+            }
+          : rawPayload;
+      const output = JSON.stringify(outputObj, null, 2);
       console.log(redactSecrets(output, activeSecret));
-      process.exit(process.exitCode || 0);
+    } catch (fetchErr) {
+      const fetchMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+      if (fetchMsg.startsWith("LocalMCP ")) throw fetchErr;
+      if (fetchMsg.startsWith("Invalid ") || fetchMsg.startsWith("Tool arguments ")) throw fetchErr;
+      const errPayload = {
+        ok: false,
+        issue: "not_running",
+        error: "Failed to reach LocalMCP endpoint (" + target.url + "): " + fetchMsg,
+        nextStep:
+          "LocalMCP 本地服务当前不可达。请检查 LocalMCP 桌面端是否正在运行，或在终端执行：npx localmcp-cli start --full-control --tunnel local --daemon。",
+      };
+      console.error(redactSecrets(JSON.stringify(errPayload, null, 2), activeSecret));
+      process.exitCode = 1;
     }
-
-    const { data } = await postJsonRpc(target, caller, "tools/call", {
-      name: spec.toolName,
-      arguments: spec.toolArgs,
-    });
-    if (data.error || data.result?.isError) process.exitCode = 1;
-    const rawPayload = data.error || data.result?.structuredContent || data.result;
-    const outputObj =
-      spec.mode === "projects" && !data.error && !data.result?.isError
-        ? {
-            ok: true,
-            endpoint: target.url,
-            count: Array.isArray(rawPayload?.projects) ? rawPayload.projects.length : 0,
-            projects: Array.isArray(rawPayload?.projects) ? rawPayload.projects : [],
-          }
-        : rawPayload;
-    const output = JSON.stringify(outputObj, null, 2);
-    console.log(redactSecrets(output, activeSecret));
-  } catch (fetchErr) {
-    const fetchMsg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
-    if (fetchMsg.startsWith("LocalMCP ")) throw fetchErr;
-    if (fetchMsg.startsWith("Invalid ") || fetchMsg.startsWith("Tool arguments ")) throw fetchErr;
-    const errPayload = {
-      ok: false,
-      issue: "not_running",
-      error: "Failed to reach LocalMCP endpoint (" + target.url + "): " + fetchMsg,
-      nextStep:
-        "LocalMCP 本地服务当前不可达。请检查 LocalMCP 桌面端是否正在运行，或在终端执行：npx localmcp-cli start --full-control --tunnel local --daemon。",
-    };
-    console.error(redactSecrets(JSON.stringify(errPayload, null, 2), activeSecret));
-    process.exit(1);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(redactSecrets(msg, activeSecret));
+    process.exitCode = 1;
   }
-} catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  console.error(redactSecrets(msg, activeSecret));
-  process.exitCode = 1;
 }
+await main();
 `;
 
 const ZCODE_INBOX_WATCH_SCRIPT = fs.readFileSync(

@@ -48,7 +48,7 @@ const OFFICIAL_INSTALL_HINTS = Object.freeze({
 
 function readJsonSafe(filePath) {
   try {
-    return JSON.parse(readFileSync(filePath, "utf8"));
+    return JSON.parse(readFileSync(filePath, "utf8").replace(/^\uFEFF/, ""));
   } catch {
     return null;
   }
@@ -56,7 +56,7 @@ function readJsonSafe(filePath) {
 
 function readTextSafe(filePath) {
   try {
-    return readFileSync(filePath, "utf8");
+    return readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
   } catch {
     return "";
   }
@@ -508,45 +508,296 @@ export function inspectZCodeCliAuth({ home = os.homedir(), env = process.env } =
   return { configured: true, loggedIn: true, reason: "ok" };
 }
 
+function skipInlineWs(src, pos) {
+  while (pos < src.length && (src[pos] === " " || src[pos] === "\t")) pos += 1;
+  return pos;
+}
+
+function skipWsAndComments(src, pos) {
+  while (pos < src.length) {
+    const ch = src[pos];
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      pos += 1;
+    } else if (ch === "#") {
+      while (pos < src.length && src[pos] !== "\n") pos += 1;
+    } else {
+      break;
+    }
+  }
+  return pos;
+}
+
+function skipToLineEnd(src, pos) {
+  while (pos < src.length && src[pos] !== "\n") pos += 1;
+  return pos;
+}
+
+function consumeTomlLineEnding(src, pos) {
+  if (src[pos] === "\r" && src[pos + 1] === "\n") return pos + 2;
+  if (src[pos] === "\n") return pos + 1;
+  return pos;
+}
+
+function decodeTomlEscape(src, pos, multiline = false) {
+  if (pos >= src.length) return { ok: false, pos };
+  const esc = src[pos];
+  if (multiline && (esc === " " || esc === "\t" || esc === "\r" || esc === "\n")) {
+    let p = skipInlineWs(src, pos);
+    if (src[p] === "\r" || src[p] === "\n") {
+      while (p < src.length && (src[p] === " " || src[p] === "\t" || src[p] === "\r" || src[p] === "\n")) p += 1;
+      return { ok: true, value: "", pos: p };
+    }
+  }
+  const simple = { '"': '"', "\\": "\\", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", e: "\x1b" };
+  if (esc in simple) return { ok: true, value: simple[esc], pos: pos + 1 };
+  if (esc === "u" || esc === "U") {
+    const len = esc === "u" ? 4 : 8;
+    const hex = src.slice(pos + 1, pos + 1 + len);
+    if (hex.length === len && /^[0-9a-fA-F]+$/.test(hex)) {
+      const cp = Number.parseInt(hex, 16);
+      if (cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+        return { ok: true, value: String.fromCodePoint(cp), pos: pos + 1 + len };
+      }
+    }
+  }
+  return { ok: false, pos: pos + 1 };
+}
+
+function readTomlBasicString(src, pos, allowMultiline = true) {
+  if (allowMultiline && src.startsWith('"""', pos)) {
+    let p = consumeTomlLineEnding(src, pos + 3);
+    let out = "";
+    let ok = true;
+    while (p < src.length) {
+      if (src.startsWith('"""', p)) {
+        let quotes = 0;
+        while (src[p + quotes] === '"' && quotes < 5) quotes += 1;
+        out += '"'.repeat(quotes - 3);
+        return { ok, value: out, pos: p + quotes };
+      }
+      if (src[p] === "\\") {
+        const d = decodeTomlEscape(src, p + 1, true);
+        if (!d.ok) ok = false;
+        else out += d.value;
+        p = d.pos;
+      } else {
+        out += src[p];
+        p += 1;
+      }
+    }
+    return { ok: false, value: out, pos: p };
+  }
+  let p = pos + 1;
+  let out = "";
+  let ok = true;
+  while (p < src.length) {
+    const ch = src[p];
+    if (ch === '"') return { ok, value: out, pos: p + 1 };
+    if (ch === "\r" || ch === "\n") return { ok: false, value: out, pos: p };
+    if (ch === "\\") {
+      const d = decodeTomlEscape(src, p + 1, false);
+      if (!d.ok) ok = false;
+      else out += d.value;
+      p = d.pos;
+    } else {
+      out += ch;
+      p += 1;
+    }
+  }
+  return { ok: false, value: out, pos: p };
+}
+
+function readTomlLiteralString(src, pos, allowMultiline = true) {
+  if (allowMultiline && src.startsWith("'''", pos)) {
+    let p = consumeTomlLineEnding(src, pos + 3);
+    let out = "";
+    while (p < src.length) {
+      if (src.startsWith("'''", p)) {
+        let quotes = 0;
+        while (src[p + quotes] === "'" && quotes < 5) quotes += 1;
+        out += "'".repeat(quotes - 3);
+        return { ok: true, value: out, pos: p + quotes };
+      }
+      out += src[p];
+      p += 1;
+    }
+    return { ok: false, value: out, pos: p };
+  }
+  let p = pos + 1;
+  let out = "";
+  while (p < src.length) {
+    const ch = src[p];
+    if (ch === "'") return { ok: true, value: out, pos: p + 1 };
+    if (ch === "\r" || ch === "\n") return { ok: false, value: out, pos: p };
+    out += ch;
+    p += 1;
+  }
+  return { ok: false, value: out, pos: p };
+}
+
+function readTomlKeyPath(src, pos) {
+  const parts = [];
+  let p = skipInlineWs(src, pos);
+  while (p < src.length) {
+    let seg = null;
+    if (src[p] === '"' && !src.startsWith('"""', p)) {
+      seg = readTomlBasicString(src, p, false);
+    } else if (src[p] === "'" && !src.startsWith("'''", p)) {
+      seg = readTomlLiteralString(src, p, false);
+    } else {
+      const start = p;
+      while (p < src.length && /[A-Za-z0-9_-]/.test(src[p])) p += 1;
+      if (p > start) seg = { ok: true, value: src.slice(start, p), pos: p };
+    }
+    if (!seg || !seg.ok) return { ok: false, parts, pos: seg ? seg.pos : p };
+    parts.push(seg.value);
+    p = skipInlineWs(src, seg.pos);
+    if (src[p] !== ".") break;
+    p = skipInlineWs(src, p + 1);
+  }
+  return { ok: parts.length > 0, parts, pos: p };
+}
+
+function skipTomlArray(src, pos) {
+  let p = pos + 1;
+  let depth = 1;
+  while (p < src.length && depth > 0) {
+    const ch = src[p];
+    if (ch === "#") {
+      p = skipToLineEnd(src, p);
+    } else if (ch === '"') {
+      p = readTomlBasicString(src, p, true).pos;
+    } else if (ch === "'") {
+      p = readTomlLiteralString(src, p, true).pos;
+    } else if (ch === "[") {
+      depth += 1;
+      p += 1;
+    } else if (ch === "]") {
+      depth -= 1;
+      p += 1;
+    } else {
+      p += 1;
+    }
+  }
+  return p;
+}
+
+function parseTomlValue(src, pos, ensureSection, targetPath) {
+  let p = skipInlineWs(src, pos);
+  const ch = src[p];
+  if (ch === '"') {
+    const str = readTomlBasicString(src, p, true);
+    return { kind: str.ok ? "string" : "invalid", value: str.value, pos: str.pos };
+  }
+  if (ch === "'") {
+    const str = readTomlLiteralString(src, p, true);
+    return { kind: str.ok ? "string" : "invalid", value: str.value, pos: str.pos };
+  }
+  if (ch === "[") {
+    return { kind: "other", pos: skipTomlArray(src, p) };
+  }
+  if (ch === "{") {
+    p = skipWsAndComments(src, p + 1);
+    while (p < src.length && src[p] !== "}") {
+      const keyRes = readTomlKeyPath(src, p);
+      if (!keyRes.ok) {
+        p = skipToLineEnd(src, keyRes.pos);
+        break;
+      }
+      p = skipInlineWs(src, keyRes.pos);
+      if (src[p] !== "=") {
+        p = skipToLineEnd(src, p);
+        break;
+      }
+      const subPath = targetPath ? [...targetPath, ...keyRes.parts.slice(0, -1)] : null;
+      const leaf = keyRes.parts[keyRes.parts.length - 1];
+      const val = parseTomlValue(src, p + 1, ensureSection, subPath ? [...subPath, leaf] : null);
+      if (subPath && val.kind === "string") {
+        ensureSection(subPath).set(leaf, val.value);
+      } else if (subPath && val.kind === "other") {
+        ensureSection(subPath).delete(leaf);
+      }
+      p = skipWsAndComments(src, val.pos);
+      if (src[p] === ",") {
+        p = skipWsAndComments(src, p + 1);
+        continue;
+      }
+      if (src[p] === "}") break;
+      p = skipToLineEnd(src, p);
+      break;
+    }
+    return { kind: "table", pos: src[p] === "}" ? p + 1 : p };
+  }
+  while (p < src.length && !/[\r\n#,\}\]]/.test(src[p])) p += 1;
+  return { kind: "other", pos: p };
+}
+
 // Read only scalar strings needed for Codex auth; never execute config or the CLI.
 function readCodexProviderConfig(codexHome) {
   const sections = new Map([["[]", new Map()]]);
-  let section = sections.get("[]");
-  let multiline = "";
-  const decode = (value) => value.startsWith("'") ? value.slice(1, -1) : JSON.parse(value);
+  const ensureSection = (parts) => {
+    const key = JSON.stringify(parts);
+    let map = sections.get(key);
+    if (!map) {
+      map = new Map();
+      sections.set(key, map);
+    }
+    return map;
+  };
   try {
-    for (const line of readTextSafe(path.join(codexHome, "config.toml")).split(/\r?\n/)) {
-      if (multiline) {
-        if (line.includes(multiline)) multiline = "";
+    const src = readTextSafe(path.join(codexHome, "config.toml"));
+    let currentPath = [];
+    let pos = 0;
+    while (pos < src.length) {
+      pos = skipWsAndComments(src, pos);
+      if (pos >= src.length) break;
+      const startPos = pos;
+      if (src[pos] === "[") {
+        const isArray = src[pos + 1] === "[";
+        const keyRes = readTomlKeyPath(src, pos + (isArray ? 2 : 1));
+        let p = skipInlineWs(src, keyRes.pos);
+        const closed = isArray ? src.startsWith("]]", p) : src[p] === "]";
+        if (closed) p += isArray ? 2 : 1;
+        p = skipInlineWs(src, p);
+        const atLineEnd = p >= src.length || src[p] === "\r" || src[p] === "\n" || src[p] === "#";
+        if (keyRes.ok && closed && atLineEnd) {
+          currentPath = isArray ? null : keyRes.parts;
+          if (!isArray) ensureSection(currentPath);
+          pos = skipToLineEnd(src, p);
+        } else {
+          // Skip malformed headers safely without tainting preceding/following sections.
+          currentPath = null;
+          pos = skipToLineEnd(src, p);
+        }
         continue;
       }
-      const longString = line.match(/^[^#=]+\s*=\s*("""|''')/);
-      if (longString) {
-        if (!line.slice(longString[0].length).includes(longString[1])) multiline = longString[1];
+      const keyRes = readTomlKeyPath(src, pos);
+      const eqPos = skipInlineWs(src, keyRes.pos);
+      if (!keyRes.ok || src[eqPos] !== "=") {
+        pos = skipToLineEnd(src, Math.max(pos + 1, eqPos));
         continue;
       }
-      const header = line.match(/^\s*\[([^\]]+)\]\s*(?:#.*)?$/);
-      if (header) {
-        const keyPattern = /"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+/g;
-        const parts = header[1].match(keyPattern) || [];
-        const separators = header[1].replace(keyPattern, "").replace(/\s/g, "");
-        if (!parts.length || separators !== ".".repeat(parts.length - 1)) return null;
-        const key = JSON.stringify(parts.map((part) => /^["']/.test(part) ? decode(part) : part));
-        if (!sections.has(key)) sections.set(key, new Map());
-        section = sections.get(key);
-        continue;
+      const prefix = keyRes.parts.slice(0, -1);
+      const leaf = keyRes.parts[keyRes.parts.length - 1];
+      const targetPath = currentPath === null ? null : [...currentPath, ...prefix];
+      const val = parseTomlValue(src, eqPos + 1, ensureSection, targetPath ? [...targetPath, leaf] : null);
+      const afterVal = skipInlineWs(src, val.pos);
+      const valAtLineEnd = afterVal >= src.length || src[afterVal] === "\r" || src[afterVal] === "\n" || src[afterVal] === "#";
+      if (targetPath && valAtLineEnd) {
+        if (val.kind === "string") {
+          ensureSection(targetPath).set(leaf, val.value);
+        } else if (val.kind === "other") {
+          ensureSection(targetPath).delete(leaf);
+        }
       }
-      if (line.trimStart().startsWith("[")) {
-        section = null;
-        continue;
-      }
-      const scalar = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/);
-      if (scalar && section) section.set(scalar[1], decode(scalar[2]));
+      pos = skipToLineEnd(src, afterVal);
+      if (pos === startPos) pos += 1;
     }
     const root = sections.get("[]");
-    const profile = sections.get(JSON.stringify(["profiles", root.get("profile")]));
+    const profileName = root.get("profile");
+    const profile = typeof profileName === "string" ? sections.get(JSON.stringify(["profiles", profileName])) : null;
     const provider = profile?.get("model_provider") ?? root.get("model_provider");
-    return provider ? sections.get(JSON.stringify(["model_providers", provider])) : null;
+    return typeof provider === "string" && provider ? sections.get(JSON.stringify(["model_providers", provider])) || null : null;
   } catch {
     return null;
   }
@@ -1156,7 +1407,7 @@ export function evaluateEngineAvailability(
       const loginCmd = onPath ? "codex login" : `"${bin}" login`;
       return {
         issue: ISSUE_CODES.NOT_LOGGED_IN,
-        nextStep: `Codex CLI 尚未登录，请先运行 ${loginCmd}（或配置环境变量 OPENAI_API_KEY / CODEX_API_KEY）。`,
+        nextStep: `Codex CLI 尚未登录，请先运行 ${loginCmd}（或配置环境变量 OPENAI_API_KEY / CODEX_API_KEY，或在 ~/.codex/config.toml 中配置自定义 Provider）。`,
       };
     }
     if (onPath === false) {

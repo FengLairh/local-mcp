@@ -3777,17 +3777,23 @@ class RuntimeManager extends EventEmitter {
     return map[id] || id;
   }
 
-  async connectAndVerifyTunnel(provider, gen, port, secret) {
-    if (provider !== "auto") {
-      this.activeProvider = provider;
+  async _connectSingleTunnelProvider(candidate, gen, port, secret, verifyDetail = "正在验证公网端到端握手") {
+    const isCf = candidate === "cloudflare_auth" || candidate === "cloudflare_quick" || candidate === "cloudflare";
+    const attemptWithProtocol = async (protocol) => {
+      let spawnedChild = null;
       try {
-        const origin = await this.spawnTunnelByProvider(provider, gen, port);
+        const origin = await this.spawnTunnelByProvider(candidate, gen, port, {
+          protocol,
+          onChild: (c) => {
+            spawnedChild = c;
+          },
+        });
         if (this.generation !== gen) {
           await this.killTunnelOnly();
           return "";
         }
         this.publicOrigin = origin;
-        this.phaseDetail = "正在验证公网端到端握手";
+        this.phaseDetail = verifyDetail;
         this.emitState();
         await this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret);
         if (this.generation !== gen) {
@@ -3796,9 +3802,39 @@ class RuntimeManager extends EventEmitter {
         }
         return origin;
       } catch (err) {
+        err.cfTunnelRegistered = Boolean(err.cfTunnelRegistered || spawnedChild?._tunnelRegistered);
+        err.cfQuicFailure = Boolean(err.cfQuicFailure || spawnedChild?._cfQuicFailure);
         await this.killTunnelOnly();
         throw err;
       }
+    };
+
+    try {
+      return await attemptWithProtocol(CLOUDFLARE_TUNNEL_PROTOCOL);
+    } catch (err) {
+      const msg = String(err instanceof Error ? err.message : err || "");
+      const shouldFallbackHttp2 =
+        isCf &&
+        CLOUDFLARE_TUNNEL_PROTOCOL === "auto" &&
+        this.generation === gen &&
+        !err?.cfTunnelRegistered &&
+        !/429|限流|cert|凭证|绑定域名/i.test(msg) &&
+        (Boolean(err?.cfQuicFailure) || Boolean(err?.cfTimeout) || /注册超时|暂未就绪|quic|timeout|udp/i.test(msg));
+      if (!shouldFallbackHttp2) {
+        throw err;
+      }
+      this.writeAppLog(
+        "warn",
+        `Cloudflare ${candidate} stalled on auto protocol before registration (${msg}); retrying with http2`
+      );
+      return await attemptWithProtocol("http2");
+    }
+  }
+
+  async connectAndVerifyTunnel(provider, gen, port, secret) {
+    if (provider !== "auto") {
+      this.activeProvider = provider;
+      return await this._connectSingleTunnelProvider(provider, gen, port, secret, "正在验证公网端到端握手");
     }
 
     const candidates = this.getAutoProviderOrder();
@@ -3813,15 +3849,7 @@ class RuntimeManager extends EventEmitter {
       this.phaseDetail = `智能路由 · 尝试 ${label} (${idx + 1}/${candidates.length})`;
       this.emitState();
       try {
-        const origin = await this.spawnTunnelByProvider(candidate, gen, port);
-        if (this.generation !== gen) {
-          await this.killTunnelOnly();
-          return "";
-        }
-        this.publicOrigin = origin;
-        this.phaseDetail = `智能路由 · 验证 ${label}`;
-        this.emitState();
-        await this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret);
+        const origin = await this._connectSingleTunnelProvider(candidate, gen, port, secret, `智能路由 · 验证 ${label}`);
         if (this.generation !== gen) {
           await this.killTunnelOnly();
           return "";
@@ -3838,13 +3866,13 @@ class RuntimeManager extends EventEmitter {
     throw new Error(`智能路由全部通道不可用: ${lastError || "请检查网络"}`);
   }
 
-  async spawnTunnelByProvider(provider, gen, port) {
+  async spawnTunnelByProvider(provider, gen, port, options = {}) {
     await this.killTunnelOnly();
     if (provider === "tunnl_gg") {
       return await this.spawnTunnlGgTunnel(gen, port);
     }
     if (provider === "cloudflare_auth") {
-      return await this.spawnCloudflareAuthTunnel(gen, port);
+      return await this.spawnCloudflareAuthTunnel(gen, port, options);
     }
     if (provider === "frp_custom") {
       return await this.spawnFrpCustomTunnel(gen, port);
@@ -3853,7 +3881,7 @@ class RuntimeManager extends EventEmitter {
       return await this.spawnLocalhostRunTunnel(gen, port);
     }
     if (provider === "cloudflare" || provider === "cloudflare_quick") {
-      return await this.spawnQuickTunnelAndWaitOrigin(gen, port);
+      return await this.spawnQuickTunnelAndWaitOrigin(gen, port, options);
     }
     throw new Error(`暂未启用隧道提供方: ${provider}`);
   }
@@ -4113,7 +4141,8 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
-  async spawnCloudflareAuthTunnel(gen, port) {
+  async spawnCloudflareAuthTunnel(gen, port, options = {}) {
+    const protocol = options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     if (!this.hasCloudflareCert()) {
       this.phaseDetail = "请在浏览器中点击授权 (仅此一次)";
       this.emitState();
@@ -4225,7 +4254,7 @@ class RuntimeManager extends EventEmitter {
     const yml = [
       `tunnel: ${tunnelId}`,
       `credentials-file: ${credFile.replace(/\\/g, "/")}`,
-      `protocol: ${CLOUDFLARE_TUNNEL_PROTOCOL}`,
+      `protocol: ${protocol}`,
       "no-autoupdate: true",
       "ingress:",
       `  - hostname: ${hostname}`,
@@ -4247,13 +4276,17 @@ class RuntimeManager extends EventEmitter {
         if (!settled) {
           settled = true;
           void this._terminateChildInstance(child);
-          reject(new Error("Cloudflare 授权隧道注册超时"));
+          const timeoutErr = new Error("Cloudflare 授权隧道注册超时");
+          timeoutErr.cfTimeout = true;
+          timeoutErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+          timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
+          reject(timeoutErr);
         }
       }, this.cfAuthRegisterTimeoutMs || 25000);
 
       child = spawn(
         cfBin,
-        ["tunnel", "--config", cfgPath, "--protocol", CLOUDFLARE_TUNNEL_PROTOCOL, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`, "run"],
+        ["tunnel", "--config", cfgPath, "--protocol", protocol, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`, "run"],
         {
           cwd: this.dataDir,
           env: cfEnv,
@@ -4261,14 +4294,20 @@ class RuntimeManager extends EventEmitter {
           windowsHide: true,
         }
       );
+      child._cfProtocol = protocol;
+      child._cfQuicFailure = false;
       child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
       this._registerTunnelChild(child);
+      options.onChild?.(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
         const metricsOrigin = parseCloudflaredMetricsOrigin(line);
         if (metricsOrigin) {
           child._cfMetricsOrigin = metricsOrigin;
+        }
+        if (/failed to dial (?:a )?quic|quic:\s*timeout|no recent network activity|udp.*blocked/i.test(line)) {
+          child._cfQuicFailure = true;
         }
         if (/failed|error|ERR|FTL|unauthorized|invalid|timeout/i.test(line)) {
           lastErrLine = line.trim();
@@ -4300,7 +4339,10 @@ class RuntimeManager extends EventEmitter {
           settled = true;
           clearTimeout(timer);
           const detail = lastErrLine ? `: ${lastErrLine.slice(0, 90)}` : "";
-          reject(new Error(`Cloudflare 授权隧道退出 (code=${code ?? 1})${detail}`));
+          const exitErr = new Error(`Cloudflare 授权隧道退出 (code=${code ?? 1})${detail}`);
+          exitErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+          exitErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
+          reject(exitErr);
         } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "cloudflare_auth", "Cloudflare 授权隧道已断开");
         }
@@ -4387,7 +4429,8 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
-  async spawnQuickTunnelAndWaitOrigin(gen, port) {
+  async spawnQuickTunnelAndWaitOrigin(gen, port, options = {}) {
+    const protocol = options.protocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
     const cfBin = this.resolveCloudflaredBinary();
     const localUrl = `http://127.0.0.1:${port}`;
     const metricsPort = await this.pickFreeMetricsPort();
@@ -4400,13 +4443,17 @@ class RuntimeManager extends EventEmitter {
         if (!settled) {
           settled = true;
           void this._terminateChildInstance(child);
-          reject(new Error("申请 Cloudflare 临时隧道超时, 请检查网络或 DNS"));
+          const timeoutErr = new Error("申请 Cloudflare 临时隧道超时, 请检查网络或 DNS");
+          timeoutErr.cfTimeout = true;
+          timeoutErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+          timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
+          reject(timeoutErr);
         }
       }, 35000);
 
       child = spawn(
         cfBin,
-        ["tunnel", "--url", localUrl, "--protocol", CLOUDFLARE_TUNNEL_PROTOCOL, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`],
+        ["tunnel", "--url", localUrl, "--protocol", protocol, "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`],
         {
           cwd: this.dataDir,
           env: buildCleanTunnelEnv(),
@@ -4414,14 +4461,20 @@ class RuntimeManager extends EventEmitter {
           windowsHide: true,
         }
       );
+      child._cfProtocol = protocol;
+      child._cfQuicFailure = false;
       child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
       this._registerTunnelChild(child);
+      options.onChild?.(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
         const metricsOrigin = parseCloudflaredMetricsOrigin(line);
         if (metricsOrigin) {
           child._cfMetricsOrigin = metricsOrigin;
+        }
+        if (/failed to dial (?:a )?quic|quic:\s*timeout|no recent network activity|udp.*blocked/i.test(line)) {
+          child._cfQuicFailure = true;
         }
         if (/429|failed|error|ERR|FTL|no such host|timeout/i.test(line)) {
           lastErrLine = line.trim();
@@ -4461,7 +4514,10 @@ class RuntimeManager extends EventEmitter {
           } else if (lastErrLine) {
             reason = lastErrLine.slice(0, 72);
           }
-          reject(new Error(reason));
+          const exitErr = new Error(reason);
+          exitErr.cfQuicFailure = Boolean(child?._cfQuicFailure);
+          exitErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
+          reject(exitErr);
         } else if (wasCurrent && this.phase === "connected") {
           this.scheduleTunnelReconnect(gen, "cloudflare_quick", "Cloudflare 临时隧道已断开");
         }

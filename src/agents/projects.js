@@ -1007,10 +1007,17 @@ function atomicWriteJsonFile(filePath, data) {
 /**
  * Safely register a project directory in ~/.codex/.codex-global-state.json and ~/.codex/config.toml if present.
  */
-export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir()) {
+export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir(), { env = process.env } = {}) {
   const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
   if (!resolved) return { updated: false, reason: "empty_path" };
-  const codexDir = path.join(homeDir, ".codex");
+  const rawCodexHome = String(env?.CODEX_HOME || "").trim();
+  const codexDir = rawCodexHome
+    ? rawCodexHome === "~"
+      ? homeDir
+      : rawCodexHome.startsWith("~/") || rawCodexHome.startsWith("~\\")
+      ? path.join(homeDir, rawCodexHome.slice(2))
+      : path.resolve(rawCodexHome)
+    : path.join(homeDir, ".codex");
   const statePath = path.join(codexDir, ".codex-global-state.json");
   const configTomlPath = path.join(codexDir, "config.toml");
   const hasState = existsSync(statePath);

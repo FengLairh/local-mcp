@@ -117,8 +117,8 @@ const DEFAULT_SAFE_EXECUTABLES = [
   "tasklist",
 ];
 
-export function childEnvironment() {
-  const env = { ...process.env };
+export function childEnvironment(baseEnv = process.env) {
+  const env = { ...(baseEnv || process.env) };
   for (const key of Object.keys(env)) {
     if (/^(SECRET_KEY|LOCAL_CONTROL_PIN|MCP_GUIDE_FILE|DOTENV_CONFIG_PATH|ELECTRON_RUN_AS_NODE|NODE_CHANNEL_FD|NODE_CHANNEL_SERIALIZATION_MODE)$/i.test(key)) delete env[key];
   }

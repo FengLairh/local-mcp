@@ -7193,6 +7193,157 @@ test("Issue #6: cloudflare_auth verification failure, registration timeout, stal
   }
 });
 
+test("PR #8 review: Cloudflare auto protocol falls back once to http2 on pre-registration QUIC/timeout stalls without affecting 429 or post-registration 502", async (t) => {
+  const dir = await temporary(t);
+  const cfDir = path.join(dir, ".cloudflared");
+  await mkdir(cfDir, { recursive: true });
+  const fakeTunnelId = "22222222-3333-4444-8555-666666666666";
+  await writeFile(path.join(cfDir, "cert.pem"), "-----BEGIN ARGO TUNNEL TOKEN-----\ntest\n-----END ARGO TUNNEL TOKEN-----\n", "utf8");
+  await writeFile(path.join(cfDir, `${fakeTunnelId}.json`), `{"TunnelID":"${fakeTunnelId}"}\n`, "utf8");
+
+  const pidLogPath = path.join(dir, "cf-pids.jsonl");
+  const preloadPath = path.join(dir, "fake-cf-quic-preload.cjs");
+  await writeFile(
+    preloadPath,
+    [
+      '"use strict";',
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      'const Module = require("node:module");',
+      'if (path.basename(process.argv[1] || "") === "tunnel") {',
+      "  const args = process.argv.slice(1);",
+      "  Module.runMain = () => {",
+      '    if (args[1] === "list") {',
+      '      process.stdout.write(JSON.stringify([{ id: process.env.__FAKE_CF_TUNNEL_ID, name: "mcp-local-control" }]) + "\\n");',
+      "      process.exit(0);",
+      "    }",
+      '    if (args[1] === "route") process.exit(0);',
+      '    const protoIdx = args.indexOf("--protocol");',
+      '    const proto = protoIdx >= 0 ? args[protoIdx + 1] : "";',
+      '    if (process.env.__FAKE_CF_PID_LOG) {',
+      '      fs.appendFileSync(process.env.__FAKE_CF_PID_LOG, JSON.stringify({ pid: process.pid, proto, mode: process.env.__FAKE_CF_QUIC_MODE }) + "\\n", "utf8");',
+      "    }",
+      '    if (process.env.__FAKE_CF_QUIC_MODE === "auth_quic_hang") {',
+      '      if (proto === "auto") {',
+      '        process.stderr.write("2026-12-10T10:00:00Z ERR Failed to dial a quic connection error=\\"timeout: handshake did not complete in time\\"\\n");',
+      "        setInterval(() => {}, 1000);",
+      "        return;",
+      "      }",
+      '      process.stderr.write("2026-12-10T10:00:01Z INF Registered tunnel connection connIndex=0\\n");',
+      "      setInterval(() => {}, 1000);",
+      "      return;",
+      "    }",
+      '    if (process.env.__FAKE_CF_QUIC_MODE === "quick_quic_fail") {',
+      '      if (proto === "auto") {',
+      '        process.stderr.write("https://quic-stall.trycloudflare.com\\n");',
+      '        process.stderr.write("2026-12-10T10:00:00Z ERR Failed to dial a quic connection error=\\"failed to dial to edge with quic: timeout\\"\\n");',
+      "        setInterval(() => {}, 1000);",
+      "        return;",
+      "      }",
+      '      process.stderr.write("https://http2-ok.trycloudflare.com\\n");',
+      '      process.stderr.write("2026-12-10T10:00:01Z INF Registered tunnel connection connIndex=0\\n");',
+      "      setInterval(() => {}, 1000);",
+      "      return;",
+      "    }",
+      '    if (process.env.__FAKE_CF_QUIC_MODE === "quick_429") {',
+      '      process.stderr.write("429 Too Many Requests\\n");',
+      "      process.exit(1);",
+      "    }",
+      "  };",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8"
+  );
+
+  const isPidAlive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const waitForPidDead = async (pid, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!isPidAlive(pid)) return true;
+      await delay(50);
+    }
+    return !isPidAlive(pid);
+  };
+
+  const prevNodeOptions = process.env.NODE_OPTIONS;
+  const prevTunnelId = process.env.__FAKE_CF_TUNNEL_ID;
+  const prevPidLog = process.env.__FAKE_CF_PID_LOG;
+  const prevMode = process.env.__FAKE_CF_QUIC_MODE;
+
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.cfConfigDir = cfDir;
+  manager.hasCloudflareCert = () => true;
+  manager.resolveCloudflaredBinary = () => process.execPath;
+  manager.settings.cfAuthHostname = "mcp-quic-test.example.com";
+  manager.settings.cfAuthTunnelName = "mcp-local-control";
+  manager.cfAuthRegisterTimeoutMs = 200;
+
+  try {
+    const preloadOpt = `--require "${preloadPath.replace(/\\/g, "/")}"`;
+    process.env.NODE_OPTIONS = prevNodeOptions ? `${prevNodeOptions} ${preloadOpt}` : preloadOpt;
+    process.env.__FAKE_CF_TUNNEL_ID = fakeTunnelId;
+    process.env.__FAKE_CF_PID_LOG = pidLogPath;
+
+    // 1. cloudflare_auth stalls on auto QUIC -> falls back once to http2 and succeeds
+    process.env.__FAKE_CF_QUIC_MODE = "auth_quic_hang";
+    manager.verifyPublicEndpoint = async () => true;
+    const authOrigin = await manager.connectAndVerifyTunnel("cloudflare_auth", manager.generation, 14178, "test-secret");
+    assert.equal(authOrigin, "https://mcp-quic-test.example.com");
+    const cfgYml = await readFile(path.join(manager.artifactDir, "cf-auth-session.yml"), "utf8");
+    assert.match(cfgYml, /^protocol: http2\r?$/m);
+    const pidEntries1 = (await readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.deepEqual(pidEntries1.map((e) => e.proto), ["auto", "http2"]);
+    assert.equal(await waitForPidDead(pidEntries1[0].pid), true, "Stalled auto cloudflared must be terminated before http2 fallback");
+    await manager.killTunnelOnly();
+    assert.equal(await waitForPidDead(pidEntries1[1].pid), true);
+
+    // 2. cloudflare_quick prints URL then stalls unregistered on QUIC -> verifyPublicEndpoint fails unregistered -> retries once with http2
+    await rm(pidLogPath, { force: true });
+    process.env.__FAKE_CF_QUIC_MODE = "quick_quic_fail";
+    manager.verifyPublicEndpoint = async (_gen, endpointUrl) => {
+      if (endpointUrl.includes("quic-stall.trycloudflare.com")) {
+        throw new Error("隧道地址暂未就绪: timeout");
+      }
+      return true;
+    };
+    const quickOrigin = await manager.connectAndVerifyTunnel("cloudflare_quick", manager.generation, 14179, "test-secret");
+    assert.equal(quickOrigin, "https://http2-ok.trycloudflare.com");
+    const pidEntries2 = (await readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.deepEqual(pidEntries2.map((e) => e.proto), ["auto", "http2"]);
+    assert.equal(await waitForPidDead(pidEntries2[0].pid), true);
+    await manager.killTunnelOnly();
+    assert.equal(await waitForPidDead(pidEntries2[1].pid), true);
+
+    // 3. cloudflare_quick rate limit (429) must NOT trigger http2 fallback retry
+    await rm(pidLogPath, { force: true });
+    process.env.__FAKE_CF_QUIC_MODE = "quick_429";
+    await assert.rejects(
+      () => manager.connectAndVerifyTunnel("cloudflare_quick", manager.generation, 14180, "test-secret"),
+      /429/
+    );
+    const pidEntries3 = (await readFile(pidLogPath, "utf8")).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.deepEqual(pidEntries3.map((e) => e.proto), ["auto"]);
+  } finally {
+    if (prevNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = prevNodeOptions;
+    if (prevTunnelId === undefined) delete process.env.__FAKE_CF_TUNNEL_ID;
+    else process.env.__FAKE_CF_TUNNEL_ID = prevTunnelId;
+    if (prevPidLog === undefined) delete process.env.__FAKE_CF_PID_LOG;
+    else process.env.__FAKE_CF_PID_LOG = prevPidLog;
+    if (prevMode === undefined) delete process.env.__FAKE_CF_QUIC_MODE;
+    else process.env.__FAKE_CF_QUIC_MODE = prevMode;
+    await manager.dispose();
+  }
+});
+
 test("Codex custom provider credentials make the CLI ready without executing auth commands", async t => {
   const { inspectCodexAuth } = await import("../src/agents/availability.js");
   const home = await temporary(t);
@@ -7258,6 +7409,112 @@ test("Codex custom provider credentials make the CLI ready without executing aut
         await hub.close();
       }
     }
+  }
+});
+
+test("PR #10 review: Codex TOML boundary cases (BOM, brackets, escapes, triple quotes, dotted/inline tables, [[array]]) and real dispatchTask env forwarding", async t => {
+  const { inspectCodexAuth } = await import("../src/agents/availability.js");
+  const home = await temporary(t);
+  const codexHome = path.join(home, "codex-edge-home");
+  await mkdir(codexHome, { recursive: true });
+  const configPath = path.join(codexHome, "config.toml");
+  const authPath = path.join(codexHome, "auth.json");
+
+  const boundaryCases = [
+    ["UTF-8 BOM in config.toml", "\uFEFFmodel_provider = \"custom\"\n[model_providers.custom]\nexperimental_bearer_token = \"tok\"\n", {}, true],
+    ["header trailing comment containing brackets", "model_provider = \"custom\"\n[model_providers.custom] # note [edge]\nexperimental_bearer_token = \"tok\"\n", {}, true],
+    ["quoted provider name containing ]", "model_provider = \"my[p]\"\n[model_providers.\"my[p]\"]\nexperimental_bearer_token = \"tok\"\n", {}, true],
+    ["literal tab and \\U escape in unrelated keys", "title = \"a\tb\"\nemoji = \"\\U0001F600\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nexperimental_bearer_token = \"tok\"\n", {}, true],
+    ["single-line triple quoted strings", "model_provider = \"\"\"custom\"\"\"\n[model_providers.custom]\nexperimental_bearer_token = '''tok'''\n", {}, true],
+    ["escaped triple quotes inside multiline string cannot leak fake creds", "desc = \"\"\"\n\\\"\\\"\\\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nexperimental_bearer_token = \"tok\"\n\"\"\"\n", {}, false],
+    ["quoted key with # before multiline string cannot leak fake creds", "\"a#b\" = \"\"\"\nmodel_provider = \"custom\"\n[model_providers.custom]\nexperimental_bearer_token = \"tok\"\n\"\"\"\n", {}, false],
+    ["dotted key inside [model_providers]", "model_provider = \"custom\"\n[model_providers]\ncustom.experimental_bearer_token = \"tok\"\n", {}, true],
+    ["dotted key at root", "model_provider = \"custom\"\nmodel_providers.custom.experimental_bearer_token = \"tok\"\n", {}, true],
+    ["quoted key on assignment", "\"model_provider\" = \"custom\"\n[model_providers.custom]\n\"experimental_bearer_token\" = \"tok\"\n", {}, true],
+    ["array of tables before provider does not block", "model_provider = \"custom\"\n[[mcp_servers]]\nexperimental_bearer_token = \"wrong\"\n[model_providers.custom]\nenv_key = \"MY_KEY\"\n", { MY_KEY: "ok" }, true],
+    ["array of tables with same provider path is ignored", "model_provider = \"custom\"\n[[model_providers.custom]]\nexperimental_bearer_token = \"wrong\"\n", {}, false],
+    ["array of tables under provider is ignored", "model_provider = \"custom\"\n[model_providers.custom]\n[[model_providers.custom.endpoints]]\nexperimental_bearer_token = \"wrong\"\n", {}, false],
+    ["inline table provider", "model_provider = \"custom\"\n[model_providers]\ncustom = { env_key = \"INLINE_KEY\" }\n", { INLINE_KEY: "ok" }, true],
+    ["nested inline table headers isolated", "model_provider = \"custom\"\n[model_providers.custom]\nheaders = { experimental_bearer_token = \"wrong\" }\n", {}, false],
+    ["multiline array containing bracket text", "model_provider = \"custom\"\narr = [\n  \"[model_providers.custom]\",\n]\n[model_providers.custom]\nexperimental_bearer_token = \"tok\"\n", {}, true],
+    ["trailing unquoted garbage on assignment line rejected", "model_provider = \"custom\"\n[model_providers.custom]\nexperimental_bearer_token = \"tok\" invalid_tail\n", {}, false],
+    ["malformed header/line elsewhere tolerated", "broken_line_without_equals\nbroken_unclosed = \"oops\nmodel_provider = \"custom\"\n[broken..header]\nbad_key = \"bad\"\n[model_providers.custom]\nexperimental_bearer_token = \"tok\"\n", {}, true],
+    ["quoted profile with dot and hash", "profile = \"a.b#c\"\n[profiles.\"a.b#c\"]\nmodel_provider = \"p#1\"\n[model_providers.\"p#1\"]\nenv_key = \"P1_KEY\"\n", { P1_KEY: "v" }, true],
+    ["empty and BOM-only files", "\uFEFF", {}, false],
+    ["UTF-8 BOM in auth.json", "", {}, true, "\uFEFF{\"OPENAI_API_KEY\":\"fixture\"}"],
+  ];
+
+  for (const [label, config, extraEnv, expected, rawAuth] of boundaryCases) {
+    await writeFile(configPath, config, "utf8");
+    await writeFile(authPath, rawAuth || JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: null }), "utf8");
+    assert.equal(inspectCodexAuth({ home, env: { ...extraEnv, CODEX_HOME: codexHome } }).loggedIn, expected, label);
+  }
+
+  // Real spawn path via hub.dispatchTask({ engine: "codex" }) forwards CODEX_HOME and provider env_key while stripping SECRET_KEY
+  const workspaceDir = path.join(home, "work[app]");
+  await mkdir(workspaceDir, { recursive: true });
+  await writeFile(
+    configPath,
+    'model_provider = "custom"\n[model_providers.custom]\nenv_key = "CUSTOM_CODEX_KEY"\n',
+    "utf8"
+  );
+  await writeFile(authPath, JSON.stringify({ auth_mode: "apikey", OPENAI_API_KEY: null }), "utf8");
+  const envOutPath = path.join(home, "spawned-codex-env.json");
+  const fakeCodexJs = path.join(home, "fake-codex-cli.mjs");
+  await writeFile(
+    fakeCodexJs,
+    [
+      'import fs from "node:fs";',
+      "const args = process.argv.slice(2);",
+      'if (args[0] === "queue") { console.log("queue unsupported"); process.exit(1); }',
+      `fs.writeFileSync(${JSON.stringify(envOutPath)}, JSON.stringify({`,
+      "  customKey: process.env.CUSTOM_CODEX_KEY || null,",
+      "  codexHome: process.env.CODEX_HOME || null,",
+      "  secretLeak: process.env.SECRET_KEY || null,",
+      "  args,",
+      "}));",
+      'console.log(JSON.stringify({ thread_id: "019c0000-0000-7000-8000-000000000123" }));',
+      'console.log(JSON.stringify({ item: { type: "agent_message", text: "ok" } }));',
+    ].join("\n"),
+    "utf8"
+  );
+
+  const realAdapter = createCodexAdapter({
+    findBin: () => fakeCodexJs,
+    homeDir: home,
+    env: {
+      PATH: process.env.PATH || "",
+      CODEX_HOME: codexHome,
+      CUSTOM_CODEX_KEY: "real-spawn-key",
+      SECRET_KEY: "must-be-stripped",
+      LOCALMCP_DISABLE_EVERYTHING_PROBE: "1",
+    },
+  });
+  const hub = createAgentHub({
+    baseDir: path.join(home, "hub-real"),
+    defaultCwd: workspaceDir,
+    homeDir: home,
+    providers: new Map([["codex", realAdapter]]),
+  });
+  try {
+    const dispatched = await hub.dispatchTask({
+      engine: "codex",
+      prompt: "verify custom env forwarding",
+      cwd: workspaceDir,
+      wait_seconds: 5,
+    });
+    assert.equal(dispatched.task.status, "completed");
+    assert.equal(dispatched.transport, "codex_exec");
+    const spawned = JSON.parse(await readFile(envOutPath, "utf8"));
+    assert.equal(spawned.customKey, "real-spawn-key");
+    assert.equal(spawned.codexHome, codexHome);
+    assert.equal(spawned.secretLeak, null);
+    const updatedConfig = await readFile(configPath, "utf8");
+    assert.match(updatedConfig, /\[projects\./);
+    // Ensure re-parsing config.toml after ensureCodexProjectRegistered appended [projects."...work[app]"] still keeps auth ready
+    assert.equal(inspectCodexAuth({ home, env: { CUSTOM_CODEX_KEY: "real-spawn-key", CODEX_HOME: codexHome } }).loggedIn, true);
+  } finally {
+    await hub.close();
   }
 });
 
