@@ -34,11 +34,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build desktop renderer UI
+        run: npm run desktop:ui
+
       - name: Syntax check all source and desktop scripts
         run: npm run check
 
       - name: Run automated backend and migration tests
         run: npm test
-
-      - name: Build desktop renderer UI
-        run: npm run desktop:ui
