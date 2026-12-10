@@ -5,26 +5,26 @@
   "notes": [
     "强制要求 Node.js >= 24.0.0（原生支持 node:sqlite），统一采用强 SHA-256 校验全量包更新（Windows MSI / Portable ZIP / macOS ZIP）并废除旁路热补丁，启动早期安全解绑清理历史 hot-update 目录联接",
     "全面升级 self_update 与 MCP 运行态自省（mcpRuntime / reloadRequired 代码指纹、upgradeInfo 更新日志透出、auto_update 防覆盖门禁、不断隧道原地 reload 热重载及 notifications/tools/list_changed 推送）",
-    "实现跨 10 大智能体工程统一纳管（agent_project / mesh projects）、按指定项目新建并绑定会话、Antigravity ConnectRPC 元数据补齐、TUN 回连健康复核及 localhost.run 多级子域匹配",
+    "实现跨 10 大智能体工程统一纳管（agent_project / mesh projects）、按指定项目新建会话并优先调用 Antigravity ConversationService/CreateConversation 绑定 projectId 与默认模型（含 last_selected_agent_model 解析与防无模型裸调兜底），同步加固 TUN 回连健康复核及 localhost.run 多级子域匹配",
     "Electron 45 桌面端架构升级：切换原生 DWM 隐藏标题栏、恢复硬件合成与低配零占用优化、新增底栏实时 FPS 与 1% Low 指示器、持久化窗口尺寸与最大化态并修复重复快捷方式"
   ],
   "notesI18n": {
     "zh": [
       "强制要求 Node.js >= 24.0.0（原生支持 node:sqlite），统一采用强 SHA-256 校验全量包更新（Windows MSI / Portable ZIP / macOS ZIP）并废除旁路热补丁，启动早期安全解绑清理历史 hot-update 目录联接",
       "全面升级 self_update 与 MCP 运行态自省（mcpRuntime / reloadRequired 代码指纹、upgradeInfo 更新日志透出、auto_update 防覆盖门禁、不断隧道原地 reload 热重载及 notifications/tools/list_changed 推送）",
-      "实现跨 10 大智能体工程统一纳管（agent_project / mesh projects）、按指定项目新建并绑定会话、Antigravity ConnectRPC 元数据补齐、TUN 回连健康复核及 localhost.run 多级子域匹配",
+      "实现跨 10 大智能体工程统一纳管（agent_project / mesh projects）、按指定项目新建会话并优先调用 Antigravity ConversationService/CreateConversation 绑定 projectId 与默认模型（含 last_selected_agent_model 解析与防无模型裸调兜底），同步加固 TUN 回连健康复核及 localhost.run 多级子域匹配",
       "Electron 45 桌面端架构升级：切换原生 DWM 隐藏标题栏、恢复硬件合成与低配零占用优化、新增底栏实时 FPS 与 1% Low 指示器、持久化窗口尺寸与最大化态并修复重复快捷方式"
     ],
     "en": [
       "Enforced Node.js >= 24.0.0 (unflagged node:sqlite support), converged exclusively to SHA-256-verified full installers (Windows MSI, Portable ZIP, macOS ZIP), retired side-loaded app-patch overrides, and safely unlinked legacy hot-update junctions on early startup",
       "Upgraded self_update with runtime code introspection (mcpRuntime & reloadRequired), structured multi-locale upgrade notes, auto_update overwrite guards, tunnel-preserving in-place backend reload, and notifications/tools/list_changed push support",
-      "Added cross-engine project management across all 10 AI coding agents (agent_project / mesh projects), project-scoped session binding, Antigravity ConnectRPC metadata fixes, TUN reconnect health verification, and multi-label localhost.run subdomain matching",
+      "Added cross-engine project management across all 10 AI coding agents (agent_project / mesh projects), project-scoped session binding via Antigravity ConversationService/CreateConversation with projectId and model defaults (plus last_selected_agent_model & no-model guardrails), TUN reconnect verification, and multi-label localhost.run matching",
       "Electron 45 desktop polish: switched to native DWM borderless frame with smooth dragging, restored hardware compositing and lightweight idle optimizations, added live FPS & 1% Low telemetry, persisted window bounds/maximized state, and deduplicated desktop shortcuts"
     ],
     "ja": [
       "Node.js >= 24.0.0 を必須化（node:sqlite 標準対応）し、SHA-256 検証付きフルインストーラ更新（Windows MSI / Portable ZIP / macOS ZIP）へ一本化、旧ホットパッチを廃止して起動時に残留ジャンクションを安全解除・清掃",
       "self_update を全面強化：実行時コード指紋自己診断（mcpRuntime / reloadRequired）、多言語リリースノート開示、auto_update 上書き防止ガード、トンネル維持のインプレース reload および notifications/tools/list_changed 通知に対応",
-      "主要 10 エージェント横断のプロジェクト管理（agent_project / mesh projects）と指定プロジェクトでの新規セッション連携、Antigravity ConnectRPC メタデータ補完、TUN 再接続ヘルスチェックおよび多階層 localhost.run サブドメイン一致を実装",
+      "主要 10 エージェント横断のプロジェクト管理（agent_project / mesh projects）と新規セッション連携、Antigravity ConversationService/CreateConversation による projectId・モデル既定値バインド（last_selected_agent_model 補完・モデル未指定防止）、TUN 再接続検証および多階層 localhost.run サブドメイン一致を実装",
       "Electron 45 デスクトップ改善：ネイティブ DWM 枠なしウィンドウとスムーズなドラッグ、ハードウェア合成と軽量アイドル最適化、リアルタイム FPS / 1% Low 表示、ウィンドウサイズ・最大化状態の永続化および重複ショートカット整理を実施"
     ]
   },
