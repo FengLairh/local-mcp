@@ -10153,5 +10153,86 @@ test("self_update(action='reload') preserves tunnel & port, refreshes localmcp-m
   }
 });
 
+test("desktop performance profile: hardware detection, GPU crash fallback guard, liteUiMode persistence, and zero-motion static invariants", async (t) => {
+  const perfProfile = (await import("../desktop/perf-profile.cjs")).default;
+  const { RuntimeManager } = (await import("../desktop/runtime-manager.cjs")).default;
+
+  const capable = perfProfile.detectHardwareProfile({
+    cpus: 16,
+    totalmem: 24 * 1024 ** 3,
+    env: { SESSIONNAME: "Console" },
+    platform: "win32",
+    gpuFallbackActive: false,
+    gpuFeatureStatus: { gpu_compositing: "enabled" },
+  });
+  assert.equal(capable.autoLiteRecommended, false);
+  assert.equal(capable.hardwareAccelerated, true);
+  assert.deepEqual(capable.reasons, []);
+  assert.equal(perfProfile.resolveEffectiveLiteMode("auto", capable), false);
+  assert.equal(perfProfile.resolveEffectiveLiteMode("on", capable), true);
+  assert.equal(perfProfile.resolveEffectiveLiteMode("off", capable), false);
+
+  const lowCpuMemRdp = perfProfile.detectHardwareProfile({
+    cpus: 4,
+    totalmem: 8 * 1024 ** 3,
+    env: { SESSIONNAME: "RDP-Tcp#2" },
+    platform: "win32",
+    gpuFallbackActive: false,
+    gpuFeatureStatus: { gpu_compositing: "disabled_software" },
+  });
+  assert.equal(lowCpuMemRdp.autoLiteRecommended, true);
+  assert.equal(lowCpuMemRdp.hardwareAccelerated, false);
+  assert.deepEqual(lowCpuMemRdp.reasons, ["low_cpu", "low_mem", "rdp", "gpu_fallback"]);
+  assert.equal(perfProfile.resolveEffectiveLiteMode("auto", lowCpuMemRdp), true);
+  assert.equal(perfProfile.resolveEffectiveLiteMode("off", lowCpuMemRdp), false);
+
+  const tmpDir = await temporary(t);
+  const gpuStatePath = perfProfile.getGpuFallbackStatePath(tmpDir);
+  const t0 = 1_700_000_000_000;
+  assert.equal(perfProfile.readGpuFallbackState(gpuStatePath, t0).fallbackActive, false);
+  const firstCrash = perfProfile.recordGpuCrash(gpuStatePath, { reason: "crashed" }, t0);
+  assert.equal(firstCrash.fallbackActive, false);
+  assert.equal(firstCrash.crashes.length, 1);
+  const secondCrash = perfProfile.recordGpuCrash(gpuStatePath, { reason: "crashed" }, t0 + 5000);
+  assert.equal(secondCrash.fallbackActive, true);
+  assert.equal(perfProfile.readGpuFallbackState(gpuStatePath, t0 + 10000).fallbackActive, true);
+  assert.equal(
+    perfProfile.readGpuFallbackState(gpuStatePath, t0 + perfProfile.GPU_FALLBACK_EXPIRY_MS + 60_000).fallbackActive,
+    false
+  );
+  perfProfile.clearGpuCrashState(gpuStatePath);
+  assert.equal(perfProfile.readGpuFallbackState(gpuStatePath, t0 + 10000).fallbackActive, false);
+
+  const rmDir = await temporary(t);
+  const rm = new RuntimeManager(root, { bundledAppDir: root, dataDir: rmDir, mode: "dev" });
+  rm.setPerformanceContext(capable);
+  assert.equal(rm.getSnapshot().settings.liteUiMode, "auto");
+  assert.equal(rm.getSnapshot().performance.liteEffective, false);
+  rm.saveSettings({ liteUiMode: "on" });
+  assert.equal(rm.getSnapshot().settings.liteUiMode, "on");
+  assert.equal(rm.getSnapshot().performance.liteEffective, true);
+  rm.setPerformanceContext(lowCpuMemRdp);
+  rm.saveSettings({ liteUiMode: "auto" });
+  assert.equal(rm.getSnapshot().performance.liteEffective, true);
+  await rm.dispose();
+
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  assert.doesNotMatch(mainSrc, /^\s*app\.disableHardwareAcceleration\(\);/m);
+  assert.match(mainSrc, /transparent:\s*false/);
+  assert.match(mainSrc, /spellcheck:\s*false/);
+  assert.match(mainSrc, /reclaimMemoryAfterWindowClosed/);
+  assert.match(mainSrc, /child-process-gone/);
+
+  for (const rel of [
+    "desktop/renderer-src/App.jsx",
+    "desktop/renderer-src/QuickGuideModal.jsx",
+    "desktop/renderer-src/components/ui/dialog.jsx",
+  ]) {
+    const src = await readFile(path.join(root, rel), "utf8");
+    assert.doesNotMatch(src, /framer-motion/, `${rel} must not import framer-motion`);
+    assert.doesNotMatch(src, /backdrop-blur/, `${rel} must not use backdrop-blur`);
+  }
+});
+
 
 

@@ -31,6 +31,11 @@ const {
   stageHotPatch,
 } = require("./hot-updater.cjs");
 const {
+  detectHardwareProfile,
+  normalizeLiteUiMode,
+  resolveEffectiveLiteMode,
+} = require("./perf-profile.cjs");
+const {
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
   sanitizeDnsLabel,
@@ -451,6 +456,23 @@ class RuntimeManager extends EventEmitter {
     this.sseReadline = null;
     this.sseReconnectTimer = null;
     this.agentDiscoveryTimer = null;
+    this.performanceContext = detectHardwareProfile();
+  }
+
+  setPerformanceContext(profile) {
+    if (profile && typeof profile === "object") {
+      this.performanceContext = { ...detectHardwareProfile(), ...profile };
+    }
+  }
+
+  getPerformanceInfo() {
+    const hw = this.performanceContext || detectHardwareProfile();
+    const liteMode = normalizeLiteUiMode(this.settings?.liteUiMode);
+    return {
+      ...hw,
+      liteMode,
+      liteEffective: resolveEffectiveLiteMode(liteMode, hw),
+    };
   }
 
   readCurrentVersion() {
@@ -1650,6 +1672,7 @@ class RuntimeManager extends EventEmitter {
       guideSourceFile: "",
       theme: "auto",
       language: "auto",
+      liteUiMode: "auto",
       tunnelProvider: "auto",
       preferredLocalPort: null,
       deviceName: String(seed.MCP_SERVER_NAME || "").trim(),
@@ -1759,6 +1782,7 @@ class RuntimeManager extends EventEmitter {
         return {
           ...defaults,
           ...saved,
+          liteUiMode: normalizeLiteUiMode(saved.liteUiMode),
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
           autoConnect: Boolean(saved.autoConnect),
           autoUpdate: saved.autoUpdate !== false,
@@ -1918,6 +1942,9 @@ class RuntimeManager extends EventEmitter {
         }
       }
     }
+    if (has("liteUiMode")) {
+      next.liteUiMode = normalizeLiteUiMode(diskObj.liteUiMode);
+    }
     for (const boolKey of [
       "autoConnect",
       "autoUpdate",
@@ -2063,6 +2090,9 @@ class RuntimeManager extends EventEmitter {
     if (rest.language !== undefined) {
       const cleanLang = String(rest.language || "auto").trim().toLowerCase();
       rest.language = ["auto", "zh", "en", "ja"].includes(cleanLang) ? cleanLang : "auto";
+    }
+    if (rest.liteUiMode !== undefined) {
+      rest.liteUiMode = normalizeLiteUiMode(rest.liteUiMode);
     }
     const languageChanged = rest.language !== undefined && rest.language !== this.settings.language;
     if (rest.cfAuthHostname !== undefined) {
@@ -2585,6 +2615,7 @@ class RuntimeManager extends EventEmitter {
         ),
       },
       communityPrompt: this.getCommunityPromptState(),
+      performance: this.getPerformanceInfo(),
       settings: {
         connectionMode: this.settings.connectionMode,
         primarySkillDir: this.settings.primarySkillDir,
@@ -2592,6 +2623,7 @@ class RuntimeManager extends EventEmitter {
         guideSourceFile: this.settings.guideSourceFile || "",
         theme: this.settings.theme,
         language: this.settings.language || "auto",
+        liteUiMode: normalizeLiteUiMode(this.settings.liteUiMode),
         tunnelProvider: this.settings.tunnelProvider || "auto",
         preferredLocalPort: normalizePreferredLocalPort(this.settings.preferredLocalPort),
         deviceName: this.settings.deviceName || "",
@@ -3124,7 +3156,8 @@ class RuntimeManager extends EventEmitter {
       env.ELECTRON_RUN_AS_NODE = "1";
     }
 
-    const child = spawn(bin, [path.join(this.rootDir, "src", "server.js")], {
+    const serverArgs = ["--optimize-for-size", "--max-old-space-size=192", path.join(this.rootDir, "src", "server.js")];
+    const child = spawn(bin, serverArgs, {
       cwd: this.dataDir,
       env,
       stdio: ["ignore", "pipe", "pipe", "ipc"],

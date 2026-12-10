@@ -45,6 +45,13 @@ function computeMainProcessHash(appDir) {
     h.update(norm);
     h.update("\n");
   }
+  const perfFile = path.join(appDir, "desktop/perf-profile.cjs");
+  if (fs.existsSync(perfFile)) {
+    const norm = fs.readFileSync(perfFile, "utf8").replace(/\r\n/g, "\n");
+    h.update(`desktop/perf-profile.cjs:${norm.length}\n`);
+    h.update(norm);
+    h.update("\n");
+  }
   return h.digest("hex").slice(0, 16);
 }
 

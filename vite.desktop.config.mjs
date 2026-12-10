@@ -26,9 +26,6 @@ export default defineConfig({
           const norm = id.replace(/\\/g, "/");
           if (!norm.includes("/node_modules/")) return undefined;
           if (norm.includes("/lucide-react/")) return "vendor-icons";
-          if (norm.includes("/framer-motion/") || norm.includes("/motion-dom/") || norm.includes("/motion-utils/")) {
-            return "vendor-motion";
-          }
           if (
             norm.includes("/react/") ||
             norm.includes("/react-dom/") ||

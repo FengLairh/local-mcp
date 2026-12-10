@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion, useMotionValue, useSpring } from "framer-motion";
 import {
   ArrowDownUp,
   ArrowUpRight,
@@ -66,7 +65,6 @@ const WECHAT_GROUP_QR_URLS = [
 const getAuthorEmail = () => ["tongfeng5861", String.fromCharCode(64), "foxmail.com"].join("");
 
 const api = typeof window !== "undefined" ? window.mcpDesktop : null;
-const SNAP = { type: "spring", stiffness: 520, damping: 38, mass: 0.65 };
 
 function deriveCfPrefix(settings) {
   const host = String(settings?.cfAuthHostname || "").trim().toLowerCase();
@@ -107,6 +105,52 @@ function formatDuration(isoStart) {
   const secs = String(diffSec % 60).padStart(2, "0");
   return hrs > 0 ? `${String(hrs).padStart(2, "0")}:${mins}:${secs}` : `${mins}:${secs}`;
 }
+
+const SessionClock = React.memo(function SessionClock({ connectedAt }) {
+  const ref = useRef(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !connectedAt) return undefined;
+    let timer = null;
+    const sync = () => {
+      if (ref.current) {
+        ref.current.textContent = formatDuration(connectedAt);
+      }
+    };
+    const start = () => {
+      if (timer) return;
+      sync();
+      timer = setInterval(sync, 1000);
+    };
+    const stop = () => {
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    if (!document.hidden) start();
+    else sync();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [connectedAt]);
+
+  return (
+    <span
+      ref={ref}
+      className="relative z-10 font-mono text-[24px] font-semibold tracking-tight tabular-nums"
+    >
+      {formatDuration(connectedAt)}
+    </span>
+  );
+});
 
 function formatShortTime(iso) {
   if (!iso) return "";
@@ -610,13 +654,9 @@ function LibraryPage({
   const isPacksPage = section === "packs";
 
   return (
-    <motion.section
+    <section
       key={section}
-      className="flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto p-6"
-      initial={{ opacity: 0, y: 4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -4 }}
-      transition={{ duration: 0.14 }}
+      className="hg-view-enter flex h-full min-w-0 flex-col gap-4 overflow-x-hidden overflow-y-auto p-6"
       aria-busy={busy}
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border pb-2.5">
@@ -1116,7 +1156,7 @@ function LibraryPage({
           </div>
         </section>
       )}
-    </motion.section>
+    </section>
   );
 }
 
@@ -1125,7 +1165,6 @@ export default function App() {
   const [view, setView] = useState("connect");
   const [skillScopeJump, setSkillScopeJump] = useState("");
   const [isDark, setIsDark] = useState(false);
-  const [clockText, setClockText] = useState("00:00");
   const [guideText, setGuideText] = useState("");
   const [guidePreview, setGuidePreview] = useState({ instructions: "", length: 0, guideSources: null });
   const [guidePreviewOpen, setGuidePreviewOpen] = useState(false);
@@ -1223,323 +1262,131 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const lastPhaseRef = useRef("idle");
   const stageRef = useRef(null);
-  const panelRef = useRef(null);
-  const coreFrameRef = useRef(null);
   const coordRef = useRef(null);
-  const lastAngleRef = useRef(-45);
-
-  const coreXRaw = useMotionValue(0);
-  const coreYRaw = useMotionValue(0);
-  const coreRotXRaw = useMotionValue(0);
-  const coreRotYRaw = useMotionValue(0);
-  const gimbalAngleRaw = useMotionValue(-45);
-  const coreSpring = { stiffness: 320, damping: 28, mass: 0.55 };
-  const coreX = useSpring(coreXRaw, coreSpring);
-  const coreY = useSpring(coreYRaw, coreSpring);
-  const coreRotX = useSpring(coreRotXRaw, coreSpring);
-  const coreRotY = useSpring(coreRotYRaw, coreSpring);
-  const gimbalAngle = useSpring(gimbalAngleRaw, { stiffness: 170, damping: 24, mass: 0.8 });
-
-  const rippleCanvasRef = useRef(null);
-  const signalPulsesRef = useRef([]);
+  const signalRingRef = useRef(null);
+  const perfPausedRef = useRef(false);
+  const perfLiteRef = useRef(false);
   const lastSignalKickRef = useRef(0);
   const [recentSignal, setRecentSignal] = useState(null);
   const recentSignalTimerRef = useRef(null);
 
+  const liteEffective = Boolean(
+    state?.performance?.liteEffective ?? (state?.settings?.liteUiMode === "on")
+  );
+  perfLiteRef.current = liteEffective;
+
   useEffect(() => {
-    if (view !== "connect") return undefined;
-    const canvas = rippleCanvasRef.current;
-    const stageEl = stageRef.current;
-    const coreEl = coreFrameRef.current;
-    if (!canvas || !stageEl || !coreEl) return undefined;
+    document.documentElement.classList.toggle("perf-lite", liteEffective);
+    if (liteEffective && coordRef.current) {
+      coordRef.current.textContent = "LITE // MCP.LOCAL";
+    } else if (!liteEffective && coordRef.current && coordRef.current.textContent === "LITE // MCP.LOCAL") {
+      coordRef.current.textContent = "X:000 Y:000 // MCP.LOCAL";
+    }
+  }, [liteEffective]);
 
-    const isActive = state?.phase === "connected" || state?.phase === "connecting";
-    const reducedMotion =
-      typeof window !== "undefined" &&
-      window.matchMedia &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  useEffect(() => {
+    let winFocused = typeof document !== "undefined" ? document.hasFocus() : true;
+    let winVisible = typeof document !== "undefined" ? !document.hidden : true;
+    let winMoving = false;
 
-    const ctx = canvas.getContext("2d", { alpha: true });
-    if (!ctx) return undefined;
+    const applyPause = () => {
+      const paused = !winFocused || !winVisible || winMoving || document.hidden;
+      perfPausedRef.current = paused;
+      document.documentElement.classList.toggle("perf-paused", paused);
+      if (paused && stageRef.current) {
+        stageRef.current.classList.remove("is-tracking");
+      }
+    };
 
-    if (!isActive || reducedMotion) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const onFocus = () => {
+      winFocused = true;
+      applyPause();
+    };
+    const onBlur = () => {
+      winFocused = false;
+      applyPause();
+    };
+    const onVisibility = () => {
+      winVisible = !document.hidden;
+      applyPause();
+    };
+    const offActivity = api?.onWindowActivity?.((act) => {
+      if (!act || typeof act !== "object") return;
+      if (typeof act.focused === "boolean") winFocused = act.focused;
+      if (typeof act.visible === "boolean") winVisible = act.visible;
+      if (typeof act.moving === "boolean") winMoving = act.moving;
+      applyPause();
+    });
+
+    applyPause();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+      offActivity?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || view !== "connect" || liteEffective) {
+      el?.classList.remove("is-tracking");
       return undefined;
     }
 
-    let width = 0;
-    let height = 0;
-    let cx = 0;
-    let cy = 0;
-    let maxR = 960;
-    const startR = 96;
-
-    const syncGeometry = () => {
-      const canvasRect = canvas.getBoundingClientRect();
-      const cRect = coreEl.getBoundingClientRect();
-      if (!canvasRect.width || !canvasRect.height || !cRect.width) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      width = Math.ceil(canvasRect.width);
-      height = Math.ceil(canvasRect.height);
-      const targetW = Math.round(width * dpr);
-      const targetH = Math.round(height * dpr);
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      cx = cRect.left + cRect.width / 2 - canvasRect.left;
-      cy = cRect.top + cRect.height / 2 - canvasRect.top;
-      const maxDx = Math.max(cx, width - cx);
-      const maxDy = Math.max(cy, height - cy);
-      maxR = Math.max(460, Math.ceil(Math.hypot(maxDx, maxDy)) + 32);
-    };
-
-    syncGeometry();
-    const settleTimer = setTimeout(syncGeometry, 200);
-    const ro = new ResizeObserver(syncGeometry);
-    ro.observe(canvas);
-    ro.observe(coreEl);
-    window.addEventListener("resize", syncGeometry);
-
-    const isConnecting = state?.phase === "connecting";
-    const periodMs = isConnecting ? 2200 : 6000;
-    const waveCount = isConnecting ? 2 : 3;
-    const beatMs = periodMs / waveCount; // 2000ms per connected pulse beat
-    const dipEnd = 0.13; // 260ms soft press-down accumulation
-    const settleEnd = 0.56; // 860ms underdamped spring rebound & settle
-    const burstDurationMs = 1500;
-    const startTime = performance.now();
+    let rect = el.getBoundingClientRect();
     let rafId = 0;
+    let pendingX = 0;
+    let pendingY = 0;
+    let lastCoordMs = 0;
 
-    const discEl = coreEl.querySelector(".hg-core-disc");
-
-    // Gentle water ease-out curve
-    const easeWater = (t) => 1 - Math.pow(1 - t, 2.35);
-
-    const drawRing = (r, lineWidth, rgba) => {
-      if (r <= 1 || lineWidth <= 0.15) return;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.lineWidth = lineWidth;
-      ctx.strokeStyle = rgba;
-      ctx.stroke();
+    const syncRect = () => {
+      rect = el.getBoundingClientRect();
     };
+    const ro = new ResizeObserver(syncRect);
+    ro.observe(el);
 
-    const resetDiscStyle = () => {
-      if (!discEl) return;
-      discEl.style.removeProperty("scale");
-      discEl.style.removeProperty("--hg-dip");
-    };
-
-    const render = (now) => {
-      if (document.hidden) {
-        rafId = requestAnimationFrame(render);
-        return;
+    const flush = () => {
+      rafId = 0;
+      if (perfPausedRef.current || perfLiteRef.current) return;
+      el.style.setProperty("--sx", `${pendingX}px`);
+      el.style.setProperty("--sy", `${pendingY}px`);
+      if (!el.classList.contains("is-tracking")) {
+        el.classList.add("is-tracking");
       }
-      ctx.clearRect(0, 0, width, height);
-      const elapsed = now - startTime;
-      const rgb = isDark ? "238, 198, 114" : "186, 134, 34";
-      const glowRgb = isDark ? "223, 176, 83" : "218, 162, 52";
-      const span = (isConnecting ? maxR * 0.42 : maxR) - startR;
-
-      // Connecting: inward converging rings gathering toward the dial core
-      if (isConnecting) {
-        resetDiscStyle();
-        const gatherSpan = 148;
-        for (let i = 0; i < 2; i += 1) {
-          const phase = ((elapsed + (i * periodMs) / 2) % periodMs) / periodMs;
-          const p = easeWater(phase);
-          const r = startR + gatherSpan * (1 - p);
-          const alpha = Math.sin(phase * Math.PI) * 0.72;
-          const w = 1.1 + p * 1.4;
-          drawRing(r, w * 2.8, `rgba(${glowRgb}, ${(alpha * 0.14).toFixed(4)})`);
-          drawRing(r, w, `rgba(${rgb}, ${(alpha * (isDark ? 0.62 : 0.56)).toFixed(4)})`);
-        }
-      } else {
-        // Connected: physics-synced core disc dip + underdamped spring rebound
-        if (discEl) {
-          const beatPhase = (elapsed % beatMs) / beatMs;
-          let dipAmount = 0; // 1 = max press down, negative = slight spring overshoot
-          if (beatPhase < dipEnd) {
-            const u = beatPhase / dipEnd;
-            // Soft weighted press-in (easeInOutSine)
-            dipAmount = 0.5 - 0.5 * Math.cos(Math.PI * u);
-          } else if (beatPhase < settleEnd) {
-            const u = (beatPhase - dipEnd) / (settleEnd - dipEnd);
-            // Underdamped spring: crisp rebound with gentle overshoot & micro-settle
-            dipAmount = Math.exp(-5.8 * u) * Math.cos(13.2 * u);
-          }
-
-          // Overlay crisp tactile spring kick when a real MCP tool call arrives
-          const kickAge = now - lastSignalKickRef.current;
-          if (kickAge >= 0 && kickAge < 760) {
-            const kt = kickAge / 760;
-            let kickDip = 0;
-            if (kt < 0.16) {
-              kickDip = 0.5 - 0.5 * Math.cos(Math.PI * (kt / 0.16));
-            } else {
-              const ku = (kt - 0.16) / 0.84;
-              kickDip = Math.exp(-6.2 * ku) * Math.cos(14.0 * ku);
-            }
-            if (Math.abs(kickDip * 1.15) > Math.abs(dipAmount)) {
-              dipAmount = kickDip * 1.15;
-            }
-          }
-
-          const scaleVal = 1 - dipAmount * 0.032; // dips to 0.968, overshoots to ~1.011
-          const ringBoost = Math.max(0, dipAmount);
-          discEl.style.scale = scaleVal.toFixed(4);
-          discEl.style.setProperty("--hg-dip", ringBoost.toFixed(3));
-        }
-
-        // Connected: ambient outward full-screen water ripples released at exact rebound moment (dipEnd)
-        const releaseShiftMs = dipEnd * beatMs;
-        for (let i = 0; i < waveCount; i += 1) {
-          const shifted = elapsed - releaseShiftMs + i * beatMs;
-          if (shifted < 0) continue;
-          const phase = (shifted % periodMs) / periodMs;
-          const p = easeWater(phase);
-          const r = startR + span * p;
-
-          const fadeIn = Math.min(1, phase / 0.07);
-          const fadeOut = Math.pow(1 - phase, 1.35);
-          const alpha = fadeIn * fadeOut;
-
-          const coreW = 2.6 * (1 - p * 0.78);
-          const haloW = coreW * 3.4;
-
-          drawRing(r, haloW, `rgba(${glowRgb}, ${(alpha * (isDark ? 0.11 : 0.1)).toFixed(4)})`);
-          drawRing(r, coreW, `rgba(${rgb}, ${(alpha * (isDark ? 0.56 : 0.52)).toFixed(4)})`);
-
-          if (r > startR + 22) {
-            const echoR = r - 18 - p * 18;
-            const echoW = Math.max(0.35, coreW * 0.45);
-            drawRing(echoR, echoW, `rgba(${rgb}, ${(alpha * 0.28).toFixed(4)})`);
-          }
-        }
-
-        // Real MCP tool-call signal pulses (distinct hue + crisp full-screen sweep)
-        const activeSignals = signalPulsesRef.current;
-        if (activeSignals.length > 0) {
-          const sigDurMs = 2100;
-          let writeIdx = 0;
-          for (let i = 0; i < activeSignals.length; i += 1) {
-            const sig = activeSignals[i];
-            const age = now - sig.bornAt;
-            if (age < 0 || age >= sigDurMs) continue;
-            activeSignals[writeIdx++] = sig;
-            const st = age / sigDurMs;
-            const sp = easeWater(st);
-            const sr = startR + (maxR - startR) * sp;
-            const sFadeIn = Math.min(1, st / 0.06);
-            const sFadeOut = Math.pow(1 - st, 1.25);
-            const sAlpha = sFadeIn * sFadeOut;
-            const sCoreW = 3.4 * (1 - sp * 0.76);
-            const sRgb =
-              sig.kind === "error"
-                ? isDark
-                  ? "248, 113, 113"
-                  : "212, 62, 54"
-                : sig.kind === "agent"
-                ? isDark
-                  ? "167, 139, 250"
-                  : "109, 74, 255"
-                : sig.kind === "write"
-                ? isDark
-                  ? "251, 166, 72"
-                  : "216, 112, 18"
-                : isDark
-                ? "94, 234, 212"
-                : "16, 148, 136";
-            drawRing(sr, sCoreW * 3.6, `rgba(${sRgb}, ${(sAlpha * 0.18).toFixed(4)})`);
-            drawRing(sr, sCoreW, `rgba(${sRgb}, ${(sAlpha * 0.82).toFixed(4)})`);
-            if (sr > startR + 26) {
-              drawRing(sr - 20 - sp * 16, Math.max(0.45, sCoreW * 0.48), `rgba(${sRgb}, ${(sAlpha * 0.42).toFixed(4)})`);
-            }
-          }
-          activeSignals.length = writeIdx;
-        }
-
-        // Single crisp ignition ripple synced with the first rebound
-        const burstElapsed = elapsed - releaseShiftMs;
-        if (burstElapsed >= 0 && burstElapsed < burstDurationMs) {
-          const bt = burstElapsed / burstDurationMs;
-          const bp = easeWater(bt);
-          const br = startR + (maxR - startR) * bp;
-          const bAlpha = Math.pow(1 - bt, 1.45);
-          const bW = 3.6 * (1 - bp * 0.8);
-          drawRing(br, bW * 3.2, `rgba(${glowRgb}, ${(bAlpha * 0.14).toFixed(4)})`);
-          drawRing(br, bW, `rgba(${rgb}, ${(bAlpha * 0.68).toFixed(4)})`);
-        }
+      const now = performance.now();
+      if (coordRef.current && now - lastCoordMs >= 120) {
+        lastCoordMs = now;
+        coordRef.current.textContent = `X:${String(pendingX).padStart(3, "0")} Y:${String(pendingY).padStart(3, "0")} // MCP.LOCAL`;
       }
-
-      rafId = requestAnimationFrame(render);
     };
 
-    rafId = requestAnimationFrame(render);
+    const onMove = (e) => {
+      if (perfPausedRef.current || perfLiteRef.current) return;
+      pendingX = Math.max(0, Math.round(e.clientX - rect.left));
+      pendingY = Math.max(0, Math.round(e.clientY - rect.top));
+      if (!rafId) {
+        rafId = requestAnimationFrame(flush);
+      }
+    };
+
+    const onLeave = () => {
+      el.classList.remove("is-tracking");
+    };
+
+    el.addEventListener("mousemove", onMove, { passive: true });
+    el.addEventListener("mouseleave", onLeave, { passive: true });
     return () => {
-      cancelAnimationFrame(rafId);
-      clearTimeout(settleTimer);
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
-      window.removeEventListener("resize", syncGeometry);
-      resetDiscStyle();
+      el.removeEventListener("mousemove", onMove);
+      el.removeEventListener("mouseleave", onLeave);
+      el.classList.remove("is-tracking");
     };
-  }, [view, state?.phase, isDark]);
-
-  const handleStageMouseMove = (e) => {
-    const el = stageRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const x = Math.round(e.clientX - rect.left);
-    const y = Math.round(e.clientY - rect.top);
-    el.style.setProperty("--sx", `${x}px`);
-    el.style.setProperty("--sy", `${y}px`);
-    if (coordRef.current) {
-      coordRef.current.textContent = `X:${String(x).padStart(3, "0")} Y:${String(y).padStart(3, "0")} // MCP.LOCAL`;
-    }
-    const coreEl = coreFrameRef.current;
-    if (coreEl) {
-      const cRect = coreEl.getBoundingClientRect();
-      const cx = cRect.left + cRect.width / 2;
-      const cy = cRect.top + cRect.height / 2;
-      const deg = (Math.atan2(e.clientY - cy, e.clientX - cx) * 180) / Math.PI + 90;
-      const delta = ((deg - lastAngleRef.current + 540) % 360) - 180;
-      const nextAngle = lastAngleRef.current + delta;
-      lastAngleRef.current = nextAngle;
-      gimbalAngleRaw.set(nextAngle);
-    }
-  };
-
-  const handlePanelMouseMove = (e) => {
-    const el = panelRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty("--px", `${e.clientX - rect.left}px`);
-    el.style.setProperty("--py", `${e.clientY - rect.top}px`);
-  };
-
-  const handleCoreMouseMove = (e) => {
-    const el = e.currentTarget;
-    const rect = el.getBoundingClientRect();
-    const rx = e.clientX - rect.left;
-    const ry = e.clientY - rect.top;
-    el.style.setProperty("--mx", `${rx}px`);
-    el.style.setProperty("--my", `${ry}px`);
-    const nx = (rx / rect.width - 0.5) * 2;
-    const ny = (ry / rect.height - 0.5) * 2;
-    coreXRaw.set(nx * 4.5);
-    coreYRaw.set(ny * 4.5);
-    coreRotXRaw.set(-ny * 6);
-    coreRotYRaw.set(nx * 6);
-  };
-
-  const handleCoreMouseLeave = () => {
-    coreXRaw.set(0);
-    coreYRaw.set(0);
-    coreRotXRaw.set(0);
-    coreRotYRaw.set(0);
-  };
+  }, [view, liteEffective]);
 
   const pushToast = (message, isError = false) => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -1633,11 +1480,23 @@ export default function App() {
         );
       const kind = isErr ? "error" : isAgent ? "agent" : isWrite ? "write" : "read";
       const now = performance.now();
-      if (now - lastSignalKickRef.current >= 260) {
+      if (now - lastSignalKickRef.current >= 420 && !perfPausedRef.current && !perfLiteRef.current) {
         lastSignalKickRef.current = now;
-        const list = signalPulsesRef.current;
-        list.push({ bornAt: now + 110, kind });
-        if (list.length > 4) list.shift();
+        const ringEl = signalRingRef.current;
+        if (ringEl) {
+          const color =
+            kind === "error"
+              ? "#e55353"
+              : kind === "agent"
+              ? "#a78bfa"
+              : kind === "write"
+              ? "#fba648"
+              : "#3fb984";
+          ringEl.style.setProperty("--hg-signal-color", color);
+          ringEl.classList.remove("is-firing");
+          void ringEl.offsetWidth;
+          ringEl.classList.add("is-firing");
+        }
       }
       setRecentSignal({ tool: toolName, kind, id: Date.now() });
       if (recentSignalTimerRef.current) clearTimeout(recentSignalTimerRef.current);
@@ -1679,15 +1538,6 @@ export default function App() {
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
   }, [state?.settings?.theme]);
-
-  useEffect(() => {
-    if (state?.phase !== "connected" || !state.connectedAt) return;
-    setClockText(formatDuration(state.connectedAt));
-    const timer = setInterval(() => {
-      setClockText(formatDuration(state.connectedAt));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [state?.phase, state?.connectedAt]);
 
   const loadLogs = async (src = logSource) => {
     try {
@@ -2166,9 +2016,7 @@ export default function App() {
       : UI_COPY.connection.idle;
 
   const coreTitle =
-    state.phase === "connected"
-      ? clockText
-      : state.phase === "connecting"
+    state.phase === "connecting"
       ? dCopy.connect.coreConnecting
       : state.phase === "disconnecting"
       ? dCopy.connect.coreDisconnecting
@@ -2322,13 +2170,12 @@ export default function App() {
                   }}
                 >
                   {active && (
-                    <motion.span
-                      layoutId="hg-nav-active"
+                    <span
                       className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
-                      transition={SNAP}
+                      aria-hidden="true"
                     >
                       <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
-                    </motion.span>
+                    </span>
                   )}
                   <span
                     className={`relative z-10 w-5 shrink-0 text-left font-mono text-[13px] tabular-nums ${
@@ -2398,13 +2245,12 @@ export default function App() {
               onClick={() => setView("settings")}
             >
               {view === "settings" && (
-                <motion.span
-                  layoutId="hg-nav-active"
+                <span
                   className="absolute inset-y-0.5 inset-x-1.5 rounded-[2px] bg-foreground dark:bg-[#dfb053]/14"
-                  transition={SNAP}
+                  aria-hidden="true"
                 >
                   <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
-                </motion.span>
+                </span>
               )}
               <SlidersHorizontal
                 size={ICON_SIZE.md}
@@ -2424,7 +2270,6 @@ export default function App() {
 
         <main
           ref={stageRef}
-          onMouseMove={handleStageMouseMove}
           className="hg-stage relative flex min-w-0 flex-1 flex-col overflow-hidden"
         >
           <span className="hg-crosshair-x" aria-hidden="true" />
@@ -2432,25 +2277,30 @@ export default function App() {
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             {view === "connect" && (
-              <canvas
-                ref={rippleCanvasRef}
-                className="pointer-events-none absolute inset-0 z-0 h-full w-full"
-                aria-hidden="true"
-              />
-            )}
-            <AnimatePresence mode="wait">
-              {view === "connect" && (
-                <motion.section
-                  key="connect"
-                  className="relative z-10 flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14 }}
-                >
+              <section
+                key="connect"
+                className="hg-view-enter relative z-10 flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
+              >
                   <div className="flex flex-col items-center">
-                    <div ref={coreFrameRef} className={coreFrameClass}>
-                      <span className="hg-comet-ring" aria-hidden="true" />
+                    <div className={coreFrameClass}>
+                      <span className="hg-ripple-stage" aria-hidden="true">
+                        <span className="hg-ripple-ring" />
+                        <span className="hg-ripple-ring" />
+                        <span ref={signalRingRef} className="hg-signal-ring" />
+                      </span>
+
+                      <svg className="hg-comet-arc" viewBox="0 0 268 268" aria-hidden="true">
+                        <circle
+                          cx="134"
+                          cy="134"
+                          r="106"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeDasharray="92 574"
+                          strokeLinecap="round"
+                        />
+                      </svg>
 
                       <svg className="hg-ring-outer" viewBox="0 0 268 268" aria-hidden="true">
                         <circle
@@ -2510,10 +2360,10 @@ export default function App() {
                         ))}
                       </svg>
 
-                      <motion.svg
+                      <svg
                         className="hg-ring-gimbal"
                         viewBox="0 0 268 268"
-                        style={{ rotate: gimbalAngle }}
+                        style={{ transform: "rotate(-45deg)" }}
                         aria-hidden="true"
                       >
                         <polygon
@@ -2529,20 +2379,13 @@ export default function App() {
                           fill="var(--foreground)"
                           opacity="0.55"
                         />
-                      </motion.svg>
+                      </svg>
 
-                      <motion.button
+                      <button
                         type="button"
                         className="hg-core-disc"
-                        style={{ x: coreX, y: coreY, rotateX: coreRotX, rotateY: coreRotY }}
-                        whileHover={{ scale: 1.018 }}
-                        whileTap={{ scale: 0.955 }}
-                        transition={SNAP}
-                        onMouseMove={handleCoreMouseMove}
-                        onMouseLeave={handleCoreMouseLeave}
                         onClick={handleCoreClick}
                       >
-                        <span className="hg-core-sheen" aria-hidden="true" />
                         <span className="relative z-10">
                           <Power
                             size={ICON_SIZE.hero}
@@ -2556,25 +2399,16 @@ export default function App() {
                             }
                           />
                         </span>
-                        <AnimatePresence mode="wait">
-                          <motion.span
-                            key={state.phase === "connected" ? "clock" : state.phase}
-                            initial={{ opacity: 0, y: 6 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: -6 }}
-                            transition={{ duration: 0.14 }}
-                            className={
-                              state.phase === "connected"
-                                ? "relative z-10 font-mono text-[24px] font-semibold tracking-tight tabular-nums"
-                                : "relative z-10 text-[16px] font-semibold tracking-[0.06em]"
-                            }
-                          >
+                        {state.phase === "connected" ? (
+                          <SessionClock connectedAt={state.connectedAt} />
+                        ) : (
+                          <span className="relative z-10 text-[16px] font-semibold tracking-[0.06em]">
                             {coreTitle}
-                          </motion.span>
-                        </AnimatePresence>
+                          </span>
+                        )}
 
                         {state.phase === "connected" ? (
-                          <span className="hg-eq relative z-10" aria-hidden="true">
+                          <span className={`hg-eq relative z-10${recentSignal ? " is-active" : ""}`} aria-hidden="true">
                             <span className="hg-eq-bar" />
                             <span className="hg-eq-bar" />
                             <span className="hg-eq-bar" />
@@ -2588,51 +2422,40 @@ export default function App() {
                         <span className="relative z-10 max-w-[146px] truncate text-[13px] opacity-75">
                           {coreHint}
                         </span>
-                      </motion.button>
+                      </button>
                     </div>
                     <div className="mt-3 flex h-7 items-center justify-center">
-                      <AnimatePresence mode="wait">
-                        {recentSignal && (
-                          <motion.button
-                            key={recentSignal.id}
-                            type="button"
-                            title={recentSignal.tool}
-                            initial={{ opacity: 0, y: 4 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: -3 }}
-                            transition={{ duration: 0.16 }}
-                            onClick={() => {
-                              setLogSource("audit");
-                              setView("logs");
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card/90 px-3 py-1 text-[13px] text-foreground shadow-xs backdrop-blur-[2px] transition-colors hover:border-foreground/40"
-                          >
-                            <span
-                              className={`size-2 shrink-0 rounded-full ${
-                                recentSignal.kind === "error"
-                                  ? "bg-destructive"
-                                  : recentSignal.kind === "agent"
-                                  ? "bg-[#6d4aff] dark:bg-[#a78bfa]"
-                                  : recentSignal.kind === "write"
-                                  ? "bg-[#d87012] dark:bg-[#fba648]"
-                                  : "bg-[#109488] dark:bg-[#5eead4]"
-                              }`}
-                            />
-                            <span className="max-w-[180px] truncate font-medium">
-                              {dCopy.toolNames?.[recentSignal.tool] || recentSignal.tool}
-                            </span>
-                          </motion.button>
-                        )}
-                      </AnimatePresence>
+                      {recentSignal && (
+                        <button
+                          key={recentSignal.id}
+                          type="button"
+                          title={recentSignal.tool}
+                          onClick={() => {
+                            setLogSource("audit");
+                            setView("logs");
+                          }}
+                          className="hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card/95 px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
+                        >
+                          <span
+                            className={`size-2 shrink-0 rounded-full ${
+                              recentSignal.kind === "error"
+                                ? "bg-destructive"
+                                : recentSignal.kind === "agent"
+                                ? "bg-[#6d4aff] dark:bg-[#a78bfa]"
+                                : recentSignal.kind === "write"
+                                ? "bg-[#d87012] dark:bg-[#fba648]"
+                                : "bg-[#109488] dark:bg-[#5eead4]"
+                            }`}
+                          />
+                          <span className="max-w-[180px] truncate font-medium">
+                            {dCopy.toolNames?.[recentSignal.tool] || recentSignal.tool}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  <div
-                    ref={panelRef}
-                    onMouseMove={handlePanelMouseMove}
-                    className="hg-panel relative z-10 flex max-h-full w-[344px] flex-col overflow-hidden rounded-[2px]"
-                  >
-                    <span className="hg-panel-sheen" aria-hidden="true" />
+                  <div className="hg-panel relative z-10 flex max-h-full w-[344px] flex-col overflow-hidden rounded-[2px]">
                     <div className="hg-hatch relative z-10 flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
                       <div className="flex shrink-0 items-baseline gap-2 whitespace-nowrap">
                         <span className="font-mono text-[13px] text-muted-foreground">01 //</span>
@@ -3067,17 +2890,13 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                </motion.section>
+                </section>
               )}
 
               {view === "perms" && (
-                <motion.section
+                <section
                   key="perms"
-                  className="flex h-full flex-col gap-4 overflow-y-auto p-6"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14 }}
+                  className="hg-view-enter flex h-full flex-col gap-4 overflow-y-auto p-6"
                 >
                   <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
                     <span className="font-mono text-[13px] text-muted-foreground">
@@ -3101,17 +2920,13 @@ export default function App() {
                       </div>
                     ))}
                   </div>
-                </motion.section>
+                </section>
               )}
 
               {view === "dirs" && (
-                <motion.section
+                <section
                   key="dirs"
-                  className="flex h-full flex-col gap-4 overflow-y-auto p-6"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14 }}
+                  className="hg-view-enter flex h-full flex-col gap-4 overflow-y-auto p-6"
                 >
                   <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
@@ -3196,7 +3011,7 @@ export default function App() {
                       );
                     })}
                   </div>
-                </motion.section>
+                </section>
               )}
 
               {view === "agents" && (
@@ -3236,13 +3051,9 @@ export default function App() {
               )}
 
               {view === "guide" && (
-                <motion.section
+                <section
                   key="guide"
-                  className="flex h-full min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto p-6"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14 }}
+                  className="hg-view-enter flex h-full min-w-0 flex-col gap-3 overflow-x-hidden overflow-y-auto p-6"
                 >
                   <div className="flex shrink-0 items-center justify-between border-b border-border pb-2.5">
                     <div className="flex items-baseline gap-2.5">
@@ -3717,17 +3528,13 @@ export default function App() {
                       </pre>
                     )}
                   </div>
-                </motion.section>
+                </section>
               )}
 
               {view === "logs" && (
-                <motion.section
+                <section
                   key="logs"
-                  className="flex h-full flex-col gap-3 p-6"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14 }}
+                  className="hg-view-enter flex h-full flex-col gap-3 p-6"
                 >
                   <div className="flex items-center gap-2">
                     <span className="shrink-0 font-mono text-[13px] text-muted-foreground">
@@ -3931,17 +3738,13 @@ export default function App() {
                       )}
                     </div>
                   </div>
-                </motion.section>
+                </section>
               )}
 
               {view === "settings" && (
-                <motion.section
+                <section
                   key="settings"
-                  className="flex h-full flex-col gap-4 overflow-y-auto p-6"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.14 }}
+                  className="hg-view-enter flex h-full flex-col gap-4 overflow-y-auto p-6"
                 >
                   <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
                     <span className="font-mono text-[13px] text-muted-foreground">
@@ -4163,6 +3966,40 @@ export default function App() {
                               onClick={() => updateSetting({ theme: t.id })}
                             >
                               {t.label}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex h-12 items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <span className="shrink-0 text-[14px] text-foreground">
+                            {dCopy.settings.liteUiModeLabel}
+                          </span>
+                          {(state.settings.liteUiMode || "auto") === "auto" && (
+                            <span className="hidden truncate font-mono text-[13px] text-muted-foreground min-[900px]:inline">
+                              {state.performance?.autoLiteRecommended
+                                ? dCopy.settings.liteUiAutoActiveTag
+                                : state.performance?.hardwareAccelerated
+                                ? dCopy.settings.liteUiAutoHardwareTag
+                                : ""}
+                            </span>
+                          )}
+                        </div>
+                        <div className="inline-flex h-8 shrink-0 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto", label: dCopy.settings.liteUiAuto },
+                            { id: "on", label: dCopy.settings.liteUiOn },
+                            { id: "off", label: dCopy.settings.liteUiOff },
+                          ].map((m) => (
+                            <Button
+                              key={m.id}
+                              type="button"
+                              variant={(state.settings.liteUiMode || "auto") === m.id ? "default" : "ghost"}
+                              size="xs"
+                              className="h-full"
+                              onClick={() => updateSetting({ liteUiMode: m.id })}
+                            >
+                              {m.label}
                             </Button>
                           ))}
                         </div>
@@ -5078,13 +4915,12 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-                </motion.section>
+                </section>
               )}
-            </AnimatePresence>
           </div>
 
           <footer className="flex h-6 shrink-0 items-center justify-between border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
-            <span ref={coordRef}>X:000 Y:000 // MCP.LOCAL</span>
+            <span ref={coordRef}>{liteEffective ? "LITE // MCP.LOCAL" : "X:000 Y:000 // MCP.LOCAL"}</span>
             <span>
               v{state.updateInfo?.currentVersion || "0.1.1"} · {state.allowedRoots.length} ROOTS
             </span>
@@ -5162,28 +4998,18 @@ export default function App() {
           setTimeout(() => setCopiedFlag(false), 1600);
         }}
       />
-      <AnimatePresence>
-        {remoteQrOpen && state.webUiUrl && (
-          <motion.div
-            key="remote-qr-backdrop"
-            className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            onClick={() => setRemoteQrOpen(false)}
+      {remoteQrOpen && state.webUiUrl && (
+        <div
+          className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
+          onClick={() => setRemoteQrOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={UI_COPY.remoteModal.title}
+            className="hg-modal-card w-full max-w-[560px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+            onClick={(e) => e.stopPropagation()}
           >
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={UI_COPY.remoteModal.title}
-              className="w-full max-w-[560px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.72)]"
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              transition={{ duration: 0.15 }}
-              onClick={(e) => e.stopPropagation()}
-            >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
               <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
                 <div className="flex min-w-0 items-baseline gap-2.5">
@@ -5250,41 +5076,30 @@ export default function App() {
                   </div>
                 </div>
               </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </div>
+      )}
 
       {/* Community Group QR Modal */}
-      <AnimatePresence>
-        {(manualCommunityOpen || state.communityPrompt?.shouldShow) && (
-          <motion.div
-            key="community-modal-backdrop"
-            className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.16 }}
-            onClick={async () => {
-              if (manualCommunityOpen) {
-                setManualCommunityOpen(false);
-              } else {
-                const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
-                if (next) setState(next);
-              }
-            }}
+      {(manualCommunityOpen || state.communityPrompt?.shouldShow) && (
+        <div
+          className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
+          onClick={async () => {
+            if (manualCommunityOpen) {
+              setManualCommunityOpen(false);
+            } else {
+              const next = await api.invoke("respondCommunityPrompt", { action: "snooze" });
+              if (next) setState(next);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={dCopy.community.ariaLabel}
+            className="hg-modal-card w-full max-w-[584px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+            onClick={(e) => e.stopPropagation()}
           >
-            <motion.div
-              role="dialog"
-              aria-modal="true"
-              aria-label={dCopy.community.ariaLabel}
-              className="w-full max-w-[584px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.65)]"
-              initial={{ opacity: 0, scale: 0.96, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              transition={{ duration: 0.16 }}
-              onClick={(e) => e.stopPropagation()}
-            >
               <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
               <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-5 py-3">
                 <div className="flex min-w-0 items-baseline gap-2.5">
@@ -5594,33 +5409,26 @@ export default function App() {
                   </button>
                 )}
               </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </div>
+      )}
 
       <div
         className="pointer-events-none fixed right-4 bottom-5 z-50 flex flex-col items-end gap-2"
         aria-live="polite"
       >
-        <AnimatePresence>
-          {toasts.map((t) => (
-            <motion.div
-              key={t.id}
-              className={`rounded-[3px] border px-3.5 py-2 text-[13.5px] font-medium shadow-md ${
-                t.isError
-                  ? "border-destructive bg-destructive text-white"
-                  : "border-[#e0ac42] bg-card text-foreground dark:border-[#dfb053] dark:bg-[#1d1b18] dark:text-[#f2efe9]"
-              }`}
-              initial={{ opacity: 0, x: 10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 10 }}
-              transition={{ duration: 0.14 }}
-            >
-              {t.message}
-            </motion.div>
-          ))}
-        </AnimatePresence>
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`hg-toast-item rounded-[3px] border px-3.5 py-2 text-[13.5px] font-medium shadow-md ${
+              t.isError
+                ? "border-destructive bg-destructive text-white"
+                : "border-[#e0ac42] bg-card text-foreground dark:border-[#dfb053] dark:bg-[#1d1b18] dark:text-[#f2efe9]"
+            }`}
+          >
+            {t.message}
+          </div>
+        ))}
       </div>
     </div>
   );

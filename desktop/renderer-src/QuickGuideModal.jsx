@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
 import { ArrowUpRight, ChevronRight, Shield, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ICON_CLS, ICON_SIZE, ICON_STROKE } from "@/lib/icons";
@@ -117,31 +116,20 @@ export function QuickGuideModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, lang, onCloseOnly]);
 
-  if (!copy) return null;
+  if (!copy || !open) return null;
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="quick-guide-backdrop"
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.16 }}
-          onClick={() => onCloseOnly?.()}
-        >
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={copy.title}
-            className="max-h-[calc(100vh-36px)] w-[min(92vw,880px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_28px_72px_-16px_rgba(0,0,0,0.72)]"
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.16 }}
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
+      onClick={() => onCloseOnly?.()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={copy.title}
+        className="hg-modal-card max-h-[calc(100vh-36px)] w-[min(92vw,880px)] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+        onClick={(e) => e.stopPropagation()}
+      >
             <span className="block h-px w-full bg-[#e0ac42]/70 dark:bg-[#dfb053]/65" />
 
             <div className="grid max-h-[calc(100vh-38px)] min-h-[min(420px,calc(100vh-56px))] grid-cols-[minmax(280px,52%)_minmax(0,1fr)]">
@@ -359,10 +347,8 @@ export function QuickGuideModal({
                 </div>
               </div>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 }
 
@@ -379,31 +365,20 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onCloseOnly]);
 
-  if (!copy) return null;
+  if (!copy || !open) return null;
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          key="copy-security-backdrop"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.14 }}
-          onClick={() => onCloseOnly?.()}
-        >
-          <motion.div
-            role="dialog"
-            aria-modal="true"
-            aria-label={copy.ariaLabel}
-            className="w-full max-w-[436px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_24px_64px_-16px_rgba(0,0,0,0.7)]"
-            initial={{ opacity: 0, scale: 0.97, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 6 }}
-            transition={{ duration: 0.14 }}
-            onClick={(e) => e.stopPropagation()}
-          >
+    <div
+      className="hg-modal-backdrop fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      onClick={() => onCloseOnly?.()}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={copy.ariaLabel}
+        className="hg-modal-card w-full max-w-[436px] overflow-hidden rounded-[3px] border border-border bg-popover text-popover-foreground shadow-[0_18px_40px_-14px_rgba(0,0,0,0.62)]"
+        onClick={(e) => e.stopPropagation()}
+      >
             <span className="block h-[2px] w-full bg-[#e0ac42] dark:bg-[#dfb053]" />
             <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-2">
               <div className="flex items-center gap-2">
@@ -441,9 +416,7 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
                 {copy.confirmBtn}
               </Button>
             </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+      </div>
+    </div>
   );
 }

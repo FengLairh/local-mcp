@@ -97,6 +97,7 @@ async function main() {
       "desktop/main.cjs",
       "desktop/hot-updater.cjs",
       "desktop/migration.cjs",
+      "desktop/perf-profile.cjs",
       "desktop/preload.cjs",
       "desktop/runtime-manager.cjs",
       "desktop/tunnel-subdomain.cjs",

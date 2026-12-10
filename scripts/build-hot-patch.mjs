@@ -103,6 +103,7 @@ export function buildHotPatchBundle({ outDir = RELEASE_DIR } = {}) {
     "desktop/main.cjs",
     "desktop/hot-updater.cjs",
     "desktop/migration.cjs",
+    "desktop/perf-profile.cjs",
     "desktop/preload.cjs",
     "desktop/runtime-manager.cjs",
     "desktop/tunnel-subdomain.cjs",

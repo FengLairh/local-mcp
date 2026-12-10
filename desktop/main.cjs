@@ -70,6 +70,13 @@ if (tryBootHotOverride(__dirname)) {
 
 const { createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs");
 const { migrateLegacyUserData } = require("./migration.cjs");
+const {
+  applyChromiumStartupSwitches,
+  clearGpuCrashState,
+  detectHardwareProfile,
+  reclaimMemoryAfterWindowClosed,
+  recordGpuCrash,
+} = require("./perf-profile.cjs");
 const { RuntimeManager } = require("./runtime-manager.cjs");
 
 const APP_DISPLAY_NAME = "本地智控";
@@ -85,10 +92,10 @@ const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
 const IS_SHOW_WINDOW = process.argv.includes("--show-window");
 
 // Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
-app.disableHardwareAcceleration();
 app.setName(APP_DISPLAY_NAME);
 const FIXED_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
 app.setPath("userData", FIXED_USER_DATA_DIR);
+const STARTUP_PERF = applyChromiumStartupSwitches(app, { userDataDir: FIXED_USER_DATA_DIR });
 if (process.platform === "win32") {
   app.setAppUserModelId("dev.localmcp.desktop");
 }
@@ -173,6 +180,12 @@ class McpDesktopApplication {
     this.cfAuthOverlayWin = null;
     this.cfAuthOverlayKey = "";
     this.macDmgPromptShown = false;
+    this.trayReclaimTimer = null;
+    this.gpuHealthyTimer = null;
+    this.winMoveDebounceTimer = null;
+    this.winActivity = { focused: false, visible: false, moving: false };
+    this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
+    this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
     const paths = resolveRuntimePaths();
     this.runtimePaths = paths;
     this.runtime = new RuntimeManager(paths.appDir, {
@@ -182,6 +195,7 @@ class McpDesktopApplication {
       isBundled: paths.isBundled,
       mode: paths.mode,
     });
+    this.runtime.setPerformanceContext(STARTUP_PERF.hardwareProfile);
     activeRuntimeForErrors = this.runtime;
     if (paths.migrationResult?.migrated) {
       this.runtime.writeAppLog(
@@ -225,7 +239,69 @@ class McpDesktopApplication {
       : { color: "#ffffff", symbolColor: "#666159", height: 40 };
   }
 
-  syncWindowOverlayTheme() {}
+  syncWindowOverlayTheme() {
+    if (this.win && !this.win.isDestroyed()) {
+      const dark = this.isEffectiveDark();
+      try {
+        this.win.setBackgroundColor(dark ? "#111110" : "#f5f4f1");
+      } catch {}
+    }
+  }
+
+  refreshHardwareProfile() {
+    let gpuFeatureStatus = null;
+    try {
+      gpuFeatureStatus = app.getGPUFeatureStatus?.() || null;
+    } catch {}
+    const profile = detectHardwareProfile({
+      gpuFallbackActive: this.gpuFallbackActive,
+      gpuFeatureStatus,
+    });
+    this.runtime?.setPerformanceContext?.(profile);
+    return profile;
+  }
+
+  emitWindowActivity(patch = {}) {
+    const next = { ...this.winActivity, ...patch };
+    if (
+      next.focused === this.winActivity.focused &&
+      next.visible === this.winActivity.visible &&
+      next.moving === this.winActivity.moving
+    ) {
+      return;
+    }
+    this.winActivity = next;
+    if (this.win && !this.win.isDestroyed()) {
+      try {
+        this.win.webContents.send("mcp-desktop:window-activity", next);
+      } catch {}
+    }
+  }
+
+  cancelTrayMemoryReclaim() {
+    if (this.trayReclaimTimer) {
+      clearTimeout(this.trayReclaimTimer);
+      this.trayReclaimTimer = null;
+    }
+  }
+
+  scheduleTrayMemoryReclaim() {
+    this.cancelTrayMemoryReclaim();
+    if (this.quitting || IS_SMOKE_TEST) return;
+    this.trayReclaimTimer = setTimeout(() => {
+      this.trayReclaimTimer = null;
+      if (this.quitting) return;
+      if (this.win && !this.win.isDestroyed()) return;
+      if (BrowserWindow.getAllWindows().length > 0) return;
+      void reclaimMemoryAfterWindowClosed({
+        app,
+        session,
+        backendPid: this.runtime?.backendChild?.pid || 0,
+        trimWorkingSet: process.platform === "win32",
+      });
+    }, 1500);
+    this.trayReclaimTimer.unref?.();
+  }
 
   async bootstrap() {
     if (!process.env.LOCAL_MCP_SYSTEM_LOCALE) {
@@ -235,6 +311,22 @@ class McpDesktopApplication {
       } catch {}
     }
     Menu.setApplicationMenu(null);
+    this.refreshHardwareProfile();
+    app.on("child-process-gone", (_event, details) => {
+      if (this.quitting || !details || details.type !== "GPU") return;
+      if (details.reason === "clean-exit") return;
+      const crashState = recordGpuCrash(STARTUP_PERF.gpuStatePath, details);
+      this.runtime?.writeAppLog?.(
+        "warn",
+        `GPU process exited unexpectedly (${details.reason || "unknown"}, exitCode=${details.exitCode ?? "?"}); recentCrashes=${crashState.crashes.length}, fallbackActive=${crashState.fallbackActive}`
+      );
+      if (crashState.fallbackActive) {
+        this.gpuFallbackActive = true;
+        this.gpuFallbackReason = crashState.reason || "gpu_crash_loop";
+      }
+      this.refreshHardwareProfile();
+      this.runtime?.emitState?.();
+    });
     try {
       this.uiCopyMod = await import("../src/ui/copy.js");
     } catch {}
@@ -605,6 +697,7 @@ class McpDesktopApplication {
   }
 
   createMainWindow({ forceShow = false } = {}) {
+    this.cancelTrayMemoryReclaim();
     const silent = !forceShow && (IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup));
     const dark = this.isEffectiveDark();
     const isMac = process.platform === "darwin";
@@ -617,7 +710,10 @@ class McpDesktopApplication {
       minWidth: 800,
       minHeight: 500,
       show: false,
+      transparent: false,
       frame: isMac ? true : false,
+      thickFrame: !isMac,
+      roundedCorners: true,
       ...(isMac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 11 } } : {}),
       backgroundColor: dark ? "#111110" : "#f5f4f1",
       autoHideMenuBar: true,
@@ -627,12 +723,47 @@ class McpDesktopApplication {
           : path.join(__dirname, "preload.cjs"),
         contextIsolation: true,
         nodeIntegration: false,
+        spellcheck: false,
+        webgl: false,
+        enableWebSQL: false,
+        backgroundThrottling: true,
+        v8CacheOptions: "bypassHeatCheck",
       },
     });
     this.win = win;
+    this.winActivity = { focused: false, visible: false, moving: false };
+
+    const markMovingBurst = () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      if (!this.winActivity.moving) {
+        this.emitWindowActivity({ moving: true });
+      }
+      clearTimeout(this.winMoveDebounceTimer);
+      this.winMoveDebounceTimer = setTimeout(() => {
+        this.winMoveDebounceTimer = null;
+        if (this.win === win && !win.isDestroyed()) {
+          this.emitWindowActivity({ moving: false });
+        }
+      }, 220);
+    };
+
+    win.on("will-move", markMovingBurst);
+    win.on("move", markMovingBurst);
+    win.on("will-resize", markMovingBurst);
+    win.on("resize", markMovingBurst);
 
     win.once("ready-to-show", () => {
       if (this.win !== win || win.isDestroyed()) return;
+      const profile = this.refreshHardwareProfile();
+      if (profile.hardwareAccelerated && !this.gpuHealthyTimer && !IS_SMOKE_TEST) {
+        this.gpuHealthyTimer = setTimeout(() => {
+          this.gpuHealthyTimer = null;
+          if (!this.quitting && !this.gpuFallbackActive) {
+            clearGpuCrashState(STARTUP_PERF.gpuStatePath);
+          }
+        }, 60000);
+        this.gpuHealthyTimer.unref?.();
+      }
       if ((forceShow || !silent) && !IS_SMOKE_TEST && !this.quitting) {
         if (process.platform === "darwin") {
           app.dock?.show();
@@ -694,17 +825,39 @@ class McpDesktopApplication {
     });
 
     win.on("focus", () => {
+      this.emitWindowActivity({ focused: true, visible: true });
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
+    });
+
+    win.on("blur", () => {
+      this.emitWindowActivity({ focused: false });
     });
 
     win.on("show", () => {
+      this.emitWindowActivity({ visible: true });
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
     });
 
+    win.on("hide", () => {
+      this.emitWindowActivity({ visible: false, focused: false, moving: false });
+    });
+
+    win.on("minimize", () => {
+      this.emitWindowActivity({ visible: false, focused: false, moving: false });
+    });
+
+    win.on("restore", () => {
+      this.emitWindowActivity({ visible: true });
+    });
+
     win.on("closed", () => {
+      clearTimeout(this.winMoveDebounceTimer);
+      this.winMoveDebounceTimer = null;
       if (this.win === win) {
         this.win = null;
       }
+      this.winActivity = { focused: false, visible: false, moving: false };
+      this.scheduleTrayMemoryReclaim();
     });
 
     win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
@@ -1061,7 +1214,7 @@ async function doOpenDir(){
       }
     });
     this.runtime.on("log-line", (entry) => {
-      if (this.win && !this.win.isDestroyed()) {
+      if (this.win && !this.win.isDestroyed() && this.win.isVisible() && !this.win.isMinimized()) {
         this.win.webContents.send("mcp-desktop:log-line", entry);
       }
     });
@@ -1842,6 +1995,9 @@ if (gotSingleInstanceLock) {
       event.preventDefault();
       desktopApp.quitting = true;
       desktopApp.disposedDone = true;
+      desktopApp.cancelTrayMemoryReclaim?.();
+      clearTimeout(desktopApp.gpuHealthyTimer);
+      clearTimeout(desktopApp.winMoveDebounceTimer);
       desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
       void desktopApp.runtime.dispose().finally(() => {
