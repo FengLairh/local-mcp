@@ -302,6 +302,7 @@ button {
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
+  text-decoration: none;
   transition: background-color 110ms linear, border-color 110ms linear, color 110ms linear;
 }
 
@@ -2452,7 +2453,36 @@ html.dark .sh-bool {
   tab-size: 2;
 }
 
-.wb-image-wrap {
+.wb-media-bar {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wb-media-stats {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  word-break: break-word;
+}
+
+.wb-media-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.wb-image-wrap,
+.wb-media-stage {
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -2465,12 +2495,108 @@ html.dark .sh-bool {
   background: var(--code-bg);
 }
 
-.wb-image-wrap img {
+.wb-image-checker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   max-width: 100%;
-  max-height: 70vh;
   border: 1px solid var(--border-strong);
   border-radius: 2px;
+  background-color: #202020;
+  background-image:
+    linear-gradient(45deg, #2a2a2a 25%, transparent 25%),
+    linear-gradient(-45deg, #2a2a2a 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2a2a2a 75%),
+    linear-gradient(-45deg, transparent 75%, #2a2a2a 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+html:not(.dark) .wb-image-checker {
+  background-color: #f4f4f2;
+  background-image:
+    linear-gradient(45deg, #e5e5e1 25%, transparent 25%),
+    linear-gradient(-45deg, #e5e5e1 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e5e5e1 75%),
+    linear-gradient(-45deg, transparent 75%, #e5e5e1 75%);
+}
+
+.wb-image-wrap img {
+  display: block;
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.wb-media-status {
+  font-size: 13.5px;
+  color: var(--muted);
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.wb-video-player {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 68vh;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background: #000;
+}
+
+.wb-audio-card {
+  width: 100%;
+  max-width: 480px;
+  padding: 16px;
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid var(--gold);
+  border-radius: 2px;
   background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wb-audio-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wb-audio-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  background: var(--gold-soft);
+  color: var(--gold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.wb-audio-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.wb-audio-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-audio-player {
+  width: 100%;
+  display: block;
 }
 
 .wb-download-card {
@@ -3174,8 +3300,18 @@ html.dark .sh-bool {
 
   .wb-scroll,
   .wb-file-preview-pre,
-  .wb-file-editor {
+  .wb-file-editor,
+  .wb-image-wrap,
+  .wb-media-stage {
     padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wb-media-bar {
+    gap: 6px;
+  }
+
+  .wb-media-actions .btn {
+    min-height: 32px;
   }
 
   .shell-input-form {

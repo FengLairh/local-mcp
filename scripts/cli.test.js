@@ -67,7 +67,7 @@ test("npm tarball allowlist and manifest", t => {
   const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
   const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
   assert.deepEqual(pkg.dependencies, root.dependencies);
-  assert.equal(Object.keys(pkg.dependencies).length, 5);
+  assert.equal(Object.keys(pkg.dependencies).length, 9);
   assert.equal(pkg.version, root.version);
   assert.equal(pkg.name, "localmcp-cli");
   assert.deepEqual(pkg.bin, { localmcp: "bin/cli.js", "localmcp-cli": "bin/cli.js" });

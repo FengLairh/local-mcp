@@ -20,10 +20,14 @@
 
 ## 2. 服务端与 CLI 核心运行时依赖（Runtime Dependencies）
 
-`src/` 与 `localmcp-cli` 生产环境仅保留以下 5 个精简依赖：
+`src/` 与 `localmcp-cli` 生产环境仅保留以下 9 个精简依赖（含 4 个纯 WASM 图像轻量预览解码与 WebP 编码包，无任何原生 C++ 二进制编译依赖）：
 
 | 包名 | 版本 | 许可证 | 用途说明 | 上游项目 |
 | :--- | :--- | :--- | :--- | :--- |
+| **`@jsquash/jpeg`** | `1.6.0` | `Apache-2.0` | 纯 WASM MozJPEG 解码（支持 EXIF 方向校正） | `jamsinclair/jSquash` |
+| **`@jsquash/png`** | `3.1.1` | `Apache-2.0` | 纯 WASM PNG 解码（完整保留 Alpha 透明通道） | `jamsinclair/jSquash` |
+| **`@jsquash/resize`** | `2.1.1` | `Apache-2.0` | 纯 WASM Lanczos3 图像按需缩放 | `jamsinclair/jSquash` |
+| **`@jsquash/webp`** | `1.5.0` | `Apache-2.0` | 纯 WASM WebP 编码（远程预览轻量压缩，含 `wasm-feature-detect` SIMD 检测） | `jamsinclair/jSquash` |
 | **`@modelcontextprotocol/sdk`** | `1.29.0` | `MIT` | MCP Streamable HTTP 与协议核心实现 | `modelcontextprotocol/typescript-sdk` |
 | **`ajv`** | `8.20.0` | `MIT` | 工具调用参数 JSON Schema 校验 | `ajv-validator/ajv` |
 | **`dotenv`** | `16.6.1` | `BSD-2-Clause` | 本地 `.env` 环境变量加载 | `motdotla/dotenv` |

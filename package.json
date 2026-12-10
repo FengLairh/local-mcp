@@ -34,12 +34,16 @@
     "desktop:release": "node desktop/build/build-release.cjs",
     "desktop:release-mac": "node desktop/build/build-release-mac.cjs",
     "pack:npm": "node scripts/pack-npm.js",
-    "test": "node --test scripts/backend.test.js scripts/cli.test.js scripts/acp.test.js scripts/sessions-perf.test.js",
+    "test": "node --test scripts/backend.test.js scripts/cli.test.js scripts/acp.test.js scripts/sessions-perf.test.js scripts/media-preview.test.js",
     "smoke": "node --test --test-name-pattern=desktop scripts/backend.test.js",
     "check": "node scripts/check.js",
     "version:sync": "node scripts/sync-version.js"
   },
   "dependencies": {
+    "@jsquash/jpeg": "^1.6.0",
+    "@jsquash/png": "^3.1.1",
+    "@jsquash/resize": "^2.1.1",
+    "@jsquash/webp": "^1.5.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "ajv": "^8.17.1",
     "dotenv": "^16.5.0",

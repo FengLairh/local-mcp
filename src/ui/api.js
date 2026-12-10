@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { createReadStream, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { open, readdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +11,12 @@ import { isPathInside } from "../core/config.js";
 import { sendJson } from "../core/protocol.js";
 import { getUnifiedUpdateStatus } from "../core/updater-client.js";
 import { getUiCopy } from "./copy.js";
+import {
+  buildWorkspaceMediaDescriptor,
+  classifyWorkspaceMedia,
+  createImagePreviewCache,
+  handleWorkspaceMediaRequest,
+} from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
 import { createSessionController } from "./sessions.js";
 import { createShellManager } from "./shell-manager.js";
@@ -23,18 +29,7 @@ const COOKIE_TTL_SECONDS = 30 * 24 * 3600;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
-const MAX_IMAGE_PREVIEW_BYTES = 5 * 1024 * 1024;
 const MAX_DIFF_CHARS = 160 * 1024;
-
-const SAFE_INLINE_IMAGE_MIME = Object.freeze({
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".bmp": "image/bmp",
-  ".ico": "image/x-icon",
-});
 
 function extractSecretFromInput(raw) {
   const trimmed = String(raw || "").trim();
@@ -174,11 +169,12 @@ function buildSessionListQuery(searchParams) {
   };
 }
 
-export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath }) {
+export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath, imgCacheDir }) {
   const loginFailures = new Map();
   const sseClients = new Map();
   const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
   const shellMgr = createShellManager({ config });
+  const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
   const copyModuleSource = readFileSync(path.join(UI_DIR, "copy.js"));
   let lastSeenSecretKey = String(config.state.secretKey || "");
 
@@ -369,7 +365,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
         ...SECURITY_HEADERS,
         "Content-Type": contentType,
         "Content-Security-Policy":
-          "default-src 'self'; img-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+          "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
       });
       res.end(content);
     } catch {
@@ -397,6 +393,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
       }
       if (pathname === "/ui/markdown.js") {
         serveStaticAsset(res, "markdown.js", "application/javascript; charset=utf-8");
+        return true;
+      }
+      if (pathname === "/ui/media-preview.js") {
+        serveStaticAsset(res, "media-preview.js", "application/javascript; charset=utf-8");
         return true;
       }
       if (pathname === "/ui/syntax-highlight.js") {
@@ -765,11 +765,14 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
             size = st.size;
             mtimeMs = st.mtimeMs;
           } catch {}
+          const isDir = d.isDirectory();
+          const mediaInfo = isDir ? null : classifyWorkspaceMedia(d.name);
           entries.push({
             name: d.name,
             path: full,
             relPath: rel,
-            kind: d.isDirectory() ? "dir" : "file",
+            kind: isDir ? "dir" : "file",
+            ...(mediaInfo && mediaInfo.category !== "other" ? { mediaKind: mediaInfo.category } : {}),
             size,
             mtimeMs,
           });
@@ -805,45 +808,12 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
           return true;
         }
         const name = path.basename(realPath);
-        const ext = path.extname(name).toLowerCase();
-        const downloadUrl = `/api/ui/workspace/download?path=${encodeURIComponent(realPath)}`;
-
-        if (SAFE_INLINE_IMAGE_MIME[ext]) {
-          if (st.size <= MAX_IMAGE_PREVIEW_BYTES) {
-            sendJson(
-              res,
-              200,
-              {
-                ok: true,
-                kind: "image",
-                name,
-                path: realPath,
-                size: st.size,
-                mtimeMs: st.mtimeMs,
-                previewUrl: `${downloadUrl}&inline=1`,
-                downloadUrl,
-              },
-              SECURITY_HEADERS
-            );
-            return true;
-          }
-          sendJson(
-            res,
-            200,
-            {
-              ok: true,
-              kind: "download",
-              reason: "too_large",
-              name,
-              path: realPath,
-              size: st.size,
-              mtimeMs: st.mtimeMs,
-              downloadUrl,
-            },
-            SECURITY_HEADERS
-          );
+        const mediaDesc = buildWorkspaceMediaDescriptor({ realPath, name, st });
+        if (mediaDesc) {
+          sendJson(res, 200, mediaDesc, SECURITY_HEADERS);
           return true;
         }
+        const downloadUrl = `/api/ui/workspace/file-raw?path=${encodeURIComponent(realPath)}&mode=raw&download=1`;
 
         if (st.size > MAX_TEXT_PREVIEW_BYTES) {
           sendJson(
@@ -940,42 +910,16 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
       return true;
     }
 
-    if (req.method === "GET" && pathname === "/api/ui/workspace/download") {
-      try {
-        const rawPath = String(url.searchParams.get("path") || "").trim();
-        const wantInline = url.searchParams.get("inline") === "1";
-        if (!rawPath) {
-          sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
-          return true;
-        }
-        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
-        const st = await stat(realPath);
-        if (!st.isFile()) {
-          sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);
-          return true;
-        }
-        const name = path.basename(realPath);
-        const ext = path.extname(name).toLowerCase();
-        const inlineMime = wantInline ? SAFE_INLINE_IMAGE_MIME[ext] : "";
-        const safeFallbackName = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
-        const headers = {
-          ...SECURITY_HEADERS,
-          "Content-Length": String(st.size),
-          "Content-Type": inlineMime || "application/octet-stream",
-          "Content-Disposition": inlineMime
-            ? `inline; filename="${safeFallbackName}"; filename*=UTF-8''${encodeURIComponent(name)}`
-            : `attachment; filename="${safeFallbackName}"; filename*=UTF-8''${encodeURIComponent(name)}`,
-        };
-        res.writeHead(200, headers);
-        const stream = createReadStream(realPath);
-        stream.on("error", () => {
-          try { res.end(); } catch {}
-        });
-        stream.pipe(res);
-      } catch (err) {
-        sendJson(res, 403, { ok: false, error: err.message || "Failed to download file" }, SECURITY_HEADERS);
-      }
-      return true;
+    if (
+      (req.method === "GET" || req.method === "HEAD") &&
+      (pathname === "/api/ui/workspace/file-raw" || pathname === "/api/ui/workspace/download")
+    ) {
+      return handleWorkspaceMediaRequest(req, res, url, {
+        config,
+        cache: imgCache,
+        securityHeaders: SECURITY_HEADERS,
+        sendJson,
+      });
     }
 
     if (req.method === "GET" && pathname === "/api/ui/workspace/diff") {

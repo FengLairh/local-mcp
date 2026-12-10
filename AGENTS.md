@@ -12,7 +12,8 @@
   - `src/ui/copy.js`：桌面端与网页端共用的唯一定稿多语言词条源（`zh` / `en` / `ja` 及 `auto` 系统语言解析与多语种更新说明匹配）。
   - `src/ui/qr.js`：纯算法零依赖二维码 SVG 与终端半块字符渲染器。
   - `src/ui/sessions.js`：本地多引擎会话发现、解析、追问续跑、消息排队与停止执行调度器。
-  - `src/ui/api.js` 与 `src/ui/public/`：基于 HttpOnly 会话凭证的远程工作台接口、零依赖 Markdown/Diff 渲染器（`markdown.js`）与三端自适应静态资源。
+  - `src/ui/media-preview.js`：远程多媒体预览与 HTTP `206 Range` 流式传输引擎（纯 WASM `@jsquash/*` 图片按需缩放与 WebP 轻量化转码、磁盘 LRU 缓存 `~/.local-mcp/img-cache/`、SVG 沙箱防 XSS 与字节分段流式读取）。
+  - `src/ui/api.js` 与 `src/ui/public/`：基于 HttpOnly 会话凭证的远程工作台接口、零依赖 Markdown/Diff 渲染器（`markdown.js`）、多媒体交互预览模块（`media-preview.js`）与三端自适应静态资源。
 - `desktop/`：跨平台 Electron 桌面客户端：
   - `desktop/main.cjs` 与 `desktop/preload.cjs`：主进程窗口生命周期、系统托盘、macOS DMG 只读运行自动迁入引导与前端安全桥接。
   - `desktop/runtime-manager.cjs`：后端进程守护、智能公网隧道调度（Tunnl.gg、localhost.run、Cloudflare 临时与授权固定域名、自定义 FRP）、`desktop-settings.json` 磁盘热同步与在线更新管理。
@@ -93,7 +94,7 @@
 
 ## 6. 打包不变量、真机 E2E 门禁与三段式原子发版流程
 
-- **依赖与发布包白名单**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`），第三方组件声明统一维护于 `docs/THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`；安装包与便携包严格排除 `GUIDE.md` 与 `.env` 等个人私密文件。
+- **依赖与发布包白名单**：`package.json` 的生产 `dependencies` 保持精简的 9 个纯 JS/WASM 运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv` 及 `@jsquash/{jpeg,png,resize,webp}`），第三方组件声明统一维护于 `docs/THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`；安装包与便携包严格排除 `GUIDE.md` 与 `.env` 等个人私密文件。
 - **版本号、多语种更新说明与下载直链自动同步**：修改 `package.json` 版本号与 `version.json` 的 `notesI18n`（`zh`、`en`、`ja`）后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步 `version.json` 顶层兼容 `notes`、`downloads` 版本直链、`docs/badges/version.svg` 以及三语 README 下载直链校验；`npm run check` 强制校验全部 JS/CJS/MJS 语法、PowerShell 脚本 AST、唯一 `desktop/renderer-dist` 入口 bundle 及 `version.json` 三语完整性。
 - **日常修改验证三步门禁**：
   1. 修改桌面端前端源码后执行 `npm run desktop:ui` 生成最新静态产物。

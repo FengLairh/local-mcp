@@ -1,5 +1,12 @@
 import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
 import { escHtml as esc, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
+import {
+  disposeWorkspaceMediaState,
+  initWorkspaceMediaPreview,
+  renderWorkspaceEntryIcon,
+  renderWorkspaceMediaBody,
+  toggleImagePreviewChannel,
+} from "/ui/media-preview.js";
 import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
 import {
   renderInboundCollabMarkup,
@@ -1732,6 +1739,7 @@ async function loadWorkspaceFiles(cwd, sub = "") {
 }
 
 async function openWorkspaceFile(filePath, relPath = "") {
+  disposeWorkspaceMediaState(state.openFile);
   state.filesLoading = true;
   state.fileEditing = false;
   state.fileDraft = "";
@@ -1741,10 +1749,15 @@ async function openWorkspaceFile(filePath, relPath = "") {
   if (res.ok) {
     state.openFile = { ...res.data, relPath: relPath || res.data.name };
     state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
+    initWorkspaceMediaPreview(state.openFile, {
+      onUpdate: () => patchRightPane(),
+    });
   } else {
     pushToast(res.data?.error || "Failed to open file", true);
   }
-  patchRightPane();
+  if (state.openFile?.kind !== "image") {
+    patchRightPane();
+  }
 }
 
 async function saveOpenWorkspaceFile() {
@@ -1860,6 +1873,7 @@ async function syncRightPanelForSession({ force = false } = {}) {
   const cwd = getActiveWorkspaceCwd();
   if (state.rightTab === "files") {
     if (force || state.filesCwd !== cwd) {
+      disposeWorkspaceMediaState(state.openFile);
       state.openFile = null;
       state.fileEditing = false;
       await loadWorkspaceFiles(cwd, "");
@@ -3232,6 +3246,7 @@ function renderRightFilesMarkup() {
     const f = state.openFile;
     const canEdit = f.kind === "text" && f.editable;
     const isDirty = state.fileEditing && state.fileDraft !== String(f.content || "");
+    const isMediaView = f.kind === "image" || f.kind === "video" || f.kind === "audio";
     let bodyHtml = "";
     if (f.kind === "text") {
       if (state.fileEditing) {
@@ -3242,20 +3257,21 @@ function renderRightFilesMarkup() {
         const body = lang ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path }) : esc(text);
         bodyHtml = `<pre class="wb-file-preview-pre"><code>${body}</code></pre>`;
       }
-    } else if (f.kind === "image") {
-      bodyHtml = `
-        <div class="wb-image-wrap">
-          <img src="${esc(f.previewUrl)}" alt="${esc(f.name)}" />
-          <div class="wb-file-meta">${esc(f.name)} · ${esc(formatBytes(f.size))}</div>
-        </div>
-      `;
+    } else if (isMediaView) {
+      bodyHtml = renderWorkspaceMediaBody(f, { wb, icons: ICONS, formatBytes });
     } else {
-      const hint = f.reason === "binary" ? wb.filesBinaryHint : wb.filesLargeHint;
+      const hint =
+        f.reason === "unsupported_media"
+          ? wb.filesMediaUnsupportedHint
+          : f.reason === "binary"
+          ? wb.filesBinaryHint
+          : wb.filesLargeHint;
+      const formatTag = f.mediaFormat ? `${esc(f.mediaFormat)} · ` : "";
       bodyHtml = `
         <div class="wb-scroll">
           <div class="wb-download-card">
             <div style="font-weight:600;word-break:break-all;">${esc(f.name)}</div>
-            <div class="wb-file-meta">${esc(formatBytes(f.size))}</div>
+            <div class="wb-file-meta">${formatTag}${esc(formatBytes(f.size))}</div>
             <div class="field-hint">${esc(hint || "Download to inspect locally")}</div>
             <div>
               <a class="btn btn-gold" href="${esc(f.downloadUrl)}" download="${esc(f.name)}">
@@ -3293,7 +3309,11 @@ function renderRightFilesMarkup() {
               `
               : ""
           }
-          <a class="btn btn-ghost btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" title="${esc(wb.filesDownload || "Download")}">${ICONS.download}</a>
+          ${
+            !isMediaView
+              ? `<a class="btn btn-ghost btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" title="${esc(wb.filesDownload || "Download")}">${ICONS.download}</a>`
+              : ""
+          }
         </div>
       </div>
       ${f.kind === "text" && !canEdit ? `<div class="wb-toolbar" style="padding:4px 10px;"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
@@ -3323,7 +3343,7 @@ function renderRightFilesMarkup() {
                 data-rel="${esc(ent.relPath)}"
               >
                 <span class="wb-file-left">
-                  <span style="color:${ent.kind === "dir" ? "var(--gold)" : "var(--muted)"};display:inline-flex;">${ent.kind === "dir" ? ICONS.folder : ICONS.fileRead}</span>
+                  <span style="color:${ent.kind === "dir" ? "var(--gold)" : ent.mediaKind ? "var(--gold)" : "var(--muted)"};display:inline-flex;">${renderWorkspaceEntryIcon(ent, ICONS)}</span>
                   <span class="wb-file-name">${esc(ent.name)}</span>
                 </span>
                 <span class="wb-file-meta">${ent.kind === "dir" ? "/" : esc(formatBytes(ent.size))}</span>
@@ -5298,9 +5318,17 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "files-back-list") {
+    disposeWorkspaceMediaState(state.openFile);
     state.openFile = null;
     state.fileEditing = false;
     patchRightPane();
+    return;
+  }
+
+  if (action === "file-toggle-raw") {
+    toggleImagePreviewChannel(state.openFile, {
+      onUpdate: () => patchRightPane(),
+    });
     return;
   }
 
@@ -5917,5 +5945,19 @@ document.addEventListener("submit", async (e) => {
     render();
   }
 });
+
+document.addEventListener(
+  "error",
+  (e) => {
+    const target = e.target;
+    if (!(target instanceof HTMLMediaElement)) return;
+    if (!target.dataset?.mediaPlayer) return;
+    if (state.openFile && (state.openFile.kind === "video" || state.openFile.kind === "audio")) {
+      state.openFile.mediaState = { ...(state.openFile.mediaState || {}), playbackError: true };
+      patchRightPane();
+    }
+  },
+  true
+);
 
 void bootstrap();
