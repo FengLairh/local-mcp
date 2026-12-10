@@ -8733,7 +8733,13 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
   };
   const noopStore = { updateTask() {}, appendTaskOutput() {} };
 
-  // 1. Antigravity ConnectRPC (StartCascade + workspaceUris + SendUserCascadeMessage) & agy --add-dir
+  // 1. Antigravity ConnectRPC (StartCascade + workspaceUris + SendUserCascadeMessage with planModel) & agy --add-dir
+  await mkdir(path.join(home, ".gemini", "antigravity"), { recursive: true });
+  await writeFile(
+    path.join(home, ".gemini", "antigravity", "antigravity_state.pbtxt"),
+    "last_selected_agent_model: MODEL_PLACEHOLDER_M535\n",
+    "utf8"
+  );
   const agyRpcCalls = [];
   const agyCascadeId = "aaaaaaaa-1111-2222-3333-444444444444";
   const agyServer = createHttpServer((req, res) => {
@@ -8758,6 +8764,7 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
     findLsExe: () => process.execPath,
     findAgyCli: () => "/mock/agy",
     findActiveHub: () => ({ pid: process.pid, httpPort: agyPort, csrfToken: "csrf-xyz" }),
+    homeDir: home,
     spawnCli: fakeSpawnCli,
     execAgentApi: async () => ({ stdout: "", stderr: "" }),
   });
@@ -8768,11 +8775,13 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
   assert.ok(startCall);
   assert.equal(startCall.body.source, "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE");
   assert.equal(startCall.body.metadata?.ideName, "antigravity");
+  assert.equal(startCall.body.requestedModel?.model, "MODEL_PLACEHOLDER_M535");
   assert.deepEqual(startCall.body.workspaceUris, [toAntigravityWorkspaceUri(projA)]);
   const sendCall = agyRpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
   assert.equal(sendCall?.body?.cascadeId, agyCascadeId);
   assert.equal(sendCall?.body?.items?.[0]?.text, "Init project task");
   assert.equal(sendCall?.body?.metadata?.ideName, "antigravity");
+  assert.equal(sendCall?.body?.cascadeConfig?.plannerConfig?.planModel, "MODEL_PLACEHOLDER_M535");
   await agAdapter.dispatch({ prompt: "Headless agy", cwd: projA, headless: true, taskId: "t2", store: noopStore });
   assert.ok(spawnedRuns.at(-1).args.includes("--add-dir") && spawnedRuns.at(-1).args.includes(projA));
 
@@ -10052,6 +10061,185 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   assert.equal(existsSync(validLnk), true);
   assert.equal(existsSync(otherLnk), true);
 });
+
+test("Antigravity CreateConversation binds v2 projectId, populates planModel fallback, and blocks bare model-less SendUserCascadeMessage", async (t) => {
+  const { createAntigravityAdapter, readAntigravityDefaultPlanModel } = await import("../src/agents/providers.js");
+  const {
+    discoverAgentProjects,
+    readAntigravityConfigProjects,
+    resolveAntigravityProjectId,
+    toAntigravityWorkspaceUri,
+  } = await import("../src/agents/projects.js");
+
+  const home = await temporary(t);
+  const projGit = await realpath(await temporary(t));
+  const projPlain = await realpath(await temporary(t));
+  const projUnregistered = await realpath(await temporary(t));
+
+  const projectsDir = path.join(home, ".gemini", "config", "projects");
+  await mkdir(projectsDir, { recursive: true });
+  const gitProjectId = "11111111-2222-3333-4444-555555555555";
+  const plainProjectId = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+
+  await writeFile(
+    path.join(projectsDir, `${gitProjectId}.json`),
+    JSON.stringify({
+      id: gitProjectId,
+      name: "git-proj",
+      projectResources: {
+        resources: [{ gitFolder: { folderUri: toAntigravityWorkspaceUri(projGit), defaultBranch: "main" } }],
+      },
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(projectsDir, `${plainProjectId}.json`),
+    JSON.stringify({
+      id: plainProjectId,
+      name: "plain-proj",
+      projectResources: {
+        resources: [{ folderUri: toAntigravityWorkspaceUri(projPlain) }],
+      },
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(projectsDir, "sidecar-ignored.json"),
+    JSON.stringify({
+      id: "99999999-9999-9999-9999-999999999999",
+      name: "swarm/swarm_board",
+      sidecar: { sidecarId: "swarm/swarm_board" },
+      projectResources: { resources: [{ folderUri: toAntigravityWorkspaceUri(projUnregistered) }] },
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(projectsDir, "default-cli-project.json"),
+    JSON.stringify({ id: "default-cli-project", name: "default" }),
+    "utf8"
+  );
+
+  // 1. Project discovery & resolution support both folderUri and gitFolder.folderUri while skipping sidecar/default entries.
+  const cfgProjects = readAntigravityConfigProjects(home);
+  assert.equal(cfgProjects.length, 2);
+  assert.equal(resolveAntigravityProjectId(projGit, home), gitProjectId);
+  assert.equal(resolveAntigravityProjectId(projPlain, home), plainProjectId);
+  assert.equal(resolveAntigravityProjectId(projUnregistered, home), "");
+
+  const discovered = discoverAgentProjects({ homeDir: home, allowedRoots: [projGit, projPlain] });
+  const gitEntry = discovered.find((p) => p.path === projGit);
+  const plainEntry = discovered.find((p) => p.path === projPlain);
+  assert.ok(gitEntry?.engines.includes("antigravity"));
+  assert.ok(gitEntry?.sources.includes("antigravity_project_config"));
+  assert.ok(plainEntry?.engines.includes("antigravity"));
+
+  const rpcCalls = [];
+  let failCreateConversation = false;
+  const createdConvId = "bbbbbbbb-1111-2222-3333-444444444444";
+  const legacyCascadeId = "cccccccc-1111-2222-3333-444444444444";
+  const cliConvId = "dddddddd-1111-2222-3333-444444444444";
+
+  const mockServer = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      rpcCalls.push({
+        url: req.url,
+        agyCsrf: req.headers["x-antigravity-csrf-token"],
+        codeiumCsrf: req.headers["x-codeium-csrf-token"],
+        body,
+      });
+      if (req.url.endsWith("/CreateConversation")) {
+        if (failCreateConversation) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ code: "unimplemented" }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ conversation: { id: createdConvId, metadata: { projectId: body.projectId } } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url.endsWith("/StartCascade")) {
+        res.end(JSON.stringify({ cascadeId: legacyCascadeId }));
+      } else {
+        res.end(JSON.stringify({}));
+      }
+    });
+  });
+  await new Promise((r) => mockServer.listen(0, "127.0.0.1", r));
+  t.after(() => mockServer.close());
+  const port = mockServer.address().port;
+
+  const cliCalls = [];
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => process.execPath,
+    findAgyCli: () => "",
+    findActiveHub: () => ({ pid: process.pid, httpPort: port, csrfToken: "csrf-v2-test" }),
+    homeDir: home,
+    execAgentApi: async (_file, args) => {
+      cliCalls.push(args);
+      return { stdout: `Created conversation ${cliConvId}`, stderr: "" };
+    },
+  });
+
+  // 2. Registered project uses ConversationService/CreateConversation with default model "pro" and skips StartCascade.
+  const v2Res = await adapter.dispatch({ prompt: "Run v2 task", cwd: projGit, title: "V2 Git Task" });
+  assert.equal(v2Res.sessionId, createdConvId);
+  assert.equal(v2Res.projectId, gitProjectId);
+  assert.equal(v2Res.transport, "agentapi_connectrpc");
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].url, "/product.v1.ConversationService/CreateConversation");
+  assert.equal(rpcCalls[0].agyCsrf, "csrf-v2-test");
+  assert.deepEqual(rpcCalls[0].body, {
+    projectId: gitProjectId,
+    title: "V2 Git Task",
+    model: "pro",
+    prompt: [{ text: "Run v2 task" }],
+  });
+
+  // 3. No projectId and no antigravity_state.pbtxt -> MUST NOT call StartCascade or bare SendUserCascadeMessage; falls back to agentapi new-conversation.
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  assert.equal(readAntigravityDefaultPlanModel(home), "");
+  const fallbackCliRes = await adapter.dispatch({ prompt: "No model fallback", cwd: projUnregistered, title: "Fallback CLI" });
+  assert.equal(fallbackCliRes.sessionId, cliConvId);
+  assert.equal(fallbackCliRes.transport, "agentapi");
+  assert.equal(rpcCalls.some((c) => c.url.endsWith("/StartCascade") || c.url.endsWith("/SendUserCascadeMessage")), false);
+  assert.equal(cliCalls.length, 1);
+  assert.equal(cliCalls[0][1], "new-conversation");
+
+  // 4. CreateConversation 404 + antigravity_state.pbtxt present -> falls back to StartCascade + SendUserCascadeMessage WITH cascadeConfig.plannerConfig.planModel.
+  await mkdir(path.join(home, ".gemini", "antigravity"), { recursive: true });
+  await writeFile(
+    path.join(home, ".gemini", "antigravity", "antigravity_state.pbtxt"),
+    "agent_onboarding_completed: AGENT_ONBOARDING_STATE_COMPLETED\nlast_selected_agent_model: MODEL_PLACEHOLDER_M535\n",
+    "utf8"
+  );
+  assert.equal(readAntigravityDefaultPlanModel(home), "MODEL_PLACEHOLDER_M535");
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  failCreateConversation = true;
+  const legacyRes = await adapter.dispatch({ prompt: "Legacy cascade task", cwd: projPlain, title: "Legacy Task" });
+  assert.equal(legacyRes.sessionId, legacyCascadeId);
+  assert.equal(legacyRes.transport, "agentapi_connectrpc");
+  const startLegacy = rpcCalls.find((c) => c.url.endsWith("/StartCascade"));
+  const sendLegacy = rpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
+  assert.equal(startLegacy?.body?.requestedModel?.model, "MODEL_PLACEHOLDER_M535");
+  assert.equal(sendLegacy?.body?.cascadeConfig?.plannerConfig?.planModel, "MODEL_PLACEHOLDER_M535");
+  assert.equal(cliCalls.length, 0);
+
+  // 5. Unregistered project with explicit non-enum model alias ("flash") skips StartCascade and routes to agentapi new-conversation --model=flash.
+  rpcCalls.length = 0;
+  cliCalls.length = 0;
+  const aliasCliRes = await adapter.dispatch({ prompt: "Flash task", cwd: projUnregistered, model: "flash", title: "Flash Alias" });
+  assert.equal(aliasCliRes.sessionId, cliConvId);
+  assert.equal(aliasCliRes.transport, "agentapi");
+  assert.equal(rpcCalls.length, 0);
+  assert.ok(cliCalls[0].includes("--model=flash"));
+});
+
 
 
 

@@ -253,6 +253,76 @@ export function readAntigravityWorkspaceMap(homeDir = os.homedir()) {
 }
 
 /**
+ * Read Antigravity 2.0 project definitions from ~/.gemini/config/projects/*.json,
+ * supporting both plain folder resources (folderUri) and Git resources (gitFolder.folderUri).
+ */
+export function readAntigravityConfigProjects(homeDir = os.homedir()) {
+  const projectsDir = path.join(homeDir, ".gemini", "config", "projects");
+  if (!existsSync(projectsDir)) return [];
+  const results = [];
+  const seen = new Set();
+  let files = [];
+  try {
+    files = readdirSync(projectsDir).filter((name) => name.toLowerCase().endsWith(".json"));
+  } catch {
+    return [];
+  }
+
+  for (const file of files) {
+    const fullPath = path.join(projectsDir, file);
+    try {
+      const st = statSync(fullPath);
+      if (!st.isFile()) continue;
+      const raw = JSON.parse(readFileSync(fullPath, "utf8"));
+      if (!raw || typeof raw !== "object" || raw.sidecar) continue;
+      const projectId = String(raw.id || "").trim();
+      if (!projectId || projectId === "outside-of-project" || projectId === "default-cli-project") continue;
+      const name = String(raw.name || "").trim();
+      const resources = Array.isArray(raw.projectResources?.resources) ? raw.projectResources.resources : [];
+      for (const res of resources) {
+        if (!res || typeof res !== "object") continue;
+        const rawUri = String(
+          res.folderUri || res.gitFolder?.folderUri || res.path || res.gitFolder?.path || ""
+        ).trim();
+        if (!rawUri) continue;
+        const decoded = decodeFileUriToPath(rawUri);
+        if (!decoded) continue;
+        const resolved = resolveExistingDirectory(decoded) || decoded;
+        const dedupeKey = `${projectId}::${normalizeProjectPathKey(resolved)}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        results.push({
+          projectId,
+          name: name || path.basename(resolved) || resolved,
+          path: resolved,
+          uri: rawUri,
+          updatedAtMs: st.mtimeMs || 0,
+        });
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  results.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  return results;
+}
+
+/**
+ * Resolve the Antigravity 2.0 projectId registered for a local directory path, or "" if none matches.
+ */
+export function resolveAntigravityProjectId(dirPath, homeDir = os.homedir()) {
+  const targetKey = normalizeProjectPathKey(dirPath);
+  if (!targetKey) return "";
+  for (const item of readAntigravityConfigProjects(homeDir)) {
+    if (normalizeProjectPathKey(item.path) === targetKey) {
+      return item.projectId;
+    }
+  }
+  return "";
+}
+
+/**
  * Read ZCode session workspace/project mappings from tasks-index.sqlite (read-only).
  */
 export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
@@ -637,6 +707,9 @@ export function discoverAgentProjects({
 
   for (const item of readAntigravityProjectEntries(homeDir)) {
     addRecord(item.path, { engine: "antigravity", source: "antigravity_db", updatedAtMs: item.updatedAtMs, sessionCountDelta: 1 });
+  }
+  for (const item of readAntigravityConfigProjects(homeDir)) {
+    addRecord(item.path, { engine: "antigravity", source: "antigravity_project_config", updatedAtMs: item.updatedAtMs });
   }
   for (const item of readCodexProjectEntries(homeDir)) {
     addRecord(item.path, { engine: "codex", source: "codex_state", updatedAtMs: item.updatedAtMs });

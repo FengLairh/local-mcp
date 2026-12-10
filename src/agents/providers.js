@@ -18,6 +18,7 @@ import {
   ensureCodexProjectRegistered,
   findMatchingDshWorkspaceId,
   readAntigravityWorkspaceMap,
+  resolveAntigravityProjectId,
   toAntigravityWorkspaceUri,
   toStandardFileUri,
 } from "./projects.js";
@@ -460,6 +461,18 @@ function resolveAntigravityBrainDir() {
   return path.join(os.homedir(), ".gemini", "antigravity", "brain");
 }
 
+export function readAntigravityDefaultPlanModel(homeDir = os.homedir()) {
+  const statePath = path.join(homeDir, ".gemini", "antigravity", "antigravity_state.pbtxt");
+  if (!existsSync(statePath)) return "";
+  try {
+    const raw = readFileSync(statePath, "utf8");
+    const match = raw.match(/^\s*last_selected_agent_model\s*:\s*(MODEL_[A-Z0-9_]+)\s*$/m);
+    return match ? match[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 function findActiveAntigravityHub() {
   const daemonDir = resolveAntigravityDaemonDir();
   if (!existsSync(daemonDir)) return null;
@@ -746,6 +759,7 @@ export function createAntigravityAdapter({
   findAgyCli: findAgyCliOverride,
   findActiveHub: findActiveHubOverride,
   brainDir: brainDirOverride,
+  homeDir: homeDirOverride,
   execAgentApi: execAgentApiOverride,
   fetchImpl: fetchOverride,
   spawnCli: spawnCliOverride,
@@ -757,6 +771,7 @@ export function createAntigravityAdapter({
   const winState = createWindowProbeState("antigravity", { cuaClient });
   const getNow = typeof nowOverride === "function" ? nowOverride : () => Date.now();
   const runFetch = typeof fetchOverride === "function" ? fetchOverride : fetch;
+  const resolvedHomeDir = homeDirOverride || os.homedir();
   const resolveBrainDir = () => brainDirOverride || resolveAntigravityBrainDir();
   const findActiveHub = () =>
     typeof findActiveHubOverride === "function" ? findActiveHubOverride() : findActiveAntigravityHub();
@@ -864,6 +879,31 @@ export function createAntigravityAdapter({
       if (!res.ok) {
         const errBody = await res.text().catch(() => "");
         throw new Error(`ConnectRPC ${method} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      }
+      return await res.json().catch(() => ({}));
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const callConversationRpc = async (hub, method, payload = {}, timeoutMs = 20_000) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await runFetch(`http://127.0.0.1:${hub.httpPort}/product.v1.ConversationService/${method}`, {
+        method: "POST",
+        signal: controller.signal,
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-antigravity-csrf-token": hub.csrfToken,
+          "connect-protocol-version": "1",
+        },
+        body: JSON.stringify(payload || {}),
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
+        throw new Error(`ConversationService ${method} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
       }
       return await res.json().catch(() => ({}));
     } finally {
@@ -1034,53 +1074,116 @@ export function createAntigravityAdapter({
           const resolvedDir = existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd);
           const agyUri = toAntigravityWorkspaceUri(resolvedDir);
           const stdUri = toStandardFileUri(resolvedDir);
-          try {
-            await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir }).catch(() =>
-              callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri }).catch(() => null)
-            );
-            const startPayload = {
-              source: "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE",
-              workspaceUris: [agyUri],
-              overrideWorkspaceUris: [agyUri],
-              metadata: { ideName: "antigravity" },
-              ...(model ? { requestedModel: { model } } : {}),
-            };
-            const startRes = await callConnectRpc(activeHub, "StartCascade", startPayload, 15_000);
-            const cascadeId = String(startRes?.cascadeId || "").trim();
-            if (cascadeId) {
-              try {
-                await callConnectRpc(
-                  activeHub,
-                  "SendUserCascadeMessage",
-                  { cascadeId, items: [{ text: prompt }], metadata: { ideName: "antigravity" } },
-                  20_000
-                );
-              } catch {
-                await runAgentApi(
-                  [
-                    "send-message",
-                    `--title=${title || "MCP Agent Task"}`,
-                    "--as-user",
-                    ...(model ? [`--model=${model}`] : []),
-                    cascadeId,
-                    prompt,
-                  ],
-                  20_000
-                );
+          const rawModel = String(model || "").trim();
+          const projectId = resolveAntigravityProjectId(resolvedDir, resolvedHomeDir);
+
+          // Tier 1: Antigravity 2.0 official ConversationService/CreateConversation (binds projectId + model atomically).
+          if (projectId) {
+            try {
+              const convRes = await callConversationRpc(
+                activeHub,
+                "CreateConversation",
+                {
+                  projectId,
+                  title: title || "MCP Agent Task",
+                  model: rawModel || "pro",
+                  prompt: [{ text: prompt }],
+                },
+                20_000
+              );
+              const convId = String(convRes?.conversation?.id || "").trim();
+              if (convId) {
+                return {
+                  sessionId: convId,
+                  projectId,
+                  workspaceUri: agyUri,
+                  cwd: resolvedDir,
+                  status: "working",
+                  statusMessage: `Antigravity project conversation started (${convId.slice(0, 8)})`,
+                  remoteStopSupported: false,
+                  transport: "agentapi_connectrpc",
+                  foregroundVisible: true,
+                };
               }
-              return {
-                sessionId: cascadeId,
-                workspaceUri: agyUri,
-                cwd: resolvedDir,
-                status: "working",
-                statusMessage: `Antigravity project conversation started (${cascadeId.slice(0, 8)})`,
-                remoteStopSupported: false,
-                transport: "agentapi_connectrpc",
-                foregroundVisible: true,
-              };
+            } catch {
+              // Fall through to legacy StartCascade or agentapi CLI if ConversationService is unavailable.
             }
-          } catch {
-            // Fall through to agentapi CLI new-conversation if direct ConnectRPC is rejected.
+          }
+
+          // Tier 2: Legacy StartCascade + SendUserCascadeMessage only when a valid MODEL_* planModel is available.
+          // Never send bare SendUserCascadeMessage without plannerConfig.planModel because it returns async HTTP 200
+          // and then fails executor construction 1ms later with "plan model not specified".
+          const enumPlanModel = /^MODEL_[A-Z0-9_]+$/.test(rawModel)
+            ? rawModel
+            : !rawModel
+            ? readAntigravityDefaultPlanModel(resolvedHomeDir)
+            : "";
+
+          if (enumPlanModel) {
+            try {
+              await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir }).catch(() =>
+                callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri }).catch(() => null)
+              );
+              const startPayload = {
+                source: "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE",
+                workspaceUris: [agyUri],
+                overrideWorkspaceUris: [agyUri],
+                metadata: { ideName: "antigravity" },
+                requestedModel: { model: enumPlanModel },
+              };
+              const startRes = await callConnectRpc(activeHub, "StartCascade", startPayload, 15_000);
+              const cascadeId = String(startRes?.cascadeId || "").trim();
+              if (cascadeId) {
+                try {
+                  await callConnectRpc(
+                    activeHub,
+                    "SendUserCascadeMessage",
+                    {
+                      cascadeId,
+                      items: [{ text: prompt }],
+                      metadata: { ideName: "antigravity" },
+                      cascadeConfig: {
+                        plannerConfig: {
+                          planModel: enumPlanModel,
+                        },
+                      },
+                    },
+                    20_000
+                  );
+                } catch {
+                  try {
+                    await runAgentApi(
+                      [
+                        "send-message",
+                        `--title=${title || "MCP Agent Task"}`,
+                        "--as-user",
+                        `--model=${rawModel || "pro"}`,
+                        cascadeId,
+                        prompt,
+                      ],
+                      20_000
+                    );
+                  } catch {
+                    await runAgentApi(
+                      ["send-message", `--title=${title || "MCP Agent Task"}`, cascadeId, prompt],
+                      20_000
+                    );
+                  }
+                }
+                return {
+                  sessionId: cascadeId,
+                  workspaceUri: agyUri,
+                  cwd: resolvedDir,
+                  status: "working",
+                  statusMessage: `Antigravity project conversation started (${cascadeId.slice(0, 8)})`,
+                  remoteStopSupported: false,
+                  transport: "agentapi_connectrpc",
+                  foregroundVisible: true,
+                };
+              }
+            } catch {
+              // Fall through to agentapi CLI new-conversation if direct ConnectRPC is rejected.
+            }
           }
         }
 
