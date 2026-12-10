@@ -10232,6 +10232,49 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
     assert.doesNotMatch(src, /framer-motion/, `${rel} must not import framer-motion`);
     assert.doesNotMatch(src, /backdrop-blur/, `${rel} must not use backdrop-blur`);
   }
+
+  const appSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.match(appSrc, /state\.updateInfo\?\.hasUpdate\s*&&\s*localizedNotes\.length\s*>\s*0/);
+
+  const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
+  const dupRoot = await temporary(t);
+  const fakeLocalAppData = path.join(dupRoot, "Local");
+  const fakeExeDir = path.join(fakeLocalAppData, "Programs", "LocalMCP");
+  const fakeExe = path.join(fakeExeDir, "LocalMCP.exe");
+  const fakeDesktop = path.join(dupRoot, "Desktop");
+  const fakeStart = path.join(dupRoot, "StartMenu");
+  await mkdir(fakeExeDir, { recursive: true });
+  await mkdir(fakeDesktop, { recursive: true });
+  await mkdir(fakeStart, { recursive: true });
+  await writeFile(fakeExe, "stub", "utf8");
+  const validLnk = path.join(fakeDesktop, "本地智控.lnk");
+  const dupLnk = path.join(fakeDesktop, "本地智控 (2).lnk");
+  const otherLnk = path.join(fakeDesktop, "OtherApp (2).lnk");
+  await writeFile(validLnk, "valid", "utf8");
+  await writeFile(dupLnk, "dup-msi", "utf8");
+  await writeFile(otherLnk, "other", "utf8");
+  const fakeShell = {
+    readShortcutLink(p) {
+      if (p === validLnk) return { target: fakeExe };
+      if (p === dupLnk) return { target: "" };
+      return { target: "C:\\Windows\\notepad.exe" };
+    },
+    writeShortcutLink(p) {
+      return Boolean(p);
+    },
+  };
+  const healRes = hotUpdater.healWindowsInstalledShortcuts({
+    execPath: fakeExe,
+    platform: "win32",
+    env: { LOCALAPPDATA: fakeLocalAppData, USERPROFILE: dupRoot, APPDATA: dupRoot },
+    shellApi: fakeShell,
+    dirs: { userDesktopDir: fakeDesktop, userProgramsDir: fakeStart, publicDesktopDir: path.join(dupRoot, "PubD"), publicProgramsDir: path.join(dupRoot, "PubS") },
+  });
+  assert.equal(healRes.healed, true);
+  assert.equal(healRes.removedDuplicates.includes(dupLnk), true);
+  assert.equal(existsSync(dupLnk), false);
+  assert.equal(existsSync(validLnk), true);
+  assert.equal(existsSync(otherLnk), true);
 });
 
 

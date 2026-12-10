@@ -860,6 +860,15 @@ class McpDesktopApplication {
       this.scheduleTrayMemoryReclaim();
     });
 
+    win.webContents.on("did-finish-load", () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      this.emitWindowActivity({
+        focused: win.isFocused(),
+        visible: win.isVisible(),
+        moving: false,
+      });
+    });
+
     win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
       if (errorCode === -3 || this.quitting || win.isDestroyed()) return;
       if (String(validatedURL || "").startsWith("data:")) return;

@@ -360,11 +360,11 @@
 }
 
 .hg-core-frame.is-connected .hg-ripple-ring {
-  animation: hg-ripple-out 2.2s cubic-bezier(0.18, 0.78, 0.32, 1) 1 forwards;
+  animation: hg-ripple-out 5.2s cubic-bezier(0.18, 0.78, 0.32, 1) infinite;
 }
 
 .hg-core-frame.is-connected .hg-ripple-ring:nth-child(2) {
-  animation-delay: 0.45s;
+  animation-delay: 2.6s;
 }
 
 .hg-core-frame.is-connecting .hg-ripple-ring {
@@ -405,8 +405,8 @@
 }
 
 .hg-core-frame.is-connected .hg-comet-arc {
-  opacity: 0.92;
-  transform: rotate(-35deg);
+  opacity: 0.96;
+  animation: hg-spin 4.2s linear infinite;
 }
 
 .hg-core-frame.is-connecting .hg-comet-arc {
@@ -451,6 +451,7 @@
 .hg-core-frame.is-connected .hg-ring-vernier {
   color: var(--foreground);
   opacity: 0.55;
+  animation: hg-spin-rev 28s linear infinite;
 }
 
 .dark .hg-core-frame.is-connected .hg-ring-vernier {
@@ -534,6 +535,17 @@
   color: var(--core-active-fg);
   border-color: var(--hg-accent);
   box-shadow: 0 10px 24px -12px rgba(17, 18, 20, 0.42), inset 0 0 0 2.5px var(--hg-accent);
+  animation: hg-core-pulse 2.6s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.hg-core-frame.is-connected .hg-core-disc:hover {
+  animation: none;
+  transform: scale(1.016);
+}
+
+.hg-core-frame.is-connected .hg-core-disc:active {
+  animation: none;
+  transform: scale(0.96);
 }
 
 .dark .hg-core-frame.is-connected .hg-core-disc {
@@ -583,23 +595,14 @@
   height: 100%;
   background: var(--hg-accent);
   transform-origin: center;
+  animation: hg-eq-wave 1.25s ease-in-out infinite;
 }
 
-.hg-eq-bar:nth-child(1) { transform: scaleY(0.45); opacity: 0.72; }
-.hg-eq-bar:nth-child(2) { transform: scaleY(0.82); opacity: 0.9; }
-.hg-eq-bar:nth-child(3) { transform: scaleY(1); opacity: 1; }
-.hg-eq-bar:nth-child(4) { transform: scaleY(0.68); opacity: 0.85; }
-.hg-eq-bar:nth-child(5) { transform: scaleY(0.5); opacity: 0.75; }
-
-.hg-eq.is-active .hg-eq-bar {
-  animation: hg-eq-wave 0.75s ease-in-out 2;
-}
-
-.hg-eq.is-active .hg-eq-bar:nth-child(1) { animation-delay: 0s; }
-.hg-eq.is-active .hg-eq-bar:nth-child(2) { animation-delay: 0.12s; }
-.hg-eq.is-active .hg-eq-bar:nth-child(3) { animation-delay: 0.24s; }
-.hg-eq.is-active .hg-eq-bar:nth-child(4) { animation-delay: 0.08s; }
-.hg-eq.is-active .hg-eq-bar:nth-child(5) { animation-delay: 0.18s; }
+.hg-eq-bar:nth-child(1) { animation-delay: 0s; }
+.hg-eq-bar:nth-child(2) { animation-delay: 0.2s; }
+.hg-eq-bar:nth-child(3) { animation-delay: 0.4s; }
+.hg-eq-bar:nth-child(4) { animation-delay: 0.14s; }
+.hg-eq-bar:nth-child(5) { animation-delay: 0.32s; }
 
 .hg-accent-chip {
   background: var(--hg-accent);
@@ -650,6 +653,21 @@
   }
 }
 
+@keyframes hg-core-pulse {
+  0%, 100% {
+    transform: scale(1);
+  }
+  12% {
+    transform: scale(0.976);
+  }
+  26% {
+    transform: scale(1.008);
+  }
+  42% {
+    transform: scale(1);
+  }
+}
+
 @keyframes hg-ripple-out {
   0% {
     transform: scale(1);
@@ -659,7 +677,7 @@
     opacity: 0.55;
   }
   100% {
-    transform: scale(2.85);
+    transform: scale(2.75);
     opacity: 0;
   }
 }
@@ -735,7 +753,8 @@ html.perf-paused .hg-comet-arc,
 html.perf-paused .hg-ring-vernier,
 html.perf-paused .hg-eq-bar,
 html.perf-paused .hg-ripple-ring,
-html.perf-paused .hg-signal-ring {
+html.perf-paused .hg-signal-ring,
+html.perf-paused .hg-core-disc {
   animation-play-state: paused !important;
 }
 
@@ -749,6 +768,7 @@ html.perf-lite .hg-ring-vernier,
 html.perf-lite .hg-eq-bar,
 html.perf-lite .hg-ripple-ring,
 html.perf-lite .hg-signal-ring,
+html.perf-lite .hg-core-disc,
 html.perf-lite .hg-view-enter,
 html.perf-lite .hg-modal-backdrop,
 html.perf-lite .hg-modal-card,

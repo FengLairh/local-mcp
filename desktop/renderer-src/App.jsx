@@ -1262,6 +1262,8 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const lastPhaseRef = useRef("idle");
   const stageRef = useRef(null);
+  const coreFrameRef = useRef(null);
+  const gimbalRef = useRef(null);
   const coordRef = useRef(null);
   const signalRingRef = useRef(null);
   const perfPausedRef = useRef(false);
@@ -1270,6 +1272,7 @@ export default function App() {
   const [recentSignal, setRecentSignal] = useState(null);
   const recentSignalTimerRef = useRef(null);
 
+  const hasState = Boolean(state);
   const liteEffective = Boolean(
     state?.performance?.liteEffective ?? (state?.settings?.liteUiMode === "on")
   );
@@ -1285,7 +1288,7 @@ export default function App() {
   }, [liteEffective]);
 
   useEffect(() => {
-    let winFocused = typeof document !== "undefined" ? document.hasFocus() : true;
+    let winFocused = true;
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
     let winMoving = false;
 
@@ -1338,16 +1341,32 @@ export default function App() {
     }
 
     let rect = el.getBoundingClientRect();
+    let coreCenterX = 0;
+    let coreCenterY = 0;
+    let hasCoreCenter = false;
     let rafId = 0;
+    let pendingClientX = 0;
+    let pendingClientY = 0;
     let pendingX = 0;
     let pendingY = 0;
     let lastCoordMs = 0;
 
     const syncRect = () => {
       rect = el.getBoundingClientRect();
+      const coreEl = coreFrameRef.current;
+      if (coreEl) {
+        const cRect = coreEl.getBoundingClientRect();
+        if (cRect.width > 0) {
+          coreCenterX = cRect.left + cRect.width / 2;
+          coreCenterY = cRect.top + cRect.height / 2;
+          hasCoreCenter = true;
+        }
+      }
     };
+    syncRect();
     const ro = new ResizeObserver(syncRect);
     ro.observe(el);
+    if (coreFrameRef.current) ro.observe(coreFrameRef.current);
 
     const flush = () => {
       rafId = 0;
@@ -1356,6 +1375,10 @@ export default function App() {
       el.style.setProperty("--sy", `${pendingY}px`);
       if (!el.classList.contains("is-tracking")) {
         el.classList.add("is-tracking");
+      }
+      if (hasCoreCenter && gimbalRef.current) {
+        const deg = (Math.atan2(pendingClientY - coreCenterY, pendingClientX - coreCenterX) * 180) / Math.PI + 90;
+        gimbalRef.current.style.transform = `rotate(${deg.toFixed(1)}deg)`;
       }
       const now = performance.now();
       if (coordRef.current && now - lastCoordMs >= 120) {
@@ -1366,6 +1389,8 @@ export default function App() {
 
     const onMove = (e) => {
       if (perfPausedRef.current || perfLiteRef.current) return;
+      pendingClientX = e.clientX;
+      pendingClientY = e.clientY;
       pendingX = Math.max(0, Math.round(e.clientX - rect.left));
       pendingY = Math.max(0, Math.round(e.clientY - rect.top));
       if (!rafId) {
@@ -1386,7 +1411,7 @@ export default function App() {
       el.removeEventListener("mouseleave", onLeave);
       el.classList.remove("is-tracking");
     };
-  }, [view, liteEffective]);
+  }, [hasState, view, liteEffective]);
 
   const pushToast = (message, isError = false) => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -2282,7 +2307,7 @@ export default function App() {
                 className="hg-view-enter relative z-10 flex h-full min-h-0 items-center justify-center gap-9 px-7 py-3"
               >
                   <div className="flex flex-col items-center">
-                    <div className={coreFrameClass}>
+                    <div ref={coreFrameRef} className={coreFrameClass}>
                       <span className="hg-ripple-stage" aria-hidden="true">
                         <span className="hg-ripple-ring" />
                         <span className="hg-ripple-ring" />
@@ -2361,6 +2386,7 @@ export default function App() {
                       </svg>
 
                       <svg
+                        ref={gimbalRef}
                         className="hg-ring-gimbal"
                         viewBox="0 0 268 268"
                         style={{ transform: "rotate(-45deg)" }}
@@ -3897,7 +3923,7 @@ export default function App() {
                             {dCopy.settings.needsFullHint}
                           </div>
                         )}
-                        {localizedNotes.length > 0 && (
+                        {state.updateInfo?.hasUpdate && localizedNotes.length > 0 && (
                           <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
                             {localizedNotes.map((line, i) => (
                               <div key={i}>- {line}</div>

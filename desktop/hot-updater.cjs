@@ -915,6 +915,7 @@ function healWindowsInstalledShortcuts({
   };
 
   const removedPublic = [];
+  const removedDuplicates = [];
   const repaired = [];
   let hadBrokenPublicDesktop = false;
 
@@ -936,6 +937,34 @@ function healWindowsInstalledShortcuts({
     }
   }
 
+  let hadDuplicateUserDesktop = false;
+  const duplicateRe = /^(?:本地智控|LocalMCP)\s*\(\d+\)\.lnk$/i;
+  for (const dirPath of [userDesktopDir, userProgramsDir]) {
+    if (!dirPath || !fs.existsSync(dirPath)) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dirPath);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (!duplicateRe.test(name)) continue;
+      const dupPath = path.join(dirPath, name);
+      const st = inspectLnk(dupPath);
+      const isOwnedOrBroken =
+        !st.target ||
+        !fs.existsSync(st.target) ||
+        st.valid ||
+        /localmcp\.exe$/i.test(path.win32.basename(st.target));
+      if (!isOwnedOrBroken) continue;
+      try {
+        fs.unlinkSync(dupPath);
+        removedDuplicates.push(dupPath);
+        if (dirPath === userDesktopDir) hadDuplicateUserDesktop = true;
+      } catch {}
+    }
+  }
+
   const smState = inspectLnk(userStartMenuLnk);
   if (!smState.exists || !smState.valid) {
     try {
@@ -946,7 +975,10 @@ function healWindowsInstalledShortcuts({
   }
 
   const dkState = inspectLnk(userDesktopLnk);
-  if ((dkState.exists && !dkState.valid) || (!dkState.exists && hadBrokenPublicDesktop)) {
+  if (
+    (dkState.exists && !dkState.valid) ||
+    (!dkState.exists && (hadBrokenPublicDesktop || hadDuplicateUserDesktop))
+  ) {
     try {
       if (writeFreshShortcut(userDesktopLnk)) {
         repaired.push(userDesktopLnk);
@@ -955,9 +987,10 @@ function healWindowsInstalledShortcuts({
   }
 
   return {
-    healed: repaired.length > 0 || removedPublic.length > 0,
+    healed: repaired.length > 0 || removedPublic.length > 0 || removedDuplicates.length > 0,
     repaired,
     removedPublic,
+    removedDuplicates,
   };
 }
 
