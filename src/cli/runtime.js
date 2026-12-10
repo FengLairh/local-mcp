@@ -26,7 +26,7 @@ function save(name, data) {
 }
 export function configFor(opts, t) {
   const prior = opts.resume ? read("cli.json") : {};
-  if (!prior) throw Error(t("No saved configuration", "尚无已保存的配置"));
+  if (!prior) throw Error(t("No saved configuration", "尚无已保存的配置", "保存済みの設定がありません"));
   return { mode: "read", root: process.cwd(), daemon: true, port: 8787, tunnel: "local", ...prior, ...opts.overrides };
 }
 async function state() {
@@ -47,11 +47,14 @@ async function state() {
     }
   } catch {}
 }
+export async function running() {
+  return state();
+}
 export async function manage(command, t) {
   const instance = await state();
   if (!instance) {
-    if (command === "url" || command === "ui") throw Error(t("No running instance", "没有运行中的实例"));
-    console.log(t("Stopped", "已停止"));
+    if (command === "url" || command === "ui") throw Error(t("No running instance", "没有运行中的实例", "稼働中のインスタンスがありません"));
+    console.log(t("Stopped", "已停止", "停止済み"));
     return;
   }
   if (command === "stop") {
@@ -61,30 +64,30 @@ export async function manage(command, t) {
       try { process.kill(instance.pid, "SIGKILL"); } catch {}
       for (let i = 0; i < 30 && await state(); i++) await delay(100);
     }
-    if (await state()) throw Error(t("Stop timed out", "停止超时"));
-    console.log(t("Stopped", "已停止"));
+    if (await state()) throw Error(t("Stop timed out", "停止超时", "停止がタイムアウトしました"));
+    console.log(t("Stopped", "已停止", "停止しました"));
   } else if (command === "ui") {
     const origin = new URL(instance.url).origin;
     const isLocal = instance.provider === "local" || !instance.url.includes("secret-key=");
     const uiUrl = isLocal ? `${origin}/ui` : `${origin}/ui#k=${encodeURIComponent(instance.key)}`;
     console.log(uiUrl + "\n\n" + renderQrTerminal(uiUrl));
-  } else console.log(command === "url" ? instance.url : t("Running", "运行中") + " PID " + instance.pid + " " + instance.url);
+  } else console.log(command === "url" ? instance.url : t("Running", "运行中", "稼働中") + " PID " + instance.pid + " " + instance.url);
 }
 export async function start(config, lang, t) {
   if (!["read", "write", "full"].includes(config.mode) || !TUNNEL_PROVIDERS.includes(config.tunnel) ||
       !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
       !path.isAbsolute(config.root) || config.root.includes(path.delimiter) || !fs.statSync(config.root).isDirectory())
-    throw Error(t("Invalid configuration", "配置无效"));
+    throw Error(t("Invalid configuration", "配置无效", "設定が無効です"));
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  if (await state()) throw Error(t("Already running", "已有实例运行中"));
+  if (await state()) throw Error(t("Already running", "已有实例运行中", "すでにインスタンスが稼働中です"));
   if (config.daemon && !process.send) {
     const child = spawn(process.execPath, [entry, "--lang", lang], { cwd: process.cwd(), detached: true, windowsHide: true,
         stdio: ["ignore", "ignore", "ignore", "ipc"] });
     const waitMs = config.tunnel === "local" ? 30000 : 60000;
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { child.kill(); reject(Error(t("Startup timed out", "启动超时"))); }, waitMs);
+      const timer = setTimeout(() => { child.kill(); reject(Error(t("Startup timed out", "启动超时", "起動がタイムアウトしました"))); }, waitMs);
       child.once("error", error => { clearTimeout(timer); reject(error); });
-      child.once("exit", () => { clearTimeout(timer); reject(Error(t("Startup failed, see ", "启动失败，查看 ") + file("cli.log"))); });
+      child.once("exit", () => { clearTimeout(timer); reject(Error(t("Startup failed, see ", "启动失败，查看 ", "起動に失敗しました。ログを確認してください: ") + file("cli.log"))); });
       child.once("message", msg => { clearTimeout(timer); console.log(msg.url); child.disconnect(); child.unref(); resolve(); });
       child.send(config);
     });
@@ -99,7 +102,7 @@ export async function start(config, lang, t) {
     lock.listen(socket, resolve);
   });
   try {
-    if (await state()) throw Error(t("Already running", "已有实例运行中"));
+    if (await state()) throw Error(t("Already running", "已有实例运行中", "すでにインスタンスが稼働中です"));
     await runServer(config);
   } finally { lock.close(); }
 }

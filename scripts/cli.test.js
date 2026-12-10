@@ -78,15 +78,31 @@ test("help and version aliases work in both locales", () => {
   for (const flag of ["-h", "--help"]) {
     const zh = cli(flag, "--lang", "zh");
     const en = cli(flag, "--lang", "en");
+    const ja = cli(flag, "--lang", "ja");
     assert.match(zh, /用法:/);
     assert.match(en, /Usage:/);
+    assert.match(ja, /使い方:/);
     assert.match(zh, /Quiet_Phoenix/);
     assert.match(zh, /801123215/);
     assert.match(en, /tongfeng5861#foxmail\.com/);
-    assert.doesNotMatch(zh + en, /tongfeng5861@foxmail\.com/);
+    assert.doesNotMatch(zh + en + ja, /tongfeng5861@foxmail\.com/);
   }
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
   for (const flag of ["-v", "--version"]) assert.equal(cli(flag).trim(), pkg.version);
+});
+
+test("interactive menu offers option 3 to disconnect when an instance is running and supports Japanese", async t => {
+  const { menu, translate, options } = await import("../src/cli/options.js");
+  const { PassThrough } = await import("node:stream");
+  assert.equal(options([], { LANG: "ja_JP.UTF-8" }).lang, "ja");
+  const input = new PassThrough();
+  const chunks = [];
+  const output = { write: chunk => chunks.push(chunk) };
+  input.end("3\n");
+  const choice = await menu({}, translate("ja"), input, output, { running: true });
+  const text = chunks.join("");
+  assert.match(text, /3\. 実行中の接続を切断/);
+  assert.deepEqual(choice, { action: "stop" });
 });
 
 test("zero exits and backs out of each custom menu including the path prompt", t => {

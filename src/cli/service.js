@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { entry, home } from "./runtime.js";
 
 export function service(command, t) {
-  if (process.platform !== "linux") throw Error(t("Linux systemd required", "需要 Linux systemd"));
+  if (process.platform !== "linux") throw Error(t("Linux systemd required", "需要 Linux systemd", "Linux systemd が必要です"));
   const ctl = (...args) => execFileSync("systemctl", ["--user", ...args], { stdio: "inherit" });
   ctl("show", "--property=Version");
   const unit = "localmcp-cli.service";
@@ -18,7 +18,7 @@ export function service(command, t) {
     ctl("disable", "--now", unit);
     fs.unlinkSync(target);
   } else {
-    if (!fs.existsSync(path.join(home, "cli.json"))) throw Error(t("Start LocalMCP once first", "请先启动一次 LocalMCP"));
+    if (!fs.existsSync(path.join(home, "cli.json"))) throw Error(t("Start LocalMCP once first", "请先启动一次 LocalMCP", "先に LocalMCP を一度起動してください"));
     const quote = value => '"' + value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("$", "$$") + '"';
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(target, marker + "[Unit]\nDescription=LocalMCP CLI\n[Service]\nExecStart=" +
