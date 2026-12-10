@@ -2587,6 +2587,7 @@ class RuntimeManager extends EventEmitter {
   getSnapshot() {
     return {
       platform: process.platform,
+      arch: process.arch,
       mode: this.mode,
       dataDir: this.dataDir,
       phase: this.phase,

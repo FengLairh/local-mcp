@@ -15,7 +15,7 @@ function FallbackSchematic({ stepId }) {
     return (
       <div className="flex w-full max-w-[264px] flex-col gap-3 rounded-[2px] border border-white/12 bg-[#181714] p-4 font-mono text-[13px] text-[#f2efe9]">
         <div className="flex items-center justify-between text-[#9e988e]">
-          <span>[ 05 // CLOUDFLARE ]</span>
+          <span>[ 04 // CLOUDFLARE ]</span>
           <span className="text-[#dfb053]">LOCKED</span>
         </div>
         <div className="rounded-[2px] border border-[#dfb053]/45 bg-[#111110] px-3 py-2 text-[#dfb053]">

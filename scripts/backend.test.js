@@ -1278,9 +1278,18 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   assert.equal(resolveUiLocale("auto", "fr-FR"), "en");
   assert.equal(resolveUiLocale("ja", "zh-CN"), "ja");
 
+  assert.equal(getUiCopy("zh").desktop.nav.settings, "设置");
+  assert.equal(getUiCopy("zh").desktop.nav.about, "关于");
+  assert.equal(getUiCopy("en").desktop.nav.settings, "Settings");
+  assert.equal(getUiCopy("en").desktop.nav.about, "About");
+  assert.equal(getUiCopy("ja").desktop.nav.settings, "設定");
+  assert.equal(getUiCopy("ja").desktop.nav.about, "概要");
   assert.equal(getUiCopy("zh").desktop.settings.secDisplay, "界面与语言");
   assert.equal(getUiCopy("en").desktop.settings.secDisplay, "Display & Language");
   assert.equal(getUiCopy("ja").desktop.settings.secDisplay, "表示と言語");
+  assert.equal(getUiCopy("zh").desktop.about.copyInfoBtn, "复制信息");
+  assert.equal(getUiCopy("en").desktop.about.copyInfoBtn, "Copy Info");
+  assert.equal(getUiCopy("ja").desktop.about.copyInfoBtn, "情報をコピー");
 
   const sampleUpdate = {
     notes: ["中文说明"],
@@ -1729,16 +1738,26 @@ test("RuntimeManager constructor safely cleans legacy hot-update junctions and d
     await manager.dispose();
   }
 
-  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 8 settings blocks carry shrink-0
+  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 6 settings blocks + 2 about blocks carry shrink-0
   const appJsx = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
   assert.equal(appJsx.includes("uiLocale={uiLocale}"), false);
   assert.equal(appJsx.includes("uiLocale={resolvedLang}"), true);
-  const settingsSlice = appJsx.slice(appJsx.indexOf("[ SYS // CONFIG ]"));
+  const configStart = appJsx.indexOf("[ SYS // CONFIG ]");
+  const aboutStart = appJsx.indexOf("[ SYS // ABOUT ]");
+  assert.ok(configStart > 0 && aboutStart > configStart);
+  const settingsSlice = appJsx.slice(configStart, aboutStart);
   const settingsPanels = settingsSlice.match(/className="hg-panel[^"]*"/g) || [];
-  assert.equal(settingsPanels.length, 8);
+  assert.equal(settingsPanels.length, 6);
   for (const panel of settingsPanels) {
     assert.ok(panel.includes("shrink-0"), `Settings panel missing shrink-0: ${panel}`);
   }
+  const aboutSlice = appJsx.slice(aboutStart, appJsx.indexOf("</section>", aboutStart));
+  const aboutPanels = aboutSlice.match(/className="hg-panel[^"]*"/g) || [];
+  assert.equal(aboutPanels.length, 2);
+  for (const panel of aboutPanels) {
+    assert.ok(panel.includes("shrink-0"), `About panel missing shrink-0: ${panel}`);
+  }
+  assert.equal(appJsx.includes("hasUpdate || state.updateInfo?.needsFullInstaller"), true);
 });
 
 test("expose_port proxies local HTTP, redirects, and WebSocket through LocalMCP tunnel with strict guards", async t => {
@@ -6548,6 +6567,7 @@ test("onboarding, copy-security ack, and tray-lightweight flags persist, hot-syn
   const manager = new RuntimeManager(root, { dataDir });
 
   const initSnap = manager.getSnapshot();
+  assert.equal(initSnap.arch, process.arch);
   assert.equal(initSnap.settings.onboardingDismissed, false);
   assert.equal(initSnap.settings.copySecurityAcked, false);
   assert.equal(initSnap.settings.trayLightweightNotified, false);

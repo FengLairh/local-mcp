@@ -4,6 +4,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("mcpDesktop", {
   platform: process.platform,
+  arch: process.arch,
   invoke: (action, payload) => ipcRenderer.invoke("mcp-desktop:invoke", action, payload),
   onState: (callback) => {
     const handler = (_event, state) => callback(state);
