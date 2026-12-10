@@ -52,23 +52,23 @@
 | Windows x64 | Portable ZIP | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | Disk Image (DMG) | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> On macOS first launch, if prompted about an unsigned app, open **System Settings → Privacy & Security** and click **Open Anyway**. Checksums (`SHA256SUMS.txt`) and all assets are on [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest).
+> Releases & `SHA256SUMS.txt`: [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS unsigned: `System Settings > Privacy & Security > Open Anyway`
 
-- **AI Agent Auto-Setup**: Point Claude Code / Codex / Cursor / Antigravity to [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md) for automated install, launch, and custom FRP setup.
-- **CLI (Headless / Server)**: Requires **Node.js >= 24**. Run `npm i -g localmcp-cli` then `localmcp` to start; see [docs/CLI.md](docs/CLI.md) for `status` / `ui` / `stop` and systemd service commands.
+- **Agent Auto-Setup**: [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md) (`Install > Launch > FRP`)
+- **CLI (Node >= 24)**: [docs/CLI.md](docs/CLI.md) (`npm i -g localmcp-cli` > `localmcp` > `status / ui / stop`)
 
 <br>
 
 ## Quick Start
 
-### 1. Start Tunnel & Copy Connector URL
+### 1. Start & Copy URL
 
-Open **LocalMCP** and click the center ring to connect (shown in the hero demo above; supports **Auto / 简体中文 / English / 日本語**), then click **Copy Connector URL** or open **Mobile Remote** to scan the QR code.
+`Open App > Click Ring > Copy Connector URL` · Mobile: `Mobile Remote > Scan QR`
 
-### 2. Connect LocalMCP in Cloud AI
+### 2. Connect Cloud AI
 
 <details open>
-<summary><strong>Gemini Web Setup</strong> (More → Customize → Paste MCP URL → Confirm Tools)</summary>
+<summary><strong>Gemini</strong> (More > Customize > Paste URL > Confirm)</summary>
 <br>
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-en.webp" width="820" alt="Connect LocalMCP in Gemini Web Demo" />
@@ -76,16 +76,16 @@ Open **LocalMCP** and click the center ring to connect (shown in the hero demo a
 </details>
 
 <details>
-<summary><strong>ChatGPT Web Setup</strong> (Plugins → Add Custom MCP Server → No Authentication)</summary>
+<summary><strong>ChatGPT</strong> (Plugins > Add Custom MCP > No Auth)</summary>
 <br>
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-en.webp" width="820" alt="Connect LocalMCP in ChatGPT Web Demo" />
 </p>
 </details>
 
-### 3. Invoke `@LocalMCP` Live in Chat
+### 3. Invoke Live in Chat
 
-Type `@` in your cloud chat to pick your linked LocalMCP instance and run guarded local queries, file search, or shell actions live; closing the window keeps LocalMCP lightweight in the system tray with real-time folder, permission, and skill-pack toggles.
+`Type @LocalMCP > Status / Search / Shell` (stays lightweight in tray on close)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-en.webp" width="820" alt="Invoke @LocalMCP Live in Gemini Chat Demo" />

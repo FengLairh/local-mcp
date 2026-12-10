@@ -52,23 +52,23 @@
 | Windows x64 | 绿色便携版（解压即用） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可；历史版本与 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
+> 历史版本 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS 未签名：`系统设置 > 隐私与安全性 > 仍要打开`
 
-- **AI Agent 自动安装**：让 Claude Code / Codex / Cursor / Antigravity 阅读 [AGENT_SETUP.md](AGENT_SETUP.md) 自动完成安装、启动与自定义 FRP 配置。
-- **命令行（CLI）**：服务器或无头模式需 **Node.js >= 24**，执行 `npm i -g localmcp-cli` 后运行 `localmcp` 启动，完整运维命令（`status` / `ui` / `stop` / 开机自启）见 [CLI 使用指南](CLI.md)。
+- **Agent 自动安装**：[AGENT_SETUP.md](AGENT_SETUP.md)（自动安装 > 启动 > FRP 配置）
+- **命令行（Node >= 24）**：[CLI.md](CLI.md)（`npm i -g localmcp-cli` > `localmcp` > `status / ui / stop`）
 
 <br>
 
 ## 快速使用
 
-### 1. 一键启动并复制连接地址
+### 1. 启动并复制地址
 
-打开 **本地智控**，点击中心圆环建立连接（见顶部演示，支持自动跟随系统或切换 **简体中文 / English / 日本語**），点击 **复制连接地址** 即可使用，或点击 **手机遥控** 扫码进入远程会话工作台。
+`打开应用 > 点击圆环 > 复制连接地址` · 手机远程：`手机遥控 > 扫码`
 
-### 2. 在云端 AI 中接入 LocalMCP
+### 2. 接入云端 AI
 
 <details open>
-<summary><strong>Gemini 网页版接入演示</strong>（自定义 → 粘贴地址 → 确认工具并关联）</summary>
+<summary><strong>Gemini</strong>（自定义 > 粘贴地址 > 确认关联）</summary>
 <br>
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-zh.webp" width="820" alt="Gemini 网页版接入 LocalMCP 演示" />
@@ -76,16 +76,16 @@
 </details>
 
 <details>
-<summary><strong>ChatGPT 网页版接入演示</strong>（插件 → 添加自定义 MCP → 无需身份验证）</summary>
+<summary><strong>ChatGPT</strong>（插件 > 添加自定义 MCP > 无需身份验证）</summary>
 <br>
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-zh.webp" width="820" alt="ChatGPT 网页版接入 LocalMCP 演示" />
 </p>
 </details>
 
-### 3. 对话中 `@LocalMCP` 实时控制本机
+### 3. 对话中实时调用
 
-在云端对话中输入 `@` 选中已关联的 LocalMCP 即可实时读取本机状态、检索文件或执行受控命令；关闭窗口后自动轻量驻留系统托盘，随时在面板实时开关授权目录、细粒度权限与内置技能包。
+`输入 @LocalMCP > 读取状态 / 检索文件 / 执行命令`（关闭窗口自动托盘常驻）
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-zh.webp" width="820" alt="Gemini 对话中 @LocalMCP 实时调用本机演示" />

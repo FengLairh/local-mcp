@@ -52,23 +52,23 @@
 | Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択してください。過去バージョンと `SHA256SUMS.txt` は [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) をご確認ください。
+> 過去版 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS 未署名：`システム設定 > プライバシーとセキュリティ > このまま開く`
 
-- **AI Agent 自動導入**：Claude Code / Codex / Cursor / Antigravity に [AGENT_SETUP.md](AGENT_SETUP.md) を読み込ませると、導入・起動・カスタム FRP 設定まで自動で完了します。
-- **CLI 版（サーバー・ヘッドレス向け）**：**Node.js >= 24** が必要です。`npm i -g localmcp-cli` 後に `localmcp` で起動します。`status` / `ui` / `stop` や自動起動の詳細は [CLI ガイド](CLI.md) をご覧ください。
+- **Agent 自動導入**：[AGENT_SETUP.md](AGENT_SETUP.md)（導入 > 起動 > FRP 設定）
+- **CLI（Node >= 24）**：[CLI.md](CLI.md)（`npm i -g localmcp-cli` > `localmcp` > `status / ui / stop`）
 
 <br>
 
 ## 使い方
 
-### 1. ワンクリック接続して URL をコピー
+### 1. 起動して URL をコピー
 
-**LocalMCP** を開き、中央リングをクリックして接続します（上部デモ参照、**自動 / 简体中文 / English / 日本語** 切替対応）。**接続 URL をコピー** してクラウド AI に貼り付けるか、**スマホリモコン** で QR コードを読み取ります。
+`アプリ起動 > 中央リング > URL コピー` · モバイル：`スマホリモコン > QR 読取`
 
-### 2. クラウド AI に LocalMCP を登録
+### 2. クラウド AI に連携
 
 <details open>
-<summary><strong>Gemini Web 連携デモ</strong>（カスタマイズ → URL 貼付 → ツール確認・接続）</summary>
+<summary><strong>Gemini</strong>（カスタマイズ > URL 貼付 > 連携確定）</summary>
 <br>
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-gemini-ja.webp" width="820" alt="Gemini Web での LocalMCP 連携デモ" />
@@ -76,16 +76,16 @@
 </details>
 
 <details>
-<summary><strong>ChatGPT Web 連携デモ</strong>（プラグイン → カスタム MCP 追加 → 認証なし）</summary>
+<summary><strong>ChatGPT</strong>（プラグイン > カスタム MCP 追加 > 認証なし）</summary>
 <br>
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step2-chatgpt-ja.webp" width="820" alt="ChatGPT Web での LocalMCP 連携デモ" />
 </p>
 </details>
 
-### 3. チャットで `@LocalMCP` を呼び出してリアルタイム操作
+### 3. チャットでリアルタイム操作
 
-クラウドチャットで `@` を入力して登録済みの LocalMCP を選択すれば、ローカル PC の稼働確認・ファイル検索・安全なコマンド実行をリアルタイムで行えます。ウィンドウを閉じるとトレイに軽量常駐し、許可フォルダ・権限・内蔵スキルパックをいつでも切り替えられます。
+`@LocalMCP 入力 > 状態確認 / ファイル検索 / コマンド実行`（閉じるとトレイ常駐）
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/demos/step3-live-ja.webp" width="820" alt="Gemini チャットで @LocalMCP を実行するデモ" />
