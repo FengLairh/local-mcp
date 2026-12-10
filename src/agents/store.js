@@ -177,6 +177,7 @@ export class AgentStore {
           : normalizeId(targetId) || existing?.targetId || "",
       status: implicit && existing ? existing.status : normalizeId(status) || existing?.status || "idle",
       ttlMs,
+      ...(implicit && (!existing || existing.implicit) ? { implicit: true } : {}),
       registeredAt: existing?.registeredAt || nowIso,
       lastSeenAt: nowIso,
       expiresAt: new Date(Date.now() + ttlMs).toISOString(),

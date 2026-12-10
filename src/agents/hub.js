@@ -22,6 +22,7 @@ import {
   scanDshSessions,
   scanGeminiSessions,
   scanOpenCodeSessions,
+  scanSessionIdsByEngine,
   scanWorkBuddySessions,
   scanZCodeSessions,
 } from "../ui/sessions.js";
@@ -47,6 +48,71 @@ const ENGINE_NAMES = new Set(ENGINE_ALIASES.values());
 export function normalizeEngineName(raw) {
   const key = String(raw || "").trim().toLowerCase();
   return ENGINE_ALIASES.get(key) || key;
+}
+
+export function formatShortAgentId(engine, sessionId) {
+  const normEngine = normalizeEngineName(engine);
+  const sid = String(sessionId || "").trim();
+  const prefix = normEngine === "antigravity" ? "ag" : normEngine;
+  if (!sid) return prefix;
+  const shortSource = normEngine === "dsh" && sid.startsWith("session-") ? sid.slice("session-".length) : sid;
+  return `${prefix}:${shortSource.slice(0, 8)}`;
+}
+
+function isHexOrUuidPrefix(rawId) {
+  const clean = String(rawId || "").trim();
+  if (!clean || isUuid(clean)) return false;
+  return (
+    /^[0-9a-f]{4,31}$/i.test(clean) ||
+    /^[0-9a-f]{8}(?:-[0-9a-f]{0,4}){1,4}(?:-[0-9a-f]{0,11})?$/i.test(clean)
+  );
+}
+
+function isCanonicalCandidateSessionId(engine, sessionId) {
+  const sid = String(sessionId || "").trim();
+  if (!sid) return false;
+  const normEngine = normalizeEngineName(engine);
+  if (normEngine === "antigravity") return isUuid(sid);
+  if (normEngine === "dsh") {
+    if (/^session-$/i.test(sid)) return false;
+    const body = /^session-/i.test(sid) ? sid.slice("session-".length) : sid;
+    return Boolean(body) && !isHexOrUuidPrefix(body);
+  }
+  if (normEngine === "opencode" || normEngine === "zcode") {
+    return !isHexOrUuidPrefix(sid) && !/^ses_[0-9a-z]{4}$/i.test(sid) && !/^ses_[0-9a-f]{4,12}$/i.test(sid);
+  }
+  return !isHexOrUuidPrefix(sid);
+}
+
+function isShortOrInvalidSessionId(engine, rawId) {
+  const clean = String(rawId || "").trim();
+  if (!clean) return true;
+  const normEngine = normalizeEngineName(engine);
+  if (normEngine === "antigravity") return !isUuid(clean);
+  if (normEngine === "dsh") {
+    if (/^session-$/i.test(clean)) return true;
+    if (/^session-/i.test(clean)) {
+      const body = clean.slice("session-".length);
+      return !isUuid(body) && (isHexOrUuidPrefix(body) || body.length < 12);
+    }
+    return isHexOrUuidPrefix(clean);
+  }
+  if (normEngine === "opencode" || normEngine === "zcode") {
+    return isHexOrUuidPrefix(clean) || /^ses_[0-9a-z]{4}$/i.test(clean) || /^ses_[0-9a-f]{4,12}$/i.test(clean);
+  }
+  return isHexOrUuidPrefix(clean);
+}
+
+function looksLikeBareShortSessionId(rawTarget) {
+  const clean = String(rawTarget || "").trim();
+  if (!clean || isUuid(clean)) return false;
+  return (
+    /^[0-9a-f]{6,31}$/i.test(clean) ||
+    /^[0-9a-f]{8}(?:-[0-9a-f]{0,4}){1,4}(?:-[0-9a-f]{0,11})?$/i.test(clean) ||
+    /^ses_[0-9a-z]{4}$/i.test(clean) ||
+    /^ses_[0-9a-f]{4,12}$/i.test(clean) ||
+    /^session-[0-9a-f]{4,35}(?:-[0-9a-f-]{0,31})?$/i.test(clean)
+  );
 }
 
 export function parseEngineSessionTarget(rawTarget) {
@@ -97,7 +163,283 @@ export class AgentHub {
     this.events = new EventEmitter();
     this.events.setMaxListeners(50);
     this._probeCache = { at: 0, value: null };
+    this._sessionIndex = new Map();
     this.reconcileStaleTasks();
+  }
+
+  _recordSessionIndex({ engine, sessionId, cwd = "", title = "", updatedAt = "" } = {}) {
+    const normEngine = normalizeEngineName(engine);
+    const sid = String(sessionId || "").trim();
+    if (!normEngine || !sid || !isCanonicalCandidateSessionId(normEngine, sid)) return;
+    const key = `${normEngine}:${sid.toLowerCase()}`;
+    const existing = this._sessionIndex.get(key);
+    this._sessionIndex.set(key, {
+      engine: normEngine,
+      sessionId: sid,
+      cwd: cwd || existing?.cwd || "",
+      title: title || existing?.title || "",
+      updatedAt: updatedAt || new Date().toISOString(),
+    });
+    if (this._sessionIndex.size > 1000) {
+      const oldestKey = this._sessionIndex.keys().next().value;
+      if (oldestKey) this._sessionIndex.delete(oldestKey);
+    }
+  }
+
+  _collectSessionCandidates({ engine = "" } = {}) {
+    const filterEngine = engine ? normalizeEngineName(engine) : "";
+    const dedup = new Map();
+    const addCandidate = (candEngine, candSid, meta = {}) => {
+      const eng = normalizeEngineName(candEngine);
+      const sid = String(candSid || "").trim();
+      if (!eng || !sid) return;
+      if (filterEngine && eng !== filterEngine) return;
+      if (!this.providers.has(eng) && eng !== filterEngine) return;
+      if (!isCanonicalCandidateSessionId(eng, sid)) return;
+      const key = `${eng}:${sid.toLowerCase()}`;
+      const prev = dedup.get(key);
+      if (!prev) {
+        dedup.set(key, {
+          engine: eng,
+          sessionId: sid,
+          cwd: meta.cwd || "",
+          title: meta.title || "",
+          updatedAt: meta.updatedAt || "",
+        });
+      } else if (!prev.cwd && meta.cwd) {
+        prev.cwd = meta.cwd;
+      }
+    };
+
+    for (const item of this._sessionIndex.values()) {
+      addCandidate(item.engine, item.sessionId, item);
+    }
+    for (const t of this.store.listTasks({ limit: 200 })) {
+      if (t?.sessionId) {
+        addCandidate(t.engine, t.sessionId, {
+          cwd: t.cwd,
+          title: t.title,
+          updatedAt: t.lastUpdatedAt || t.createdAt,
+        });
+      }
+    }
+    for (const rec of this.store.listRegistered({ engine: filterEngine || undefined })) {
+      if (rec?.targetId && rec.engine && rec.engine !== "custom") {
+        addCandidate(rec.engine, rec.targetId, {
+          cwd: rec.workspace,
+          title: rec.agentId,
+          updatedAt: rec.lastSeenAt,
+        });
+      }
+    }
+
+    const enginesToScan = filterEngine ? [filterEngine] : Array.from(this.providers.keys());
+    for (const eng of enginesToScan) {
+      const provider = this.providers.get(eng);
+      if (!provider) continue;
+      if (typeof provider.listSessionIds === "function") {
+        for (const item of provider.listSessionIds({ limit: 200 }) || []) {
+          addCandidate(eng, item?.sessionId || item, item);
+        }
+      } else if (typeof provider.listSessions === "function") {
+        for (const item of provider.listSessions({ limit: 200 }) || []) {
+          addCandidate(item?.engine || eng, item?.sessionId, item);
+        }
+      } else {
+        for (const item of scanSessionIdsByEngine(eng, this.homeDir, { limit: 200 })) {
+          addCandidate(item.engine || eng, item.sessionId, item);
+        }
+      }
+    }
+
+    return Array.from(dedup.values());
+  }
+
+  _resolveSessionCandidate({ engine = "", rawId = "" } = {}) {
+    const cleanId = String(rawId || "").trim();
+    const cleanEngine = engine ? normalizeEngineName(engine) : "";
+    if (!cleanId) return { status: "not_found", matches: [] };
+
+    const candidates = this._collectSessionCandidates({ engine: cleanEngine });
+    const needle = cleanId.toLowerCase();
+
+    const exactMatches = candidates.filter((c) => {
+      const candLower = c.sessionId.toLowerCase();
+      if (candLower === needle) return true;
+      if (c.engine === "dsh") {
+        return candLower === `session-${needle}` || `session-${candLower}` === needle;
+      }
+      return false;
+    });
+    if (exactMatches.length === 1) {
+      return { status: "resolved", match: exactMatches[0], resolvedFromShortId: false };
+    }
+    if (exactMatches.length > 1) {
+      return { status: "ambiguous", matches: exactMatches };
+    }
+
+    if (cleanId.length < 4) {
+      return { status: "not_found", matches: [] };
+    }
+
+    const dshStrippedNeedle = needle.startsWith("session-") ? needle.slice("session-".length) : "";
+    const prefixMatches = candidates.filter((c) => {
+      const candLower = c.sessionId.toLowerCase();
+      if (candLower.startsWith(needle)) return true;
+      if (c.engine === "dsh" && candLower.startsWith("session-")) {
+        const candBody = candLower.slice("session-".length);
+        if (candBody.startsWith(needle)) return true;
+        if (dshStrippedNeedle.length >= 4 && candBody.startsWith(dshStrippedNeedle)) return true;
+      }
+      return false;
+    });
+    if (prefixMatches.length === 1) {
+      return { status: "resolved", match: prefixMatches[0], resolvedFromShortId: true };
+    }
+    if (prefixMatches.length > 1) {
+      return { status: "ambiguous", matches: prefixMatches };
+    }
+    return { status: "not_found", matches: [] };
+  }
+
+  _throwAmbiguousSessionError(rawTarget, matches, engine = "") {
+    const labels = matches.slice(0, 10).map((m) => `${m.engine}:${m.sessionId}`);
+    const resolvedEngine = engine || (new Set(matches.map((m) => m.engine)).size === 1 ? matches[0].engine : "");
+    throw createStructuredError(
+      `Ambiguous session ID '${rawTarget}' matched ${matches.length} sessions: ${labels.join(", ")}.`,
+      {
+        engine: resolvedEngine,
+        issue: "ambiguous_session_id",
+        candidates: labels,
+        nextStep: `Provide a longer prefix or the full session ID (for example: ${labels[0]}).`,
+      }
+    );
+  }
+
+  _throwSessionNotFoundError(rawTarget, engine = "") {
+    const scope = engine ? ` for engine '${engine}'` : "";
+    throw createStructuredError(
+      `Session not found${scope}: '${rawTarget}'. Short or truncated session IDs must match an existing session before delivery.`,
+      {
+        engine,
+        issue: "session_not_found",
+        nextStep: "Run agent_list (include_sessions=true) to inspect active sessions and pass the full sessionId (or a unique matching prefix).",
+      }
+    );
+  }
+
+  _resolveTargetSpec({ cleanTarget = "", cleanEngine = "", forceNewSession = false } = {}) {
+    const normalizedTargetEngine = cleanTarget ? normalizeEngineName(cleanTarget) : "";
+    const targetIsEngine = Boolean(cleanTarget && (ENGINE_NAMES.has(normalizedTargetEngine) || cleanTarget.toLowerCase() === "auto"));
+    const rawRegisteredTarget = cleanTarget && !forceNewSession ? this.store.resolveAgent(cleanTarget) : null;
+    const isShadowedImplicit = Boolean(
+      rawRegisteredTarget &&
+        rawRegisteredTarget.implicit &&
+        !rawRegisteredTarget.targetId &&
+        (parseEngineSessionTarget(cleanTarget) || isUuid(cleanTarget) || looksLikeBareShortSessionId(cleanTarget))
+    );
+    const registeredTarget = isShadowedImplicit ? null : rawRegisteredTarget;
+
+    if (registeredTarget) {
+      let resolvedTargetId = registeredTarget.targetId || "";
+      const regEngine = normalizeEngineName(registeredTarget.engine);
+      if (registeredTarget.deliveryMode === "push" && resolvedTargetId && !isCanonicalCandidateSessionId(regEngine, resolvedTargetId)) {
+        const res = this._resolveSessionCandidate({ engine: regEngine, rawId: resolvedTargetId });
+        if (res.status === "ambiguous") {
+          this._throwAmbiguousSessionError(resolvedTargetId, res.matches, regEngine);
+        }
+        if (res.status === "resolved") {
+          resolvedTargetId = res.match.sessionId;
+        } else if (isShortOrInvalidSessionId(regEngine, resolvedTargetId)) {
+          this._throwSessionNotFoundError(resolvedTargetId, regEngine);
+        }
+      }
+      return { kind: "registered", registeredTarget, resolvedTargetId };
+    }
+
+    if (forceNewSession && cleanTarget && !targetIsEngine) {
+      const parsedEngineOnly = parseEngineSessionTarget(cleanTarget);
+      if (parsedEngineOnly) {
+        return { kind: "engine", engine: cleanEngine || parsedEngineOnly.engine };
+      }
+    }
+
+    const parsedSessionTarget = !forceNewSession && !targetIsEngine ? parseEngineSessionTarget(cleanTarget) : null;
+    const explicitSessionTarget =
+      !forceNewSession && !targetIsEngine && !parsedSessionTarget && cleanEngine && cleanEngine !== "auto" && cleanTarget
+        ? { engine: cleanEngine, sessionId: cleanTarget }
+        : null;
+
+    if (parsedSessionTarget || explicitSessionTarget) {
+      const spec = parsedSessionTarget || explicitSessionTarget;
+      const res = this._resolveSessionCandidate({ engine: spec.engine, rawId: spec.sessionId });
+      if (res.status === "ambiguous") {
+        this._throwAmbiguousSessionError(cleanTarget, res.matches, spec.engine);
+      }
+      if (res.status === "resolved") {
+        return {
+          kind: "session",
+          engine: res.match.engine,
+          sessionId: res.match.sessionId,
+          resolvedFromShortId: res.resolvedFromShortId,
+        };
+      }
+      if (isShortOrInvalidSessionId(spec.engine, spec.sessionId)) {
+        this._throwSessionNotFoundError(cleanTarget, spec.engine);
+      }
+      return {
+        kind: "session",
+        engine: spec.engine,
+        sessionId: spec.sessionId,
+        resolvedFromShortId: false,
+      };
+    }
+
+    if (!forceNewSession && !targetIsEngine && !cleanEngine && cleanTarget) {
+      if (isUuid(cleanTarget)) {
+        const res = this._resolveSessionCandidate({ rawId: cleanTarget });
+        if (res.status === "ambiguous") {
+          this._throwAmbiguousSessionError(cleanTarget, res.matches);
+        }
+        if (res.status === "resolved") {
+          return {
+            kind: "session",
+            engine: res.match.engine,
+            sessionId: res.match.sessionId,
+            resolvedFromShortId: false,
+          };
+        }
+        return { kind: "session", engine: "antigravity", sessionId: cleanTarget, resolvedFromShortId: false };
+      }
+      if (looksLikeBareShortSessionId(cleanTarget)) {
+        const res = this._resolveSessionCandidate({ rawId: cleanTarget });
+        if (res.status === "ambiguous") {
+          this._throwAmbiguousSessionError(cleanTarget, res.matches);
+        }
+        if (res.status === "resolved") {
+          return {
+            kind: "session",
+            engine: res.match.engine,
+            sessionId: res.match.sessionId,
+            resolvedFromShortId: res.resolvedFromShortId,
+          };
+        }
+        this._throwSessionNotFoundError(cleanTarget);
+      }
+    }
+
+    if (targetIsEngine) {
+      return {
+        kind: "engine",
+        engine: cleanEngine || (cleanTarget.toLowerCase() === "auto" ? "auto" : normalizedTargetEngine),
+      };
+    }
+
+    if (cleanTarget && !cleanEngine) {
+      return { kind: "custom", target: cleanTarget };
+    }
+
+    return { kind: "engine", engine: cleanEngine || "auto" };
   }
 
   emitChange(payload = { type: "sessions_updated" }) {
@@ -222,7 +564,7 @@ export class AgentHub {
             : {};
         return {
           id: s.id || `${s.engine}:${s.sessionId}`,
-          agentId: s.engine === "antigravity" ? `ag:${String(s.sessionId).slice(0, 8)}` : `${s.engine}:${String(s.sessionId).slice(0, 8)}`,
+          agentId: formatShortAgentId(s.engine, s.sessionId),
           sessionId: s.sessionId,
           engine: s.engine,
           ...(s.title ? { title: s.title } : {}),
@@ -297,6 +639,17 @@ export class AgentHub {
       discoveredSessions = filteredCollected
         .sort((a, b) => (Date.parse(b.updatedAt || 0) || 0) - (Date.parse(a.updatedAt || 0) || 0))
         .slice(0, maxLimit);
+      for (const s of collected) {
+        if (s?.sessionId && s?.engine) {
+          this._recordSessionIndex({
+            engine: s.engine,
+            sessionId: s.sessionId,
+            cwd: s.cwd || "",
+            title: s.title || "",
+            updatedAt: s.updatedAt || "",
+          });
+        }
+      }
     }
 
     const projects = discoverAgentProjects({
@@ -350,23 +703,49 @@ export class AgentHub {
     if (workspace) {
       resolvedWorkspace = await this.resolveAllowedCwd(workspace);
     }
-    const normalizedEngine = engine ? normalizeEngineName(engine) : "";
+    let normalizedEngine = engine ? normalizeEngineName(engine) : "";
+    let cleanTargetId = String(target_id || "").trim();
+    const parsedTargetRef = cleanTargetId ? parseEngineSessionTarget(cleanTargetId) : null;
+    if (parsedTargetRef) {
+      if (!normalizedEngine) normalizedEngine = parsedTargetRef.engine;
+      cleanTargetId = parsedTargetRef.sessionId;
+    }
+    if (cleanTargetId && normalizedEngine && normalizedEngine !== "custom" && !isCanonicalCandidateSessionId(normalizedEngine, cleanTargetId)) {
+      const res = this._resolveSessionCandidate({ engine: normalizedEngine, rawId: cleanTargetId });
+      if (res.status === "ambiguous") {
+        this._throwAmbiguousSessionError(target_id, res.matches, normalizedEngine);
+      }
+      if (res.status === "resolved") {
+        cleanTargetId = res.match.sessionId;
+      } else if (isShortOrInvalidSessionId(normalizedEngine, cleanTargetId)) {
+        this._throwSessionNotFoundError(target_id, normalizedEngine);
+      }
+    }
     const inferredDelivery =
       delivery_mode ||
-      (normalizedEngine === "antigravity" || (target_id && isUuid(target_id)) ? "push" : "inbox");
+      (normalizedEngine === "antigravity" || (cleanTargetId && isUuid(cleanTargetId)) ? "push" : "inbox");
 
     const record = this.store.registerAgent({
       agentId: agent_id,
       aliases,
-      engine: normalizedEngine || (inferredDelivery === "push" && isUuid(target_id) ? "antigravity" : "custom"),
+      engine: normalizedEngine || (inferredDelivery === "push" && isUuid(cleanTargetId) ? "antigravity" : "custom"),
       role,
       workspace: resolvedWorkspace,
       deliveryMode: inferredDelivery,
-      targetId: target_id,
+      targetId: cleanTargetId,
       status,
       ttlSeconds: ttl_seconds,
       implicit: false,
     });
+    if (record.targetId && record.engine && record.engine !== "custom") {
+      this._recordSessionIndex({
+        engine: record.engine,
+        sessionId: record.targetId,
+        cwd: record.workspace,
+        title: record.agentId,
+        updatedAt: record.lastSeenAt,
+      });
+    }
 
     await this.audit({
       tool: "agent_register",
@@ -414,6 +793,14 @@ export class AgentHub {
         }
         if (typeof pushRes?.foregroundVisible === "boolean") {
           patch.foregroundVisible = pushRes.foregroundVisible;
+        }
+        if (pushRes?.sessionId) {
+          this._recordSessionIndex({
+            engine: task.engine,
+            sessionId: pushRes.sessionId,
+            cwd: params?.cwd || task.cwd,
+            title: params?.title || task.title,
+          });
         }
         if (Object.keys(patch).length > 0) {
           this.store.updateTask(task.taskId, patch);
@@ -602,16 +989,10 @@ export class AgentHub {
     const normalizedTargetEngine = cleanTarget ? normalizeEngineName(cleanTarget) : "";
 
     const forceNewSession = Boolean(new_session);
-    const registeredTarget = cleanTarget && !forceNewSession ? this.store.resolveAgent(cleanTarget) : null;
+    const resolvedSpec = this._resolveTargetSpec({ cleanTarget, cleanEngine, forceNewSession });
+    const registeredTarget = resolvedSpec.kind === "registered" ? resolvedSpec.registeredTarget : null;
     if (registeredTarget?.workspace) await this.resolveAllowedCwd(registeredTarget.workspace);
     const strictProjectWindow = Boolean(String(project || "").trim() || String(cwd || "").trim() || registeredTarget?.workspace);
-    const targetIsEngine = ENGINE_NAMES.has(normalizedTargetEngine) || cleanTarget.toLowerCase() === "auto";
-    const parsedSessionTarget = !forceNewSession && !registeredTarget && !targetIsEngine ? parseEngineSessionTarget(cleanTarget) : null;
-    const explicitSessionTarget =
-      !forceNewSession && !registeredTarget && !targetIsEngine && !parsedSessionTarget && cleanEngine && cleanTarget && cleanEngine !== "auto"
-        ? { engine: cleanEngine, sessionId: cleanTarget }
-        : null;
-    const targetIsRawUuid = !forceNewSession && !registeredTarget && !parsedSessionTarget && !explicitSessionTarget && isUuid(cleanTarget);
 
     let chosenEngine = "";
     let task = null;
@@ -627,17 +1008,26 @@ export class AgentHub {
       }
       const regProbe = regProvider?.probe();
       const canPushProvider = registeredTarget.deliveryMode === "push" && Boolean(regProbe?.available);
+      const effectiveTargetId = resolvedSpec.resolvedTargetId || registeredTarget.targetId || "";
 
-      if (canPushProvider && (registeredTarget.targetId || regProbe?.windowDetected)) {
+      if (canPushProvider && (effectiveTargetId || regProbe?.windowDetected)) {
         const provider = regProvider;
         chosenEngine = regEngine;
+        if (effectiveTargetId) {
+          this._recordSessionIndex({
+            engine: chosenEngine,
+            sessionId: effectiveTargetId,
+            cwd: registeredTarget.workspace || resolvedCwd,
+            title: title || `Task for ${registeredTarget.agentId}`,
+          });
+        }
         task = this.store.createTask({
           engine: chosenEngine,
           targetAgent: registeredTarget.agentId,
           fromAgent: resolvedFromAgent,
           fromSession: resolvedFromSession,
           replyTo: resolvedReplyTo,
-          sessionId: registeredTarget.targetId,
+          sessionId: effectiveTargetId,
           title: title || `Task for ${registeredTarget.agentId}`,
           prompt,
           cwd: registeredTarget.workspace || resolvedCwd,
@@ -645,7 +1035,7 @@ export class AgentHub {
           remoteStopSupported: chosenEngine !== "antigravity",
         });
         const pushRes = await this.pushTask(provider, task, {
-          targetId: registeredTarget.targetId,
+          targetId: effectiveTargetId,
           title: title || `Task ${task.taskId}`,
           message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
           cwd: registeredTarget.workspace || resolvedCwd,
@@ -660,7 +1050,7 @@ export class AgentHub {
         task = this.store.getTask(task.taskId) || task;
         this.store.setAgentStatus(registeredTarget.agentId, "busy");
         delivery = "push";
-      } else if (canPushProvider && !registeredTarget.targetId) {
+      } else if (canPushProvider && !effectiveTargetId) {
         chosenEngine = regEngine;
       } else {
         chosenEngine = regEngine || "custom";
@@ -689,8 +1079,8 @@ export class AgentHub {
         this.store.setAgentStatus(registeredTarget.agentId, "busy");
         delivery = "inbox";
       }
-    } else if (parsedSessionTarget || explicitSessionTarget || targetIsRawUuid) {
-      const sessionSpec = parsedSessionTarget || explicitSessionTarget || { engine: "antigravity", sessionId: cleanTarget };
+    } else if (resolvedSpec.kind === "session") {
+      const sessionSpec = { engine: resolvedSpec.engine, sessionId: resolvedSpec.sessionId };
       const provider = this.providers.get(sessionSpec.engine);
       if (typeof provider?.refreshProbe === "function") {
         await provider.refreshProbe().catch(() => {});
@@ -714,10 +1104,13 @@ export class AgentHub {
         );
       }
       chosenEngine = sessionSpec.engine;
-      const shortAgent =
-        chosenEngine === "antigravity"
-          ? `ag:${sessionSpec.sessionId.slice(0, 8)}`
-          : `${chosenEngine}:${sessionSpec.sessionId.slice(0, 8)}`;
+      this._recordSessionIndex({
+        engine: chosenEngine,
+        sessionId: sessionSpec.sessionId,
+        cwd: resolvedCwd,
+        title: title || "Follow-up task",
+      });
+      const shortAgent = formatShortAgentId(chosenEngine, sessionSpec.sessionId);
       task = this.store.createTask({
         engine: chosenEngine,
         targetAgent: shortAgent,
@@ -746,30 +1139,30 @@ export class AgentHub {
       foregroundVisible = pushRes?.foregroundVisible;
       task = this.store.getTask(task.taskId) || task;
       delivery = "push";
-    } else if (cleanTarget && !targetIsEngine && !cleanEngine) {
+    } else if (resolvedSpec.kind === "custom") {
       chosenEngine = "custom";
       this.store.registerAgent({
-        agentId: cleanTarget,
+        agentId: resolvedSpec.target,
         engine: "custom",
         deliveryMode: "inbox",
         implicit: true,
       });
       task = this.store.createTask({
         engine: "custom",
-        targetAgent: cleanTarget,
+        targetAgent: resolvedSpec.target,
         fromAgent: resolvedFromAgent,
         fromSession: resolvedFromSession,
         replyTo: resolvedReplyTo,
-        title: title || `Task for ${cleanTarget}`,
+        title: title || `Task for ${resolvedSpec.target}`,
         prompt,
         cwd: resolvedCwd,
         status: "working",
-        statusMessage: `Queued in inbox for ${cleanTarget}`,
+        statusMessage: `Queued in inbox for ${resolvedSpec.target}`,
         ttlMs,
         remoteStopSupported: false,
       });
       this.store.enqueueMessage({
-        toAgent: cleanTarget,
+        toAgent: resolvedSpec.target,
         fromAgent: resolvedFromAgent || "orchestrator",
         title: title || `Task ${task.taskId}`,
         content: resolvedReplyTo ? `[reply_to: ${resolvedReplyTo}]\n${prompt}` : prompt,
@@ -780,8 +1173,7 @@ export class AgentHub {
     }
 
     if (!task) {
-      const requestedEngine =
-        cleanEngine || (targetIsEngine ? (cleanTarget.toLowerCase() === "auto" ? "auto" : normalizedTargetEngine) : "") || chosenEngine || "auto";
+      const requestedEngine = resolvedSpec.kind === "engine" ? resolvedSpec.engine : cleanEngine || chosenEngine || "auto";
       const resolvedEngine = requestedEngine === "auto" ? this.pickAutoEngine() : requestedEngine;
       if (!resolvedEngine || !this.providers.has(resolvedEngine)) {
         const probes = this.probeEngines();
@@ -857,6 +1249,15 @@ export class AgentHub {
           remoteStopSupported:
             launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
         });
+        if (task.sessionId) {
+          this._recordSessionIndex({
+            engine: task.engine,
+            sessionId: task.sessionId,
+            cwd: task.cwd,
+            title: task.title,
+            updatedAt: task.lastUpdatedAt,
+          });
+        }
         if (registeredTarget && task.sessionId) {
           this.store.registerAgent({
             agentId: registeredTarget.agentId,
@@ -1135,11 +1536,8 @@ export class AgentHub {
     }
 
     const resolvedCwd = cwd ? await this.resolveAllowedCwd(cwd) : "";
-    const reg = this.store.resolveAgent(cleanTo);
-    const parsedSession = !reg ? parseEngineSessionTarget(cleanTo) : null;
-    const directEngineName = !reg && !parsedSession ? normalizeEngineName(cleanTo) : "";
-    const isDirectEngine = Boolean(directEngineName && ENGINE_NAMES.has(directEngineName));
-    const rawUuid = !reg && !parsedSession && !isDirectEngine && isUuid(cleanTo) ? cleanTo : "";
+    const resolvedTarget = this._resolveTargetSpec({ cleanTarget: cleanTo, cleanEngine, forceNewSession: false });
+    const reg = resolvedTarget.kind === "registered" ? resolvedTarget.registeredTarget : null;
     let delivery = "inbox";
     let pushError = "";
     let pushOutput = "";
@@ -1149,20 +1547,15 @@ export class AgentHub {
     const pushEngine =
       reg?.deliveryMode === "push"
         ? normalizeEngineName(reg.engine)
-        : parsedSession
-        ? parsedSession.engine
-        : cleanEngine && ENGINE_NAMES.has(cleanEngine)
-        ? cleanEngine
-        : isDirectEngine
-        ? directEngineName
-        : rawUuid
-        ? "antigravity"
+        : resolvedTarget.kind === "session" || resolvedTarget.kind === "engine"
+        ? resolvedTarget.engine
         : "";
     const pushTargetId =
-      reg?.targetId ||
-      parsedSession?.sessionId ||
-      (cleanEngine && ENGINE_NAMES.has(cleanEngine) && !isDirectEngine ? cleanTo : "") ||
-      rawUuid;
+      resolvedTarget.kind === "registered"
+        ? resolvedTarget.resolvedTargetId
+        : resolvedTarget.kind === "session"
+        ? resolvedTarget.sessionId
+        : "";
 
     const existingTaskBefore = task_id ? this.store.getTask(task_id) : null;
     const targetMatchesTask = Boolean(
@@ -1183,6 +1576,14 @@ export class AgentHub {
       }
       const probe = provider.probe();
       if (probe.available && provider.pushMessage && (pushTargetId || probe.windowDetected)) {
+        if (pushTargetId) {
+          this._recordSessionIndex({
+            engine: pushEngine,
+            sessionId: pushTargetId,
+            cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
+            title: title || reg?.agentId || "",
+          });
+        }
         const preBaseline =
           typeof provider.captureBaseline === "function" ? provider.captureBaseline(pushTargetId) : null;
         try {
@@ -1211,11 +1612,26 @@ export class AgentHub {
           pushPid = pushRes?.pid || null;
           transport = pushRes?.transport || "";
           foregroundVisible = pushRes?.foregroundVisible;
+          if (pushRes?.sessionId) {
+            this._recordSessionIndex({
+              engine: pushEngine,
+              sessionId: pushRes.sessionId,
+              cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
+              title: title || reg?.agentId || "",
+            });
+          }
           pushBaseline =
             pushRes && typeof pushRes === "object" && pushRes.baseline && typeof pushRes.baseline === "object"
               ? pushRes.baseline
               : preBaseline;
         } catch (err) {
+          if (
+            err?.issue === "invalid_session_id" ||
+            err?.issue === "session_not_found" ||
+            err?.issue === "ambiguous_session_id"
+          ) {
+            throw err;
+          }
           pushError = err instanceof Error ? err.message : String(err);
           delivery = "inbox_fallback";
         }
@@ -1276,6 +1692,7 @@ export class AgentHub {
         ok: true,
         action: "send",
         toAgent: reg ? reg.agentId : cleanTo,
+        ...(pushTargetId ? { sessionId: pushTargetId } : {}),
         delivery,
         ...(transport ? { transport } : {}),
         ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),

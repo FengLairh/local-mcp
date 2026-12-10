@@ -10242,6 +10242,221 @@ test("Antigravity CreateConversation binds v2 projectId, populates planModel fal
   assert.ok(cliCalls[0].includes("--model=flash"));
 });
 
+test("Short session IDs resolve across immediate new_session index, task store, and disk scans while failing fast on 0-hit and ambiguous matches", async (t) => {
+  const dir = await temporary(t);
+  const homeDir = path.join(dir, "home");
+  const brainDir = path.join(homeDir, ".gemini", "antigravity", "brain");
+  const baseDir = path.join(dir, "hub");
+  const createdUuid = "4312c958-cd87-4148-a48c-911c9b5a3b66";
+  const diskOnlyUuid = "778899aa-1111-2222-3333-444455556666";
+  const collideUuidA = "aabb1122-0000-0000-0000-000000000001";
+  const collideUuidB = "aabb1122-0000-0000-0000-000000000002";
+
+  const apiCalls = [];
+  const makeAgAdapter = () =>
+    createAntigravityAdapter({
+      findLsExe: () => "language_server_mock",
+      findAgyCli: () => "",
+      findActiveHub: () => ({ pid: process.pid, httpPort: 54399, csrfToken: "csrf-short-id" }),
+      brainDir,
+      homeDir,
+      execAgentApi: async (_file, args) => {
+        apiCalls.push(args);
+        if (args[1] === "new-conversation") {
+          return { stdout: `Created conversation ${createdUuid}`, stderr: "" };
+        }
+        return { stdout: "ok", stderr: "" };
+      },
+    });
+
+  const config = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID(), ALLOW_AGENTS: "1" } });
+  const makeHubAndRegistry = () => {
+    const codexExecCalls = [];
+    const dshSpawnCalls = [];
+    const codex = createCodexAdapter({
+      findBin: () => "codex.exe",
+      homeDir,
+      env: { OPENAI_API_KEY: "sk-test-codex-short" },
+      probeQueue: () => true,
+      execCli: async (_bin, args) => {
+        codexExecCalls.push(args);
+        return { stdout: "queued", stderr: "" };
+      },
+    });
+    const dsh = createDshAdapter({
+      findBin: () => "dsh.cmd",
+      homeDir,
+      env: { DEEPSEEK_API_KEY: "sk-test-dsh-short" },
+      spawnCli: (opts) => {
+        dshSpawnCalls.push(opts);
+        return { pid: process.pid };
+      },
+    });
+    const hub = createAgentHub({
+      baseDir,
+      defaultCwd: dir,
+      homeDir,
+      providers: new Map([
+        ["antigravity", makeAgAdapter()],
+        ["codex", codex],
+        ["dsh", dsh],
+      ]),
+    });
+    const registry = createToolRegistry({
+      config,
+      auth: createAuthService({ config }),
+      audit: createAuditLogger({ auditDir: path.join(dir, "audit") }),
+      agentHub: hub,
+    });
+    return { hub, registry, codexExecCalls, dshSpawnCalls };
+  };
+
+  let { hub, registry } = makeHubAndRegistry();
+  const callTool = async (name, args, reg = registry) => reg.callTool({ params: { name, arguments: args } }, { kind: "secret-key" });
+
+  // 1. new_session returns full UUID; immediate ag:<8-char> and bare 8-char follow-ups resolve before brainDir exists on disk.
+  const created = await callTool("agent_dispatch", {
+    engine: "antigravity",
+    new_session: true,
+    prompt: "first turn",
+  });
+  assert.equal(created.isError, undefined);
+  assert.equal(created.structuredContent.task.sessionId, createdUuid);
+
+  // Poison touchAgent with ag:4312c958 as from_agent to ensure implicit custom/inbox never shadows push routing.
+  await callTool("agent_list", { from_agent: "ag:4312c958", include_sessions: false });
+
+  apiCalls.length = 0;
+  const followDispatch = await callTool("agent_dispatch", {
+    target: "ag:4312c958",
+    prompt: "second turn via short id",
+  });
+  assert.equal(followDispatch.isError, undefined);
+  assert.equal(followDispatch.structuredContent.delivery, "push");
+  assert.equal(followDispatch.structuredContent.task.sessionId, createdUuid);
+  assert.equal(apiCalls.length, 1);
+  assert.ok(apiCalls[0].includes(createdUuid));
+  assert.ok(!apiCalls[0].includes("4312c958"));
+
+  apiCalls.length = 0;
+  const followNotify = await callTool("agent_notify", {
+    action: "send",
+    to_agent: "ag:4312c958",
+    message: "notify via short id",
+  });
+  assert.equal(followNotify.isError, undefined);
+  assert.equal(followNotify.structuredContent.delivery, "push");
+  assert.equal(followNotify.structuredContent.sessionId, createdUuid);
+  assert.equal(apiCalls.length, 1);
+  assert.ok(apiCalls[0].includes(createdUuid));
+
+  apiCalls.length = 0;
+  const bareFollow = await callTool("agent_dispatch", {
+    target: "4312c958",
+    prompt: "bare short hex id",
+  });
+  assert.equal(bareFollow.isError, undefined);
+  assert.equal(bareFollow.structuredContent.delivery, "push");
+  assert.equal(bareFollow.structuredContent.task.sessionId, createdUuid);
+  assert.ok(apiCalls[0].includes(createdUuid));
+
+  // 2. Across hub reload (fresh in-memory _sessionIndex, still no disk brainDir), task store preserves short-ID resolution;
+  //    poisoned legacy tasks with truncated sessionId are ignored.
+  hub.store.createTask({ engine: "antigravity", sessionId: "4312c958", title: "legacy poisoned", prompt: "stale" });
+  const reloaded = makeHubAndRegistry();
+  hub = reloaded.hub;
+  registry = reloaded.registry;
+  apiCalls.length = 0;
+  const postReload = await callTool("agent_dispatch", { target: "ag:4312c958", prompt: "after reload" });
+  assert.equal(postReload.isError, undefined);
+  assert.equal(postReload.structuredContent.task.sessionId, createdUuid);
+  assert.ok(apiCalls[0].includes(createdUuid));
+
+  // 3. Disk-only Antigravity folder (without transcript.jsonl), Codex rollout, and DSH session-* dir resolve by short ID.
+  await mkdir(path.join(brainDir, diskOnlyUuid), { recursive: true });
+  const codexUuid = "019c8888-aaaa-bbbb-cccc-ddddeeeeffff";
+  const codexFile = path.join(homeDir, ".codex", "sessions", "2026", "12", "10", `rollout-2026-12-10-${codexUuid}.jsonl`);
+  await mkdir(path.dirname(codexFile), { recursive: true });
+  await writeFile(codexFile, `${JSON.stringify({ type: "session_meta", payload: { id: codexUuid, cwd: dir } })}\n`, "utf8");
+
+  const dshSid = "session-55667788-aaaa-bbbb-cccc-ddddeeeeffff";
+  const dshFile = path.join(homeDir, ".dsh", "sessions", "ws1", dshSid, "session.v4.jsonl.zstd");
+  await mkdir(path.dirname(dshFile), { recursive: true });
+  await writeFile(dshFile, "stub", "utf8");
+
+  const listedRes = await callTool("agent_list", { include_sessions: true, limit: 20 });
+  const dshListed = listedRes.structuredContent.discoveredSessions.find((s) => s.sessionId === dshSid);
+  assert.equal(dshListed?.agentId, "dsh:55667788");
+
+  apiCalls.length = 0;
+  const agDiskFollow = await callTool("agent_dispatch", { target: "ag:778899aa", prompt: "disk ag" });
+  assert.equal(agDiskFollow.isError, undefined);
+  assert.equal(agDiskFollow.structuredContent.task.sessionId, diskOnlyUuid);
+  assert.ok(apiCalls[0].includes(diskOnlyUuid));
+
+  const codexShort = await callTool("agent_dispatch", { target: "codex:019c8888", prompt: "short codex" });
+  assert.equal(codexShort.isError, undefined);
+  assert.equal(codexShort.structuredContent.task.sessionId, codexUuid);
+  assert.ok(reloaded.codexExecCalls[0].includes(codexUuid));
+
+  const dshShort = await callTool("agent_dispatch", { target: "dsh:55667788", prompt: "short dsh" });
+  assert.equal(dshShort.isError, undefined);
+  assert.equal(dshShort.structuredContent.task.sessionId, dshSid);
+  assert.ok(reloaded.dshSpawnCalls[0].args.includes(dshSid));
+
+  // 4. 0-hit short IDs fail fast with session_not_found in both dispatch & notify (never push, never fake ok:true).
+  apiCalls.length = 0;
+  for (const [toolName, args] of [
+    ["agent_dispatch", { target: "ag:deadbeef", prompt: "must fail" }],
+    ["agent_dispatch", { target: "deadbeef", prompt: "bare short must fail" }],
+    ["agent_dispatch", { target: "codex:deadbeef", prompt: "codex short must fail" }],
+    ["agent_notify", { action: "send", to_agent: "ag:deadbeef", message: "notify must fail" }],
+    ["agent_notify", { action: "send", to_agent: "deadbeef", message: "bare notify must fail" }],
+  ]) {
+    const errRes = await callTool(toolName, args);
+    assert.equal(errRes.isError, true);
+    assert.equal(errRes.structuredContent?.ok, false);
+    assert.equal(errRes.structuredContent?.issue, "session_not_found");
+  }
+  assert.equal(apiCalls.length, 0);
+
+  // Direct adapter pushMessage rejects non-UUID targetId instead of silently calling language_server.
+  const directAg = makeAgAdapter();
+  await assert.rejects(
+    () => directAg.pushMessage({ targetId: "4312c958", message: "direct truncated" }),
+    (err) => err.issue === "invalid_session_id" && err.engine === "antigravity"
+  );
+  assert.equal(apiCalls.length, 0);
+
+  // 5. Multi-hit prefix collision fails fast with ambiguous_session_id and lists candidates.
+  await mkdir(path.join(brainDir, collideUuidA), { recursive: true });
+  await mkdir(path.join(brainDir, collideUuidB), { recursive: true });
+
+  for (const [toolName, args] of [
+    ["agent_dispatch", { target: "ag:aabb1122", prompt: "ambiguous" }],
+    ["agent_notify", { action: "send", to_agent: "ag:aabb1122", message: "ambiguous notify" }],
+  ]) {
+    const ambRes = await callTool(toolName, args);
+    assert.equal(ambRes.isError, true);
+    assert.equal(ambRes.structuredContent?.ok, false);
+    assert.equal(ambRes.structuredContent?.issue, "ambiguous_session_id");
+    assert.deepEqual(
+      ambRes.structuredContent?.candidates?.slice().sort(),
+      [`antigravity:${collideUuidA}`, `antigravity:${collideUuidB}`]
+    );
+  }
+  assert.equal(apiCalls.length, 0);
+
+  // Full UUID disambiguates cleanly.
+  const disambiguated = await callTool("agent_dispatch", {
+    target: `ag:${collideUuidB}`,
+    prompt: "exact full uuid",
+  });
+  assert.equal(disambiguated.isError, undefined);
+  assert.equal(disambiguated.structuredContent.task.sessionId, collideUuidB);
+  assert.ok(apiCalls[0].includes(collideUuidB));
+});
+
 
 
 

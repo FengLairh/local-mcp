@@ -1182,10 +1182,11 @@ export function evaluateEngineAvailability(
   };
 }
 
-export function createStructuredError(message, { engine = "", issue = null, nextStep = "" } = {}) {
+export function createStructuredError(message, { engine = "", issue = null, nextStep = "", candidates = null } = {}) {
   const err = new Error(message);
   if (engine) err.engine = engine;
   if (issue) err.issue = issue;
   if (nextStep) err.nextStep = nextStep;
+  if (Array.isArray(candidates) && candidates.length > 0) err.candidates = candidates;
   return err;
 }

@@ -453,12 +453,12 @@ function createWindowProbeState(engine, { cuaClient } = {}) {
   };
 }
 
-function resolveAntigravityDaemonDir() {
-  return path.join(os.homedir(), ".gemini", "antigravity", "daemon");
+function resolveAntigravityDaemonDir(homeDir = os.homedir()) {
+  return path.join(homeDir || os.homedir(), ".gemini", "antigravity", "daemon");
 }
 
-function resolveAntigravityBrainDir() {
-  return path.join(os.homedir(), ".gemini", "antigravity", "brain");
+function resolveAntigravityBrainDir(homeDir = os.homedir()) {
+  return path.join(homeDir || os.homedir(), ".gemini", "antigravity", "brain");
 }
 
 export function readAntigravityDefaultPlanModel(homeDir = os.homedir()) {
@@ -473,8 +473,8 @@ export function readAntigravityDefaultPlanModel(homeDir = os.homedir()) {
   }
 }
 
-function findActiveAntigravityHub() {
-  const daemonDir = resolveAntigravityDaemonDir();
+function findActiveAntigravityHub(daemonDirOverride = "") {
+  const daemonDir = daemonDirOverride || resolveAntigravityDaemonDir();
   if (!existsSync(daemonDir)) return null;
   let files = [];
   try {
@@ -772,9 +772,10 @@ export function createAntigravityAdapter({
   const getNow = typeof nowOverride === "function" ? nowOverride : () => Date.now();
   const runFetch = typeof fetchOverride === "function" ? fetchOverride : fetch;
   const resolvedHomeDir = homeDirOverride || os.homedir();
-  const resolveBrainDir = () => brainDirOverride || resolveAntigravityBrainDir();
+  const resolveDaemonDir = () => resolveAntigravityDaemonDir(resolvedHomeDir);
+  const resolveBrainDir = () => brainDirOverride || resolveAntigravityBrainDir(resolvedHomeDir);
   const findActiveHub = () =>
-    typeof findActiveHubOverride === "function" ? findActiveHubOverride() : findActiveAntigravityHub();
+    typeof findActiveHubOverride === "function" ? findActiveHubOverride() : findActiveAntigravityHub(resolveDaemonDir());
   const runSpawnCli = typeof spawnCliOverride === "function" ? spawnCliOverride : spawnAsyncCli;
   const findLsExe = () => {
     if (typeof findLsExeOverride === "function") return findLsExeOverride();
@@ -928,7 +929,12 @@ export function createAntigravityAdapter({
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
-    }).catch(() => { throw new Error("Agent API request failed."); });
+    }).catch((err) => {
+      const detail = sanitizeSensitiveText(String(err?.stderr || err?.stdout || err?.message || "").replaceAll(hub.csrfToken, "[REDACTED]"))
+        .trim()
+        .slice(0, 240);
+      throw new Error(detail ? `Agent API request failed: ${detail}` : "Agent API request failed.");
+    });
     return {
       stdout: sanitizeSensitiveText(String(stdout || "").replaceAll(hub.csrfToken, "[REDACTED]")),
       stderr: sanitizeSensitiveText(String(stderr || "").replaceAll(hub.csrfToken, "[REDACTED]")),
@@ -975,7 +981,7 @@ export function createAntigravityAdapter({
         windowDetected,
         hasAgyCli: Boolean(agyCli),
         executable: agentApiReady ? lsExe : agyCli || desktopExe || "",
-        dataDir: resolveAntigravityDaemonDir(),
+        dataDir: resolveDaemonDir(),
         transport,
         foregroundHint: agentApiReady
           ? "Live foreground push via Antigravity desktop agentapi"
@@ -1046,6 +1052,39 @@ export function createAntigravityAdapter({
           preview: inferred.summary.slice(0, 140),
         };
       });
+    },
+
+    listSessionIds({ limit = 200 } = {}) {
+      const brainDir = resolveBrainDir();
+      if (!existsSync(brainDir)) return [];
+      const maxItems = Math.max(1, Math.min(Number(limit) || 200, 500));
+      try {
+        return readdirSync(brainDir)
+          .filter((name) => isUuid(name))
+          .map((name) => {
+            const full = path.join(brainDir, name);
+            try {
+              const st = statSync(full);
+              return st.isDirectory()
+                ? {
+                    id: `antigravity:${name}`,
+                    sessionId: name,
+                    engine: "antigravity",
+                    updatedAt: new Date(st.mtimeMs).toISOString(),
+                    mtimeMs: st.mtimeMs,
+                  }
+                : null;
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean)
+          .sort((a, b) => b.mtimeMs - a.mtimeMs)
+          .slice(0, maxItems)
+          .map(({ mtimeMs: _ignored, ...rest }) => rest);
+      } catch {
+        return [];
+      }
     },
 
     async registerWorkspace(projectDir) {
@@ -1314,7 +1353,32 @@ export function createAntigravityAdapter({
       taskId = null,
       store = null,
     }) {
-      const baseline = captureTranscriptBaseline(targetId, resolveBrainDir(), getNow());
+      const cleanTargetId = String(targetId || "").trim();
+      if (!cleanTargetId) {
+        await winState.refresh();
+        if (winState.get().detected && cuaClient) {
+          return await pushViaCua({ engine: "antigravity", message, title, cuaClient });
+        }
+        throw createStructuredError("Antigravity pushMessage requires a full UUID conversation ID (got '<empty>').", {
+          engine: "antigravity",
+          issue: "invalid_session_id",
+          nextStep:
+            "Run agent_list (include_sessions=true) to retrieve the full sessionId UUID, or pass a unique ag:<shortId> prefix via agent_dispatch / agent_notify.",
+        });
+      }
+      if (!isUuid(cleanTargetId)) {
+        throw createStructuredError(
+          `Antigravity pushMessage requires a full UUID conversation ID (got '${cleanTargetId}').`,
+          {
+            engine: "antigravity",
+            issue: "invalid_session_id",
+            nextStep:
+              "Run agent_list (include_sessions=true) to retrieve the full sessionId UUID, or pass a unique ag:<shortId> prefix via agent_dispatch / agent_notify.",
+          }
+        );
+      }
+
+      const baseline = captureTranscriptBaseline(cleanTargetId, resolveBrainDir(), getNow());
       const agentApiReady = Boolean(findLsExe() && findActiveHub());
       const agyCli = findAgyCli();
 
@@ -1324,7 +1388,7 @@ export function createAntigravityAdapter({
         if (wantAsUser) {
           const asUserArgs = ["send-message", `--title=${cleanTitle}`, "--as-user"];
           if (model) asUserArgs.push(`--model=${model}`);
-          asUserArgs.push(targetId, message);
+          asUserArgs.push(cleanTargetId, message);
           try {
             const { stdout, stderr } = await runAgentApi(asUserArgs, 20_000);
             return {
@@ -1340,7 +1404,7 @@ export function createAntigravityAdapter({
           }
         }
         const { stdout, stderr } = await runAgentApi(
-          ["send-message", `--title=${cleanTitle}`, targetId, message],
+          ["send-message", `--title=${cleanTitle}`, cleanTargetId, message],
           20_000
         );
         return {
@@ -1353,7 +1417,7 @@ export function createAntigravityAdapter({
         };
       };
 
-      if (!headless && targetId && agentApiReady) {
+      if (!headless && cleanTargetId && agentApiReady) {
         try {
           return await sendViaAgentApi();
         } catch (err) {
@@ -1368,7 +1432,7 @@ export function createAntigravityAdapter({
         }
       }
 
-      if (agyCli && targetId) {
+      if (agyCli && cleanTargetId) {
         const guard = await guardMacAppQuarantine({
           engine: "antigravity",
           bin: agyCli,
@@ -1381,7 +1445,7 @@ export function createAntigravityAdapter({
         });
         if (guard.cuaResult) return guard.cuaResult;
         const payload = title ? `[${title}]\n${message}` : message;
-        const args = buildAgyArgs({ prompt: payload, model, conversationId: targetId });
+        const args = buildAgyArgs({ prompt: payload, model, conversationId: cleanTargetId });
         const child = runSpawnCli({
           bin: agyCli,
           args,

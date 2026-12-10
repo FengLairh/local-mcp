@@ -15,7 +15,7 @@ import {
 } from "../agents/projects.js";
 import { isPidAlive, isUuid, killProcessTree } from "../agents/providers.js";
 import { sanitizeSensitiveText } from "../agents/store.js";
-import { readArmedEngineSession, readArmedZCodeSession } from "../agents/zcode-inbox.js";
+import { listArmedEngineSessions, readArmedEngineSession, readArmedZCodeSession } from "../agents/zcode-inbox.js";
 
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
 const MAX_SESSIONS_PER_ENGINE = 24;
@@ -1736,6 +1736,241 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
       try { db.close(); } catch {}
     }
   }
+}
+
+export function scanSessionIdsByEngine(engine, homeDir, { limit = 200 } = {}) {
+  const cleanEngine = String(engine || "").trim().toLowerCase();
+  const maxItems = Math.max(1, Math.min(Number(limit) || 200, 500));
+  if (!cleanEngine || !homeDir) return [];
+
+  if (cleanEngine === "antigravity") {
+    const brainDir = path.join(homeDir, ".gemini", "antigravity", "brain");
+    if (!existsSync(brainDir)) return [];
+    try {
+      return readdirSync(brainDir)
+        .filter((name) => isUuid(name))
+        .map((name) => {
+          const full = path.join(brainDir, name);
+          try {
+            const st = statSync(full);
+            return st.isDirectory() ? { sessionId: name, mtimeMs: st.mtimeMs } : null;
+          } catch {
+            return null;
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, maxItems)
+        .map((item) => ({ engine: "antigravity", sessionId: item.sessionId, updatedAt: new Date(item.mtimeMs).toISOString() }));
+    } catch {
+      return [];
+    }
+  }
+
+  if (cleanEngine === "codex") {
+    const codexRoot = path.join(homeDir, ".codex", "sessions");
+    return listRecentCodexFiles(codexRoot, maxItems)
+      .map((f) => {
+        const { sessionId } = extractCodexHeadMeta(f.full, f.name);
+        return sessionId ? { engine: "codex", sessionId, updatedAt: new Date(f.mtimeMs).toISOString() } : null;
+      })
+      .filter(Boolean);
+  }
+
+  if (cleanEngine === "claude") {
+    const projectsRoot = path.join(homeDir, ".claude", "projects");
+    const items = [];
+    if (existsSync(projectsRoot)) {
+      try {
+        for (const proj of readdirSync(projectsRoot)) {
+          const pDir = path.join(projectsRoot, proj);
+          let st;
+          try { st = statSync(pDir); } catch { continue; }
+          if (!st.isDirectory()) continue;
+          for (const f of readdirSync(pDir)) {
+            if (!f.endsWith(".jsonl")) continue;
+            const full = path.join(pDir, f);
+            try {
+              const fst = statSync(full);
+              if (fst.size > 0) {
+                items.push({ sessionId: f.replace(/\.jsonl$/i, ""), mtimeMs: fst.mtimeMs });
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+    const armed = listArmedEngineSessions("claude", { homeDir });
+    for (const a of armed) {
+      if (a?.session) items.push({ sessionId: a.session, mtimeMs: a.heartbeatAt || Date.now() });
+    }
+    return items
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, maxItems)
+      .map((item) => ({ engine: "claude", sessionId: item.sessionId, updatedAt: new Date(item.mtimeMs).toISOString() }));
+  }
+
+  if (cleanEngine === "dsh") {
+    const sessRoot = path.join(homeDir, ".dsh", "sessions");
+    if (!existsSync(sessRoot)) return [];
+    const items = [];
+    try {
+      for (const wsSlug of readdirSync(sessRoot)) {
+        const wsDir = path.join(sessRoot, wsSlug);
+        let wst;
+        try { wst = statSync(wsDir); } catch { continue; }
+        if (!wst.isDirectory()) continue;
+        for (const sDirName of readdirSync(wsDir)) {
+          if (!sDirName.startsWith("session-") && !isUuid(sDirName)) continue;
+          const zstdFile = path.join(wsDir, sDirName, "session.v4.jsonl.zstd");
+          try {
+            const zst = statSync(zstdFile);
+            items.push({ sessionId: sDirName, mtimeMs: zst.mtimeMs });
+          } catch {}
+        }
+      }
+    } catch {
+      return [];
+    }
+    return items
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, maxItems)
+      .map((item) => ({ engine: "dsh", sessionId: item.sessionId, updatedAt: new Date(item.mtimeMs).toISOString() }));
+  }
+
+  if (cleanEngine === "opencode") {
+    const sessionRoot = path.join(homeDir, ".local", "share", "opencode", "storage", "session");
+    if (!existsSync(sessionRoot)) return [];
+    const files = [];
+    try {
+      for (const proj of readdirSync(sessionRoot)) {
+        const pDir = path.join(sessionRoot, proj);
+        let st;
+        try { st = statSync(pDir); } catch { continue; }
+        if (!st.isDirectory()) continue;
+        for (const f of readdirSync(pDir)) {
+          if (!f.endsWith(".json")) continue;
+          const full = path.join(pDir, f);
+          try {
+            const fst = statSync(full);
+            files.push({ full, name: f, mtimeMs: fst.mtimeMs });
+          } catch {}
+        }
+      }
+    } catch {
+      return [];
+    }
+    return files
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, maxItems)
+      .map((f) => {
+        let sid = f.name.replace(/\.json$/i, "");
+        try {
+          const data = JSON.parse(readFileSync(f.full, "utf8"));
+          if (data?.id) sid = String(data.id);
+        } catch {}
+        return { engine: "opencode", sessionId: sid, updatedAt: new Date(f.mtimeMs).toISOString() };
+      });
+  }
+
+  if (cleanEngine === "zcode") {
+    const out = [];
+    const dbPath = path.join(homeDir, ".zcode", "cli", "db", "db.sqlite");
+    const sqlite = existsSync(dbPath) ? getSqliteSync() : null;
+    if (sqlite?.DatabaseSync) {
+      let db = null;
+      try {
+        db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+        const rows = db
+          .prepare(
+            "SELECT id, time_updated, time_created FROM session WHERE parent_id IS NULL AND time_deleted IS NULL AND time_archived IS NULL ORDER BY time_updated DESC LIMIT ?"
+          )
+          .all(maxItems);
+        for (const row of rows) {
+          const sid = String(row.id || "").trim();
+          if (!sid) continue;
+          const ts = Number(row.time_updated) || Number(row.time_created) || Date.now();
+          out.push({ engine: "zcode", sessionId: sid, updatedAt: new Date(ts).toISOString() });
+        }
+      } catch {} finally {
+        if (db) {
+          try { db.close(); } catch {}
+        }
+      }
+    }
+    const armed = listArmedEngineSessions("zcode", { homeDir });
+    for (const a of armed) {
+      if (a?.session) {
+        out.push({ engine: "zcode", sessionId: a.session, updatedAt: new Date(a.heartbeatAt || Date.now()).toISOString() });
+      }
+    }
+    return out.slice(0, maxItems);
+  }
+
+  if (cleanEngine === "workbuddy") {
+    const dbPath = path.join(homeDir, ".workbuddy", "workbuddy.db");
+    if (!existsSync(dbPath)) return [];
+    const sqlite = getSqliteSync();
+    if (!sqlite?.DatabaseSync) return [];
+    let db = null;
+    try {
+      db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      const rows = db
+        .prepare(
+          "SELECT id, updated_at, created_at FROM sessions WHERE deleted_at IS NULL AND cwd != '' ORDER BY updated_at DESC LIMIT ?"
+        )
+        .all(maxItems);
+      return rows
+        .map((row) => {
+          const sid = String(row.id || "").trim();
+          if (!sid) return null;
+          const ts = Number(row.updated_at) || Number(row.created_at) || Date.now();
+          return { engine: "workbuddy", sessionId: sid, updatedAt: new Date(ts).toISOString() };
+        })
+        .filter(Boolean);
+    } catch {
+      return [];
+    } finally {
+      if (db) {
+        try { db.close(); } catch {}
+      }
+    }
+  }
+
+  if (cleanEngine === "gemini") {
+    const tmpRoot = path.join(homeDir, ".gemini", "tmp");
+    if (!existsSync(tmpRoot)) return [];
+    const files = [];
+    try {
+      for (const sub of readdirSync(tmpRoot)) {
+        const chatsDir = path.join(tmpRoot, sub, "chats");
+        if (!existsSync(chatsDir)) continue;
+        for (const f of readdirSync(chatsDir)) {
+          if (!f.endsWith(".json")) continue;
+          const fp = path.join(chatsDir, f);
+          try {
+            const st = statSync(fp);
+            files.push({ fp, name: f, mtimeMs: st.mtimeMs });
+          } catch {}
+        }
+      }
+    } catch {
+      return [];
+    }
+    return files
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+      .slice(0, maxItems)
+      .map((f) => {
+        let sid = f.name.replace(/\.json$/i, "");
+        try {
+          const data = JSON.parse(readFileSync(f.fp, "utf8"));
+          if (data?.sessionId) sid = String(data.sessionId);
+        } catch {}
+        return { engine: "gemini", sessionId: sid, updatedAt: new Date(f.mtimeMs).toISOString() };
+      });
+  }
+
+  return [];
 }
 export function createSessionController({ config, agentHub, homeDir = os.homedir() }) {
   const events = new EventEmitter();

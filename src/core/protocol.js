@@ -40,7 +40,11 @@ export function errorResult(error) {
   const issue = error && typeof error === "object" && error.issue ? String(error.issue) : "";
   const nextStep = error && typeof error === "object" && error.nextStep ? String(error.nextStep) : "";
   const engine = error && typeof error === "object" && error.engine ? String(error.engine) : "";
-  if (issue || nextStep) {
+  const candidates =
+    error && typeof error === "object" && Array.isArray(error.candidates) && error.candidates.length > 0
+      ? error.candidates
+      : null;
+  if (issue || nextStep || candidates) {
     const text = nextStep && !message.includes(nextStep) ? `${message}\n${nextStep}` : message;
     return {
       isError: true,
@@ -50,6 +54,7 @@ export function errorResult(error) {
         error: message,
         ...(engine ? { engine } : {}),
         ...(issue ? { issue } : {}),
+        ...(candidates ? { candidates } : {}),
         ...(nextStep ? { nextStep } : {}),
       },
     };
