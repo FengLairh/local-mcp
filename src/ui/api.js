@@ -454,6 +454,13 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         engineFilter: url.searchParams.get("engine") || "",
         runningOnly: url.searchParams.get("running") === "1",
         projectFilter: url.searchParams.get("project") || "",
+        q: url.searchParams.get("q") || "",
+        view: url.searchParams.get("view") || "legacy",
+        offset: Number(url.searchParams.get("offset") || 0) || 0,
+        limit: Number(url.searchParams.get("limit") || 0) || 0,
+        perProject: Number(url.searchParams.get("perProject") || 5) || 5,
+        recentDays: Number(url.searchParams.get("recentDays") || 7) || 7,
+        ungroupedLimit: Number(url.searchParams.get("ungroupedLimit") || 20) || 20,
       });
       sendJson(
         res,
@@ -470,6 +477,11 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           engines: listing.engines,
           projects: listing.projects || [],
           sessions: listing.sessions,
+          stats: listing.stats || null,
+          totalMatching: listing.totalMatching ?? listing.sessions.length,
+          offset: listing.offset ?? 0,
+          hasMore: Boolean(listing.hasMore),
+          nextOffset: listing.nextOffset ?? listing.sessions.length,
         },
         SECURITY_HEADERS
       );
@@ -487,6 +499,13 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         engineFilter: url.searchParams.get("engine") || "",
         runningOnly: url.searchParams.get("running") === "1",
         projectFilter: url.searchParams.get("project") || "",
+        q: url.searchParams.get("q") || "",
+        view: url.searchParams.get("view") || "legacy",
+        offset: Number(url.searchParams.get("offset") || 0) || 0,
+        limit: Number(url.searchParams.get("limit") || 0) || 0,
+        perProject: Number(url.searchParams.get("perProject") || 5) || 5,
+        recentDays: Number(url.searchParams.get("recentDays") || 7) || 7,
+        ungroupedLimit: Number(url.searchParams.get("ungroupedLimit") || 20) || 20,
       });
       sendJson(res, 200, { ok: true, ...listing }, SECURITY_HEADERS);
       return true;

@@ -6,6 +6,14 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import {
+  isDriveOrFilesystemRoot,
+  isNoiseProjectPath,
+  readCodexSqliteProjects,
+  resolveCanonicalGitProject,
+  stripExtendedPathPrefix,
+} from "./project-grouping.js";
+
 const execFileAsync = promisify(execFile);
 
 const PLATFORM = os.platform();
@@ -193,17 +201,35 @@ function resolveAppConfigBase(appName, { homeDir = os.homedir(), env = process.e
   return path.join(env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), appName.toLowerCase());
 }
 
+function sqliteFileSig(dbPath) {
+  try {
+    const st = statSync(dbPath);
+    const walPath = `${dbPath}-wal`;
+    const walSt = existsSync(walPath) ? statSync(walPath) : null;
+    return `${st.mtimeMs}|${st.size}|${walSt ? `${walSt.mtimeMs}:${walSt.size}` : "0"}`;
+  } catch {
+    return "";
+  }
+}
+
+const antigravityEntriesCache = new Map();
+const antigravityWorkspaceMapCache = new Map();
+const zcodeProjectIndexCache = new Map();
+
 function readAntigravityProjectEntries(homeDir) {
   const dbPath = path.join(homeDir, ".gemini", "antigravity", "conversation_summaries.db");
   const rowsOut = [];
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync || !existsSync(dbPath)) return rowsOut;
+  const sig = sqliteFileSig(dbPath);
+  const hit = antigravityEntriesCache.get(dbPath);
+  if (hit && hit.sig === sig) return hit.rows;
   let db = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const rows = db
       .prepare(
-        "SELECT conversation_id, workspace_uris, last_modified_time FROM conversation_summaries WHERE workspace_uris IS NOT NULL AND workspace_uris != '' AND workspace_uris != '[]' ORDER BY last_modified_time DESC LIMIT 200"
+        "SELECT conversation_id, workspace_uris, last_modified_time FROM conversation_summaries WHERE workspace_uris IS NOT NULL AND workspace_uris != '' AND workspace_uris != '[]' ORDER BY last_modified_time DESC LIMIT 1000"
       )
       .all();
     for (const row of rows) {
@@ -225,6 +251,8 @@ function readAntigravityProjectEntries(homeDir) {
         }
       }
     }
+    if (antigravityEntriesCache.size > 12) antigravityEntriesCache.clear();
+    antigravityEntriesCache.set(dbPath, { sig, rows: rowsOut });
   } catch {
     // Ignore transient lock or missing schema.
   } finally {
@@ -239,6 +267,12 @@ function readAntigravityProjectEntries(homeDir) {
  * Read a map of Antigravity conversationId -> { cwd, projectName, workspaceUris } from conversation_summaries.db.
  */
 export function readAntigravityWorkspaceMap(homeDir = os.homedir()) {
+  const dbPath = path.join(homeDir, ".gemini", "antigravity", "conversation_summaries.db");
+  if (!existsSync(dbPath)) return new Map();
+  const sig = sqliteFileSig(dbPath);
+  const hit = antigravityWorkspaceMapCache.get(dbPath);
+  if (hit && hit.sig === sig) return hit.map;
+
   const map = new Map();
   for (const item of readAntigravityProjectEntries(homeDir)) {
     if (!item.conversationId || map.has(item.conversationId)) continue;
@@ -249,6 +283,8 @@ export function readAntigravityWorkspaceMap(homeDir = os.homedir()) {
       workspaceUris: [item.uri],
     });
   }
+  if (antigravityWorkspaceMapCache.size > 12) antigravityWorkspaceMapCache.clear();
+  antigravityWorkspaceMapCache.set(dbPath, { sig, map });
   return map;
 }
 
@@ -330,12 +366,15 @@ export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
   const dbPath = path.join(homeDir, ".zcode", "v2", "tasks-index.sqlite");
   const sqlite = getSqliteSync();
   if (!sqlite?.DatabaseSync || !existsSync(dbPath)) return map;
+  const sig = sqliteFileSig(dbPath);
+  const hit = zcodeProjectIndexCache.get(dbPath);
+  if (hit && hit.sig === sig) return hit.map;
   let db = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const rows = db
       .prepare(
-        "SELECT task_id, workspace_path, root_path, title, updated_at FROM tasks WHERE deleted = 0 ORDER BY updated_at DESC LIMIT 300"
+        "SELECT task_id, workspace_path, root_path, title, updated_at FROM tasks WHERE deleted = 0 ORDER BY updated_at DESC LIMIT 600"
       )
       .all();
     for (const row of rows) {
@@ -349,6 +388,8 @@ export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
         updatedAtMs: Number(row.updated_at) || 0,
       });
     }
+    if (zcodeProjectIndexCache.size > 12) zcodeProjectIndexCache.clear();
+    zcodeProjectIndexCache.set(dbPath, { sig, map });
   } catch {
     // Optional ZCode index.
   } finally {
@@ -361,6 +402,9 @@ export function readZCodeProjectIndexMap(homeDir = os.homedir()) {
 
 function readCodexProjectEntries(homeDir) {
   const entries = [];
+  for (const item of readCodexSqliteProjects(homeDir)) {
+    entries.push(item);
+  }
   const statePath = path.join(homeDir, ".codex", ".codex-global-state.json");
   if (existsSync(statePath)) {
     try {
@@ -677,9 +721,17 @@ export function discoverAgentProjects({
   };
 
   const addRecord = (rawPath, { engine = "", source = "", updatedAtMs = 0, sessionCountDelta = 0 } = {}) => {
-    const resolved = resolveExistingDirectory(rawPath);
+    const cleaned = stripExtendedPathPrefix(rawPath);
+    if (!cleaned || isDriveOrFilesystemRoot(cleaned)) return;
+    const isExplicit = source === "localmcp_registry" || source === "allowed_root_repo";
+
+    const canon = resolveCanonicalGitProject(cleaned);
+    const candidatePath = canon.isWorktree && canon.canonicalPath ? canon.canonicalPath : cleaned;
+    const resolved = resolveExistingDirectory(candidatePath);
     if (!resolved) return;
-    if (/[\\/](?:draft-[a-f0-9-]+|AppData[\\/]Local[\\/]Temp|default-workspace)$/i.test(resolved)) {
+
+    const isGitRepo = canon.isGitRepo || existsSync(path.join(resolved, ".git"));
+    if (isNoiseProjectPath(resolved, { isGitRepo, isExplicitRegistry: isExplicit })) {
       return;
     }
     const key = normalizeProjectPathKey(resolved);
@@ -693,6 +745,7 @@ export function discoverAgentProjects({
         path: resolved,
         engines: new Set(),
         sources: new Set(),
+        worktrees: new Map(),
         sessionCount: 0,
         lastActiveMs: 0,
         inAllowedRoots: isInsideAllowed(resolved),
@@ -701,6 +754,15 @@ export function discoverAgentProjects({
     }
     if (engine) rec.engines.add(engine);
     if (source) rec.sources.add(source);
+    if (canon.isWorktree && canon.worktreeName) {
+      const wtResolved = resolveExistingDirectory(cleaned);
+      if (wtResolved) {
+        const wtKey = normalizeProjectPathKey(wtResolved);
+        if (wtKey && !rec.worktrees.has(wtKey)) {
+          rec.worktrees.set(wtKey, { name: canon.worktreeName, path: wtResolved });
+        }
+      }
+    }
     if (sessionCountDelta > 0) rec.sessionCount += sessionCountDelta;
     if (updatedAtMs > rec.lastActiveMs) rec.lastActiveMs = updatedAtMs;
   };
@@ -767,14 +829,45 @@ export function discoverAgentProjects({
     }
   }
 
+  const sessionByCwd = new Map();
   for (const s of Array.isArray(sessions) ? sessions : []) {
-    if (s?.cwd) {
-      addRecord(s.cwd, {
-        engine: s.engine || "",
+    const rawCwd = stripExtendedPathPrefix(s?.cwd || "");
+    if (!rawCwd) continue;
+    const cwdKey = PLATFORM === "win32" ? rawCwd.toLowerCase() : rawCwd;
+    let agg = sessionByCwd.get(cwdKey);
+    if (!agg) {
+      agg = { cwd: rawCwd, engines: new Set(), count: 0, maxTs: 0 };
+      sessionByCwd.set(cwdKey, agg);
+    }
+    if (s.engine) agg.engines.add(s.engine);
+    agg.count += 1;
+    const ts = Number(s.mtimeMs) || Date.parse(s.updatedAt || 0) || 0;
+    if (ts > agg.maxTs) agg.maxTs = ts;
+  }
+  for (const agg of sessionByCwd.values()) {
+    const engines = Array.from(agg.engines);
+    if (engines.length <= 1) {
+      addRecord(agg.cwd, {
+        engine: engines[0] || "",
         source: "discovered_session",
-        updatedAtMs: Date.parse(s.updatedAt || 0) || 0,
-        sessionCountDelta: 1,
+        updatedAtMs: agg.maxTs,
+        sessionCountDelta: agg.count,
       });
+    } else {
+      addRecord(agg.cwd, {
+        engine: engines[0],
+        source: "discovered_session",
+        updatedAtMs: agg.maxTs,
+        sessionCountDelta: agg.count,
+      });
+      for (let i = 1; i < engines.length; i += 1) {
+        addRecord(agg.cwd, {
+          engine: engines[i],
+          source: "discovered_session",
+          updatedAtMs: agg.maxTs,
+          sessionCountDelta: 0,
+        });
+      }
     }
   }
 
@@ -801,6 +894,7 @@ export function discoverAgentProjects({
         sources: Array.from(rec.sources).sort(),
         sessionCount: rec.sessionCount,
         inAllowedRoots: rec.inAllowedRoots,
+        ...(rec.worktrees.size > 0 ? { worktrees: Array.from(rec.worktrees.values()) } : {}),
         ...(git ? { branch: git.branchName, gitRoot: git.gitRoot, originUrl: git.gitOriginUrl || undefined } : {}),
         ...(rec.lastActiveMs ? { lastActiveAt: new Date(rec.lastActiveMs).toISOString() } : {}),
       };

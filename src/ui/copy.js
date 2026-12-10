@@ -285,6 +285,15 @@ const ZH_COPY = Object.freeze({
     shellEmpty: "点击「新建终端」启动一个可断线重连的保活 Shell",
     shellCopied: "已复制终端输出",
     shellCopy: "复制",
+    viewByProject: "按项目",
+    viewByRecent: "按时间",
+    ungroupedProject: "其他会话",
+    loadMore: "显示更多",
+    loadingMore: "加载中...",
+    remainingCount: "还有 {n} 条",
+    newInProject: "在此项目新建会话",
+    selectEnginePlaceholder: "搜索可用工具...",
+    selectProjectPlaceholder: "搜索项目名或路径...",
   },
   desktop: {
     win: {
@@ -1109,6 +1118,15 @@ const EN_COPY = Object.freeze({
     shellEmpty: "Click 'New Shell' to start a persistent keep-alive shell",
     shellCopied: "Copied terminal output",
     shellCopy: "Copy",
+    viewByProject: "Projects",
+    viewByRecent: "Recent",
+    ungroupedProject: "Other Sessions",
+    loadMore: "Show more",
+    loadingMore: "Loading...",
+    remainingCount: "{n} more",
+    newInProject: "New session in this project",
+    selectEnginePlaceholder: "Search engine...",
+    selectProjectPlaceholder: "Search project or path...",
   },
   desktop: {
     win: {
@@ -1933,6 +1951,15 @@ const JA_COPY = Object.freeze({
     shellEmpty: "「新規シェル」で切断後も維持されるターミナルを起動できます",
     shellCopied: "出力をコピーしました",
     shellCopy: "コピー",
+    viewByProject: "プロジェクト",
+    viewByRecent: "時系列",
+    ungroupedProject: "その他のセッション",
+    loadMore: "もっと見る",
+    loadingMore: "読み込み中...",
+    remainingCount: "残り {n} 件",
+    newInProject: "このプロジェクトで新規作成",
+    selectEnginePlaceholder: "ツールを検索...",
+    selectProjectPlaceholder: "プロジェクト・パスを検索...",
   },
   desktop: {
     win: {

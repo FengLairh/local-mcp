@@ -16,9 +16,33 @@ import {
 import { isPidAlive, isUuid, killProcessTree } from "../agents/providers.js";
 import { sanitizeSensitiveText } from "../agents/store.js";
 import { listArmedEngineSessions, readArmedEngineSession, readArmedZCodeSession } from "../agents/zcode-inbox.js";
+import {
+  cleanToolOutput as cleanToolOutputBase,
+  convertDshExtraEvent,
+  extractExitCode,
+  normalizeToolStep as normalizeToolStepBase,
+  unwrapStructuredToolOutput,
+} from "./tool-normalizer.js";
+import {
+  buildFastDshIndexEntries,
+  hydrateDshEntryIfNeeded,
+  listAllCodexRolloutFiles,
+  loadCodexThreadHistoryItems,
+  paginateSessionsIndex,
+  readCodexSqliteThreads,
+} from "./session-index.js";
 
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
-const MAX_SESSIONS_PER_ENGINE = 24;
+const MAX_SESSIONS_PER_ENGINE = 500;
+const DAY_MS = 86_400_000;
+
+function cleanToolOutput(rawOutput) {
+  return cleanToolOutputBase(rawOutput, sanitizeSensitiveText);
+}
+
+function normalizeToolStep(raw, cwd = "") {
+  return normalizeToolStepBase(raw, cwd, { sanitize: sanitizeSensitiveText });
+}
 
 function readByteSlice(filePath, offset, length) {
   let fd = -1;
@@ -112,391 +136,6 @@ function extractContentText(content) {
     }
   }
   return parts.join("\n");
-}
-
-const DETAIL_PRIORITY_KEYS = [
-  "description",
-  "title",
-  "objective",
-  "task",
-  "question",
-  "command",
-  "cmd",
-  "script",
-  "query",
-  "queries",
-  "pattern",
-  "url",
-  "file_path",
-  "TargetFile",
-  "AbsolutePath",
-  "DirectoryPath",
-  "SearchPath",
-  "SearchDirectory",
-  "path",
-  "target",
-  "agent",
-  "action",
-  "prompt",
-  "message",
-];
-
-function classifyToolVariant(rawName) {
-  const raw = String(rawName || "tool").trim();
-  const base = raw.includes(":") ? raw.split(":").pop() : raw.includes("__") ? raw.split("__").pop() : raw;
-  const n = base.toLowerCase();
-
-  if (
-    n === "read" ||
-    n === "read_file" ||
-    n === "read_image" ||
-    n === "view_file" ||
-    n === "list_directory" ||
-    n === "list_dir" ||
-    n === "computer_status" ||
-    n.endsWith("_inspect") ||
-    n === "get_goal" ||
-    n === "schedule_list" ||
-    n === "schedule_view" ||
-    n === "job_list" ||
-    n === "job_output" ||
-    n === "terminal_read" ||
-    n === "terminal_list"
-  ) {
-    return "read";
-  }
-  if (
-    n === "edit" ||
-    n === "edit_file" ||
-    n === "apply_patch" ||
-    n === "replace_file_content" ||
-    n === "multi_replace_file_content" ||
-    n === "multi_edit" ||
-    n === "notebook_edit" ||
-    n === "delete_file" ||
-    n === "move_file"
-  ) {
-    return "edit";
-  }
-  if (n === "write" || n === "write_file" || n === "write_to_file" || n === "transfer_file") {
-    return "write";
-  }
-  if (
-    n === "bash" ||
-    n === "pwsh" ||
-    n === "shell" ||
-    n === "run_shell" ||
-    n === "run_powershell" ||
-    n === "run_command" ||
-    n === "exec_command" ||
-    n === "write_stdin" ||
-    n === "local_shell_call" ||
-    n === "code_diagnostics" ||
-    n === "run_code" ||
-    n === "cua_run_code" ||
-    n === "terminal_open"
-  ) {
-    return "bash";
-  }
-  if (
-    n === "grep" ||
-    n === "glob" ||
-    n === "search_files" ||
-    n === "find_by_name" ||
-    n === "grep_search" ||
-    n === "cache_search"
-  ) {
-    return "search";
-  }
-  if (
-    n === "web_search" ||
-    n === "web_fetch" ||
-    n === "multi_search" ||
-    n === "platform_search" ||
-    n === "advanced_search" ||
-    n === "domain_search" ||
-    n === "video_search" ||
-    n === "research" ||
-    n === "weather" ||
-    n === "search" ||
-    n === "browse"
-  ) {
-    return "web";
-  }
-  if (
-    n === "subagent" ||
-    n === "subagent_fork" ||
-    n.startsWith("agent_") ||
-    n === "send_message" ||
-    n === "list_agents" ||
-    n === "wait_agent" ||
-    n === "spawn_teammate" ||
-    n === "workflow" ||
-    n === "invoke_subagent"
-  ) {
-    return "agent";
-  }
-  if (n === "todo_write" || n === "update_plan" || n === "create_goal" || n === "update_goal") {
-    return "todo";
-  }
-  if (n === "ask_user_question" || n === "ask_question" || n === "request_user_input") {
-    return "ask";
-  }
-  return "others";
-}
-
-function parseArgsSafe(rawArgs) {
-  if (!rawArgs) return { obj: null, rawText: "" };
-  if (typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
-    try {
-      return { obj: rawArgs, rawText: JSON.stringify(rawArgs, null, 2) };
-    } catch {
-      return { obj: rawArgs, rawText: "" };
-    }
-  }
-  const str = String(rawArgs).trim();
-  if (!str) return { obj: null, rawText: "" };
-  if (str.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(str);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return { obj: parsed, rawText: str };
-      }
-    } catch {}
-  }
-  return { obj: null, rawText: str };
-}
-
-function formatCompactPath(filePath, cwd = "") {
-  const raw = String(filePath || "").trim();
-  if (!raw) return "";
-  const normRaw = raw.replace(/\\/g, "/");
-  const normCwd = String(cwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
-  if (normCwd && normRaw.toLowerCase().startsWith(`${normCwd.toLowerCase()}/`)) {
-    return normRaw.slice(normCwd.length + 1);
-  }
-  const parts = normRaw.split("/").filter(Boolean);
-  if (parts.length <= 3) return normRaw;
-  return `.../${parts.slice(-3).join("/")}`;
-}
-
-function extractPatchMeta(patchText, cwd = "") {
-  const lines = String(patchText || "").replace(/\r\n/g, "\n").split("\n");
-  const files = [];
-  let added = 0;
-  let removed = 0;
-  for (const line of lines) {
-    const m1 = line.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/);
-    const m2 = !m1 ? line.match(/^\+\+\+\s+(?:b\/)?(.+)$/) : null;
-    const target = (m1?.[1] || m2?.[1] || "").trim();
-    if (target && target !== "/dev/null") {
-      const cleanTarget = formatCompactPath(target, cwd);
-      if (cleanTarget && !files.includes(cleanTarget)) files.push(cleanTarget);
-    }
-    if (line.startsWith("+") && !line.startsWith("+++")) added += 1;
-    else if (line.startsWith("-") && !line.startsWith("---")) removed += 1;
-  }
-  return {
-    files,
-    added,
-    removed,
-    preview: lines.slice(0, 48).join("\n").slice(0, 1600),
-  };
-}
-
-function buildEditDiffPreview(oldStr, newStr) {
-  const oldLines = String(oldStr || "").replace(/\r\n/g, "\n").split("\n");
-  const newLines = String(newStr || "").replace(/\r\n/g, "\n").split("\n");
-  const removed = oldStr ? oldLines.length : 0;
-  const added = newStr ? newLines.length : 0;
-  const previewLines = [];
-  for (const l of oldLines.slice(0, 18)) previewLines.push(`-${l}`);
-  if (oldLines.length > 18) previewLines.push(`... (-${oldLines.length - 18} lines)`);
-  for (const l of newLines.slice(0, 22)) previewLines.push(`+${l}`);
-  if (newLines.length > 22) previewLines.push(`... (+${newLines.length - 22} lines)`);
-  return {
-    added,
-    removed,
-    preview: previewLines.join("\n").slice(0, 1600),
-  };
-}
-
-function extractExitCode(outputText, metaDetail = "") {
-  const combined = `${metaDetail || ""}\n${outputText || ""}`;
-  const m =
-    combined.match(/\[exit code:\s*(-?\d+)\]/i) ||
-    combined.match(/\bexit code:\s*(-?\d+)\b/i) ||
-    combined.match(/Process exited with code\s+(-?\d+)/i) ||
-    combined.match(/"exit_?code"\s*:\s*(-?\d+)/i);
-  if (!m) return null;
-  const code = Number(m[1]);
-  return Number.isFinite(code) ? code : null;
-}
-
-function cleanToolOutput(rawOutput) {
-  let txt = String(rawOutput || "");
-  if (!txt) return "";
-  // Unwrap DSH <path>...<content> wrapper cleanly if present
-  const contentMatch = txt.match(/<content>\n?([\s\S]*?)(?:\n?\(End of file[^\n]*\))?\s*<\/content>/i);
-  if (contentMatch) txt = contentMatch[1];
-  txt = sanitizeSensitiveText(txt).trim();
-  if (txt.length <= 1600) return txt;
-  return `${txt.slice(0, 900)}\n...\n${txt.slice(-600)}`;
-}
-
-function normalizeToolStep(raw, cwd = "") {
-  const rawName = String(raw.name || "tool").trim();
-  const shortName = rawName.includes("__") ? rawName.split("__").pop() : rawName;
-  const variant = classifyToolVariant(shortName);
-  const { obj, rawText } = parseArgsSafe(raw.arguments ?? raw.detail ?? "");
-
-  let summary = "";
-  let suffix = "";
-  let diffAdded = 0;
-  let diffRemoved = 0;
-  let inputPreview = "";
-  let isDiff = false;
-
-  if (variant === "read") {
-    const p = obj?.file_path || obj?.path || obj?.AbsolutePath || obj?.DirectoryPath || "";
-    summary = formatCompactPath(p, cwd);
-    const start = obj?.offset ?? obj?.startLine ?? obj?.StartLine;
-    const limit = obj?.limit ?? obj?.maxLines;
-    const end = obj?.endLine ?? obj?.EndLine ?? (start && limit ? Number(start) + Number(limit) - 1 : null);
-    if (start && end) suffix = `L${start}-${end}`;
-    else if (start) suffix = `L${start}+`;
-  } else if (variant === "edit") {
-    const patchStr = obj?.patch || (!obj && rawText.includes("*** Begin Patch") ? rawText : "");
-    if (patchStr) {
-      const pm = extractPatchMeta(patchStr, cwd);
-      summary = pm.files.slice(0, 2).join(", ") + (pm.files.length > 2 ? ` +${pm.files.length - 2}` : "");
-      diffAdded = pm.added;
-      diffRemoved = pm.removed;
-      inputPreview = pm.preview;
-      isDiff = true;
-    } else {
-      const p = obj?.file_path || obj?.path || obj?.TargetFile || "";
-      summary = formatCompactPath(p, cwd);
-      const oldS = obj?.old_string ?? obj?.TargetContent ?? "";
-      const newS = obj?.new_string ?? obj?.ReplacementContent ?? obj?.content ?? "";
-      if (oldS || newS) {
-        const dm = buildEditDiffPreview(oldS, newS);
-        diffAdded = dm.added;
-        diffRemoved = dm.removed;
-        inputPreview = dm.preview;
-        isDiff = true;
-      } else if (Array.isArray(obj?.edits) && obj.edits.length > 0) {
-        suffix = `${obj.edits.length} edits`;
-        const dm = buildEditDiffPreview(obj.edits[0].old_string || "", obj.edits[0].new_string || "");
-        diffAdded = dm.added;
-        diffRemoved = dm.removed;
-        inputPreview = dm.preview;
-        isDiff = true;
-      }
-    }
-  } else if (variant === "write") {
-    const p = obj?.file_path || obj?.path || obj?.TargetFile || "";
-    summary = formatCompactPath(p, cwd);
-    if (typeof obj?.content === "string" || typeof obj?.Content === "string") {
-      const body = obj.content ?? obj.Content;
-      diffAdded = body.split(/\r?\n/).length;
-      inputPreview = body.slice(0, 1200);
-    }
-  } else if (variant === "bash") {
-    const cmd =
-      obj?.command ||
-      obj?.cmd ||
-      obj?.script ||
-      obj?.CommandLine ||
-      (Array.isArray(obj?.command) ? obj.command.join(" ") : "") ||
-      (!obj ? rawText : "");
-    const cmdStr = Array.isArray(cmd) ? cmd.join(" ") : String(cmd || "").trim();
-    const desc = String(obj?.description || obj?.intent || "").trim();
-    summary = (desc || cmdStr.replace(/\s+/g, " ")).slice(0, 140);
-    if (cmdStr) inputPreview = `$ ${cmdStr.slice(0, 1200)}`;
-  } else if (variant === "search") {
-    const pat = obj?.pattern || obj?.query || obj?.Pattern || obj?.Query || "";
-    const target = formatCompactPath(obj?.path || obj?.SearchPath || obj?.SearchDirectory || "", cwd);
-    summary = String(pat || target || "").slice(0, 120);
-    if (pat && target) suffix = target;
-  } else if (variant === "web") {
-    if (Array.isArray(obj?.queries) && obj.queries.length > 0) {
-      summary = obj.queries.join(", ").slice(0, 130);
-    } else if (obj?.query || obj?.question) {
-      summary = String(obj.query || obj.question).slice(0, 130);
-    } else if (obj?.url) {
-      summary = String(obj.url).replace(/^https?:\/\//i, "").slice(0, 120);
-    }
-  } else if (variant === "todo" && Array.isArray(obj?.todos)) {
-    const done = obj.todos.filter((t) => t?.status === "completed").length;
-    const active = obj.todos.find((t) => t?.status === "in_progress");
-    summary = active?.content ? String(active.content).slice(0, 110) : `${done}/${obj.todos.length}`;
-    if (active?.content) suffix = `${done}/${obj.todos.length}`;
-    inputPreview = obj.todos
-      .map((t) => `[${t?.status === "completed" ? "x" : t?.status === "in_progress" ? "/" : " "}] ${t?.content || ""}`)
-      .join("\n")
-      .slice(0, 1200);
-  } else if (variant === "ask" && Array.isArray(obj?.questions) && obj.questions[0]?.question) {
-    summary = String(obj.questions[0].question).slice(0, 130);
-  }
-
-  if (!summary && obj) {
-    for (const k of DETAIL_PRIORITY_KEYS) {
-      const val = obj[k];
-      if (typeof val === "string" && val.trim()) {
-        summary = val.replace(/\s+/g, " ").trim().slice(0, 130);
-        break;
-      } else if (Array.isArray(val) && val.length > 0 && typeof val[0] === "string") {
-        summary = val.join(", ").slice(0, 130);
-        break;
-      }
-    }
-  }
-  if (!summary) {
-    summary = (!obj && rawText ? rawText.replace(/\s+/g, " ").slice(0, 120) : "") || shortName;
-  }
-
-  if (!inputPreview && rawText) {
-    if (obj) {
-      try {
-        inputPreview = sanitizeSensitiveText(JSON.stringify(obj, null, 2)).slice(0, 1200);
-      } catch {
-        inputPreview = sanitizeSensitiveText(rawText).slice(0, 1200);
-      }
-    } else {
-      inputPreview = sanitizeSensitiveText(rawText).slice(0, 1200);
-    }
-  } else if (inputPreview) {
-    inputPreview = sanitizeSensitiveText(inputPreview);
-  }
-
-  const outputPreview = cleanToolOutput(raw.output || "");
-  const exitCode = raw.exitCode !== undefined && raw.exitCode !== null
-    ? Number(raw.exitCode)
-    : extractExitCode(raw.output || "", raw.metaDetail || "");
-
-  let status = raw.status || "ok";
-  if (raw.isError || (exitCode !== null && exitCode !== 0)) {
-    status = "error";
-  }
-
-  return {
-    stepKind: "tool",
-    id: String(raw.id || ""),
-    name: shortName,
-    variant,
-    summary: sanitizeSensitiveText(summary),
-    suffix: sanitizeSensitiveText(suffix),
-    diffAdded,
-    diffRemoved,
-    exitCode,
-    durationMs: Number.isFinite(raw.durationMs) && raw.durationMs > 0 ? Math.round(raw.durationMs) : 0,
-    status,
-    isDiff,
-    inputPreview,
-    outputPreview,
-    time: raw.time || "",
-  };
 }
 
 function summarizeThinkingPreview(text) {
@@ -661,10 +300,150 @@ function withSummaryCache(cacheKey, mtimeMs, needFull, compute) {
   }
   const result = compute();
   if (!needFull && result) {
-    if (SUMMARY_CACHE.size > 400) SUMMARY_CACHE.clear();
+    if (SUMMARY_CACHE.size > 4000) {
+      let drop = 500;
+      for (const k of SUMMARY_CACHE.keys()) {
+        SUMMARY_CACHE.delete(k);
+        if (--drop <= 0) break;
+      }
+    }
     SUMMARY_CACHE.set(cacheKey, { mtimeMs, summary: { ...result } });
   }
   return result;
+}
+
+function parseSingleAntigravityDir(d, wsInfo, needFull = false) {
+  return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
+    const win = readJsonLinesWindow(d.logFile, {
+      headBytes: 32768,
+      tailBytes: needFull ? 163840 : 32768,
+    });
+    let title = "";
+    for (const line of win.headLines) {
+      try {
+        const obj = JSON.parse(line);
+        if (obj.source === "USER" || obj.type === "USER_INPUT" || (obj.type === "GENERIC" && obj.source === "USER")) {
+          title = summarizeTitle(obj.content);
+          if (title) break;
+        }
+      } catch {}
+    }
+
+    const entries = [];
+    for (const line of win.tailLines) {
+      try { entries.push(JSON.parse(line)); } catch {}
+    }
+    const last = entries[entries.length - 1];
+    const ageMs = Date.now() - win.mtimeMs;
+    let status = "ready";
+    let preview = "";
+
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const c = stripInjectedXml(entries[i]?.content || "");
+      if (c) {
+        preview = c.replace(/\s+/g, " ").slice(0, 140);
+        break;
+      }
+    }
+
+    if (last) {
+      const toolCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
+      const hasAsk = toolCalls.some((tc) => tc?.name === "ask_question");
+      if (hasAsk && ageMs < 86_400_000) {
+        status = "waiting";
+      } else if (
+        ageMs < ACTIVE_MTIME_WINDOW_MS &&
+        !(last.type === "PLANNER_RESPONSE" && toolCalls.length === 0 && last.status === "DONE")
+      ) {
+        status = "running";
+      }
+    }
+
+    let timeline = undefined;
+    if (needFull) {
+      const rawItems = [];
+      const toolMap = new Map();
+      for (const e of entries) {
+        const time = e.created_at || "";
+        if (e.source === "USER" || e.type === "USER_INPUT") {
+          rawItems.push({ kind: "user", text: e.content || "", time });
+        } else if (e.type === "PLANNER_RESPONSE") {
+          if (e.thought || e.thinking) {
+            rawItems.push({ kind: "thinking", text: e.thought || e.thinking, time });
+          }
+          const tcs = Array.isArray(e.tool_calls) ? e.tool_calls : [];
+          if (e.content) {
+            rawItems.push({
+              kind: "assistant",
+              text: e.content,
+              isStageReply: tcs.length > 0,
+              time,
+            });
+          }
+          for (const tc of tcs) {
+            const step = normalizeToolStep(
+              {
+                id: tc?.id || "",
+                name: tc?.name || "tool",
+                arguments: tc?.args ?? tc?.arguments ?? "",
+                time,
+              },
+              wsInfo?.cwd || ""
+            );
+            rawItems.push({ kind: "tool", ...step });
+            if (step.id) toolMap.set(step.id, step);
+          }
+        } else if ((e.type === "TOOL_RESPONSE" || e.source === "TOOL") && e.tool_call_id) {
+          const target = toolMap.get(String(e.tool_call_id));
+          if (target) {
+            const unwrapped = unwrapStructuredToolOutput(e.content || e.output || "");
+            target.outputPreview = cleanToolOutput(unwrapped.text);
+            const code = unwrapped.exitCode !== null ? unwrapped.exitCode : extractExitCode(unwrapped.text);
+            if (code !== null) {
+              target.exitCode = code;
+              if (code !== 0) target.status = "error";
+            }
+            if (e.is_error || e.status === "ERROR") target.status = "error";
+          }
+        }
+      }
+      timeline = foldTimelineItems(rawItems, { sessionStatus: status, cwd: wsInfo?.cwd || "" });
+    }
+
+    if (!title) title = summarizeTitle(preview, `会话 ${d.id.slice(0, 8)}`);
+
+    const resolvedCwd = wsInfo?.cwd || "";
+    return {
+      id: `antigravity:${d.id}`,
+      sessionId: d.id,
+      engine: "antigravity",
+      title,
+      cwd: resolvedCwd,
+      ...(wsInfo?.projectName ? { projectName: wsInfo.projectName } : resolvedCwd ? { projectName: path.basename(resolvedCwd) } : {}),
+      status,
+      updatedAt: new Date(win.mtimeMs).toISOString(),
+      mtimeMs: win.mtimeMs,
+      preview,
+      canReply: true,
+      canStop: false,
+      timeline,
+    };
+  });
+}
+
+function loadAntigravitySessionDetail(homeDir, sessionId) {
+  const full = path.join(homeDir, ".gemini", "antigravity", "brain", sessionId);
+  const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
+  const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
+  const logFile = existsSync(logCompact) ? logCompact : existsSync(logFull) ? logFull : "";
+  if (!logFile) return null;
+  try {
+    const st = statSync(logFile);
+    const wsMap = readAntigravityWorkspaceMap(homeDir);
+    return parseSingleAntigravityDir({ id: sessionId, full, logFile, mtimeMs: st.mtimeMs }, wsMap.get(sessionId), true);
+  } catch {
+    return null;
+  }
 }
 
 // 1. Antigravity scanner
@@ -691,153 +470,37 @@ export function scanAntigravitySessions(homeDir, detailTargetId = "") {
   }
 
   const wsMap = readAntigravityWorkspaceMap(homeDir);
-  return dirs.map((d) => {
+  return dirs.map((d, idx) => {
     const wsInfo = wsMap.get(d.id);
     const needFull = detailTargetId === `antigravity:${d.id}`;
-    return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
-      const win = readJsonLinesWindow(d.logFile, {
-        headBytes: 32768,
-        tailBytes: needFull ? 163840 : 32768,
-      });
-      let title = "";
-      for (const line of win.headLines) {
-        try {
-          const obj = JSON.parse(line);
-          if (obj.source === "USER" || obj.type === "USER_INPUT" || (obj.type === "GENERIC" && obj.source === "USER")) {
-            title = summarizeTitle(obj.content);
-            if (title) break;
-          }
-        } catch {}
+    if (!needFull && idx >= 48) {
+      const hit = SUMMARY_CACHE.get(`ag:${d.logFile}`);
+      if (hit && hit.mtimeMs === d.mtimeMs) {
+        return { ...hit.summary };
       }
-
-      const entries = [];
-      for (const line of win.tailLines) {
-        try { entries.push(JSON.parse(line)); } catch {}
-      }
-      const last = entries[entries.length - 1];
-      const ageMs = Date.now() - win.mtimeMs;
-      let status = "ready";
-      let preview = "";
-
-      for (let i = entries.length - 1; i >= 0; i--) {
-        const c = stripInjectedXml(entries[i]?.content || "");
-        if (c) {
-          preview = c.replace(/\s+/g, " ").slice(0, 140);
-          break;
-        }
-      }
-
-      if (last) {
-        const toolCalls = Array.isArray(last.tool_calls) ? last.tool_calls : [];
-        const hasAsk = toolCalls.some((tc) => tc?.name === "ask_question");
-        if (hasAsk && ageMs < 86_400_000) {
-          status = "waiting";
-        } else if (
-          ageMs < ACTIVE_MTIME_WINDOW_MS &&
-          !(last.type === "PLANNER_RESPONSE" && toolCalls.length === 0 && last.status === "DONE")
-        ) {
-          status = "running";
-        }
-      }
-
-      let timeline = undefined;
-      if (needFull) {
-        const rawItems = [];
-        const toolMap = new Map();
-        for (const e of entries) {
-          const time = e.created_at || "";
-          if (e.source === "USER" || e.type === "USER_INPUT") {
-            rawItems.push({ kind: "user", text: e.content || "", time });
-          } else if (e.type === "PLANNER_RESPONSE") {
-            if (e.thought || e.thinking) {
-              rawItems.push({ kind: "thinking", text: e.thought || e.thinking, time });
-            }
-            const tcs = Array.isArray(e.tool_calls) ? e.tool_calls : [];
-            if (e.content) {
-              rawItems.push({
-                kind: "assistant",
-                text: e.content,
-                isStageReply: tcs.length > 0,
-                time,
-              });
-            }
-            for (const tc of tcs) {
-              const step = normalizeToolStep(
-                {
-                  id: tc?.id || "",
-                  name: tc?.name || "tool",
-                  arguments: tc?.args ?? tc?.arguments ?? "",
-                  time,
-                },
-                ""
-              );
-              rawItems.push({ kind: "tool", ...step });
-              if (step.id) toolMap.set(step.id, step);
-            }
-          } else if ((e.type === "TOOL_RESPONSE" || e.source === "TOOL") && e.tool_call_id) {
-            const target = toolMap.get(String(e.tool_call_id));
-            if (target) {
-              target.outputPreview = cleanToolOutput(e.content || e.output || "");
-              if (e.is_error || e.status === "ERROR") target.status = "error";
-            }
-          }
-        }
-        timeline = foldTimelineItems(rawItems, { sessionStatus: status });
-      }
-
-      if (!title) title = summarizeTitle(preview, `会话 ${d.id.slice(0, 8)}`);
-
       const resolvedCwd = wsInfo?.cwd || "";
       return {
         id: `antigravity:${d.id}`,
         sessionId: d.id,
         engine: "antigravity",
-        title,
+        title: wsInfo?.projectName ? `${wsInfo.projectName} · ${d.id.slice(0, 8)}` : `会话 ${d.id.slice(0, 8)}`,
         cwd: resolvedCwd,
         ...(wsInfo?.projectName ? { projectName: wsInfo.projectName } : resolvedCwd ? { projectName: path.basename(resolvedCwd) } : {}),
-        status,
-        updatedAt: new Date(win.mtimeMs).toISOString(),
-        mtimeMs: win.mtimeMs,
-        preview,
+        status: "ready",
+        updatedAt: new Date(d.mtimeMs).toISOString(),
+        mtimeMs: d.mtimeMs,
+        preview: "",
         canReply: true,
         canStop: false,
-        timeline,
       };
-    });
+    }
+    return parseSingleAntigravityDir(d, wsInfo, needFull);
   });
 }
 
-// 2. Codex scanner (handles 100MB+ rollout JSONL via bounded byte slices)
+// 2. Codex scanner (handles SQLite threads + 100MB+ rollout JSONL sorted strictly by mtime)
 function listRecentCodexFiles(codexRoot, limit = MAX_SESSIONS_PER_ENGINE) {
-  const out = [];
-  if (!existsSync(codexRoot)) return out;
-  try {
-    const years = readdirSync(codexRoot).filter((x) => /^\d{4}$/.test(x)).sort().reverse();
-    for (const y of years) {
-      const yDir = path.join(codexRoot, y);
-      const months = readdirSync(yDir).filter((x) => /^\d{2}$/.test(x)).sort().reverse();
-      for (const m of months) {
-        const mDir = path.join(yDir, m);
-        const days = readdirSync(mDir).filter((x) => /^\d{2}$/.test(x)).sort().reverse();
-        for (const d of days) {
-          const dDir = path.join(mDir, d);
-          const files = readdirSync(dDir)
-            .filter((f) => f.endsWith(".jsonl"))
-            .map((f) => {
-              const full = path.join(dDir, f);
-              const st = statSync(full);
-              return { full, name: f, mtimeMs: st.mtimeMs };
-            })
-            .sort((a, b) => b.mtimeMs - a.mtimeMs);
-          for (const item of files) {
-            out.push(item);
-            if (out.length >= limit) return out;
-          }
-        }
-      }
-    }
-  } catch {}
-  return out;
+  return listAllCodexRolloutFiles(codexRoot).slice(0, limit);
 }
 
 function extractCodexHeadMeta(filePath, fileName) {
@@ -853,190 +516,289 @@ function extractCodexHeadMeta(filePath, fileName) {
   return { sessionId, cwd };
 }
 
+function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = {}) {
+  const fullId = `codex:${sessionId}`;
+  return withSummaryCache(`codex:${fileInfo.full}`, fileInfo.mtimeMs, needFull, () => {
+    const headChunk = readByteSlice(fileInfo.full, 0, 229376).text;
+    const headLines = headChunk.split(/\r?\n/);
+    headLines.pop();
+    const tailBytes = needFull ? 262144 : 65536;
+    const tailSlice = readByteSlice(fileInfo.full, -tailBytes, tailBytes);
+    const tailLines = tailSlice.text.split(/\r?\n/);
+    if (tailSlice.truncatedHead) tailLines.shift();
+
+    let title = "";
+    for (let idx = 1; idx < headLines.length; idx++) {
+      const line = headLines[idx];
+      if (!line) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
+          const cand = summarizeTitle(obj.payload.message);
+          if (cand) { title = cand; break; }
+        }
+        if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
+          const cand = summarizeTitle(extractContentText(obj.payload.content));
+          if (cand) { title = cand; break; }
+        }
+      } catch {}
+    }
+
+    let lastMeaningfulType = "";
+    let preview = "";
+    let model = "";
+    let contextTokens = 0;
+    let contextWindow = 0;
+    let quotaPct = null;
+    let quotaLabel = "";
+    const rawItems = [];
+    const callMap = new Map();
+
+    for (const line of tailLines) {
+      if (!line) continue;
+      try {
+        const obj = JSON.parse(line);
+        const time = obj.timestamp || "";
+        if (obj.type === "turn_context" && obj.payload) {
+          const m = obj.payload.model || obj.payload.collaboration_mode?.settings?.model;
+          if (m) model = String(m);
+        } else if (obj.type === "event_msg" && obj.payload?.type === "token_count") {
+          const info = obj.payload.info;
+          const lastU = info?.last_token_usage || info?.total_token_usage;
+          if (lastU && Number.isFinite(Number(lastU.total_tokens))) {
+            contextTokens = Number(lastU.total_tokens);
+          } else if (lastU && Number.isFinite(Number(lastU.input_tokens))) {
+            contextTokens = Number(lastU.input_tokens) + Number(lastU.cached_input_tokens || 0);
+          }
+          if (Number.isFinite(Number(info?.model_context_window)) && Number(info.model_context_window) > 0) {
+            contextWindow = Number(info.model_context_window);
+          }
+          const rl = obj.payload.rate_limits;
+          if (rl?.primary && Number.isFinite(Number(rl.primary.used_percent))) {
+            quotaPct = Math.round(Number(rl.primary.used_percent));
+            const sec = rl.secondary && Number.isFinite(Number(rl.secondary.used_percent))
+              ? ` / 7d ${Math.round(Number(rl.secondary.used_percent))}%`
+              : "";
+            quotaLabel = `5h ${quotaPct}%${sec}`;
+          }
+        } else if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
+          lastMeaningfulType = "task_complete";
+          if (obj.payload.last_agent_message) {
+            preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
+          }
+        } else if (obj.type === "response_item" && obj.payload) {
+          const p = obj.payload;
+          if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
+            const txt = extractContentText(p.content);
+            const clean = stripInjectedXml(txt);
+            if (clean) {
+              lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
+              preview = clean.replace(/\s+/g, " ").slice(0, 140);
+              if (!title && p.role === "user") title = summarizeTitle(clean);
+              if (needFull) {
+                rawItems.push({
+                  kind: p.role,
+                  text: clean,
+                  isStageReply: p.phase === "commentary",
+                  time,
+                });
+              }
+            }
+          } else if (p.type === "reasoning") {
+            lastMeaningfulType = "reasoning";
+            if (needFull && Array.isArray(p.summary)) {
+              const sTxt = p.summary
+                .map((s) => (typeof s?.text === "string" ? s.text : ""))
+                .filter(Boolean)
+                .join("\n");
+              if (sTxt) rawItems.push({ kind: "thinking", text: sTxt, time });
+            }
+          } else if (
+            p.type === "custom_tool_call" ||
+            p.type === "function_call" ||
+            p.type === "local_shell_call" ||
+            p.type === "web_search_call"
+          ) {
+            lastMeaningfulType = "tool_call";
+            if (needFull) {
+              const argsVal =
+                p.arguments ??
+                p.input ??
+                (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
+              const step = normalizeToolStep(
+                {
+                  id: p.call_id || p.id || "",
+                  name: p.name || (p.type === "local_shell_call" ? "local_shell_call" : p.type === "web_search_call" ? "web_search" : "tool"),
+                  arguments: argsVal,
+                  time,
+                },
+                cwd
+              );
+              rawItems.push({ kind: "tool", ...step });
+              if (step.id) callMap.set(step.id, step);
+            }
+          } else if (
+            needFull &&
+            (p.type === "custom_tool_call_output" ||
+              p.type === "function_call_output" ||
+              p.type === "local_shell_call_output")
+          ) {
+            const target = callMap.get(String(p.call_id || ""));
+            if (target) {
+              const unwrapped = unwrapStructuredToolOutput(p.output);
+              target.outputPreview = cleanToolOutput(unwrapped.text);
+              const code = unwrapped.exitCode !== null ? unwrapped.exitCode : extractExitCode(unwrapped.text);
+              if (code !== null) {
+                target.exitCode = code;
+                if (code !== 0) target.status = "error";
+              }
+              if (unwrapped.durationMs > 0 && !target.durationMs) {
+                target.durationMs = unwrapped.durationMs;
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+
+    const ageMs = Date.now() - fileInfo.mtimeMs;
+    const status =
+      ageMs < ACTIVE_MTIME_WINDOW_MS && lastMeaningfulType && lastMeaningfulType !== "task_complete"
+        ? "running"
+        : "ready";
+
+    if (!title) {
+      title = cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Codex ${sessionId.slice(0, 8)}`;
+    }
+
+    const usage =
+      model || contextTokens > 0 || contextWindow > 0 || quotaPct !== null
+        ? {
+            ...(model ? { model } : {}),
+            ...(contextTokens > 0 ? { contextTokens } : {}),
+            ...(contextWindow > 0 ? { contextWindow } : {}),
+            ...(quotaPct !== null ? { quotaPct, quotaLabel } : {}),
+          }
+        : undefined;
+
+    return {
+      id: fullId,
+      sessionId,
+      engine: "codex",
+      title,
+      cwd,
+      ...(cwd ? { projectName: path.basename(cwd) } : {}),
+      rolloutPath: fileInfo.full,
+      status,
+      updatedAt: new Date(fileInfo.mtimeMs).toISOString(),
+      mtimeMs: fileInfo.mtimeMs,
+      preview,
+      ...(usage ? { usage } : {}),
+      canReply: true,
+      canStop: false,
+      timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
+    };
+  });
+}
+
+function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null) {
+  let rolloutPath = existingMeta?.rolloutPath || "";
+  if (rolloutPath && !existsSync(rolloutPath)) rolloutPath = "";
+  if (!rolloutPath) {
+    const codexRoot = path.join(homeDir, ".codex", "sessions");
+    const files = listAllCodexRolloutFiles(codexRoot);
+    const match = files.find((f) => f.name.includes(sessionId)) || files.find((f) => extractCodexHeadMeta(f.full, f.name).sessionId === sessionId);
+    if (match) rolloutPath = match.full;
+  }
+
+  if (rolloutPath && existsSync(rolloutPath)) {
+    try {
+      const st = statSync(rolloutPath);
+      const headMeta = extractCodexHeadMeta(rolloutPath, path.basename(rolloutPath));
+      const parsed = parseCodexRolloutFile(
+        { full: rolloutPath, name: path.basename(rolloutPath), mtimeMs: st.mtimeMs },
+        { sessionId: headMeta.sessionId || sessionId, cwd: headMeta.cwd || existingMeta?.cwd || "", needFull: true }
+      );
+      if (parsed) {
+        return {
+          ...(existingMeta || {}),
+          ...parsed,
+          title: parsed.title || existingMeta?.title,
+        };
+      }
+    } catch {}
+  }
+
+  const base = existingMeta || readCodexSqliteThreads(homeDir, { limit: MAX_SESSIONS_PER_ENGINE }).find((r) => r.sessionId === sessionId);
+  if (!base) return null;
+  const rawItems = loadCodexThreadHistoryItems(homeDir, sessionId, base.cwd || "", {
+    sanitize: sanitizeSensitiveText,
+    stripInjectedXml,
+  });
+  return {
+    ...base,
+    timeline: Array.isArray(rawItems) ? foldTimelineItems(rawItems, { sessionStatus: base.status || "ready", cwd: base.cwd || "" }) : [],
+  };
+}
+
 export function scanCodexSessions(homeDir, detailTargetId = "") {
   const codexRoot = path.join(homeDir, ".codex", "sessions");
+  const sqliteRows = readCodexSqliteThreads(homeDir, { limit: MAX_SESSIONS_PER_ENGINE });
   const files = listRecentCodexFiles(codexRoot, MAX_SESSIONS_PER_ENGINE);
-  return files.map((f) => {
-    const { sessionId, cwd } = extractCodexHeadMeta(f.full, f.name);
-    const fullId = `codex:${sessionId}`;
-    const needFull = detailTargetId === fullId;
-    return withSummaryCache(`codex:${f.full}`, f.mtimeMs, needFull, () => {
-      const headChunk = readByteSlice(f.full, 0, 229376).text;
-      const headLines = headChunk.split(/\r?\n/);
-      headLines.pop();
-      const tailBytes = needFull ? 262144 : 65536;
-      const tailSlice = readByteSlice(f.full, -tailBytes, tailBytes);
-      const tailLines = tailSlice.text.split(/\r?\n/);
-      if (tailSlice.truncatedHead) tailLines.shift();
 
-      let title = "";
-      for (let idx = 1; idx < headLines.length; idx++) {
-        const line = headLines[idx];
-        if (!line) continue;
-        try {
-          const obj = JSON.parse(line);
-          if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
-            const cand = summarizeTitle(obj.payload.message);
-            if (cand) { title = cand; break; }
-          }
-          if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
-            const cand = summarizeTitle(extractContentText(obj.payload.content));
-            if (cand) { title = cand; break; }
-          }
-        } catch {}
-      }
+  const bySid = new Map();
+  for (const row of sqliteRows) {
+    bySid.set(row.sessionId, row);
+  }
 
-      let lastMeaningfulType = "";
-      let preview = "";
-      let model = "";
-      let contextTokens = 0;
-      let contextWindow = 0;
-      let quotaPct = null;
-      let quotaLabel = "";
-      const rawItems = [];
-      const callMap = new Map();
+  const hasSqlite = sqliteRows.length > 0;
+  const eagerParseCount = hasSqlite ? 24 : files.length;
 
-      for (const line of tailLines) {
-        if (!line) continue;
-        try {
-          const obj = JSON.parse(line);
-          const time = obj.timestamp || "";
-          if (obj.type === "turn_context" && obj.payload) {
-            const m = obj.payload.model || obj.payload.collaboration_mode?.settings?.model;
-            if (m) model = String(m);
-          } else if (obj.type === "event_msg" && obj.payload?.type === "token_count") {
-            const info = obj.payload.info;
-            const lastU = info?.last_token_usage || info?.total_token_usage;
-            if (lastU && Number.isFinite(Number(lastU.total_tokens))) {
-              contextTokens = Number(lastU.total_tokens);
-            } else if (lastU && Number.isFinite(Number(lastU.input_tokens))) {
-              contextTokens = Number(lastU.input_tokens) + Number(lastU.cached_input_tokens || 0);
-            }
-            if (Number.isFinite(Number(info?.model_context_window)) && Number(info.model_context_window) > 0) {
-              contextWindow = Number(info.model_context_window);
-            }
-            const rl = obj.payload.rate_limits;
-            if (rl?.primary && Number.isFinite(Number(rl.primary.used_percent))) {
-              quotaPct = Math.round(Number(rl.primary.used_percent));
-              const sec = rl.secondary && Number.isFinite(Number(rl.secondary.used_percent))
-                ? ` / 7d ${Math.round(Number(rl.secondary.used_percent))}%`
-                : "";
-              quotaLabel = `5h ${quotaPct}%${sec}`;
-            }
-          } else if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
-            lastMeaningfulType = "task_complete";
-            if (obj.payload.last_agent_message) {
-              preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
-            }
-          } else if (obj.type === "response_item" && obj.payload) {
-            const p = obj.payload;
-            if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
-              const txt = extractContentText(p.content);
-              const clean = stripInjectedXml(txt);
-              if (clean) {
-                lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
-                preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                if (!title && p.role === "user") title = summarizeTitle(clean);
-                if (needFull) {
-                  rawItems.push({
-                    kind: p.role,
-                    text: clean,
-                    isStageReply: p.phase === "commentary",
-                    time,
-                  });
-                }
-              }
-            } else if (p.type === "reasoning") {
-              lastMeaningfulType = "reasoning";
-              if (needFull && Array.isArray(p.summary)) {
-                const sTxt = p.summary
-                  .map((s) => (typeof s?.text === "string" ? s.text : ""))
-                  .filter(Boolean)
-                  .join("\n");
-                if (sTxt) rawItems.push({ kind: "thinking", text: sTxt, time });
-              }
-            } else if (
-              p.type === "custom_tool_call" ||
-              p.type === "function_call" ||
-              p.type === "local_shell_call"
-            ) {
-              lastMeaningfulType = "tool_call";
-              if (needFull) {
-                const argsVal =
-                  p.arguments ??
-                  p.input ??
-                  (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : "");
-                const step = normalizeToolStep(
-                  {
-                    id: p.call_id || p.id || "",
-                    name: p.name || (p.type === "local_shell_call" ? "shell" : "tool"),
-                    arguments: argsVal,
-                    time,
-                  },
-                  cwd
-                );
-                rawItems.push({ kind: "tool", ...step });
-                if (step.id) callMap.set(step.id, step);
-              }
-            } else if (
-              needFull &&
-              (p.type === "custom_tool_call_output" ||
-                p.type === "function_call_output" ||
-                p.type === "local_shell_call_output")
-            ) {
-              const target = callMap.get(String(p.call_id || ""));
-              if (target) {
-                const outStr = typeof p.output === "string" ? p.output : JSON.stringify(p.output || "");
-                target.outputPreview = cleanToolOutput(outStr);
-                const code = extractExitCode(outStr);
-                if (code !== null) {
-                  target.exitCode = code;
-                  if (code !== 0) target.status = "error";
-                }
-              }
-            }
-          }
-        } catch {}
-      }
+  for (let idx = 0; idx < files.length; idx += 1) {
+    const f = files[idx];
+    const fnUuid = f.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+    const quickSid = fnUuid ? fnUuid[1] : "";
+    const existing = quickSid ? bySid.get(quickSid) : null;
+    const fullId = quickSid ? `codex:${quickSid}` : "";
+    const needFull = Boolean(detailTargetId && fullId && detailTargetId === fullId);
 
-      const ageMs = Date.now() - f.mtimeMs;
-      const status =
-        ageMs < ACTIVE_MTIME_WINDOW_MS && lastMeaningfulType && lastMeaningfulType !== "task_complete"
-          ? "running"
-          : "ready";
-
-      if (!title) {
-        title = cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Codex ${sessionId.slice(0, 8)}`;
-      }
-
-      const usage =
-        model || contextTokens > 0 || contextWindow > 0 || quotaPct !== null
+    if (needFull || !existing || idx < eagerParseCount) {
+      const { sessionId, cwd } = extractCodexHeadMeta(f.full, f.name);
+      const targetFull = `codex:${sessionId}`;
+      const isTarget = detailTargetId === targetFull;
+      const parsed = parseCodexRolloutFile(f, { sessionId, cwd: cwd || existing?.cwd || "", needFull: isTarget });
+      if (parsed) {
+        const merged = existing
           ? {
-              ...(model ? { model } : {}),
-              ...(contextTokens > 0 ? { contextTokens } : {}),
-              ...(contextWindow > 0 ? { contextWindow } : {}),
-              ...(quotaPct !== null ? { quotaPct, quotaLabel } : {}),
+              ...existing,
+              ...parsed,
+              title: parsed.title || existing.title,
+              preview: parsed.preview || existing.preview,
+              mtimeMs: Math.max(existing.mtimeMs || 0, parsed.mtimeMs || 0),
+              updatedAt: new Date(Math.max(existing.mtimeMs || 0, parsed.mtimeMs || 0)).toISOString(),
             }
-          : undefined;
+          : parsed;
+        bySid.set(sessionId, merged);
+      }
+    } else if (existing) {
+      if (f.mtimeMs > (existing.mtimeMs || 0)) {
+        existing.mtimeMs = f.mtimeMs;
+        existing.updatedAt = new Date(f.mtimeMs).toISOString();
+      }
+      if (!existing.rolloutPath) existing.rolloutPath = f.full;
+    }
+  }
 
-      return {
-        id: fullId,
-        sessionId,
-        engine: "codex",
-        title,
-        cwd,
-        ...(cwd ? { projectName: path.basename(cwd) } : {}),
-        status,
-        updatedAt: new Date(f.mtimeMs).toISOString(),
-        mtimeMs: f.mtimeMs,
-        preview,
-        ...(usage ? { usage } : {}),
-        canReply: true,
-        canStop: false,
-        timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
-      };
-    });
-  });
+  const out = Array.from(bySid.values()).sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  if (detailTargetId && detailTargetId.startsWith("codex:")) {
+    const targetSid = detailTargetId.slice("codex:".length);
+    const idx = out.findIndex((x) => x.sessionId === targetSid);
+    if (idx >= 0 && !out[idx].timeline) {
+      const detailed = loadCodexSessionDetail(homeDir, targetSid, out[idx]);
+      if (detailed) out[idx] = detailed;
+    }
+  }
+  return out.slice(0, MAX_SESSIONS_PER_ENGINE);
 }
 
 // 3. Claude Code scanner
@@ -1244,229 +1006,263 @@ const DSH_IGNORED_USER_SOURCES = new Set([
   "user-approval",
 ]);
 
-export function scanDshSessions(homeDir, detailTargetId = "") {
-  const sessRoot = path.join(homeDir, ".dsh", "sessions");
-  if (!existsSync(sessRoot)) return [];
+function parseSingleDshZstd(homeDir, candidate, { needFull = false } = {}) {
   const cacheRoot = path.join(homeDir, ".dsh", "storages", "session_projcache", "sessions");
-  const candidates = [];
-
-  try {
-    for (const wsSlug of readdirSync(sessRoot)) {
-      const wsDir = path.join(sessRoot, wsSlug);
-      let wst;
-      try { wst = statSync(wsDir); } catch { continue; }
-      if (!wst.isDirectory()) continue;
-      for (const sDirName of readdirSync(wsDir)) {
-        const isPrefixed = sDirName.startsWith("session-");
-        if (!isPrefixed && !isUuid(sDirName)) continue;
-        const sessionId = sDirName;
-        const zstdFile = path.join(wsDir, sDirName, "session.v4.jsonl.zstd");
+  const fullId = `dsh:${candidate.sessionId}`;
+  const canDecompress = typeof zlib.zstdDecompressSync === "function";
+  return withSummaryCache(`dsh:${candidate.zstdFile}`, candidate.mtimeMs, needFull, () => {
+    let cwd = "";
+    let openTurn = false;
+    let title = "";
+    for (const cacheName of [`${candidate.sessionId}.json`, `${candidate.dirName || candidate.sessionId}.json`]) {
+      const cacheFile = path.join(cacheRoot, cacheName);
+      if (existsSync(cacheFile)) {
         try {
-          const zst = statSync(zstdFile);
-          candidates.push({ sessionId, dirName: sDirName, zstdFile, mtimeMs: zst.mtimeMs, size: zst.size });
+          const meta = JSON.parse(readFileSync(cacheFile, "utf8"));
+          cwd = String(meta?.record?.identity?.cwd || cwd || "");
+          openTurn = meta?.record?.rows?.turnBoundary?.val?.openTurnStartSeq != null;
+          const cachedTitle = meta?.record?.rows?.title?.val?.title || meta?.record?.rows?.sessionTitle?.val?.title;
+          if (cachedTitle) title = summarizeTitle(cachedTitle);
+          break;
         } catch {}
       }
     }
-  } catch {
-    return [];
-  }
 
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const canDecompress = typeof zlib.zstdDecompressSync === "function";
+    let preview = "";
+    let model = "";
+    let contextTokens = 0;
+    let contextWindow = 0;
+    let waitingApproval = false;
+    const rawItems = [];
+    const toolMap = new Map();
+    let currentTurnStartMs = 0;
 
-  return candidates.slice(0, MAX_SESSIONS_PER_ENGINE).map((c) => {
-    const fullId = `dsh:${c.sessionId}`;
-    const needFull = detailTargetId === fullId;
-    return withSummaryCache(`dsh:${c.zstdFile}`, c.mtimeMs, needFull, () => {
-      let cwd = "";
-      let openTurn = false;
-      let title = "";
-      for (const cacheName of [`${c.sessionId}.json`, `${c.dirName}.json`]) {
-        const cacheFile = path.join(cacheRoot, cacheName);
-        if (existsSync(cacheFile)) {
+    const sizeLimit = needFull ? 8 * 1024 * 1024 : 3 * 1024 * 1024;
+    if (canDecompress && candidate.size > 0 && candidate.size <= sizeLimit) {
+      try {
+        const rawText = zlib
+          .zstdDecompressSync(readFileSync(candidate.zstdFile), {
+            maxOutputLength: needFull ? 24 * 1024 * 1024 : 8 * 1024 * 1024,
+          })
+          .toString("utf8");
+        const lines = rawText.split(/\r?\n/).filter(Boolean);
+        for (const line of lines) {
           try {
-            const meta = JSON.parse(readFileSync(cacheFile, "utf8"));
-            cwd = String(meta?.record?.identity?.cwd || cwd || "");
-            openTurn = meta?.record?.rows?.turnBoundary?.val?.openTurnStartSeq != null;
-            const cachedTitle = meta?.record?.rows?.title?.val?.title || meta?.record?.rows?.sessionTitle?.val?.title;
-            if (cachedTitle) title = summarizeTitle(cachedTitle);
-            break;
-          } catch {}
-        }
-      }
-
-      let preview = "";
-      let model = "";
-      let contextTokens = 0;
-      let contextWindow = 0;
-      const rawItems = [];
-      const toolMap = new Map();
-      let currentTurnStartMs = 0;
-
-      const sizeLimit = needFull ? 8 * 1024 * 1024 : 3 * 1024 * 1024;
-      if (canDecompress && c.size > 0 && c.size <= sizeLimit) {
-        try {
-          const rawText = zlib
-            .zstdDecompressSync(readFileSync(c.zstdFile), {
-              maxOutputLength: needFull ? 24 * 1024 * 1024 : 8 * 1024 * 1024,
-            })
-            .toString("utf8");
-          const lines = rawText.split(/\r?\n/).filter(Boolean);
-          for (const line of lines) {
-            try {
-              const obj = JSON.parse(line);
-              const t = obj.time ? new Date(obj.time).toISOString() : "";
-              if (obj.type === "session" && !cwd && obj.cwd) {
-                cwd = String(obj.cwd);
-              } else if (obj.type === "session/title" && obj.data?.title) {
-                title = summarizeTitle(obj.data.title);
-              } else if (obj.type === "turn/start") {
-                openTurn = true;
-                currentTurnStartMs = Number(obj.time) || 0;
-              } else if (obj.type === "turn/end") {
-                openTurn = false;
-                if (obj.data?.model) model = String(obj.data.model);
-                const tu = obj.data?.usage;
-                if (tu && typeof tu === "object") {
-                  const tok = Number(tu.inputTokens || tu.input_tokens || tu.totalTokens || tu.total_tokens || 0);
-                  if (tok > 0) contextTokens = tok;
-                  const cw = Number(tu.contextWindow || tu.context_window || 0);
-                  if (cw > 0) contextWindow = cw;
-                }
-                if (needFull && currentTurnStartMs > 0 && Number(obj.time) > currentTurnStartMs) {
-                  rawItems.push({
-                    kind: "turn_duration",
-                    durationMs: Number(obj.time) - currentTurnStartMs,
-                    time: t,
-                  });
-                }
-                currentTurnStartMs = 0;
-              } else if (obj.type === "user/message" && obj.data) {
-                const srcKind = String(obj.data?.source?.kind || "user");
-                if (DSH_IGNORED_USER_SOURCES.has(srcKind)) continue;
-                const txt = extractContentText(obj.data.content) || String(obj.data.content || "");
-                const clean = stripInjectedXml(txt);
-                if (clean) {
-                  if (!title) title = summarizeTitle(clean);
-                  preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                  if (needFull) rawItems.push({ kind: "user", text: clean, time: t });
-                }
-              } else if (obj.type === "assistant/message" && obj.data?.message) {
-                if (obj.data.message.model) model = String(obj.data.message.model);
-                const mu = obj.data.message.usage || obj.data.message?.source?.replayState?.response?.usage;
-                if (mu && typeof mu === "object") {
-                  const tok = Number(mu.inputTokens || mu.input_tokens || mu.prompt_tokens || mu.totalTokens || 0);
-                  if (tok > 0) contextTokens = tok;
-                }
-                const content = obj.data.message.content ?? obj.data.message;
-                if (Array.isArray(content)) {
-                  const hasToolCalls =
-                    obj.data.message?.source?.replayState?.response?.stopReason === "toolUse" ||
-                    content.some((b) => b?.type === "tool-call" || b?.type === "tool_use");
-                  for (const block of content) {
-                    if ((block?.type === "thinking" || block?.type === "reasoning") && needFull) {
-                      const th = block.thinking || block.text || "";
-                      if (th) rawItems.push({ kind: "thinking", text: th, time: t });
-                    } else if (block?.type === "text" && typeof block.text === "string") {
-                      const clean = stripInjectedXml(block.text);
-                      if (clean) {
-                        preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                        if (needFull) {
-                          rawItems.push({
-                            kind: "assistant",
-                            text: clean,
-                            isStageReply: hasToolCalls,
-                            time: t,
-                          });
-                        }
+            const obj = JSON.parse(line);
+            const t = obj.time ? new Date(obj.time).toISOString() : "";
+            if (obj.type === "session" && !cwd && obj.cwd) {
+              cwd = String(obj.cwd);
+            } else if (obj.type === "session/title" && obj.data?.title) {
+              title = summarizeTitle(obj.data.title);
+            } else if (obj.type === "turn/start") {
+              openTurn = true;
+              currentTurnStartMs = Number(obj.time) || 0;
+            } else if (obj.type === "turn/end") {
+              openTurn = false;
+              waitingApproval = false;
+              if (obj.data?.model) model = String(obj.data.model);
+              const tu = obj.data?.usage;
+              if (tu && typeof tu === "object") {
+                const tok = Number(tu.inputTokens || tu.input_tokens || tu.totalTokens || tu.total_tokens || 0);
+                if (tok > 0) contextTokens = tok;
+                const cw = Number(tu.contextWindow || tu.context_window || 0);
+                if (cw > 0) contextWindow = cw;
+              }
+              if (needFull && currentTurnStartMs > 0 && Number(obj.time) > currentTurnStartMs) {
+                rawItems.push({
+                  kind: "turn_duration",
+                  durationMs: Number(obj.time) - currentTurnStartMs,
+                  time: t,
+                });
+              }
+              currentTurnStartMs = 0;
+            } else if (obj.type === "approval/asked") {
+              waitingApproval = true;
+              if (needFull) {
+                const evItem = convertDshExtraEvent(obj, { cwd, toolMap, sanitize: sanitizeSensitiveText });
+                if (evItem) rawItems.push(evItem);
+              }
+            } else if (obj.type === "approval/decided") {
+              waitingApproval = false;
+              if (needFull) convertDshExtraEvent(obj, { cwd, toolMap, sanitize: sanitizeSensitiveText });
+            } else if ((obj.type === "command/run" || obj.type === "command/done" || obj.type === "todo/write") && needFull) {
+              const evItem = convertDshExtraEvent(obj, { cwd, toolMap, sanitize: sanitizeSensitiveText });
+              if (evItem) rawItems.push(evItem);
+            } else if (obj.type === "user/message" && obj.data) {
+              const srcKind = String(obj.data?.source?.kind || "user");
+              if (DSH_IGNORED_USER_SOURCES.has(srcKind)) continue;
+              const txt = extractContentText(obj.data.content) || String(obj.data.content || "");
+              const clean = stripInjectedXml(txt);
+              if (clean) {
+                if (!title) title = summarizeTitle(clean);
+                preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                if (needFull) rawItems.push({ kind: "user", text: clean, time: t });
+              }
+            } else if (obj.type === "assistant/message" && obj.data?.message) {
+              if (obj.data.message.model) model = String(obj.data.message.model);
+              const mu = obj.data.message.usage || obj.data.message?.source?.replayState?.response?.usage;
+              if (mu && typeof mu === "object") {
+                const tok = Number(mu.inputTokens || mu.input_tokens || mu.prompt_tokens || mu.totalTokens || 0);
+                if (tok > 0) contextTokens = tok;
+              }
+              const content = obj.data.message.content ?? obj.data.message;
+              if (Array.isArray(content)) {
+                const hasToolCalls =
+                  obj.data.message?.source?.replayState?.response?.stopReason === "toolUse" ||
+                  content.some((b) => b?.type === "tool-call" || b?.type === "tool_use");
+                for (const block of content) {
+                  if ((block?.type === "thinking" || block?.type === "reasoning") && needFull) {
+                    const th = block.thinking || block.text || "";
+                    if (th) rawItems.push({ kind: "thinking", text: th, time: t });
+                  } else if (block?.type === "text" && typeof block.text === "string") {
+                    const clean = stripInjectedXml(block.text);
+                    if (clean) {
+                      preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                      if (needFull) {
+                        rawItems.push({
+                          kind: "assistant",
+                          text: clean,
+                          isStageReply: hasToolCalls,
+                          time: t,
+                        });
                       }
                     }
                   }
-                } else {
-                  const txt = extractContentText(content);
-                  const clean = stripInjectedXml(txt);
-                  if (clean) {
-                    preview = clean.replace(/\s+/g, " ").slice(0, 140);
-                    if (needFull) rawItems.push({ kind: "assistant", text: clean, time: t });
-                  }
                 }
-              } else if (obj.type === "tool/call" && needFull) {
-                const callId = String(obj.data?.callId || "");
-                const step = normalizeToolStep(
-                  {
-                    id: callId,
-                    name: obj.data?.name || "tool",
-                    arguments: obj.data?.arguments || "",
-                    time: t,
-                  },
-                  cwd
-                );
-                rawItems.push({ kind: "tool", ...step });
-                if (callId) toolMap.set(callId, step);
-              } else if (obj.type === "job/settled" && needFull) {
-                const callId = String(obj.data?.toolCall?.callId || obj.data?.toolCall?.rootCallId || "");
-                const target = callId ? toolMap.get(callId) : null;
-                if (target) {
-                  if (Number(obj.data?.finishedAt) > Number(obj.data?.startedAt)) {
-                    target.durationMs = Math.round(Number(obj.data.finishedAt) - Number(obj.data.startedAt));
-                  }
-                  const code = extractExitCode("", String(obj.data?.detail || ""));
-                  if (code !== null) {
-                    target.exitCode = code;
-                    if (code !== 0) target.status = "error";
-                  }
-                }
-              } else if (obj.type === "tool/result" && needFull) {
-                const callId = String(obj.data?.message?.toolCallId || obj.data?.message?.source?.callId || "");
-                const target = callId ? toolMap.get(callId) : null;
-                if (target) {
-                  const outTxt = extractContentText(obj.data?.message?.content);
-                  target.outputPreview = cleanToolOutput(outTxt);
-                  const code = extractExitCode(outTxt);
-                  if (code !== null) target.exitCode = code;
-                  if (obj.data?.message?.isError || (target.exitCode !== null && target.exitCode !== 0)) {
-                    target.status = "error";
-                  }
+              } else {
+                const txt = extractContentText(content);
+                const clean = stripInjectedXml(txt);
+                if (clean) {
+                  preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                  if (needFull) rawItems.push({ kind: "assistant", text: clean, time: t });
                 }
               }
-            } catch {}
-          }
-        } catch {}
-      }
-
-      const ageMs = Date.now() - c.mtimeMs;
-      const status = openTurn && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
-      if (!title) {
-        const shortId = (c.sessionId.startsWith("session-") ? c.sessionId.slice("session-".length) : c.sessionId).slice(0, 8);
-        title = cwd ? `${path.basename(cwd)} · ${shortId}` : `DSH ${shortId}`;
-      }
-
-      const usage =
-        model || contextTokens > 0 || contextWindow > 0
-          ? {
-              ...(model ? { model } : {}),
-              ...(contextTokens > 0 ? { contextTokens } : {}),
-              ...(contextWindow > 0 ? { contextWindow } : {}),
+            } else if (obj.type === "tool/call" && needFull) {
+              const callId = String(obj.data?.callId || "");
+              const step = normalizeToolStep(
+                {
+                  id: callId,
+                  name: obj.data?.name || "tool",
+                  arguments: obj.data?.arguments || "",
+                  time: t,
+                },
+                cwd
+              );
+              rawItems.push({ kind: "tool", ...step });
+              if (callId) toolMap.set(callId, step);
+            } else if (obj.type === "job/settled" && needFull) {
+              const callId = String(obj.data?.toolCall?.callId || obj.data?.toolCall?.rootCallId || "");
+              const target = callId ? toolMap.get(callId) : null;
+              if (target) {
+                if (Number(obj.data?.finishedAt) > Number(obj.data?.startedAt)) {
+                  target.durationMs = Math.round(Number(obj.data.finishedAt) - Number(obj.data.startedAt));
+                }
+                const code = extractExitCode("", String(obj.data?.detail || ""));
+                if (code !== null) {
+                  target.exitCode = code;
+                  if (code !== 0) target.status = "error";
+                }
+              }
+            } else if (obj.type === "tool/result" && needFull) {
+              const callId = String(obj.data?.message?.toolCallId || obj.data?.message?.source?.callId || "");
+              const target = callId ? toolMap.get(callId) : null;
+              if (target) {
+                const outTxt = extractContentText(obj.data?.message?.content);
+                target.outputPreview = cleanToolOutput(outTxt);
+                const code = extractExitCode(outTxt);
+                if (code !== null) target.exitCode = code;
+                if (obj.data?.message?.isError || (target.exitCode !== null && target.exitCode !== 0)) {
+                  target.status = "error";
+                }
+              }
             }
-          : undefined;
+          } catch {}
+        }
+      } catch {}
+    }
 
-      return {
-        id: fullId,
-        sessionId: c.sessionId,
-        engine: "dsh",
-        title,
-        cwd,
-        ...(cwd ? { projectName: path.basename(cwd) } : {}),
-        status,
-        updatedAt: new Date(c.mtimeMs).toISOString(),
-        mtimeMs: c.mtimeMs,
-        preview,
-        ...(usage ? { usage } : {}),
-        canReply: false,
-        canStop: false,
-        timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
-      };
-    });
+    const ageMs = Date.now() - candidate.mtimeMs;
+    const status =
+      waitingApproval && ageMs < DAY_MS
+        ? "waiting"
+        : openTurn && ageMs < ACTIVE_MTIME_WINDOW_MS
+        ? "running"
+        : "ready";
+    if (!title) {
+      const shortId = (candidate.sessionId.startsWith("session-") ? candidate.sessionId.slice("session-".length) : candidate.sessionId).slice(0, 8);
+      title = cwd ? `${path.basename(cwd)} · ${shortId}` : `DSH ${shortId}`;
+    }
+
+    const usage =
+      model || contextTokens > 0 || contextWindow > 0
+        ? {
+            ...(model ? { model } : {}),
+            ...(contextTokens > 0 ? { contextTokens } : {}),
+            ...(contextWindow > 0 ? { contextWindow } : {}),
+          }
+        : undefined;
+
+    return {
+      id: fullId,
+      sessionId: candidate.sessionId,
+      engine: "dsh",
+      title,
+      cwd,
+      ...(cwd ? { projectName: path.basename(cwd) } : {}),
+      status,
+      updatedAt: new Date(candidate.mtimeMs).toISOString(),
+      mtimeMs: candidate.mtimeMs,
+      preview,
+      ...(usage ? { usage } : {}),
+      canReply: false,
+      canStop: false,
+      timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
+    };
+  });
+}
+
+function loadDshSessionDetail(homeDir, sessionId, existingMeta = null) {
+  let zstdFile = existingMeta?._dshMeta?.zstdFile || "";
+  let size = existingMeta?._dshMeta?.size || 0;
+  let mtimeMs = existingMeta?.mtimeMs || 0;
+  if (!zstdFile || !existsSync(zstdFile)) {
+    const found = buildFastDshIndexEntries(homeDir, { limit: MAX_SESSIONS_PER_ENGINE }).find((x) => x.sessionId === sessionId);
+    if (!found?._dshMeta?.zstdFile) return existingMeta || null;
+    zstdFile = found._dshMeta.zstdFile;
+    size = found._dshMeta.size;
+    mtimeMs = found.mtimeMs;
+  } else {
+    try {
+      const st = statSync(zstdFile);
+      size = st.size;
+      mtimeMs = st.mtimeMs;
+    } catch {}
+  }
+  return parseSingleDshZstd(homeDir, { sessionId, dirName: sessionId, zstdFile, size, mtimeMs }, { needFull: true });
+}
+
+export function scanDshSessions(homeDir, detailTargetId = "") {
+  const entries = buildFastDshIndexEntries(homeDir, { limit: MAX_SESSIONS_PER_ENGINE });
+  if (!entries.length) return [];
+
+  return entries.map((entry, idx) => {
+    const needFull = detailTargetId === entry.id;
+    const missingCache = !entry._dshMeta?.hasCache;
+    if (needFull || (missingCache && idx < 16)) {
+      const parsed = parseSingleDshZstd(
+        homeDir,
+        {
+          sessionId: entry.sessionId,
+          dirName: entry._dshMeta?.dirName || entry.sessionId,
+          zstdFile: entry._dshMeta.zstdFile,
+          size: entry._dshMeta.size,
+          mtimeMs: entry.mtimeMs,
+        },
+        { needFull }
+      );
+      if (parsed) return { ...parsed, _dshMeta: entry._dshMeta };
+    }
+    return entry;
   });
 }
 
@@ -1704,7 +1500,7 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
 
     const zcodeIdx = readZCodeProjectIndexMap(homeDir);
     const now = Date.now();
-    return rows.map((row) => {
+    return rows.map((row, idx) => {
       const sid = String(row.id || "").trim();
       const fullId = `zcode:${sid}`;
       const idxMeta = zcodeIdx.get(sid);
@@ -1712,111 +1508,118 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
       const cwd = rawDir && !/[\\/]draft-[a-f0-9-]+$/i.test(rawDir) ? rawDir : idxMeta?.cwd || rawDir;
       const updatedMs = Number(row.time_updated) || Number(row.time_created) || now;
       const needFull = detailTargetId === fullId;
-      const ageMs = now - updatedMs;
-      const status = row.last_outcome == null && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
-      let title = summarizeTitle(row.title || "");
-      let preview = "";
 
-      const recentParts = previewStmt.all(sid);
-      for (const item of recentParts) {
-        try {
-          const m = JSON.parse(item.mdata || "{}");
-          const p = JSON.parse(item.pdata || "{}");
-          if (m?.metadata?.runtimeMessage || m?.visibility === "model-only" || p?.synthetic) continue;
-          if (p?.type === "text" && typeof p.text === "string") {
-            const clean = stripInjectedXml(p.text);
-            if (clean) {
-              preview = clean.replace(/\s+/g, " ").slice(0, 140);
-              break;
-            }
-          }
-        } catch {}
-      }
+      const base = withSummaryCache(`zcode:${dbPath}:${sid}`, updatedMs, needFull, () => {
+        const ageMs = now - updatedMs;
+        const status = row.last_outcome == null && ageMs < ACTIVE_MTIME_WINDOW_MS ? "running" : "ready";
+        let title = summarizeTitle(row.title || "");
+        let preview = "";
 
-      let timeline;
-      if (needFull) {
-        const rawItems = [];
-        const msgRows = msgsStmt.all(sid);
-        const partRows = partsStmt.all(sid);
-        const partsByMsg = new Map();
-        for (const pr of partRows) {
-          const list = partsByMsg.get(pr.message_id) || [];
-          list.push(pr);
-          partsByMsg.set(pr.message_id, list);
-        }
-        for (const mr of msgRows) {
-          let mObj = null;
-          try { mObj = JSON.parse(mr.data || "{}"); } catch {}
-          if (!mObj || mObj?.metadata?.runtimeMessage || mObj?.visibility === "model-only") continue;
-          const role = mObj.role;
-          const mTime = mObj.time?.created ? new Date(Number(mObj.time.created)).toISOString() : "";
-          const mParts = partsByMsg.get(mr.id) || [];
-          const hasTools = mParts.some((pr) => {
-            try { return JSON.parse(pr.data || "{}")?.type === "tool"; } catch { return false; }
-          });
-
-          for (const pr of mParts) {
-            let pObj = null;
-            try { pObj = JSON.parse(pr.data || "{}"); } catch {}
-            if (!pObj || pObj.synthetic) continue;
-            if (role === "user" && pObj.type === "text" && typeof pObj.text === "string") {
-              const clean = stripInjectedXml(pObj.text);
-              if (clean) {
-                if (!title) title = summarizeTitle(clean);
-                rawItems.push({ kind: "user", text: clean, time: mTime });
+        if (needFull || idx < 24) {
+          const recentParts = previewStmt.all(sid);
+          for (const item of recentParts) {
+            try {
+              const m = JSON.parse(item.mdata || "{}");
+              const p = JSON.parse(item.pdata || "{}");
+              if (m?.metadata?.runtimeMessage || m?.visibility === "model-only" || p?.synthetic) continue;
+              if (p?.type === "text" && typeof p.text === "string") {
+                const clean = stripInjectedXml(p.text);
+                if (clean) {
+                  preview = clean.replace(/\s+/g, " ").slice(0, 140);
+                  break;
+                }
               }
-            } else if (role === "assistant") {
-              if ((pObj.type === "reasoning" || pObj.type === "thinking") && typeof pObj.text === "string" && pObj.text) {
-                rawItems.push({ kind: "thinking", text: pObj.text, time: mTime });
-              } else if (pObj.type === "text" && typeof pObj.text === "string") {
+            } catch {}
+          }
+        }
+
+        let timeline;
+        if (needFull) {
+          const rawItems = [];
+          const msgRows = msgsStmt.all(sid);
+          const partRows = partsStmt.all(sid);
+          const partsByMsg = new Map();
+          for (const pr of partRows) {
+            const list = partsByMsg.get(pr.message_id) || [];
+            list.push(pr);
+            partsByMsg.set(pr.message_id, list);
+          }
+          for (const mr of msgRows) {
+            let mObj = null;
+            try { mObj = JSON.parse(mr.data || "{}"); } catch {}
+            if (!mObj || mObj?.metadata?.runtimeMessage || mObj?.visibility === "model-only") continue;
+            const role = mObj.role;
+            const mTime = mObj.time?.created ? new Date(Number(mObj.time.created)).toISOString() : "";
+            const mParts = partsByMsg.get(mr.id) || [];
+            const hasTools = mParts.some((pr) => {
+              try { return JSON.parse(pr.data || "{}")?.type === "tool"; } catch { return false; }
+            });
+
+            for (const pr of mParts) {
+              let pObj = null;
+              try { pObj = JSON.parse(pr.data || "{}"); } catch {}
+              if (!pObj || pObj.synthetic) continue;
+              if (role === "user" && pObj.type === "text" && typeof pObj.text === "string") {
                 const clean = stripInjectedXml(pObj.text);
                 if (clean) {
-                  rawItems.push({ kind: "assistant", text: clean, isStageReply: hasTools, time: mTime });
+                  if (!title) title = summarizeTitle(clean);
+                  rawItems.push({ kind: "user", text: clean, time: mTime });
                 }
-              } else if (pObj.type === "tool") {
-                const state = pObj.state || {};
-                const step = normalizeToolStep(
-                  {
-                    id: pObj.callID || pr.id,
-                    name: pObj.tool || "tool",
-                    arguments: state.input || {},
-                    time: mTime,
-                  },
-                  cwd
-                );
-                if (typeof state.output === "string" && state.output) {
-                  step.outputPreview = cleanToolOutput(state.output);
+              } else if (role === "assistant") {
+                if ((pObj.type === "reasoning" || pObj.type === "thinking") && typeof pObj.text === "string" && pObj.text) {
+                  rawItems.push({ kind: "thinking", text: pObj.text, time: mTime });
+                } else if (pObj.type === "text" && typeof pObj.text === "string") {
+                  const clean = stripInjectedXml(pObj.text);
+                  if (clean) {
+                    rawItems.push({ kind: "assistant", text: clean, isStageReply: hasTools, time: mTime });
+                  }
+                } else if (pObj.type === "tool") {
+                  const state = pObj.state || {};
+                  const step = normalizeToolStep(
+                    {
+                      id: pObj.callID || pr.id,
+                      name: pObj.tool || "tool",
+                      arguments: state.input || {},
+                      output: typeof state.output === "string" ? state.output : "",
+                      isError: state.status === "error",
+                      time: mTime,
+                    },
+                    cwd
+                  );
+                  rawItems.push({ kind: "tool", ...step });
                 }
-                if (state.status === "error") step.status = "error";
-                rawItems.push({ kind: "tool", ...step });
               }
             }
           }
+          timeline = foldTimelineItems(rawItems, { sessionStatus: status, cwd });
         }
-        timeline = foldTimelineItems(rawItems, { sessionStatus: status, cwd });
-      }
 
-      if (!title) {
-        title = cwd ? `${path.basename(cwd)} · ${sid.slice(0, 12)}` : `ZCode ${sid.slice(0, 12)}`;
-      }
+        if (!title) {
+          title = cwd ? `${path.basename(cwd)} · ${sid.slice(0, 12)}` : `ZCode ${sid.slice(0, 12)}`;
+        }
+
+        return {
+          id: fullId,
+          sessionId: sid,
+          engine: "zcode",
+          title,
+          cwd,
+          ...(cwd ? { projectName: path.basename(cwd) } : {}),
+          status,
+          updatedAt: new Date(updatedMs).toISOString(),
+          mtimeMs: updatedMs,
+          preview,
+          canReply: false,
+          canStop: false,
+          timeline,
+        };
+      });
+
       const armed = effectiveInboxRoot ? readArmedZCodeSession(sid, { inboxRoot: effectiveInboxRoot }) : null;
-
       return {
-        id: fullId,
-        sessionId: sid,
-        engine: "zcode",
-        title,
-        cwd,
-        ...(cwd ? { projectName: path.basename(cwd) } : {}),
-        status,
-        updatedAt: new Date(updatedMs).toISOString(),
-        mtimeMs: updatedMs,
-        preview,
+        ...base,
         inboxArmed: Boolean(armed),
         ...(armed ? { watcherPid: armed.pid } : {}),
-        canReply: false,
-        canStop: false,
-        timeline,
       };
     });
   } catch {
@@ -2069,8 +1872,18 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   // Map<sessionFullId, Array<{ id, prompt, createdAt }>>
   const followUpQueues = new Map();
   let draining = false;
+  let snapshotCache = null;
+  let projectsCache = null;
+
+  const invalidateSnapshot = ({ includeProjects = false } = {}) => {
+    snapshotCache = null;
+    if (includeProjects) projectsCache = null;
+  };
 
   const emitChange = (payload = { type: "sessions_updated" }) => {
+    invalidateSnapshot({
+      includeProjects: payload?.type === "projects_updated" || payload?.type === "session_created",
+    });
     events.emit("change", { ...payload, time: new Date().toISOString() });
   };
 
@@ -2090,32 +1903,87 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return "ready";
   }
 
-  function collectAll({ engineFilter = "", runningOnly = false, projectFilter = "", detailId = "" } = {}) {
-    const disabledSet = new Set(
-      (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : []).map((e) =>
-        String(e || "").trim().toLowerCase()
-      )
-    );
-    const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
-    const probeMap = new Map(probes.map((p) => [p.engine, p]));
-    const registered = agentHub.store.listRegistered({});
+  function formatEngineViews(probes) {
+    return probes.map((p) => ({
+      engine: p.engine,
+      installed: Boolean(p.installed),
+      available: Boolean(p.available),
+      cliInstalled: Boolean(p.cliInstalled),
+      cliReady: Boolean(p.cliReady),
+      desktopInstalled: Boolean(p.desktopInstalled),
+      desktopRunning: Boolean(p.desktopRunning),
+      activationMode: p.activationMode || (p.available ? "cli_ready" : "not_installed"),
+      supportsPush: Boolean(p.supportsPush),
+      foregroundPush: Boolean(p.foregroundPush),
+      queueSupported: Boolean(p.queueSupported),
+      bundledBin: Boolean(p.bundledBin),
+      windowDetected: Boolean(p.windowDetected),
+      transport: p.transport || "none",
+      acpSupported: Boolean(p.acpSupported),
+      acpCommand: p.acpCommand || "",
+      protocolVersion: p.acpSupported ? p.protocolVersion ?? 1 : null,
+      foregroundHint: p.foregroundHint || "",
+      issue: p.issue ?? null,
+      nextStep: p.nextStep || "",
+    }));
+  }
 
-    const rawList = [
-      ...(disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, detailId)),
-      ...(disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, detailId)),
-      ...(disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, detailId)),
-      ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, detailId)),
-      ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, detailId)),
-      ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, detailId)),
-      ...(disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)),
-      ...(disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)),
-      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
-        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
-      ),
-    ];
+  function buildAcpRawItems(acpEvents, taskCwd) {
+    if (!Array.isArray(acpEvents?.items)) return null;
+    const out = [];
+    for (const ev of acpEvents.items) {
+      if (!ev) continue;
+      if (ev.kind === "thought" || ev.kind === "thinking") {
+        out.push({ kind: "thinking", text: ev.text || "", time: ev.timestamp || "" });
+      } else if (ev.kind === "user" || ev.kind === "assistant") {
+        out.push({ kind: ev.kind, text: ev.text || "", time: ev.timestamp || "" });
+      } else if (ev.kind === "plan" && Array.isArray(ev.entries)) {
+        out.push({
+          kind: "tool",
+          name: "update_plan",
+          arguments: {
+            todos: ev.entries.map((entry) => ({
+              content: entry?.content || entry?.title || "",
+              status: entry?.status || "pending",
+            })),
+          },
+          status: "ok",
+          time: ev.timestamp || "",
+        });
+      } else if (ev.kind === "tool") {
+        const diffObj = ev.diff || (Array.isArray(ev.diffs) ? ev.diffs[0] : null);
+        const args = diffObj
+          ? {
+              file_path: ev.filePath || diffObj.path || "",
+              old_string: diffObj.oldText ?? "",
+              new_string: diffObj.newText ?? "",
+            }
+          : ev.rawInput !== undefined
+          ? ev.rawInput
+          : ev.input || ev.title || "";
+        const step = normalizeToolStep(
+          {
+            id: ev.toolCallId || "",
+            name: diffObj ? "edit_file" : ev.name || "acp_tool",
+            arguments: args,
+            output: ev.output || "",
+            status: ev.status === "error" ? "error" : ev.status === "running" ? "running" : "ok",
+            isError: ev.status === "error",
+            time: ev.timestamp || "",
+          },
+          taskCwd
+        );
+        if (!diffObj && ev.title && ev.title !== step.summary && (!step.summary || step.summary === step.name)) {
+          step.summary = sanitizeSensitiveText(ev.title).slice(0, 140);
+        }
+        out.push({ kind: "tool", ...step });
+      }
+    }
+    return out;
+  }
 
-    // Attach reply capability from live provider probes or registered agents
-    for (const item of rawList) {
+  function attachReplyCapabilities(items, probeMap, registered) {
+    for (const item of items) {
       const p = probeMap.get(item.engine);
       if (item.transport === "acp") {
         item.canReply = true;
@@ -2164,67 +2032,72 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         item.acpSupported = true;
       }
     }
+  }
+
+  function stripInternalSession(s) {
+    if (!s) return s;
+    const { mtimeMs, _dshMeta, rolloutPath, source, ...rest } = s;
+    return rest;
+  }
+
+  function getCachedProjects(sessionsList, { force = false } = {}) {
+    const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
+    const rootsSig = roots.join("|");
+    const now = Date.now();
+    if (!force && projectsCache && projectsCache.rootsSig === rootsSig && now - projectsCache.at < 15_000) {
+      return projectsCache.projects;
+    }
+    const projects = discoverAgentProjects({
+      homeDir,
+      allowedRoots: roots,
+      sessions: sessionsList,
+      registryDir: agentHub.store?.baseDir || "",
+    });
+    projectsCache = { at: now, rootsSig, projects };
+    return projects;
+  }
+
+  function getSnapshot({ force = false } = {}) {
+    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
+      .map((e) => String(e || "").trim().toLowerCase())
+      .filter(Boolean)
+      .sort();
+    const disabledSig = disabledList.join(",");
+    const now = Date.now();
+
+    if (!force && snapshotCache && snapshotCache.disabledSig === disabledSig && now - snapshotCache.at < 3000) {
+      for (const [id, session] of snapshotCache.byKey.entries()) {
+        session.queuedCount = (followUpQueues.get(id) || []).length;
+      }
+      return snapshotCache;
+    }
+
+    const disabledSet = new Set(disabledList);
+    const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
+    const probeMap = new Map(probes.map((p) => [p.engine, p]));
+    const registered = agentHub.store.listRegistered({});
+
+    const rawList = [
+      ...(disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, "")),
+      ...(disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, "")),
+      ...(disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, "")),
+      ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, "")),
+      ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, "")),
+      ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")),
+      ...(disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)),
+      ...(disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)),
+      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
+        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
+      ),
+    ];
+
+    attachReplyCapabilities(rawList, probeMap, registered);
 
     const byKey = new Map();
     for (const s of rawList) {
       if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
     }
 
-    const buildAcpRawItems = (acpEvents, taskCwd) => {
-      if (!Array.isArray(acpEvents?.items)) return null;
-      const out = [];
-      for (const ev of acpEvents.items) {
-        if (!ev) continue;
-        if (ev.kind === "thought" || ev.kind === "thinking") {
-          out.push({ kind: "thinking", text: ev.text || "", time: ev.timestamp || "" });
-        } else if (ev.kind === "user" || ev.kind === "assistant") {
-          out.push({ kind: ev.kind, text: ev.text || "", time: ev.timestamp || "" });
-        } else if (ev.kind === "plan" && Array.isArray(ev.entries)) {
-          out.push({
-            kind: "tool",
-            name: "update_plan",
-            arguments: {
-              todos: ev.entries.map((entry) => ({
-                content: entry?.content || entry?.title || "",
-                status: entry?.status || "pending",
-              })),
-            },
-            status: "ok",
-            time: ev.timestamp || "",
-          });
-        } else if (ev.kind === "tool") {
-          const diffObj = ev.diff || (Array.isArray(ev.diffs) ? ev.diffs[0] : null);
-          const args = diffObj
-            ? {
-                file_path: ev.filePath || diffObj.path || "",
-                old_string: diffObj.oldText ?? "",
-                new_string: diffObj.newText ?? "",
-              }
-            : ev.rawInput !== undefined
-            ? ev.rawInput
-            : ev.input || ev.title || "";
-          const step = normalizeToolStep(
-            {
-              id: ev.toolCallId || "",
-              name: diffObj ? "edit_file" : ev.name || "acp_tool",
-              arguments: args,
-              output: ev.output || "",
-              status: ev.status === "error" ? "error" : ev.status === "running" ? "running" : "ok",
-              isError: ev.status === "error",
-              time: ev.timestamp || "",
-            },
-            taskCwd
-          );
-          if (!diffObj && ev.title && ev.title !== step.summary && (!step.summary || step.summary === step.name)) {
-            step.summary = sanitizeSensitiveText(ev.title).slice(0, 140);
-          }
-          out.push({ kind: "tool", ...step });
-        }
-      }
-      return out;
-    };
-
-    // Overlay live tasks from AgentHub store (newest last so latest task wins)
     const tasks = agentHub.store.listTasks({ limit: 60 }).reverse();
     for (const task of tasks) {
       const sid = task.sessionId || "";
@@ -2232,8 +2105,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       const taskUiStatus = mapTaskStatusToUi(task);
       const alivePid = Boolean(task.pid && isPidAlive(task.pid));
       const existing = byKey.get(key);
-      const needFull = detailId === key;
-      const acpTimeline = needFull || task.transport === "acp" ? agentHub.acpManager?.readTaskTimeline?.(task.taskId) : null;
+      const acpTimeline = task.transport === "acp" ? agentHub.acpManager?.readTaskTimeline?.(task.taskId) : null;
       const pendingPermission =
         task.status === "input_required"
           ? task.inputRequests?.acp_permission || acpTimeline?.pendingPermission || null
@@ -2251,17 +2123,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         existing.canStop = Boolean(
           existing.status === "running" && (alivePid || task.remoteStopSupported)
         );
-        if (needFull && acpTimeline?.items?.length) {
-          const acpRaw = buildAcpRawItems(acpTimeline, task.cwd || existing.cwd || "");
-          if (acpRaw) {
-            existing.timeline = foldTimelineItems(acpRaw, {
-              sessionStatus: existing.status,
-              cwd: task.cwd || existing.cwd || "",
-            });
-          }
-        }
         const taskTs = Date.parse(task.lastUpdatedAt || task.createdAt || "") || 0;
-        if (taskTs > existing.mtimeMs) {
+        if (taskTs > (existing.mtimeMs || 0)) {
           existing.mtimeMs = taskTs;
           existing.updatedAt = new Date(taskTs).toISOString();
         }
@@ -2269,18 +2132,6 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       } else {
         const ts = Date.parse(task.lastUpdatedAt || task.createdAt || "") || Date.now();
         const outPreview = sanitizeSensitiveText(task.result?.summary || task.statusMessage || "").slice(0, 140);
-        let timeline;
-        if (needFull) {
-          const acpRaw = buildAcpRawItems(acpTimeline, task.cwd || "");
-          timeline = acpRaw
-            ? foldTimelineItems(acpRaw, { sessionStatus: taskUiStatus, cwd: task.cwd || "" })
-            : foldTimelineItems([
-                { kind: "user", text: task.prompt || "", time: task.createdAt },
-                ...(task.result?.summary
-                  ? [{ kind: "assistant", text: task.result.summary, time: task.lastUpdatedAt }]
-                  : []),
-              ]);
-        }
         const probeForEngine = probeMap.get(task.engine);
         byKey.set(key, {
           id: key,
@@ -2301,86 +2152,175 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
               (probeForEngine?.available || probeForEngine?.acpSupported || task.transport === "acp")
           ),
           canStop: Boolean(taskUiStatus === "running" && (alivePid || task.remoteStopSupported)),
-          timeline,
         });
       }
     }
 
-    // Attach queued follow-up counts
     for (const [id, session] of byKey.entries()) {
-      const q = followUpQueues.get(id) || [];
-      session.queuedCount = q.length;
-      if (detailId === id) {
-        session.queuedItems = q;
-        if (session.activeTaskId && (!session.timeline || session.timeline.length === 0)) {
-          const out = agentHub.store.readTaskOutput(session.activeTaskId, { cursor: 0, maxChars: 8000 });
-          const task = agentHub.store.getTask(session.activeTaskId);
+      session.queuedCount = (followUpQueues.get(id) || []).length;
+    }
+
+    const sortedList = Array.from(byKey.values())
+      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
+      .sort((a, b) => {
+        if (a.status === "running" && b.status !== "running") return -1;
+        if (b.status === "running" && a.status !== "running") return 1;
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+
+    snapshotCache = {
+      at: now,
+      disabledSig,
+      disabledSet,
+      probes,
+      probeMap,
+      registered,
+      byKey,
+      sortedList,
+    };
+    return snapshotCache;
+  }
+
+  function loadSingleSessionDetail(id, snap) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return null;
+    const existing = snap.byKey.get(cleanId) || null;
+    const colonIdx = cleanId.indexOf(":");
+    const engine = existing?.engine || (colonIdx > 0 ? cleanId.slice(0, colonIdx) : "");
+    const sid = existing?.sessionId || (colonIdx > 0 ? cleanId.slice(colonIdx + 1) : cleanId);
+
+    let detailed = null;
+    if (engine === "codex") {
+      detailed = loadCodexSessionDetail(homeDir, sid, existing);
+    } else if (engine === "dsh") {
+      detailed = loadDshSessionDetail(homeDir, sid, existing);
+    } else if (engine === "antigravity") {
+      detailed = loadAntigravitySessionDetail(homeDir, sid);
+    } else if (engine === "claude") {
+      detailed = scanClaudeSessions(homeDir, cleanId).find((s) => s.id === cleanId) || null;
+    } else if (engine === "opencode") {
+      detailed = scanOpenCodeSessions(homeDir, cleanId).find((s) => s.id === cleanId) || null;
+    } else if (engine === "zcode") {
+      detailed = scanZCodeSessions(homeDir, cleanId).find((s) => s.id === cleanId) || null;
+    } else if (existing) {
+      detailed = { ...existing };
+    }
+
+    let merged = detailed && existing
+      ? {
+          ...existing,
+          ...detailed,
+          title: detailed.title || existing.title,
+          cwd: detailed.cwd || existing.cwd,
+          projectName: detailed.projectName || existing.projectName,
+          usage: detailed.usage || existing.usage,
+          activeTaskId: existing.activeTaskId || detailed.activeTaskId,
+          transport: existing.transport || detailed.transport,
+          pendingPermission: existing.pendingPermission ?? detailed.pendingPermission ?? null,
+          canStop: Boolean(existing.canStop || detailed.canStop),
+        }
+      : detailed || (existing ? { ...existing } : null);
+
+    if (!merged) return null;
+    attachReplyCapabilities([merged], snap.probeMap, snap.registered);
+
+    const q = followUpQueues.get(cleanId) || [];
+    merged.queuedCount = q.length;
+    merged.queuedItems = q;
+
+    if (merged.activeTaskId) {
+      const task = agentHub.store.getTask(merged.activeTaskId);
+      if (task) {
+        const taskUiStatus = mapTaskStatusToUi(task);
+        if (taskUiStatus === "running" || taskUiStatus === "waiting") {
+          merged.status = taskUiStatus;
+        }
+        const acpTimeline = agentHub.acpManager?.readTaskTimeline?.(task.taskId);
+        if (acpTimeline?.items?.length) {
+          const acpRaw = buildAcpRawItems(acpTimeline, task.cwd || merged.cwd || "");
+          if (acpRaw) {
+            merged.timeline = foldTimelineItems(acpRaw, {
+              sessionStatus: merged.status,
+              cwd: task.cwd || merged.cwd || "",
+            });
+          }
+        }
+        if (!merged.timeline || merged.timeline.length === 0) {
+          const out = agentHub.store.readTaskOutput(task.taskId, { cursor: 0, maxChars: 8000 });
           const items = [];
-          if (task?.prompt) items.push({ kind: "user", text: task.prompt, time: task.createdAt });
-          const outText = out?.text || out?.chunk || "";
-          if (outText) items.push({ kind: "assistant", text: outText, time: task?.lastUpdatedAt || "" });
-          session.timeline = foldTimelineItems(items);
+          if (task.prompt) items.push({ kind: "user", text: task.prompt, time: task.createdAt });
+          const outText = out?.text || out?.chunk || task.result?.summary || "";
+          if (outText) items.push({ kind: "assistant", text: outText, time: task.lastUpdatedAt || "" });
+          merged.timeline = foldTimelineItems(items, { sessionStatus: merged.status, cwd: task.cwd || merged.cwd || "" });
         }
       }
     }
 
-    let list = Array.from(byKey.values())
-      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
-      .sort((a, b) => {
-      if (a.status === "running" && b.status !== "running") return -1;
-      if (b.status === "running" && a.status !== "running") return 1;
-      return b.mtimeMs - a.mtimeMs;
+    return stripInternalSession(merged);
+  }
+
+  function collectAll({
+    engineFilter = "",
+    runningOnly = false,
+    projectFilter = "",
+    q = "",
+    view = "legacy",
+    offset = 0,
+    limit = 0,
+    perProject = 5,
+    recentDays = 7,
+    ungroupedLimit = 20,
+    detailId = "",
+    force = false,
+  } = {}) {
+    const snap = getSnapshot({ force });
+    const projectsRaw = getCachedProjects(snap.sortedList, { force });
+
+    const paged = paginateSessionsIndex(snap.sortedList, projectsRaw, {
+      engineFilter,
+      runningOnly,
+      projectFilter,
+      q,
+      view,
+      offset,
+      limit,
+      perProject,
+      recentDays,
+      ungroupedLimit,
     });
 
-    const projects = discoverAgentProjects({
-      homeDir,
-      allowedRoots: config.state.allowedRoots,
-      sessions: list,
-      registryDir: agentHub.store?.baseDir || "",
+    // Ensure returned DSH entries have their projcache metadata hydrated before leaving backend
+    const sessions = paged.sessions.map((s) => {
+      if (s.engine === "dsh" && s._dshMeta && !s._dshMeta.hydrated) {
+        hydrateDshEntryIfNeeded(s);
+      }
+      if (detailId && s.id === detailId) {
+        const detailed = loadSingleSessionDetail(detailId, snap);
+        if (detailed) return detailed;
+      }
+      return stripInternalSession(s);
     });
 
-    if (engineFilter && engineFilter !== "all") {
-      list = list.filter((s) => s.engine === engineFilter);
+    // Sync true full-index session counts onto projects list
+    const groupCountByKey = new Map();
+    for (const g of paged.stats?.projectGroups || []) {
+      if (g.key && !g.isUngrouped) groupCountByKey.set(g.key, g.totalCount);
     }
-    if (runningOnly) {
-      list = list.filter((s) => s.status === "running" || s.status === "waiting");
-    }
-    const cleanProjFilter = String(projectFilter || "").trim();
-    if (cleanProjFilter && cleanProjFilter !== "all") {
-      const targetKey = normalizeProjectPathKey(cleanProjFilter);
-      const lowerFilter = cleanProjFilter.toLowerCase();
-      list = list.filter((s) => {
-        if (s.cwd && normalizeProjectPathKey(s.cwd) === targetKey) return true;
-        const bn = s.projectName || (s.cwd ? path.basename(s.cwd) : "");
-        return bn && bn.toLowerCase() === lowerFilter;
-      });
-    }
+    const projects = projectsRaw.map((p) => {
+      const k = normalizeProjectPathKey(p.path);
+      const exact = groupCountByKey.get(k);
+      return exact !== undefined ? { ...p, sessionCount: exact } : p;
+    });
 
     return {
       projects,
-      sessions: list.map(({ mtimeMs, ...rest }) => rest),
-      engines: probes.map((p) => ({
-        engine: p.engine,
-        installed: Boolean(p.installed),
-        available: Boolean(p.available),
-        cliInstalled: Boolean(p.cliInstalled),
-        cliReady: Boolean(p.cliReady),
-        desktopInstalled: Boolean(p.desktopInstalled),
-        desktopRunning: Boolean(p.desktopRunning),
-        activationMode: p.activationMode || (p.available ? "cli_ready" : "not_installed"),
-        supportsPush: Boolean(p.supportsPush),
-        foregroundPush: Boolean(p.foregroundPush),
-        queueSupported: Boolean(p.queueSupported),
-        bundledBin: Boolean(p.bundledBin),
-        windowDetected: Boolean(p.windowDetected),
-        transport: p.transport || "none",
-        acpSupported: Boolean(p.acpSupported),
-        acpCommand: p.acpCommand || "",
-        protocolVersion: p.acpSupported ? p.protocolVersion ?? 1 : null,
-        foregroundHint: p.foregroundHint || "",
-        issue: p.issue ?? null,
-        nextStep: p.nextStep || "",
-      })),
+      sessions,
+      engines: formatEngineViews(snap.probes),
+      stats: paged.stats,
+      totalMatching: paged.totalMatching,
+      offset: paged.offset,
+      hasMore: paged.hasMore,
+      nextOffset: paged.nextOffset,
     };
   }
 
@@ -2473,7 +2413,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     if (draining || followUpQueues.size === 0) return;
     draining = true;
     try {
-      const { sessions } = collectAll();
+      const { sessions } = collectAll({ force: true });
       const map = new Map(sessions.map((s) => [s.id, s]));
       for (const [id, queue] of followUpQueues.entries()) {
         if (!queue.length) {
@@ -2659,8 +2599,19 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return res;
   }
 
+  const statsTimer = setInterval(() => {
+    try {
+      if (snapshotCache) {
+        const snap = getSnapshot({ force: true });
+        getCachedProjects(snap.sortedList, { force: true });
+      }
+    } catch {}
+  }, 15_000);
+  statsTimer.unref?.();
+
   function close() {
     clearInterval(queueTimer);
+    clearInterval(statsTimer);
     agentHub?.events?.off?.("change", onHubChange);
   }
 
@@ -2668,9 +2619,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     events,
     listSessions: (opts) => collectAll(opts),
     getSessionDetail: (id) => {
-      const { sessions, engines } = collectAll({ detailId: id });
-      const found = sessions.find((s) => s.id === id) || null;
-      return { session: found, engines };
+      const snap = getSnapshot();
+      const found = loadSingleSessionDetail(id, snap);
+      return { session: found, engines: formatEngineViews(snap.probes) };
     },
     createProject,
     createNewSession,

@@ -78,6 +78,13 @@ const state = {
   engines: [],
   projects: [],
   sessions: [],
+  stats: null,
+  hasMore: false,
+  nextOffset: 0,
+  loadingMore: false,
+  loadingProjectKey: "",
+  sessionView: localStorage.getItem("lmcp_ui_session_view") || "projects",
+  expandedProjects: new Map(), // projectKey -> boolean
   engineFilter: "all",
   projectFilter: "all",
   runningOnly: false,
@@ -144,6 +151,7 @@ let sseSource = null;
 let loadSeq = 0;
 let detailAbort = null;
 let quoteDebounceTimer = null;
+let searchDebounceTimer = null;
 
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
@@ -601,10 +609,75 @@ async function bootstrap() {
   startSse();
 }
 
-async function loadCockpitData({ initial = false, targetId = state.selectedId } = {}) {
-  const seq = ++loadSeq;
+function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "" } = {}) {
   const params = new URLSearchParams();
+  const effectiveProj = projectOverride || (state.projectFilter !== "all" ? state.projectFilter : "");
+  const effectiveView =
+    state.sessionView === "projects" && !effectiveProj && !state.searchQuery.trim() ? "projects" : "recent";
+  params.set("view", projectOverride ? "projects" : effectiveView);
+  if (state.engineFilter && state.engineFilter !== "all") params.set("engine", state.engineFilter);
+  if (effectiveProj && effectiveProj !== "all") params.set("project", effectiveProj);
   if (state.runningOnly) params.set("running", "1");
+  if (state.searchQuery.trim()) params.set("q", state.searchQuery.trim());
+  if (offset > 0) params.set("offset", String(offset));
+  if (limit > 0) {
+    params.set("limit", String(limit));
+  } else if (effectiveView === "recent" && !projectOverride) {
+    params.set("limit", state.searchQuery.trim() ? "60" : "20");
+  }
+  if (!projectOverride && effectiveView === "projects") {
+    params.set("perProject", "5");
+    params.set("recentDays", "7");
+    params.set("ungroupedLimit", "20");
+  }
+  return params;
+}
+
+function mergeSessionRecords(existingList, incomingList, { prepend = false } = {}) {
+  const byId = new Map();
+  if (prepend) {
+    for (const s of incomingList) if (s?.id) byId.set(s.id, s);
+    for (const s of existingList) if (s?.id && !byId.has(s.id)) byId.set(s.id, s);
+  } else {
+    for (const s of existingList) if (s?.id) byId.set(s.id, s);
+    for (const s of incomingList) if (s?.id) byId.set(s.id, s);
+  }
+  return Array.from(byId.values());
+}
+
+function resolveCreateModalDefaults(explicitProjectPath = "") {
+  const launchable = (state.engines || []).filter((e) => e.available);
+  const isLaunchable = (eng) => Boolean(eng && launchable.some((e) => e.engine === eng));
+
+  if (state.engineFilter !== "all" && isLaunchable(state.engineFilter)) {
+    state.createEngine = state.engineFilter;
+  } else if (isLaunchable(state.activeDetail?.engine)) {
+    state.createEngine = state.activeDetail.engine;
+  } else if (!isLaunchable(state.createEngine)) {
+    state.createEngine = launchable[0]?.engine || state.engines[0]?.engine || "codex";
+  }
+
+  const pickNonRoot = (list) =>
+    (list || []).find((r) => {
+      const clean = String(r || "").replace(/[\\/]+$/, "");
+      return clean && !/^[a-zA-Z]:$/.test(clean) && clean !== "/";
+    });
+
+  if (explicitProjectPath && explicitProjectPath !== "all" && explicitProjectPath !== "__ungrouped__") {
+    state.createCwd = explicitProjectPath;
+  } else if (state.projectFilter && state.projectFilter !== "all" && state.projectFilter !== "__ungrouped__") {
+    state.createCwd = state.projectFilter;
+  } else if (state.activeDetail?.projectPath || state.activeDetail?.cwd) {
+    state.createCwd = state.activeDetail.projectPath || state.activeDetail.cwd;
+  } else if (!state.createCwd) {
+    const firstAllowedProj = (state.projects || []).find((p) => p.inAllowedRoots) || state.projects?.[0];
+    state.createCwd = firstAllowedProj?.path || pickNonRoot(state.allowedRoots) || state.allowedRoots[0] || "";
+  }
+}
+
+async function loadCockpitData({ initial = false, targetId = state.selectedId, keepExtra = false } = {}) {
+  const seq = ++loadSeq;
+  const params = buildSessionListQueryParams();
 
   const boot = await apiFetch(`/api/ui/bootstrap?${params.toString()}`);
   if (!boot.ok || seq !== loadSeq) return;
@@ -619,30 +692,33 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId } 
   state.capabilities = boot.data.capabilities || {};
   state.engines = boot.data.engines || [];
   state.projects = boot.data.projects || [];
-  state.sessions = boot.data.sessions || [];
+  state.stats = boot.data.stats || null;
+  state.hasMore = Boolean(boot.data.hasMore);
+  state.nextOffset = Number(boot.data.nextOffset ?? (boot.data.sessions || []).length);
 
-  if (!state.createCwd) {
-    const firstAllowedProj = state.projects.find((p) => p.inAllowedRoots);
-    if (firstAllowedProj?.path) {
-      state.createCwd = firstAllowedProj.path;
-    } else if (state.allowedRoots.length > 0) {
-      state.createCwd = state.allowedRoots[0];
-    }
-  }
-  if (!state.createEngine) {
-    const avail = state.engines.find((e) => e.available);
-    state.createEngine = avail ? avail.engine : "codex";
+  const incoming = boot.data.sessions || [];
+  state.sessions = keepExtra && state.sessions.length > incoming.length
+    ? mergeSessionRecords(state.sessions, incoming, { prepend: true })
+    : incoming;
+
+  if (!state.createCwd || !state.createEngine) {
+    resolveCreateModalDefaults();
   }
 
   let effectiveTargetId = targetId;
   if (initial && state.pendingRoute) {
-    const matched = matchSessionForRoute(state.pendingRoute, state.sessions);
+    const routeRef = state.pendingRoute;
+    const matched = matchSessionForRoute(routeRef, state.sessions);
     state.pendingRoute = null;
     if (matched) {
       effectiveTargetId = matched.id;
       state.selectedId = matched.id;
       state.mobileDetailOpen = true;
       syncSessionUrl(matched, { replace: true });
+    } else if (routeRef?.engine && routeRef?.sessionId) {
+      effectiveTargetId = `${routeRef.engine}:${routeRef.sessionId}`;
+      state.selectedId = effectiveTargetId;
+      state.mobileDetailOpen = true;
     }
   }
 
@@ -659,6 +735,66 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId } 
 
   if (effectiveTargetId) {
     await fetchSessionDetail(effectiveTargetId, seq);
+  }
+}
+
+async function refreshSessionsSlice() {
+  const seq = ++loadSeq;
+  const params = buildSessionListQueryParams();
+  const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+  if (!res.ok || seq !== loadSeq) return;
+  state.sessions = res.data.sessions || [];
+  if (Array.isArray(res.data.projects)) state.projects = res.data.projects;
+  if (res.data.stats) state.stats = res.data.stats;
+  state.hasMore = Boolean(res.data.hasMore);
+  state.nextOffset = Number(res.data.nextOffset ?? state.sessions.length);
+}
+
+async function loadMoreRecentSessions() {
+  if (state.loadingMore || !state.hasMore) return;
+  state.loadingMore = true;
+  patchLiveRegions();
+  try {
+    const params = buildSessionListQueryParams({ offset: state.nextOffset, limit: 20 });
+    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+    if (res.ok) {
+      const more = res.data.sessions || [];
+      state.sessions = mergeSessionRecords(state.sessions, more);
+      state.hasMore = Boolean(res.data.hasMore);
+      state.nextOffset = Number(res.data.nextOffset ?? state.sessions.length);
+      if (res.data.stats) state.stats = res.data.stats;
+    }
+  } finally {
+    state.loadingMore = false;
+    patchLiveRegions();
+  }
+}
+
+async function loadMoreProjectSessions(projectKey, pageSize = 15) {
+  if (!projectKey || state.loadingProjectKey === projectKey) return;
+  const loadedInProj = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey);
+  state.loadingProjectKey = projectKey;
+  patchLiveRegions();
+  try {
+    const params = buildSessionListQueryParams({
+      offset: loadedInProj.length,
+      limit: pageSize,
+      projectOverride: projectKey,
+    });
+    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+    if (res.ok) {
+      const more = res.data.sessions || [];
+      state.sessions = mergeSessionRecords(state.sessions, more);
+      const grp = state.stats?.projectGroups?.find((g) => g.key === projectKey);
+      if (grp) {
+        const nextCount = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey).length;
+        grp.loadedCount = nextCount;
+        grp.hasMore = nextCount < grp.totalCount;
+      }
+    }
+  } finally {
+    state.loadingProjectKey = "";
+    patchLiveRegions();
   }
 }
 
@@ -896,7 +1032,7 @@ function startSse() {
           }
           return;
         }
-        await loadCockpitData();
+        await loadCockpitData({ keepExtra: true });
         patchLiveRegions();
       } catch {}
     };
@@ -916,16 +1052,23 @@ function getFilteredSessions() {
   return state.sessions.filter((s) => {
     if (state.engineFilter !== "all" && s.engine !== state.engineFilter) return false;
     if (pf !== "all") {
-      const sCwd = String(s.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-      const pfNorm = pf.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-      const sProj = String(s.projectName || "").toLowerCase();
-      if (sCwd !== pfNorm && sProj !== pfNorm) return false;
+      if (pf === "__ungrouped__") {
+        if (s.projectKey) return false;
+      } else {
+        const pfNorm = pf.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+        const sKey = String(s.projectKey || "").toLowerCase();
+        const sPath = String(s.projectPath || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+        const sCwd = String(s.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+        const sProj = String(s.projectName || "").toLowerCase();
+        if (sKey !== pfNorm && sPath !== pfNorm && sCwd !== pfNorm && sProj !== pfNorm) return false;
+      }
     }
     if (!q) return true;
     return (
       String(s.title || "").toLowerCase().includes(q) ||
       String(s.cwd || "").toLowerCase().includes(q) ||
       String(s.projectName || "").toLowerCase().includes(q) ||
+      String(s.worktreeName || "").toLowerCase().includes(q) ||
       String(s.preview || "").toLowerCase().includes(q) ||
       String(s.engine || "").toLowerCase().includes(q)
     );
@@ -933,11 +1076,57 @@ function getFilteredSessions() {
 }
 
 function getEngineCounts() {
+  if (state.stats?.engineCounts) {
+    return state.stats.engineCounts;
+  }
   const counts = { all: state.sessions.length };
   for (const s of state.sessions) {
     counts[s.engine] = (counts[s.engine] || 0) + 1;
   }
   return counts;
+}
+
+function getSessionCountLabel() {
+  const filteredTotal =
+    state.stats?.filteredTotal !== undefined ? state.stats.filteredTotal : getFilteredSessions().length;
+  const totalCount = state.stats?.totalCount !== undefined ? state.stats.totalCount : state.sessions.length;
+  return `${filteredTotal}/${totalCount}`;
+}
+
+function getCreateProjectOptions() {
+  const opts = [];
+  const seen = new Set();
+  for (const p of state.projects || []) {
+    if (!p?.path) continue;
+    const norm = String(p.path).replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    opts.push({
+      path: p.path,
+      name: p.name || shortPath(p.path),
+      sub: shortPath(p.path),
+      sessionCount: p.sessionCount || 0,
+      branch: p.branch || "",
+    });
+  }
+  for (const r of state.allowedRoots || []) {
+    const clean = String(r || "").replace(/[\\/]+$/, "");
+    if (!clean || /^[a-zA-Z]:$/.test(clean) || clean === "/") continue;
+    const norm = clean.replaceAll("\\", "/").toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    opts.push({
+      path: r,
+      name: shortPath(r),
+      sub: r,
+      sessionCount: 0,
+      branch: "",
+    });
+  }
+  if (opts.length === 0 && state.allowedRoots?.[0]) {
+    opts.push({ path: state.allowedRoots[0], name: state.allowedRoots[0], sub: "", sessionCount: 0, branch: "" });
+  }
+  return opts;
 }
 
 function getEngineFilterItems() {
@@ -993,10 +1182,11 @@ function renderComboListMarkup(kind) {
   }
 
   if (kind === "project") {
+    const totalAll = state.stats?.totalCount ?? state.sessions.length;
     const allItem = {
       path: "all",
       name: UI_COPY.session.allProjects || "All Projects",
-      sessionCount: state.sessions.length,
+      sessionCount: totalAll,
       sub: "",
     };
     const items = [
@@ -1023,6 +1213,54 @@ function renderComboListMarkup(kind) {
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.name)}</span>
               ${it.sessionCount > 0 ? `<span class="combo-item-meta">${it.sessionCount}</span>` : ""}
+            </div>
+            ${it.sub ? `<div class="combo-item-sub" title="${esc(it.path)}">${esc(it.sub)}</div>` : ""}
+          </button>
+        `
+      )
+      .join("");
+  }
+
+  if (kind === "create-engine") {
+    const launchable = (state.engines || []).filter((e) => e.available);
+    const items = launchable.filter(
+      (e) => !q || engineLabel(e.engine).toLowerCase().includes(q) || e.engine.toLowerCase().includes(q)
+    );
+    if (items.length === 0) {
+      return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
+    }
+    return items
+      .map(
+        (e) => `
+          <button type="button" class="combo-item${state.createEngine === e.engine ? " is-active" : ""}" data-action="pick-create-engine" data-engine="${esc(e.engine)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${esc(engineLabel(e.engine))}</span>
+              ${e.transport ? `<span class="combo-item-meta">${esc(e.transport)}</span>` : ""}
+            </div>
+          </button>
+        `
+      )
+      .join("");
+  }
+
+  if (kind === "create-project") {
+    const items = getCreateProjectOptions().filter(
+      (it) =>
+        !q ||
+        it.name.toLowerCase().includes(q) ||
+        String(it.path || "").toLowerCase().includes(q) ||
+        String(it.branch || "").toLowerCase().includes(q)
+    );
+    if (items.length === 0) {
+      return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
+    }
+    return items
+      .map(
+        (it) => `
+          <button type="button" class="combo-item${state.createCwd === it.path ? " is-active" : ""}" data-action="pick-create-cwd" data-path="${esc(it.path)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${esc(it.name)}</span>
+              <span class="combo-item-meta">${it.branch ? esc(it.branch) : it.sessionCount > 0 ? String(it.sessionCount) : ""}</span>
             </div>
             ${it.sub ? `<div class="combo-item-sub" title="${esc(it.path)}">${esc(it.sub)}</div>` : ""}
           </button>
@@ -1070,7 +1308,9 @@ function renderFilterCombosMarkup() {
       ? UI_COPY.session.allProjects || "All Projects"
       : activeProjObj?.name || shortPath(state.projectFilter);
   const activeProjCount =
-    state.projectFilter === "all" ? state.sessions.length : activeProjObj?.sessionCount || 0;
+    state.projectFilter === "all"
+      ? state.stats?.totalCount ?? state.sessions.length
+      : activeProjObj?.sessionCount || 0;
 
   return `
     <div class="filter-combo-row">
@@ -1137,8 +1377,43 @@ function renderFilterCombosMarkup() {
   `;
 }
 
+function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
+  const selected = s.id === state.selectedId;
+  const stClass = `status-${esc(s.status || "ready")}`;
+  const queueBadge = s.queuedCount > 0 ? ` · ${UI_COPY.session.queuedBadge} ${s.queuedCount}` : "";
+  const wtBadge = s.worktreeName ? `<span class="worktree-pill" title="${esc(s.cwd || "")}">${esc(s.worktreeName)}</span>` : "";
+  const metaLeft = inProjectGroup
+    ? s.worktreeName
+      ? shortPath(s.cwd)
+      : ""
+    : s.projectName
+    ? s.projectName
+    : shortPath(s.cwd);
+  return `
+    <button type="button" class="session-item${selected ? " is-selected" : ""}${inProjectGroup ? " is-in-group" : ""}" data-action="select-session" data-id="${esc(s.id)}">
+      <div class="session-item-top">
+        <span class="session-engine-wrap">
+          <span class="session-engine">${esc(engineLabel(s.engine))}</span>
+          ${wtBadge}
+        </span>
+        <span class="status-pill ${stClass}">
+          <span class="status-dot"></span>
+          <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
+        </span>
+      </div>
+      <div class="session-title">${esc(s.title || UI_COPY.session.untitled)}</div>
+      ${s.preview ? `<div class="session-preview">${esc(s.preview)}</div>` : ""}
+      <div class="session-meta-row">
+        <span class="session-cwd">${esc(metaLeft)}</span>
+        <span>${esc(formatRelativeTime(s.updatedAt))}</span>
+      </div>
+    </button>
+  `;
+}
+
 function renderSessionListMarkup() {
-  if (state.sessions.length === 0) {
+  const totalCount = state.stats?.totalCount ?? state.sessions.length;
+  if (totalCount === 0 && state.sessions.length === 0) {
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.emptyTitle)}</div>
@@ -1146,6 +1421,95 @@ function renderSessionListMarkup() {
       </div>
     `;
   }
+
+  const useProjectSections =
+    state.sessionView === "projects" &&
+    state.projectFilter === "all" &&
+    !state.searchQuery.trim() &&
+    Array.isArray(state.stats?.projectGroups) &&
+    state.stats.projectGroups.length > 0;
+
+  if (useProjectSections) {
+    const filtered = getFilteredSessions();
+    const byGroup = new Map();
+    for (const s of filtered) {
+      const k = s.projectKey || "__ungrouped__";
+      if (!byGroup.has(k)) byGroup.set(k, []);
+      byGroup.get(k).push(s);
+    }
+
+    const groups = state.stats.projectGroups.filter((g) => g.totalCount > 0);
+    if (groups.length === 0) {
+      return `
+        <div class="empty-state">
+          <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
+          <div class="empty-hint">${esc(UI_COPY.session.noMatchHint)}</div>
+        </div>
+      `;
+    }
+
+    return groups
+      .map((g) => {
+        const items = byGroup.get(g.key) || [];
+        const defaultOpen = items.length > 0 || g.runningCount > 0;
+        const isOpen = state.expandedProjects.has(g.key) ? Boolean(state.expandedProjects.get(g.key)) : defaultOpen;
+        const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
+        const remaining = Math.max(0, g.totalCount - items.length);
+        const isLoading = state.loadingProjectKey === g.key;
+        const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
+
+        return `
+          <section class="project-section${isOpen ? " is-open" : ""}">
+            <div class="project-section-head">
+              <button
+                type="button"
+                class="project-section-toggle"
+                data-action="toggle-project-section"
+                data-project-key="${esc(g.key)}"
+                title="${esc(g.path || label)}"
+              >
+                <span class="project-section-chevron">${ICONS.chevronRight}</span>
+                <span class="project-section-name">${esc(label)}</span>
+                ${g.runningCount > 0 ? `<span class="project-running-dot" title="${esc(UI_COPY.status.running)}"></span>` : ""}
+                <span class="project-section-count">${g.totalCount}</span>
+              </button>
+              ${
+                !g.isUngrouped && state.capabilities?.agents && g.path
+                  ? `<button
+                      type="button"
+                      class="project-section-add"
+                      data-action="open-create"
+                      data-project-path="${esc(g.path)}"
+                      title="${esc(wbCopy().newInProject || "New session in project")}"
+                      aria-label="${esc(wbCopy().newInProject || "New session in project")}"
+                    >${ICONS.plus}</button>`
+                  : ""
+              }
+            </div>
+            ${
+              isOpen
+                ? `<div class="project-section-body">
+                    ${items.map((s) => renderSessionItemMarkup(s, { inProjectGroup: !g.isUngrouped })).join("")}
+                    ${
+                      remaining > 0 || isLoading
+                        ? `<button
+                            type="button"
+                            class="session-more-btn"
+                            data-action="load-more-project"
+                            data-project-key="${esc(g.key)}"
+                            ${isLoading ? "disabled" : ""}
+                          >${esc(isLoading ? wbCopy().loadingMore || "Loading..." : `${wbCopy().loadMore || "Show more"} · ${remTpl}`)}</button>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
+          </section>
+        `;
+      })
+      .join("");
+  }
+
   const filtered = getFilteredSessions();
   if (filtered.length === 0) {
     return `
@@ -1155,30 +1519,22 @@ function renderSessionListMarkup() {
       </div>
     `;
   }
-  return filtered
-    .map((s) => {
-      const selected = s.id === state.selectedId;
-      const stClass = `status-${esc(s.status || "ready")}`;
-      const queueBadge = s.queuedCount > 0 ? ` · ${UI_COPY.session.queuedBadge} ${s.queuedCount}` : "";
-      return `
-        <button type="button" class="session-item${selected ? " is-selected" : ""}" data-action="select-session" data-id="${esc(s.id)}">
-          <div class="session-item-top">
-            <span class="session-engine">${esc(engineLabel(s.engine))}</span>
-            <span class="status-pill ${stClass}">
-              <span class="status-dot"></span>
-              <span>${esc(statusLabel(s.status))}${esc(queueBadge)}</span>
-            </span>
-          </div>
-          <div class="session-title">${esc(s.title || UI_COPY.session.untitled)}</div>
-          ${s.preview ? `<div class="session-preview">${esc(s.preview)}</div>` : ""}
-          <div class="session-meta-row">
-            <span class="session-cwd">${esc(shortPath(s.cwd))}</span>
-            <span>${esc(formatRelativeTime(s.updatedAt))}</span>
-          </div>
-        </button>
-      `;
-    })
-    .join("");
+
+  const filteredTotal = state.stats?.filteredTotal ?? filtered.length;
+  const remaining = Math.max(0, filteredTotal - filtered.length);
+  const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
+  const moreBtn =
+    state.hasMore || state.loadingMore
+      ? `<button type="button" class="session-more-btn" data-action="load-more-recent" ${state.loadingMore ? "disabled" : ""}>${esc(
+          state.loadingMore
+            ? wbCopy().loadingMore || "Loading..."
+            : remaining > 0
+            ? `${wbCopy().loadMore || "Show more"} · ${remTpl}`
+            : wbCopy().loadMore || "Show more"
+        )}</button>`
+      : "";
+
+  return filtered.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + moreBtn;
 }
 
 function isProcessGroupOpen(gKey, group) {
@@ -2164,8 +2520,12 @@ function appendToComposerDraft(snippet) {
 function patchLiveRegions() {
   const listEl = document.getElementById("session-list-region");
   const countEl = document.getElementById("session-count-region");
-  if (listEl) listEl.innerHTML = renderSessionListMarkup();
-  if (countEl) countEl.textContent = `${getFilteredSessions().length}/${state.sessions.length}`;
+  if (listEl) {
+    const prevTop = listEl.scrollTop;
+    listEl.innerHTML = renderSessionListMarkup();
+    listEl.scrollTop = prevTop;
+  }
+  if (countEl) countEl.textContent = getSessionCountLabel();
   if (!state.openCombo || state.openCombo === "skills") {
     const comboEl = document.getElementById("filter-combos-region");
     if (comboEl) comboEl.innerHTML = renderFilterCombosMarkup();
@@ -2198,22 +2558,29 @@ function patchLiveRegions() {
 function renderModalsMarkup() {
   if (state.showCreateModal) {
     const launchable = state.engines.filter((e) => e.available);
-    const engineHints = state.engines.filter((e) => e.issue && e.nextStep);
+    const allEngineHints = state.engines.filter((e) => e.issue && e.nextStep);
+    const selectedEngMeta = state.engines.find((e) => e.engine === state.createEngine);
+    const visibleHints =
+      launchable.length === 0
+        ? allEngineHints
+        : selectedEngMeta?.issue && selectedEngMeta?.nextStep
+        ? [selectedEngMeta]
+        : [];
     const issueLabels = UI_COPY.createModal.issueLabels || {};
-    const hintsHtml = engineHints.length
+    const hintsHtml = visibleHints.length
       ? `
-        <div class="field-group" style="margin-top:12px;">
+        <div class="field-group">
           <label class="field-label">${esc(UI_COPY.createModal.engineHintsTitle || "Engine Setup Hints")}</label>
-          <div style="display:flex;flex-direction:column;gap:6px;max-height:140px;overflow:auto;">
-            ${engineHints
+          <div class="engine-hint-stack">
+            ${visibleHints
               .map(
                 (e) => `
-                  <div style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.45;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:2px;">
+                  <div class="engine-hint-card">
+                    <div class="engine-hint-head">
                       <strong>${esc(engineLabel(e.engine))}</strong>
                       <span class="status-pill">${esc(issueLabels[e.issue] || e.issue)}</span>
                     </div>
-                    <div style="opacity:0.85;word-break:break-word;">${esc(e.nextStep)}</div>
+                    <div class="engine-hint-body">${esc(e.nextStep)}</div>
                   </div>
                 `
               )
@@ -2222,6 +2589,12 @@ function renderModalsMarkup() {
         </div>
       `
       : "";
+
+    const projOpts = getCreateProjectOptions();
+    const curProjOpt = projOpts.find((p) => p.path === state.createCwd);
+    const curProjLabel = curProjOpt ? curProjOpt.name : state.createCwd ? shortPath(state.createCwd) : UI_COPY.createModal.cwdLabel;
+    const curProjSub = curProjOpt?.sub || (state.createCwd ? shortPath(state.createCwd) : "");
+
     return `
       <div class="modal-backdrop" data-action="close-modals">
         <div class="modal-card" data-stop-prop="1">
@@ -2239,46 +2612,63 @@ function renderModalsMarkup() {
                   ? `<div class="auth-error">${esc(UI_COPY.createModal.noEngineAvailable)}</div>${hintsHtml}`
                   : `
                     <div class="field-group">
-                      <label class="field-label" for="create-engine">${esc(UI_COPY.createModal.engineLabel)}</label>
-                      <select id="create-engine" class="field-select">
-                        ${launchable
-                          .map(
-                            (e) =>
-                              `<option value="${esc(e.engine)}" ${
-                                e.engine === state.createEngine ? "selected" : ""
-                              }>${esc(engineLabel(e.engine))}</option>`
-                          )
-                          .join("")}
-                      </select>
+                      <label class="field-label">${esc(UI_COPY.createModal.engineLabel)}</label>
+                      <div class="combo-wrap is-modal-combo" data-combo-root="create-engine">
+                        <button
+                          type="button"
+                          class="combo-trigger is-modal-trigger${state.openCombo === "create-engine" ? " is-open" : ""}"
+                          data-action="toggle-combo"
+                          data-combo="create-engine"
+                        >
+                          <span class="combo-trigger-text">
+                            <span>${esc(engineLabel(state.createEngine))}</span>
+                            ${selectedEngMeta?.transport ? `<span class="combo-trigger-count">${esc(selectedEngMeta.transport)}</span>` : ""}
+                          </span>
+                          <span class="combo-caret">${ICONS.chevronDown}</span>
+                        </button>
+                        ${
+                          state.openCombo === "create-engine"
+                            ? `<div class="combo-popover combo-popover-modal" data-combo-popover="create-engine">
+                                <div class="combo-search-wrap">
+                                  <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().selectEnginePlaceholder || "Search engine...")}" autocomplete="off" />
+                                </div>
+                                <div class="combo-list" id="combo-list-region">${renderComboListMarkup("create-engine")}</div>
+                              </div>`
+                            : ""
+                        }
+                      </div>
                     </div>
                     ${hintsHtml}
                     <div class="field-group">
                       <div class="field-label-row">
-                        <label class="field-label" for="create-cwd">${esc(UI_COPY.createModal.cwdLabel)}</label>
+                        <label class="field-label">${esc(UI_COPY.createModal.cwdLabel)}</label>
                         <button type="button" class="btn btn-ghost btn-compact" data-action="open-project-modal">${esc(UI_COPY.createModal.newProjectBtn || "+ New Project")}</button>
                       </div>
-                      <select id="create-cwd" class="field-select">
-                        ${(() => {
-                          const opts = [];
-                          const seenPaths = new Set();
-                          for (const p of state.projects || []) {
-                            if (!p?.path || seenPaths.has(p.path)) continue;
-                            seenPaths.add(p.path);
-                            opts.push({ value: p.path, label: `${p.name} · ${shortPath(p.path)}` });
-                          }
-                          for (const r of state.allowedRoots || []) {
-                            if (!r || seenPaths.has(r)) continue;
-                            seenPaths.add(r);
-                            opts.push({ value: r, label: r });
-                          }
-                          return opts
-                            .map(
-                              (opt) =>
-                                `<option value="${esc(opt.value)}" ${opt.value === state.createCwd ? "selected" : ""}>${esc(opt.label)}</option>`
-                            )
-                            .join("");
-                        })()}
-                      </select>
+                      <div class="combo-wrap is-modal-combo" data-combo-root="create-project">
+                        <button
+                          type="button"
+                          class="combo-trigger is-modal-trigger${state.openCombo === "create-project" ? " is-open" : ""}"
+                          data-action="toggle-combo"
+                          data-combo="create-project"
+                          title="${esc(state.createCwd || "")}"
+                        >
+                          <span class="combo-trigger-text">
+                            <span>${esc(curProjLabel)}</span>
+                            ${curProjSub && curProjSub !== curProjLabel ? `<span class="combo-trigger-path">${esc(curProjSub)}</span>` : ""}
+                          </span>
+                          <span class="combo-caret">${ICONS.chevronDown}</span>
+                        </button>
+                        ${
+                          state.openCombo === "create-project"
+                            ? `<div class="combo-popover combo-popover-modal" data-combo-popover="create-project">
+                                <div class="combo-search-wrap">
+                                  <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().selectProjectPlaceholder || "Search project or path...")}" autocomplete="off" />
+                                </div>
+                                <div class="combo-list" id="combo-list-region">${renderComboListMarkup("create-project")}</div>
+                              </div>`
+                            : ""
+                        }
+                      </div>
                     </div>
                     <div class="field-group">
                       <label class="field-label" for="create-prompt">${esc(UI_COPY.createModal.promptLabel)}</label>
@@ -2546,7 +2936,7 @@ function render() {
         <aside class="session-pane">
           <div class="pane-kicker hg-hatch">
             <span>[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
-            <span id="session-count-region">${filteredCount}/${state.sessions.length}</span>
+            <span id="session-count-region">${esc(getSessionCountLabel())}</span>
           </div>
           <div class="filter-bar">
             <div class="search-box">
@@ -2576,6 +2966,20 @@ function render() {
                 <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
                 <span>${esc(UI_COPY.nav.runningOnly)}</span>
               </label>
+              <div class="view-switch" role="group">
+                <button
+                  type="button"
+                  class="view-switch-btn${state.sessionView === "projects" ? " is-active" : ""}"
+                  data-action="set-session-view"
+                  data-view="projects"
+                >${esc(wbCopy().viewByProject || "Projects")}</button>
+                <button
+                  type="button"
+                  class="view-switch-btn${state.sessionView === "recent" ? " is-active" : ""}"
+                  data-action="set-session-view"
+                  data-view="recent"
+                >${esc(wbCopy().viewByRecent || "Recent")}</button>
+              </div>
             </div>
           </div>
           <div class="session-list" id="session-list-region">
@@ -2605,6 +3009,23 @@ function render() {
 
   bindTimelineScrollTracker();
   bindPaneResizers();
+  const sessListEl = document.getElementById("session-list-region");
+  if (sessListEl && !sessListEl.dataset.scrollBound) {
+    sessListEl.dataset.scrollBound = "1";
+    sessListEl.addEventListener(
+      "scroll",
+      () => {
+        const useProjMode =
+          state.sessionView === "projects" && state.projectFilter === "all" && !state.searchQuery.trim();
+        if (useProjMode || !state.hasMore || state.loadingMore) return;
+        const remainPx = sessListEl.scrollHeight - sessListEl.scrollTop - sessListEl.clientHeight;
+        if (remainPx < 140) {
+          void loadMoreRecentSessions();
+        }
+      },
+      { passive: true }
+    );
+  }
   if (state.stickyBottom) {
     scrollTimelineToBottom();
   }
@@ -2739,12 +3160,69 @@ document.addEventListener("click", async (e) => {
     state.engineFilter = actionEl.dataset.engine || "all";
     state.openCombo = "";
     state.comboQuery = "";
+    await refreshSessionsSlice();
     render();
     return;
   }
 
   if (action === "filter-project") {
     state.projectFilter = actionEl.dataset.project || "all";
+    state.openCombo = "";
+    state.comboQuery = "";
+    await refreshSessionsSlice();
+    render();
+    return;
+  }
+
+  if (action === "set-session-view") {
+    const nextView = actionEl.dataset.view === "recent" ? "recent" : "projects";
+    if (state.sessionView !== nextView) {
+      state.sessionView = nextView;
+      localStorage.setItem("lmcp_ui_session_view", nextView);
+      await refreshSessionsSlice();
+      render();
+    }
+    return;
+  }
+
+  if (action === "toggle-project-section") {
+    const key = actionEl.dataset.projectKey || "";
+    if (!key) return;
+    const grp = state.stats?.projectGroups?.find((g) => g.key === key);
+    const loadedItems = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === key);
+    const currentlyOpen = state.expandedProjects.has(key)
+      ? Boolean(state.expandedProjects.get(key))
+      : loadedItems.length > 0 || Boolean(grp?.runningCount);
+    const nextOpen = !currentlyOpen;
+    state.expandedProjects.set(key, nextOpen);
+    patchLiveRegions();
+    if (nextOpen && loadedItems.length === 0 && grp && grp.totalCount > 0) {
+      await loadMoreProjectSessions(key, 10);
+    }
+    return;
+  }
+
+  if (action === "load-more-project") {
+    const key = actionEl.dataset.projectKey || "";
+    if (key) await loadMoreProjectSessions(key, 15);
+    return;
+  }
+
+  if (action === "load-more-recent") {
+    await loadMoreRecentSessions();
+    return;
+  }
+
+  if (action === "pick-create-engine") {
+    state.createEngine = actionEl.dataset.engine || state.createEngine;
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "pick-create-cwd") {
+    state.createCwd = actionEl.dataset.path || state.createCwd;
     state.openCombo = "";
     state.comboQuery = "";
     render();
@@ -2934,6 +3412,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "clear-search") {
     state.searchQuery = "";
+    await refreshSessionsSlice();
     render();
     return;
   }
@@ -3058,6 +3537,9 @@ document.addEventListener("click", async (e) => {
   }
 
   if (action === "open-create") {
+    resolveCreateModalDefaults(actionEl.dataset.projectPath || "");
+    state.openCombo = "";
+    state.comboQuery = "";
     state.showCreateModal = true;
     state.showProjectModal = false;
     state.showPermsModal = false;
@@ -3135,10 +3617,12 @@ document.addEventListener("input", async (e) => {
     state.searchQuery = e.target.value;
     const clearBtn = document.getElementById("session-search-clear");
     if (clearBtn) clearBtn.hidden = !state.searchQuery;
-    const listEl = document.getElementById("session-list-region");
-    const countEl = document.getElementById("session-count-region");
-    if (listEl) listEl.innerHTML = renderSessionListMarkup();
-    if (countEl) countEl.textContent = `${getFilteredSessions().length}/${state.sessions.length}`;
+    patchLiveRegions();
+    if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(async () => {
+      await refreshSessionsSlice();
+      patchLiveRegions();
+    }, 180);
   }
 });
 
