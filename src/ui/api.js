@@ -13,6 +13,7 @@ import { getUiCopy } from "./copy.js";
 import { renderQrSvg } from "./qr.js";
 import { createSessionController } from "./sessions.js";
 import { createShellManager } from "./shell-manager.js";
+import { parseSessionFilterValues } from "./ui-db.js";
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(UI_DIR, "public");
@@ -152,10 +153,30 @@ const SECURITY_HEADERS = {
   "Cache-Control": "no-cache",
 };
 
-export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
+function buildSessionListQuery(searchParams) {
+  const engineFilters = parseSessionFilterValues(searchParams.getAll("engine"), { splitComma: true });
+  const projectFilters = parseSessionFilterValues(searchParams.getAll("project"), { splitComma: false });
+  return {
+    engineFilter: engineFilters[0] || "all",
+    engineFilters,
+    runningOnly: searchParams.get("running") === "1",
+    projectFilter: projectFilters[0] || "all",
+    projectFilters,
+    q: searchParams.get("q") || "",
+    view: searchParams.get("view") || "legacy",
+    offset: Number(searchParams.get("offset") || 0) || 0,
+    limit: Number(searchParams.get("limit") || 0) || 0,
+    perProject: Number(searchParams.get("perProject") || 5) || 5,
+    recentDays: Number(searchParams.get("recentDays") || 7) || 7,
+    ungroupedLimit: Number(searchParams.get("ungroupedLimit") || 20) || 20,
+    detailId: String(searchParams.get("detailId") || "").trim(),
+  };
+}
+
+export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath }) {
   const loginFailures = new Map();
   const sseClients = new Map();
-  const sessionCtl = createSessionController({ config, agentHub, homeDir });
+  const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
   const shellMgr = createShellManager({ config });
   const copyModuleSource = readFileSync(path.join(UI_DIR, "copy.js"));
   let lastSeenSecretKey = String(config.state.secretKey || "");
@@ -304,10 +325,17 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     return parts.join("\n\n");
   }
 
-  // Periodic lightweight pulse so live sessions update timeline/status on connected clients
+  // Adaptive lightweight pulse: 3.5s while any session is active, ~21s when all sessions are idle
+  let idlePulseTicks = 0;
   const pulseTimer = setInterval(() => {
     if (sseClients.size === 0) return;
-    broadcastSse({ type: "pulse", time: new Date().toISOString() });
+    const active = Boolean(sessionCtl.hasActiveSessions?.());
+    if (!active) {
+      idlePulseTicks += 1;
+      if (idlePulseTicks < 6) return;
+    }
+    idlePulseTicks = 0;
+    broadcastSse({ type: "pulse", active, time: new Date().toISOString() });
   }, 3500);
   pulseTimer.unref?.();
 
@@ -463,18 +491,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     }
 
     if (req.method === "GET" && pathname === "/api/ui/bootstrap") {
-      const listing = sessionCtl.listSessions({
-        engineFilter: url.searchParams.get("engine") || "",
-        runningOnly: url.searchParams.get("running") === "1",
-        projectFilter: url.searchParams.get("project") || "",
-        q: url.searchParams.get("q") || "",
-        view: url.searchParams.get("view") || "legacy",
-        offset: Number(url.searchParams.get("offset") || 0) || 0,
-        limit: Number(url.searchParams.get("limit") || 0) || 0,
-        perProject: Number(url.searchParams.get("perProject") || 5) || 5,
-        recentDays: Number(url.searchParams.get("recentDays") || 7) || 7,
-        ungroupedLimit: Number(url.searchParams.get("ungroupedLimit") || 20) || 20,
-      });
+      const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
       sendJson(
         res,
         200,
@@ -488,6 +505,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           allowedRoots: config.state.allowedRoots,
           capabilities: config.getCapabilities(),
           engines: listing.engines,
+          modelsByEngine: sessionCtl.getModelsCatalogSync(),
           projects: listing.projects || [],
           sessions: listing.sessions,
           stats: listing.stats || null,
@@ -501,32 +519,49 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/models") {
+      try {
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const modelsByEngine = await sessionCtl.getModelsCatalog({ refresh });
+        sendJson(res, 200, { ok: true, modelsByEngine }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "Failed to load models" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/quota") {
+      try {
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const quota = await sessionCtl.getQuotaOverview({ refresh });
+        sendJson(res, 200, { ok: true, ...quota }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err.message || "Failed to load quota" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/sessions") {
       const detailId = String(url.searchParams.get("detail") || "").trim();
       if (detailId) {
-        const detail = sessionCtl.getSessionDetail(detailId);
+        const before = Number(url.searchParams.get("before") || 0) || 0;
+        const rawLimit = Number(url.searchParams.get("limit") || 0);
+        const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 30;
+        const version = String(url.searchParams.get("version") || "");
+        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version });
         sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
         return true;
       }
-      const listing = sessionCtl.listSessions({
-        engineFilter: url.searchParams.get("engine") || "",
-        runningOnly: url.searchParams.get("running") === "1",
-        projectFilter: url.searchParams.get("project") || "",
-        q: url.searchParams.get("q") || "",
-        view: url.searchParams.get("view") || "legacy",
-        offset: Number(url.searchParams.get("offset") || 0) || 0,
-        limit: Number(url.searchParams.get("limit") || 0) || 0,
-        perProject: Number(url.searchParams.get("perProject") || 5) || 5,
-        recentDays: Number(url.searchParams.get("recentDays") || 7) || 7,
-        ungroupedLimit: Number(url.searchParams.get("ungroupedLimit") || 20) || 20,
-      });
+      const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
       sendJson(res, 200, { ok: true, ...listing }, SECURITY_HEADERS);
       return true;
     }
 
     if (req.method === "GET" && pathname === "/api/ui/projects") {
+      const engineFilters = parseSessionFilterValues(url.searchParams.getAll("engine"), { splitComma: true });
       const listing = sessionCtl.listSessions({
-        engineFilter: url.searchParams.get("engine") || "",
+        engineFilter: engineFilters[0] || "all",
+        engineFilters,
       });
       const projects = listing.projects || [];
       sendJson(res, 200, { ok: true, count: projects.length, projects }, SECURITY_HEADERS);
@@ -567,6 +602,9 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           createProject: Boolean(body.createProject ?? body.create_project),
           gitInit: body.gitInit !== false && body.git_init !== false,
           newSession: body.newSession,
+          model: body.model ? String(body.model).trim() : "",
+          effort: body.effort ? String(body.effort).trim() : "",
+          mode: body.mode ? String(body.mode).trim() : "",
           prompt,
         });
         await audit.record({ tool: "ui_session_create", engine: body.engine || "auto", ok: true, authKind: "ui-session" });
@@ -588,6 +626,9 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         const result = await sessionCtl.sendToSession({
           id: String(body.id || ""),
           prompt,
+          model: body.model ? String(body.model).trim() : "",
+          effort: body.effort ? String(body.effort).trim() : "",
+          mode: body.mode ? String(body.mode).trim() : "",
           forceQueue: Boolean(body.queue),
         });
         await audit.record({ tool: "ui_session_send", ok: true, queued: Boolean(result.queued), authKind: "ui-session" });

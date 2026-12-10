@@ -387,6 +387,8 @@ export class AcpTaskManager {
     cwd,
     sessionId = "",
     modeId = "",
+    model = "",
+    effort = "",
     policyMode = "default",
     acpCommand = "",
     acpArgs = [],
@@ -511,6 +513,38 @@ export class AcpTaskManager {
       }
     }
 
+    const sessionState = client._sessions?.get?.(effectiveSessionId);
+    const configOpts = Array.isArray(sessionState?.configOptions) ? sessionState.configOptions : [];
+    const cleanModel = String(model || "").trim();
+    if (cleanModel) {
+      const modelOpt = configOpts.find((o) => {
+        const key = String(o?.category || o?.id || "").toLowerCase();
+        return key === "model";
+      });
+      if (modelOpt && typeof client.setConfigOption === "function") {
+        try {
+          await client.setConfigOption(effectiveSessionId, modelOpt.id, cleanModel);
+        } catch {}
+      } else if (typeof client._sendRequest === "function" && sessionState?.models) {
+        try {
+          await client._sendRequest("session/set_model", { sessionId: effectiveSessionId, modelId: cleanModel });
+        } catch {}
+      }
+    }
+
+    const cleanEffort = String(effort || "").trim().toLowerCase();
+    if (cleanEffort && cleanEffort !== "auto" && cleanEffort !== "default") {
+      const effOpt = configOpts.find((o) => {
+        const key = String(o?.category || o?.id || "").toLowerCase();
+        return key === "thought_level" || key === "reasoning_effort" || key === "effort";
+      });
+      if (effOpt && typeof client.setConfigOption === "function") {
+        try {
+          await client.setConfigOption(effectiveSessionId, effOpt.id, cleanEffort);
+        } catch {}
+      }
+    }
+
     entry.acpSessionId = effectiveSessionId;
     entry.key = buildPoolKey({ engine: spec.engine, cwd, sessionId: effectiveSessionId });
     this.clients.set(entry.key, entry);
@@ -617,6 +651,8 @@ export class AcpTaskManager {
     cwd,
     sessionId = "",
     modeId = "",
+    model = "",
+    effort = "",
     policyMode = "default",
     acpCommand = "",
     acpArgs = [],
@@ -630,6 +666,8 @@ export class AcpTaskManager {
       cwd: resolvedCwd,
       sessionId,
       modeId,
+      model,
+      effort,
       policyMode,
       acpCommand,
       acpArgs,

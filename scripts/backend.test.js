@@ -67,9 +67,26 @@ import { createAuthService } from "../src/core/auth.js";
 import { createAuditLogger } from "../src/core/audit.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
+const deferredTempDirs = [];
+test.after(async () => {
+  for (const dir of deferredTempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 async function temporary(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "local-mcp-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  t.after(async () => {
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch (err) {
+      if (err && (err.code === "EBUSY" || err.code === "EPERM" || err.code === "ENOTEMPTY")) {
+        deferredTempDirs.push(dir);
+        return;
+      }
+      throw err;
+    }
+  });
   return dir;
 }
 
@@ -12097,6 +12114,197 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
     });
     assert.equal(await readFile(path.join(unsafeUserDir, "important-tax-return.pdf"), "utf8"), "USER_PERSONAL_FILE");
   }
+});
+
+test("UI HTTP router supports /api/ui/quota, /api/ui/models, multi-select engine/project filters, cursor pagination, and model/effort pass-through", async (t) => {
+  const { createUiRouter } = await import("../src/ui/api.js");
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const repoA = path.join(dir, "repo-a");
+  const repoB = path.join(dir, "repo-b");
+  await mkdir(repoA, { recursive: true });
+  await mkdir(repoB, { recursive: true });
+
+  const codexSid = "019caaaa-1111-7000-8000-000000000001";
+  const codexRollout = path.join(home, ".codex", "sessions", "2026", "12", "10", `rollout-2026-12-10-${codexSid}.jsonl`);
+  await mkdir(path.dirname(codexRollout), { recursive: true });
+  const codexLines = [JSON.stringify({ type: "session_meta", payload: { id: codexSid, cwd: repoA } })];
+  for (let i = 1; i <= 12; i += 1) {
+    codexLines.push(
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: `Turn ${i}` }] },
+      })
+    );
+    codexLines.push(
+      JSON.stringify({
+        type: "response_item",
+        payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: `Done ${i}` }] },
+      })
+    );
+    codexLines.push(JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: `Done ${i}` } }));
+  }
+  await writeFile(codexRollout, codexLines.join("\n") + "\n", "utf8");
+
+  const claudeSid = "bbbb1111-2222-3333-4444-555566667777";
+  const claudeFile = path.join(home, ".claude", "projects", "repo-b", `${claudeSid}.jsonl`);
+  await mkdir(path.dirname(claudeFile), { recursive: true });
+  await writeFile(
+    claudeFile,
+    [
+      JSON.stringify({ type: "user", cwd: repoB, message: { role: "user", content: "Claude hello" } }),
+      JSON.stringify({ type: "assistant", cwd: repoB, message: { role: "assistant", content: [{ type: "text", text: "Claude reply" }] } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(path.join(home, ".codex", "config.toml"), 'model = "gpt-5.3-codex"\n', "utf8");
+
+  const dispatchCalls = [];
+  const pushCalls = [];
+  const providers = new Map([
+    [
+      "codex",
+      {
+        probe: () => ({ engine: "codex", installed: true, available: true, cliInstalled: true, supportsPush: true }),
+        async dispatch(opts) {
+          dispatchCalls.push(opts);
+          return { sessionId: "created-model-sid", status: "working", transport: "codex_exec" };
+        },
+        async pushMessage(opts) {
+          pushCalls.push(opts);
+          return { delivered: true, transport: "codex_queue" };
+        },
+      },
+    ],
+    [
+      "claude",
+      {
+        probe: () => ({ engine: "claude", installed: true, available: true, cliInstalled: true, supportsPush: true }),
+        async dispatch(opts) {
+          dispatchCalls.push(opts);
+          return { sessionId: "created-claude-sid", status: "working", transport: "claude_cli" };
+        },
+        async pushMessage(opts) {
+          pushCalls.push(opts);
+          return { delivered: true, transport: "claude_cli" };
+        },
+      },
+    ],
+  ]);
+
+  const config = createRuntimeConfig({
+    cwd: repoA,
+    env: { SECRET_KEY: "ui-upgrade-secret-key", CONNECTION_MODE: "tunnel", LOCAL_CONTROL_ROOTS: dir, ALLOW_AGENTS: "1" },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repoA,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c) => path.resolve(c || repoA),
+    providers,
+  });
+
+  const router = createUiRouter({
+    config,
+    auth,
+    audit,
+    agentHub: hub,
+    homeDir: home,
+    dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite"),
+  });
+  t.after(() => router.close());
+
+  const srv = createHttpServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, url);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    return new Promise((r) => srv.close(r));
+  });
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+
+  const login = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "ui-upgrade-secret-key" }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+
+  const bootRes = await fetch(`${origin}/api/ui/bootstrap`, { headers: { Cookie: cookie } });
+  const boot = await bootRes.json();
+  assert.equal(boot.ok, true);
+  assert.ok(boot.modelsByEngine?.codex);
+
+  const modelsRes = await fetch(`${origin}/api/ui/models`, { headers: { Cookie: cookie } });
+  const modelsJson = await modelsRes.json();
+  assert.equal(modelsJson.ok, true);
+  assert.equal(modelsJson.modelsByEngine.codex.defaultModel, "gpt-5.3-codex");
+
+  const quotaRes = await fetch(`${origin}/api/ui/quota`, { headers: { Cookie: cookie } });
+  const quotaJson = await quotaRes.json();
+  assert.equal(quotaJson.ok, true);
+  assert.ok(Array.isArray(quotaJson.engines));
+
+  // Multi-select engine + project query
+  const multiRes = await fetch(
+    `${origin}/api/ui/sessions?view=recent&engine=codex&engine=claude&project=${encodeURIComponent(repoA)}&project=${encodeURIComponent(repoB)}`,
+    { headers: { Cookie: cookie } }
+  );
+  const multiJson = await multiRes.json();
+  assert.equal(multiJson.ok, true);
+  assert.equal(multiJson.sessions.length, 2);
+
+  // Cursor pagination backward + unchanged version check
+  const p1Res = await fetch(`${origin}/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}&limit=5`, {
+    headers: { Cookie: cookie },
+  });
+  const p1 = await p1Res.json();
+  assert.equal(p1.session.totalTurns, 24);
+  assert.equal(p1.session.timeline.length, 5);
+  assert.equal(p1.session.hasOlder, true);
+  assert.equal(p1.session.oldestSeq, 20);
+
+  const unchRes = await fetch(
+    `${origin}/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}&limit=5&version=${encodeURIComponent(p1.session.version)}`,
+    { headers: { Cookie: cookie } }
+  );
+  assert.equal((await unchRes.json()).unchanged, true);
+
+  const p2Res = await fetch(
+    `${origin}/api/ui/sessions?detail=${encodeURIComponent(`codex:${codexSid}`)}&before=${p1.session.oldestSeq}&limit=5`,
+    { headers: { Cookie: cookie } }
+  );
+  const p2 = await p2Res.json();
+  assert.equal(p2.session.timeline.length, 5);
+  assert.equal(p2.session.newestSeq, 19);
+  assert.equal(p2.session.oldestSeq, 15);
+
+  // Model + Effort pass-through on /api/ui/sessions/create & /api/ui/sessions/send
+  const crRes = await fetch(`${origin}/api/ui/sessions/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ engine: "codex", cwd: repoA, prompt: "New", model: "gpt-5.3-codex", effort: "xhigh" }),
+  });
+  assert.equal(crRes.status, 200);
+  assert.equal(dispatchCalls[0].model, "gpt-5.3-codex");
+  assert.equal(dispatchCalls[0].effort, "xhigh");
+
+  const sendRes = await fetch(`${origin}/api/ui/sessions/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({ id: `claude:${claudeSid}`, prompt: "Next", model: "sonnet", effort: "high" }),
+  });
+  assert.equal(sendRes.status, 200);
+  assert.equal(pushCalls[0].model, "sonnet");
+  assert.equal(pushCalls[0].effort, "high");
 });
 
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { childEnvironment } from "../core/config.js";
+import { mapEffortForAgy, normalizeEffortToken } from "./model-catalog.js";
 import {
   isBrowserAppWindow,
   launchProjectIdeWindow,
@@ -810,7 +811,7 @@ export function createAntigravityAdapter({
     }
   };
 
-  const buildAgyArgs = ({ prompt, model = "", profile = "", mode = "", conversationId = "", cwd = "" }) => {
+  const buildAgyArgs = ({ prompt, model = "", effort = "", profile = "", mode = "", conversationId = "", cwd = "" }) => {
     const resolvedMode = ["accept-edits", "plan"].includes(mode)
       ? mode
       : ["accept-edits", "plan"].includes(profile)
@@ -822,6 +823,8 @@ export function createAntigravityAdapter({
     }
     if (cwd && !conversationId) args.push("--add-dir", cwd);
     if (model) args.push("--model", model);
+    const agyEffort = mapEffortForAgy(effort);
+    if (agyEffort) args.push("--effort", agyEffort);
     if (conversationId) args.push("--conversation", conversationId);
     args.push("-p", prompt);
     return args;
@@ -1068,7 +1071,7 @@ export function createAntigravityAdapter({
       return ok ? { ok: true, workspace: resolvedDir } : null;
     },
 
-    async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", profile = "", mode = "", headless = false, taskId, store }) {
+    async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", effort = "", profile = "", mode = "", headless = false, taskId, store }) {
       const lsExe = findLsExe();
       const activeHub = findActiveHub();
       const agentApiReady = Boolean(lsExe && activeHub);
@@ -1225,7 +1228,7 @@ export function createAntigravityAdapter({
       if (agyCli && taskId && store) {
         await guardMacAppQuarantine({ engine: "antigravity", bin: agyCli, checkQuarantine, allowCuaFallback: false });
         const targetCwd = cwd || process.cwd();
-        const args = buildAgyArgs({ prompt, model, profile, mode, cwd: targetCwd });
+        const args = buildAgyArgs({ prompt, model, effort, profile, mode, cwd: targetCwd });
         const child = runSpawnCli({
           bin: agyCli,
           args,
@@ -1256,7 +1259,27 @@ export function createAntigravityAdapter({
         if (isPidAlive(task.pid)) {
           return { status: "working", statusMessage: "Antigravity agy CLI is running" };
         }
-        return { status: task.status, statusMessage: task.statusMessage };
+        const nowMs = getNow();
+        const tail = task.sessionId ? readTranscriptTail(task.sessionId, 16, resolveBrainDir()) : { entries: [], mtimeMs: 0 };
+        const inferred = inferAntigravityState(tail.entries || [], tail.mtimeMs || 0, nowMs);
+        if (
+          task.sessionId &&
+          inferred.status === "completed" &&
+          !isTranscriptStillAtBaseline(tail, inferred, task, nowMs, staleReplyWaitWindowMs)
+        ) {
+          return {
+            status: "completed",
+            pid: null,
+            statusMessage: "Antigravity CLI turn completed",
+            result: { summary: inferred.summary, sessionId: task.sessionId },
+          };
+        }
+        return {
+          status: "failed",
+          pid: null,
+          statusMessage: "Antigravity CLI process exited before completion",
+          error: { code: -32000, message: "Antigravity CLI process is no longer running." },
+        };
       }
       if (!task.sessionId) {
         return { status: task.status, statusMessage: task.statusMessage };
@@ -1314,6 +1337,7 @@ export function createAntigravityAdapter({
       message,
       cwd = "",
       model = "",
+      effort = "",
       asUser = true,
       headless = false,
       taskId = null,
@@ -1411,7 +1435,7 @@ export function createAntigravityAdapter({
         });
         if (guard.cuaResult) return guard.cuaResult;
         const payload = title ? `[${title}]\n${message}` : message;
-        const args = buildAgyArgs({ prompt: payload, model, conversationId: cleanTargetId });
+        const args = buildAgyArgs({ prompt: payload, model, effort, conversationId: cleanTargetId });
         const child = runSpawnCli({
           bin: agyCli,
           args,
@@ -1765,7 +1789,7 @@ export function createCodexAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, effort = "", title = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (foreground || !bin || !cliAuthed) {
@@ -1788,6 +1812,8 @@ export function createCodexAdapter({
       if (resolvedCwd) ensureCodexProjectRegistered(resolvedCwd, effectiveHome, { env: effectiveEnv });
       const args = ["exec", "--json", "--skip-git-repo-check"];
       if (model) args.push("-m", model);
+      const cleanEffort = normalizeEffortToken(effort);
+      if (cleanEffort) args.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
       if (resolvedCwd) args.push("-C", resolvedCwd);
       args.push(prompt);
       const child = runSpawnCli({ bin, args, cwd: resolvedCwd || cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
@@ -1800,7 +1826,7 @@ export function createCodexAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const cliAuthed = Boolean(bin && inspectCodexAuth({ home: effectiveHome, env: effectiveEnv }).loggedIn);
       if (foreground || !bin || !targetId || !cliAuthed) {
@@ -1822,8 +1848,11 @@ export function createCodexAdapter({
       });
       if (guard.cuaResult) return guard.cuaResult;
 
+      const cleanEffort = normalizeEffortToken(effort);
       if (detectQueueSupport(bin)) {
         const queueArgs = ["queue", "--thread", targetId, "--message", message, "--resume"];
+        if (model) queueArgs.push("-c", `model=${JSON.stringify(model)}`);
+        if (cleanEffort) queueArgs.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
         if (cwd) queueArgs.push("-C", cwd);
         try {
           const { stdout, stderr } = await runExecCli(bin, queueArgs, { cwd, timeoutMs: 15_000, env: effectiveEnv });
@@ -1847,7 +1876,10 @@ export function createCodexAdapter({
         }
       }
 
-      const args = ["exec", "resume", "--skip-git-repo-check", targetId, "--json", message];
+      const args = ["exec", "resume", "--skip-git-repo-check"];
+      if (model) args.push("-m", model);
+      if (cleanEffort) args.push("-c", `model_reasoning_effort=${JSON.stringify(cleanEffort)}`);
+      args.push(targetId, "--json", message);
       const child = runSpawnCli({ bin, args, cwd, env: effectiveEnv, taskId, store, parseLine: parseCodexLine });
       return {
         delivered: true,
@@ -2052,7 +2084,7 @@ export function createClaudeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
-    async dispatch({ prompt, cwd, model, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model, effort = "", title = "", foreground = false, taskId, store }) {
       const bin = findBin();
       const normalizedCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const cliAuthed = Boolean(
@@ -2084,6 +2116,8 @@ export function createClaudeAdapter({
       if (normalizedCwd) ensureClaudeProjectRegistered(normalizedCwd, effectiveHome);
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
       if (model) args.push("--model", model);
+      const cleanEffort = normalizeEffortToken(effort);
+      if (cleanEffort) args.push("--effort", cleanEffort);
       const child = runSpawnCli({ bin, args, cwd: normalizedCwd || cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         pid: child.pid || null,
@@ -2094,7 +2128,7 @@ export function createClaudeAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, fromAgent = "local-mcp", foreground = false, taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", effort = "", fromAgent = "local-mcp", foreground = false, taskId, store }) {
       // L1: Claude Code live inbox wakeup (when target session has armed mesh-inbox-watch.mjs --engine claude)
       let armedTarget = targetId ? getArmedSession(targetId) : null;
       if (!armedTarget && !targetId) {
@@ -2163,6 +2197,9 @@ export function createClaudeAdapter({
       });
       if (guard.cuaResult) return guard.cuaResult;
       const args = ["-p", message, "--resume", targetId, "--output-format", "stream-json", "--verbose"];
+      if (model) args.push("--model", model);
+      const cleanEffort = normalizeEffortToken(effort);
+      if (cleanEffort) args.push("--effort", cleanEffort);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseClaudeLine, parseStderr: true });
       return {
         delivered: true,
@@ -2550,9 +2587,13 @@ export function createOpenCodeAdapter({
       workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
       return workspaceId ? { ok: true, alreadyPresent: false, updated: true, workspaceId } : null;
     },
-    async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
+    async dispatch({ prompt, cwd, model = "", title = "", foreground = false, taskId, store }) {
       const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const activeUrl = await probeServerUrl();
+      const ocModelObj =
+        model && model.includes("/")
+          ? { providerID: model.split("/")[0], modelID: model.split("/").slice(1).join("/") }
+          : undefined;
       if (!foreground && activeUrl) {
         try {
           const dirQuery = targetCwd ? `?directory=${encodeURIComponent(targetCwd)}` : "";
@@ -2577,7 +2618,10 @@ export function createOpenCodeAdapter({
               const msgRes = await runFetch(`${activeUrl}/session/${encodeURIComponent(sessionId)}/message${dirQuery}`, {
                 method: "POST",
                 headers: ocHeaders,
-                body: JSON.stringify({ parts: [{ type: "text", text: prompt }] }),
+                body: JSON.stringify({
+                  parts: [{ type: "text", text: prompt }],
+                  ...(ocModelObj ? { model: ocModelObj } : {}),
+                }),
               });
               if (msgRes.ok) {
                 return {
@@ -2613,7 +2657,9 @@ export function createOpenCodeAdapter({
         if (!bin) throw new Error("OpenCode server is offline and opencode CLI is not installed.");
       }
       await guardMacAppQuarantine({ engine: "opencode", bin, checkQuarantine, allowCuaFallback: false });
-      const args = ["run", "--format", "json", prompt];
+      const args = ["run", "--format", "json"];
+      if (model) args.push("-m", model);
+      args.push(prompt);
       const child = runSpawnCli({ bin, args, cwd: targetCwd || cwd, taskId, store, parseLine: parseOpenCodeLine });
       return {
         pid: child.pid || null,
@@ -2624,9 +2670,13 @@ export function createOpenCodeAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId, message, cwd, taskId, store }) {
+    async pushMessage({ targetId, message, cwd, model = "", taskId, store }) {
       const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const activeUrl = await probeServerUrl();
+      const ocModelObj =
+        model && model.includes("/")
+          ? { providerID: model.split("/")[0], modelID: model.split("/").slice(1).join("/") }
+          : undefined;
       if (activeUrl && targetId) {
         try {
           const ocHeaders = {
@@ -2637,7 +2687,10 @@ export function createOpenCodeAdapter({
           const res = await runFetch(`${activeUrl}/session/${encodeURIComponent(targetId)}/message`, {
             method: "POST",
             headers: ocHeaders,
-            body: JSON.stringify({ parts: [{ type: "text", text: message }] }),
+            body: JSON.stringify({
+              parts: [{ type: "text", text: message }],
+              ...(ocModelObj ? { model: ocModelObj } : {}),
+            }),
           });
           if (res.ok) {
             const text = sanitizeSensitiveText(await res.text().catch(() => "")).slice(0, 400);
@@ -2678,7 +2731,9 @@ export function createOpenCodeAdapter({
         allowCuaFallback: true,
       });
       if (guard.cuaResult) return guard.cuaResult;
-      const args = ["run", "--session", targetId, "--format", "json", message];
+      const args = ["run", "--session", targetId, "--format", "json"];
+      if (model) args.push("-m", model);
+      args.push(message);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseOpenCodeLine });
       return {
         delivered: true,
@@ -3812,7 +3867,7 @@ export function createZCodeAdapter({
         foregroundVisible: false,
       };
     },
-    async pushMessage({ targetId = "", message, title = "", cwd, foreground = false, fromAgent = "", taskId, store }) {
+    async pushMessage({ targetId = "", message, title = "", cwd, model = "", foreground = false, fromAgent = "", taskId, store }) {
       if (effectiveInboxRoot) {
         let armed = targetId
           ? readArmedZCodeSession(targetId, { inboxRoot: effectiveInboxRoot })
@@ -3880,6 +3935,7 @@ export function createZCodeAdapter({
       if (guard.cuaResult) return guard.cuaResult;
       const args = ["--output-format", "stream-json", "--resume", targetId];
       if (cwd) args.push("--cwd", cwd);
+      if (model) args.push("--model", model);
       args.push("-p", message);
       const child = runSpawnCli({ bin, args, cwd, taskId, store, parseLine: parseZCodeLine, parseStderr: true });
       return {

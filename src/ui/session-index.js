@@ -8,6 +8,7 @@ import {
   stripExtendedPathPrefix,
 } from "../agents/project-grouping.js";
 import { convertCodexHistoryItems } from "./tool-normalizer.js";
+import { parseSessionFilterValues } from "./ui-db.js";
 
 const DAY_MS = 86_400_000;
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
@@ -115,6 +116,8 @@ export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } =
       cols.has("created_at") ? "created_at" : "0 AS created_at",
       cols.has("git_branch") ? "git_branch" : "'' AS git_branch",
       cols.has("archived") ? "archived" : "0 AS archived",
+      cols.has("model") ? "model" : "'' AS model",
+      cols.has("tokens_used") ? "tokens_used" : "0 AS tokens_used",
     ];
     const whereClause = cols.has("archived") ? "WHERE COALESCE(archived, 0) = 0" : "";
     const sql = `SELECT ${selectFields.join(", ")} FROM threads ${whereClause} ORDER BY ${orderExpr} DESC LIMIT ?`;
@@ -139,6 +142,15 @@ export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } =
           cwd ? `${path.basename(cwd)} · ${sid.slice(0, 8)}` : `Codex ${sid.slice(0, 8)}`
         );
         const preview = summarizeQuickTitle(r.preview || r.first_user_message || "", "");
+        const model = String(r.model || "").trim();
+        const tokensUsed = Number(r.tokens_used) || 0;
+        const usage =
+          model || tokensUsed > 0
+            ? {
+                ...(model ? { model } : {}),
+                ...(tokensUsed > 0 ? { contextTokens: tokensUsed } : {}),
+              }
+            : undefined;
         return {
           id: `codex:${sid}`,
           sessionId: sid,
@@ -147,6 +159,7 @@ export function readCodexSqliteThreads(homeDir = os.homedir(), { limit = 800 } =
           cwd,
           ...(cwd ? { projectName: path.basename(cwd) } : {}),
           ...(r.git_branch ? { gitBranch: String(r.git_branch) } : {}),
+          ...(usage ? { usage } : {}),
           rolloutPath,
           status: "ready",
           updatedAt: new Date(updatedMs).toISOString(),
@@ -180,13 +193,20 @@ export function loadCodexThreadHistoryItems(homeDir, sessionId, cwd = "", { limi
   let db = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
-    const rows = db
-      .prepare(
-        "SELECT item_type, item_json, created_at_ms, started_at_ms, completed_at_ms FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT ?"
-      )
-      .all(sessionId, limit);
+    const rows =
+      limit > 0
+        ? db
+            .prepare(
+              "SELECT item_type, item_json, created_at_ms, started_at_ms, completed_at_ms FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal DESC LIMIT ?"
+            )
+            .all(sessionId, limit)
+        : db
+            .prepare(
+              "SELECT item_type, item_json, created_at_ms, started_at_ms, completed_at_ms FROM thread_items WHERE thread_id = ? ORDER BY rollout_ordinal ASC"
+            )
+            .all(sessionId);
     if (!rows || rows.length === 0) return [];
-    rows.reverse();
+    if (limit > 0) rows.reverse();
     return convertCodexHistoryItems(rows, cwd, { sanitize, stripInjectedXml });
   } catch {
     return null;
@@ -463,8 +483,10 @@ export function paginateSessionsIndex(
   projects = [],
   {
     engineFilter = "",
+    engineFilters = null,
     runningOnly = false,
     projectFilter = "",
+    projectFilters = null,
     q = "",
     view = "legacy",
     offset = 0,
@@ -493,10 +515,8 @@ export function paginateSessionsIndex(
     engineCounts[s.engine] = (engineCounts[s.engine] || 0) + 1;
   }
 
-  const afterEngine =
-    engineFilter && engineFilter !== "all"
-      ? baseList.filter((s) => s.engine === engineFilter)
-      : baseList;
+  const engineSet = new Set(parseSessionFilterValues(engineFilters ?? engineFilter, { splitComma: true }));
+  const afterEngine = engineSet.size > 0 ? baseList.filter((s) => engineSet.has(s.engine)) : baseList;
 
   const qLower = String(q || "").trim().toLowerCase();
   const afterQuery = qLower ? afterEngine.filter((s) => matchesSearchQuery(s, qLower)) : afterEngine;
@@ -539,22 +559,27 @@ export function paginateSessionsIndex(
     return b.totalCount - a.totalCount;
   });
 
-  // Apply explicit projectFilter if set
-  const cleanProj = String(projectFilter || "").trim();
+  // Apply explicit projectFilter(s) if set (supports single or multi-select)
+  const projList = parseSessionFilterValues(projectFilters ?? projectFilter, { splitComma: false });
   let matching = afterQuery;
-  if (cleanProj && cleanProj !== "all") {
-    if (cleanProj === "__ungrouped__") {
-      matching = afterQuery.filter((s) => !s.projectKey);
-    } else {
-      const targetKey = normalizeCanonicalKey(cleanProj);
-      const lowerFilter = cleanProj.toLowerCase();
-      matching = afterQuery.filter((s) => {
-        if (s.projectKey && s.projectKey === targetKey) return true;
-        if (s.cwd && normalizeCanonicalKey(s.cwd) === targetKey) return true;
+  if (projList.length > 0) {
+    const matchers = projList.map((rawProj) => {
+      if (rawProj === "__ungrouped__") return { ungrouped: true };
+      return {
+        ungrouped: false,
+        targetKey: normalizeCanonicalKey(rawProj),
+        lowerFilter: rawProj.toLowerCase(),
+      };
+    });
+    matching = afterQuery.filter((s) =>
+      matchers.some((m) => {
+        if (m.ungrouped) return !s.projectKey;
+        if (s.projectKey && s.projectKey === m.targetKey) return true;
+        if (s.cwd && normalizeCanonicalKey(s.cwd) === m.targetKey) return true;
         const bn = s.projectName || (s.cwd ? path.basename(s.cwd) : "");
-        return bn && bn.toLowerCase() === lowerFilter;
-      });
-    }
+        return Boolean(bn && bn.toLowerCase() === m.lowerFilter);
+      })
+    );
   }
 
   const safeOffset = Math.max(0, Number(offset) || 0);
@@ -563,7 +588,7 @@ export function paginateSessionsIndex(
   let hasMore = false;
   const loadedByGroup = new Map();
 
-  if (cleanView === "projects" && (!cleanProj || cleanProj === "all") && !qLower) {
+  if (cleanView === "projects" && projList.length === 0 && !qLower) {
     // Windowed project-partitioned loading:
     // - Named projects: all active/running + up to `perProject` (5) sessions within `recentDays` (7d)
     // - Ungrouped sessions: default `ungroupedLimit` (20) most recent

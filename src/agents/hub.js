@@ -516,15 +516,54 @@ export class AgentHub {
     this.events.emit("change", { ...payload, time: new Date().toISOString() });
   }
 
-  reconcileStaleTasks() {
-    const working = this.store.listTasks({ limit: 100, status: "working" });
-    for (const task of working) {
-      if ((task.engine !== "antigravity" || task.transport === "acp") && task.engine !== "custom" && task.pid && !isPidAlive(task.pid)) {
+  reconcileStaleTasks({ atStartup = true } = {}) {
+    const tasks = this.store.listTasks({ limit: 200 });
+    const latestBySession = new Map();
+    const nowMs = Date.now();
+    for (const task of tasks) {
+      if (!task?.taskId) continue;
+      const sKey = task.sessionId ? `${task.engine}:${task.sessionId}` : "";
+      const newerTask = sKey ? latestBySession.get(sKey) : null;
+      if (sKey && !newerTask) {
+        latestBySession.set(sKey, task);
+      }
+
+      if (task.status !== "working" && task.status !== "input_required") continue;
+
+      const hasPid = Boolean(task.pid);
+      const alivePid = Boolean(hasPid && isPidAlive(task.pid));
+      const liveAcp = Boolean(this.acpManager?.hasTask?.(task.taskId));
+
+      if (hasPid && !alivePid && task.engine !== "custom") {
         this.store.updateTask(task.taskId, {
           status: "failed",
           statusMessage: "Task process no longer running after server restart",
           pid: null,
           error: { code: -32000, message: "Background CLI process terminated while server was offline." },
+        });
+        continue;
+      }
+
+      if (task.transport === "acp" && !liveAcp) {
+        const createdMs = Date.parse(task.createdAt || task.lastUpdatedAt || "") || 0;
+        if (atStartup || (createdMs > 0 && nowMs - createdMs > 15_000)) {
+          this.store.updateTask(task.taskId, {
+            status: "failed",
+            statusMessage: "ACP session no longer active",
+            pid: null,
+            error: { code: -32000, message: "ACP session terminated or server restarted." },
+          });
+        }
+        continue;
+      }
+
+      if (newerTask && !alivePid && !liveAcp) {
+        const isNewerDone = newerTask.status === "completed";
+        this.store.updateTask(task.taskId, {
+          status: isNewerDone ? "completed" : "cancelled",
+          statusMessage: "Superseded by newer task on the same session",
+          pid: null,
+          ...(isNewerDone ? { result: { summary: newerTask.result?.summary || "Superseded by newer completed task", sessionId: task.sessionId || "" } } : {}),
         });
       }
     }
@@ -1033,6 +1072,7 @@ export class AgentHub {
       new_session = false,
       title = "",
       model = "",
+      effort = "",
       profile = "",
       mode = "",
       as_user = true,
@@ -1164,6 +1204,7 @@ export class AgentHub {
           message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
           cwd: registeredTarget.workspace || resolvedCwd,
           model,
+          effort,
           asUser: as_user !== false,
           headless: Boolean(headless),
           taskId: task.taskId,
@@ -1275,6 +1316,8 @@ export class AgentHub {
             cwd: resolvedCwd,
             sessionId: sessionSpec.sessionId,
             modeId: mode || "",
+            model,
+            effort,
             policyMode: profile && profile !== "acp" ? profile : "default",
           })) || task;
         transport = "acp";
@@ -1287,6 +1330,7 @@ export class AgentHub {
           message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
           cwd: resolvedCwd,
           model,
+          effort,
           asUser: as_user !== false,
           headless: Boolean(headless),
           taskId: task.taskId,
@@ -1403,6 +1447,8 @@ export class AgentHub {
               prompt,
               cwd: task.cwd,
               modeId: mode || "",
+              model,
+              effort,
               policyMode: profile && profile !== "acp" ? profile : "default",
             })) || task;
           transport = "acp";
@@ -1414,6 +1460,7 @@ export class AgentHub {
             strictProjectWindow,
             title: task.title,
             model,
+            effort,
             profile,
             headless: Boolean(headless),
             taskId: task.taskId,
@@ -1527,6 +1574,7 @@ export class AgentHub {
       return task;
     }
 
+    const prevStatus = task.status;
     const provider = this.providers.get(task.engine);
     if (provider?.inspect) {
       const inspected = await provider.inspect(task).catch(() => null);
@@ -1534,6 +1582,15 @@ export class AgentHub {
         task = this.store.updateTask(task.taskId, inspected) || task;
         if (TERMINAL_TASK_STATUSES.has(task.status) && task.targetAgent) {
           this.store.setAgentStatus(task.targetAgent, "idle");
+        }
+        if (task.status !== prevStatus) {
+          this.emitChange({
+            type: "task_updated",
+            taskId: task.taskId,
+            engine: task.engine,
+            sessionId: task.sessionId || "",
+            status: task.status,
+          });
         }
       }
     }

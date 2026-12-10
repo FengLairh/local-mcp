@@ -41,6 +41,12 @@ const ICONS = {
   refresh: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`,
   arrowUp: `<svg width="14" height="14" ${ICON_ATTR}><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>`,
   trash: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>`,
+  check: `<svg width="12" height="12" ${ICON_ATTR}><polyline points="20 6 9 17 4 12"></polyline></svg>`,
+  gauge: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 14l4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg>`,
+  cpu: `<svg width="13" height="13" ${ICON_ATTR}><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M15 2v2M9 2v2M15 20v2M9 20v2M2 9h2M2 15h2M20 9h2M20 15h2"></path></svg>`,
+  sliders: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`,
+  eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
+  loader: `<svg width="14" height="14" ${ICON_ATTR}><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -154,6 +160,34 @@ function applyEffectivePaneWidths() {
   bodyEl.style.setProperty("--right-w", `${right}px`);
 }
 
+const MAX_DETAIL_CACHE = 40;
+const MAX_MD_CACHE = 800;
+const MODEL_PREFS_KEY = "lmcp_ui_model_prefs";
+const EFFORT_PREFS_KEY = "lmcp_ui_effort_prefs";
+const HIDDEN_SESSIONS_KEY = "lmcp_ui_hidden_sessions";
+
+function readJsonStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+function loadHiddenSessionSet() {
+  const arr = readJsonStorage(HIDDEN_SESSIONS_KEY, []);
+  return new Set(Array.isArray(arr) ? arr.map((x) => String(x || "")).filter(Boolean) : []);
+}
+
 const state = {
   booting: true,
   authenticated: false,
@@ -167,19 +201,34 @@ const state = {
   allowedRoots: [],
   capabilities: {},
   engines: [],
+  modelsByEngine: {},
   projects: [],
   sessions: [],
   stats: null,
   hasMore: false,
   nextOffset: 0,
+  listLoading: false,
   loadingMore: false,
   loadingProjectKey: "",
+  loadingDetailFor: "",
+  showDetailSkeleton: "",
+  loadingOlderFor: "",
+  olderErrorFor: "",
+  olderErrorMsg: "",
+  lastOlderLoadAt: 0,
+  pagedSessions: new Set(),
   sessionView: localStorage.getItem("lmcp_ui_session_view") || "projects",
   expandedProjects: new Map(), // projectKey -> boolean
+  engineFilters: [],
+  projectFilters: [],
   engineFilter: "all",
   projectFilter: "all",
   runningOnly: false,
   searchQuery: "",
+  batchMode: false,
+  selectedBatchIds: new Set(),
+  lastBatchAnchorId: "",
+  hiddenSessionIds: loadHiddenSessionSet(),
   selectedId: "",
   pendingRoute: null,
   mobileDetailOpen: false,
@@ -195,6 +244,8 @@ const state = {
   skillsLoaded: false,
   selectedSkillsBySession: new Map(),
   goalModeBySession: new Map(),
+  modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
+  effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
   activeDetail: null,
   stickyBottom: true,
   userToggledGroups: new Map(), // gKey -> boolean
@@ -228,6 +279,8 @@ const state = {
   creating: false,
   createEngine: "",
   createCwd: "",
+  createModel: "",
+  createEffort: "",
   createPrompt: "",
   showProjectModal: false,
   creatingProject: false,
@@ -235,14 +288,160 @@ const state = {
   projectParentDir: "",
   projectGitInit: true,
   showPermsModal: false,
+  showQuotaModal: false,
+  quotaLoading: false,
+  quotaError: "",
+  quotaData: null,
   toasts: [],
 };
+
+const detailCache = new Map();
+const markdownHtmlCache = new Map();
+const inflightPrefetch = new Set();
 
 let sseSource = null;
 let loadSeq = 0;
 let detailAbort = null;
+let olderAbort = null;
+let detailSkeletonTimer = null;
+let prefetchTimer = null;
+let filterRefreshTimer = null;
 let quoteDebounceTimer = null;
 let searchDebounceTimer = null;
+
+function hashTextFnv1a(str) {
+  let h = 2166136261;
+  const s = String(str || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${(h >>> 0).toString(36)}:${s.length}`;
+}
+
+function getDetailCache(sessionId) {
+  if (!sessionId || !detailCache.has(sessionId)) return null;
+  const entry = detailCache.get(sessionId);
+  detailCache.delete(sessionId);
+  detailCache.set(sessionId, entry);
+  return entry;
+}
+
+function putDetailCache(sessionId, patch = {}) {
+  if (!sessionId) return null;
+  const prev = detailCache.get(sessionId) || { session: null, scrollTop: null, stickyBottom: true };
+  const next = {
+    session: patch.session !== undefined ? patch.session : prev.session,
+    scrollTop: patch.scrollTop !== undefined ? patch.scrollTop : prev.scrollTop,
+    stickyBottom: patch.stickyBottom !== undefined ? patch.stickyBottom : prev.stickyBottom,
+  };
+  detailCache.delete(sessionId);
+  detailCache.set(sessionId, next);
+  while (detailCache.size > MAX_DETAIL_CACHE) {
+    const oldestKey = detailCache.keys().next().value;
+    if (oldestKey) detailCache.delete(oldestKey);
+    else break;
+  }
+  return next;
+}
+
+function renderTurnMarkdownCached(detailId, item) {
+  const copyLbl = UI_COPY.session.copyCode || "";
+  const seqKey = item?.seq !== undefined && item?.seq !== null ? String(item.seq) : "";
+  const key = `${detailId}|${seqKey}|${item?.kind || ""}|${copyLbl}|${hashTextFnv1a(item?.text || "")}`;
+  if (markdownHtmlCache.has(key)) {
+    const html = markdownHtmlCache.get(key);
+    markdownHtmlCache.delete(key);
+    markdownHtmlCache.set(key, html);
+    return html;
+  }
+  const html = renderMarkdown(item?.text || "", { copyCodeLabel: copyLbl });
+  markdownHtmlCache.set(key, html);
+  while (markdownHtmlCache.size > MAX_MD_CACHE) {
+    const oldestKey = markdownHtmlCache.keys().next().value;
+    if (oldestKey) markdownHtmlCache.delete(oldestKey);
+    else break;
+  }
+  return html;
+}
+
+function isAllEnginesSelected() {
+  return !Array.isArray(state.engineFilters) || state.engineFilters.length === 0;
+}
+
+function isAllProjectsSelected() {
+  return !Array.isArray(state.projectFilters) || state.projectFilters.length === 0;
+}
+
+function syncLegacyFilterMirrors() {
+  state.engineFilter = state.engineFilters.length === 1 ? state.engineFilters[0] : "all";
+  state.projectFilter = state.projectFilters.length === 1 ? state.projectFilters[0] : "all";
+}
+
+function getSavedModelPref(engine) {
+  if (!engine) return "";
+  return String(state.modelByEngine?.[engine] || "").trim();
+}
+
+function setSavedModelPref(engine, model) {
+  if (!engine) return;
+  const val = String(model || "").trim();
+  const next = { ...(state.modelByEngine || {}) };
+  if (val) next[engine] = val;
+  else delete next[engine];
+  state.modelByEngine = next;
+  writeJsonStorage(MODEL_PREFS_KEY, next);
+}
+
+function getSavedEffortPref(engine) {
+  if (!engine) return "";
+  return String(state.effortByEngine?.[engine] || "").trim();
+}
+
+function setSavedEffortPref(engine, effort) {
+  if (!engine) return;
+  const val = String(effort || "").trim();
+  const next = { ...(state.effortByEngine || {}) };
+  if (val) next[engine] = val;
+  else delete next[engine];
+  state.effortByEngine = next;
+  writeJsonStorage(EFFORT_PREFS_KEY, next);
+}
+
+function resolveEngineCatalog(engine) {
+  return state.modelsByEngine?.[engine] || null;
+}
+
+function resolveModelOptionsForEngine(engine) {
+  const cat = resolveEngineCatalog(engine);
+  return Array.isArray(cat?.models) ? cat.models : [];
+}
+
+function resolveEffortOptionsForEngine(engine, modelId) {
+  const cat = resolveEngineCatalog(engine);
+  if (!cat || !cat.supportsEffort) return [];
+  const models = resolveModelOptionsForEngine(engine);
+  if (modelId) {
+    const matched = models.find((m) => m.id === modelId);
+    if (Array.isArray(matched?.efforts) && matched.efforts.length > 0) {
+      return matched.efforts;
+    }
+  }
+  return Array.isArray(cat.efforts) ? cat.efforts : [];
+}
+
+function effortDisplayLabel(eff) {
+  const clean = String(eff || "").trim().toLowerCase();
+  if (!clean) return UI_COPY.session.effortDefault || "Default";
+  return UI_COPY.session.effortLabels?.[clean] || clean;
+}
+
+function modelDisplayLabel(engine, modelId) {
+  const clean = String(modelId || "").trim();
+  if (!clean) return UI_COPY.session.modelDefault || "Default";
+  const matched = resolveModelOptionsForEngine(engine).find((m) => m.id === clean);
+  return matched?.label || clean;
+}
 
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
@@ -676,6 +875,7 @@ async function bootstrap() {
   syncLanguage();
   bindMobileViewportEngine();
   bindSelectionQuoteEngine();
+  bindVisibilitySyncEngine();
 
   state.pendingRoute = parseRouteFromPathname(window.location.pathname);
 
@@ -720,19 +920,23 @@ async function bootstrap() {
 
 function buildSessionListQueryParams({ offset = 0, limit = 0, projectOverride = "" } = {}) {
   const params = new URLSearchParams();
-  const effectiveProj = projectOverride || (state.projectFilter !== "all" ? state.projectFilter : "");
+  const effProjects = projectOverride ? [projectOverride] : state.projectFilters;
   const effectiveView =
-    state.sessionView === "projects" && !effectiveProj && !state.searchQuery.trim() ? "projects" : "recent";
+    state.sessionView === "projects" && effProjects.length === 0 && !state.searchQuery.trim() ? "projects" : "recent";
   params.set("view", projectOverride ? "projects" : effectiveView);
-  if (state.engineFilter && state.engineFilter !== "all") params.set("engine", state.engineFilter);
-  if (effectiveProj && effectiveProj !== "all") params.set("project", effectiveProj);
+  for (const eng of state.engineFilters) {
+    if (eng && eng !== "all") params.append("engine", eng);
+  }
+  for (const proj of effProjects) {
+    if (proj && proj !== "all") params.append("project", proj);
+  }
   if (state.runningOnly) params.set("running", "1");
   if (state.searchQuery.trim()) params.set("q", state.searchQuery.trim());
   if (offset > 0) params.set("offset", String(offset));
   if (limit > 0) {
     params.set("limit", String(limit));
   } else if (effectiveView === "recent" && !projectOverride) {
-    params.set("limit", state.searchQuery.trim() ? "60" : "20");
+    params.set("limit", state.searchQuery.trim() ? "60" : "30");
   }
   if (!projectOverride && effectiveView === "projects") {
     params.set("perProject", "5");
@@ -754,12 +958,67 @@ function mergeSessionRecords(existingList, incomingList, { prepend = false } = {
   return Array.from(byId.values());
 }
 
+function syncCreateModelSelection(engine, { resetFromSaved = true } = {}) {
+  const eng = engine || state.createEngine;
+  if (!eng) {
+    state.createModel = "";
+    state.createEffort = "";
+    return;
+  }
+  const models = resolveModelOptionsForEngine(eng);
+  let nextModel = resetFromSaved ? getSavedModelPref(eng) : state.createModel;
+  if (nextModel && models.length > 0 && !models.some((m) => m.id === nextModel)) {
+    nextModel = "";
+  }
+  const efforts = resolveEffortOptionsForEngine(eng, nextModel);
+  let nextEffort = resetFromSaved ? getSavedEffortPref(eng) : state.createEffort;
+  if (nextEffort && !efforts.includes(nextEffort)) {
+    nextEffort = "";
+  }
+  state.createModel = nextModel;
+  state.createEffort = nextEffort;
+}
+
+async function refreshModelsCatalog({ refresh = false } = {}) {
+  const res = await apiFetch(`/api/ui/models${refresh ? "?refresh=1" : ""}`);
+  if (res.ok && res.data?.modelsByEngine) {
+    state.modelsByEngine = res.data.modelsByEngine;
+    if (state.showCreateModal) {
+      syncCreateModelSelection(state.createEngine, { resetFromSaved: false });
+      render();
+    } else if (state.activeDetail) {
+      patchLiveRegions();
+    }
+  }
+}
+
+async function loadQuotaOverview({ refresh = false } = {}) {
+  if (state.quotaLoading) return;
+  state.quotaLoading = true;
+  state.quotaError = "";
+  if (state.showQuotaModal) render();
+  try {
+    const res = await apiFetch(`/api/ui/quota${refresh ? "?refresh=1" : ""}`);
+    if (res.ok && Array.isArray(res.data?.engines)) {
+      state.quotaData = res.data;
+    } else {
+      state.quotaError = res.data?.error || UI_COPY.session.quotaUnavailable || "Quota unavailable";
+    }
+  } catch (err) {
+    state.quotaError = err?.message || UI_COPY.session.quotaUnavailable || "Quota unavailable";
+  } finally {
+    state.quotaLoading = false;
+    if (state.showQuotaModal) render();
+  }
+}
+
 function resolveCreateModalDefaults(explicitProjectPath = "") {
   const launchable = (state.engines || []).filter((e) => e.available);
   const isLaunchable = (eng) => Boolean(eng && launchable.some((e) => e.engine === eng));
 
-  if (state.engineFilter !== "all" && isLaunchable(state.engineFilter)) {
-    state.createEngine = state.engineFilter;
+  const prefEng = !isAllEnginesSelected() ? state.engineFilters[0] : "";
+  if (prefEng && isLaunchable(prefEng)) {
+    state.createEngine = prefEng;
   } else if (isLaunchable(state.activeDetail?.engine)) {
     state.createEngine = state.activeDetail.engine;
   } else if (!isLaunchable(state.createEngine)) {
@@ -772,16 +1031,42 @@ function resolveCreateModalDefaults(explicitProjectPath = "") {
       return clean && !/^[a-zA-Z]:$/.test(clean) && clean !== "/";
     });
 
+  const prefProj = !isAllProjectsSelected() ? state.projectFilters[0] : "";
   if (explicitProjectPath && explicitProjectPath !== "all" && explicitProjectPath !== "__ungrouped__") {
     state.createCwd = explicitProjectPath;
-  } else if (state.projectFilter && state.projectFilter !== "all" && state.projectFilter !== "__ungrouped__") {
-    state.createCwd = state.projectFilter;
+  } else if (prefProj && prefProj !== "all" && prefProj !== "__ungrouped__") {
+    state.createCwd = prefProj;
   } else if (state.activeDetail?.projectPath || state.activeDetail?.cwd) {
     state.createCwd = state.activeDetail.projectPath || state.activeDetail.cwd;
   } else if (!state.createCwd) {
     const firstAllowedProj = (state.projects || []).find((p) => p.inAllowedRoots) || state.projects?.[0];
     state.createCwd = firstAllowedProj?.path || pickNonRoot(state.allowedRoots) || state.allowedRoots[0] || "";
   }
+  syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
+}
+
+function mergeDetailPreservingPrefix(prev, incoming) {
+  if (!incoming) return prev || null;
+  if (!prev || prev.id !== incoming.id) return incoming;
+  const prevTurns = Array.isArray(prev.timeline) ? prev.timeline : [];
+  const nextTurns = Array.isArray(incoming.timeline) ? incoming.timeline : [];
+  const nextOldest = Number(incoming.oldestSeq || 0);
+  const prevOldest = Number(prev.oldestSeq || 0);
+  if (prevTurns.length > 0 && nextOldest > 1 && prevOldest > 0 && prevOldest < nextOldest) {
+    const prefix = prevTurns.filter((t) => Number.isFinite(Number(t.seq)) && Number(t.seq) < nextOldest);
+    if (prefix.length > 0) {
+      const mergedTimeline = [...prefix, ...nextTurns];
+      const effOldest = Number(prefix[0].seq);
+      return {
+        ...incoming,
+        timeline: mergedTimeline,
+        oldestSeq: effOldest,
+        hasOlder: effOldest > 1,
+        olderCount: Math.max(0, effOldest - 1),
+      };
+    }
+  }
+  return incoming;
 }
 
 async function loadCockpitData({ initial = false, targetId = state.selectedId, keepExtra = false } = {}) {
@@ -789,7 +1074,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   const params = buildSessionListQueryParams();
 
   const boot = await apiFetch(`/api/ui/bootstrap?${params.toString()}`);
-  if (!boot.ok || seq !== loadSeq) return;
+  if (!boot.ok || seq !== loadSeq) return false;
 
   state.serverName = boot.data.serverName || "";
   state.connectionMode = boot.data.connectionMode || "tunnel";
@@ -800,6 +1085,9 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.allowedRoots = boot.data.allowedRoots || [];
   state.capabilities = boot.data.capabilities || {};
   state.engines = boot.data.engines || [];
+  if (boot.data.modelsByEngine && typeof boot.data.modelsByEngine === "object") {
+    state.modelsByEngine = boot.data.modelsByEngine;
+  }
   state.projects = boot.data.projects || [];
   state.stats = boot.data.stats || null;
   state.hasMore = Boolean(boot.data.hasMore);
@@ -843,26 +1131,44 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
 
   if (effectiveTargetId) {
-    await fetchSessionDetail(effectiveTargetId, seq);
+    await fetchSessionDetail(effectiveTargetId, { parentSeq: seq, silent: keepExtra });
   }
+  return true;
 }
 
-async function refreshSessionsSlice() {
+async function refreshSessionsSlice({ skipPatch = false } = {}) {
   const seq = ++loadSeq;
-  const params = buildSessionListQueryParams();
-  const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
-  if (!res.ok || seq !== loadSeq) return;
-  state.sessions = res.data.sessions || [];
-  if (Array.isArray(res.data.projects)) state.projects = res.data.projects;
-  if (res.data.stats) state.stats = res.data.stats;
-  state.hasMore = Boolean(res.data.hasMore);
-  state.nextOffset = Number(res.data.nextOffset ?? state.sessions.length);
+  const hasAny = state.sessions.length > 0;
+  let skelTimer = null;
+  if (!hasAny) {
+    skelTimer = setTimeout(() => {
+      if (seq === loadSeq && state.sessions.length === 0) {
+        state.listLoading = true;
+        patchSessionListOnly();
+      }
+    }, 80);
+  }
+  try {
+    const params = buildSessionListQueryParams();
+    const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
+    if (!res.ok || seq !== loadSeq) return;
+    state.listLoading = false;
+    state.sessions = res.data.sessions || [];
+    if (Array.isArray(res.data.projects)) state.projects = res.data.projects;
+    if (res.data.stats) state.stats = res.data.stats;
+    state.hasMore = Boolean(res.data.hasMore);
+    state.nextOffset = Number(res.data.nextOffset ?? state.sessions.length);
+    if (!skipPatch) patchSessionListOnly();
+  } finally {
+    clearTimeout(skelTimer);
+    state.listLoading = false;
+  }
 }
 
 async function loadMoreRecentSessions() {
   if (state.loadingMore || !state.hasMore) return;
   state.loadingMore = true;
-  patchLiveRegions();
+  patchSessionListOnly();
   try {
     const params = buildSessionListQueryParams({ offset: state.nextOffset, limit: 20 });
     const res = await apiFetch(`/api/ui/sessions?${params.toString()}`);
@@ -875,7 +1181,7 @@ async function loadMoreRecentSessions() {
     }
   } finally {
     state.loadingMore = false;
-    patchLiveRegions();
+    patchSessionListOnly();
   }
 }
 
@@ -883,7 +1189,7 @@ async function loadMoreProjectSessions(projectKey, pageSize = 15) {
   if (!projectKey || state.loadingProjectKey === projectKey) return;
   const loadedInProj = state.sessions.filter((s) => (s.projectKey || "__ungrouped__") === projectKey);
   state.loadingProjectKey = projectKey;
-  patchLiveRegions();
+  patchSessionListOnly();
   try {
     const params = buildSessionListQueryParams({
       offset: loadedInProj.length,
@@ -903,29 +1209,202 @@ async function loadMoreProjectSessions(projectKey, pageSize = 15) {
     }
   } finally {
     state.loadingProjectKey = "";
-    patchLiveRegions();
+    patchSessionListOnly();
   }
 }
 
-async function fetchSessionDetail(sessionId, parentSeq = loadSeq) {
-  if (!sessionId) return;
+function abortOlderLoad() {
+  if (olderAbort) {
+    try { olderAbort.abort(); } catch {}
+    olderAbort = null;
+  }
+  state.loadingOlderFor = "";
+  state.olderErrorFor = "";
+  state.olderErrorMsg = "";
+}
+
+async function fetchSessionDetail(sessionId, opts = {}) {
+  const parentSeq = typeof opts === "number" ? opts : opts.parentSeq ?? loadSeq;
+  const silent = typeof opts === "object" ? Boolean(opts.silent) : false;
+  const limit = typeof opts === "object" && opts.limit > 0 ? opts.limit : 30;
+  if (!sessionId) return { unchanged: false };
+
   if (detailAbort) {
     try { detailAbort.abort(); } catch {}
   }
+  clearTimeout(detailSkeletonTimer);
   const ctl = new AbortController();
   detailAbort = ctl;
+
+  const cachedEntry = getDetailCache(sessionId);
+  const knownVersion =
+    (state.activeDetail?.id === sessionId ? state.activeDetail.version : "") ||
+    cachedEntry?.session?.version ||
+    "";
+
+  if (!silent && !cachedEntry?.session) {
+    state.loadingDetailFor = sessionId;
+    detailSkeletonTimer = setTimeout(() => {
+      if (state.selectedId === sessionId && state.loadingDetailFor === sessionId && !ctl.signal.aborted) {
+        state.showDetailSkeleton = sessionId;
+        const tl = document.getElementById("timeline-region");
+        if (tl && state.activeDetail?.id === sessionId && !(state.activeDetail.timeline || []).length) {
+          tl.innerHTML = renderTimelineSkeletonMarkup();
+        }
+      }
+    }, 80);
+  }
+
   try {
-    const detail = await apiFetch(`/api/ui/sessions?detail=${encodeURIComponent(sessionId)}`, {
+    const qs = new URLSearchParams({ detail: sessionId, limit: String(limit) });
+    if (knownVersion) qs.set("version", knownVersion);
+    const detail = await apiFetch(`/api/ui/sessions?${qs.toString()}`, {
       signal: ctl.signal,
     });
-    if (ctl.signal.aborted || parentSeq !== loadSeq) return;
+    if (ctl.signal.aborted || parentSeq !== loadSeq) return { aborted: true };
+    clearTimeout(detailSkeletonTimer);
+    if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
+    if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
+
+    if (detail.ok && detail.data?.unchanged) {
+      return { unchanged: true };
+    }
     if (detail.ok && detail.data.session) {
-      state.activeDetail = detail.data.session;
-    } else if (!state.sessions.some((s) => s.id === sessionId)) {
+      const prev =
+        state.activeDetail?.id === sessionId ? state.activeDetail : cachedEntry?.session || null;
+      const merged = mergeDetailPreservingPrefix(prev, detail.data.session);
+      putDetailCache(sessionId, { session: merged });
+      if (state.selectedId === sessionId) {
+        state.activeDetail = merged;
+      }
+      return { unchanged: false, session: merged };
+    }
+    if (!state.sessions.some((s) => s.id === sessionId) && state.selectedId === sessionId) {
       state.activeDetail = null;
     }
+    return { unchanged: false };
   } catch (err) {
-    if (err?.name === "AbortError") return;
+    clearTimeout(detailSkeletonTimer);
+    if (state.loadingDetailFor === sessionId) state.loadingDetailFor = "";
+    if (state.showDetailSkeleton === sessionId) state.showDetailSkeleton = "";
+    if (err?.name === "AbortError") return { aborted: true };
+    return { unchanged: false };
+  }
+}
+
+async function prefetchSessionDetail(sessionId) {
+  if (!sessionId || getDetailCache(sessionId)?.session || inflightPrefetch.has(sessionId)) return;
+  inflightPrefetch.add(sessionId);
+  try {
+    const res = await apiFetch(`/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&limit=30`);
+    if (res.ok && res.data?.session && !getDetailCache(sessionId)?.session) {
+      putDetailCache(sessionId, { session: res.data.session, stickyBottom: true });
+    }
+  } catch {} finally {
+    inflightPrefetch.delete(sessionId);
+  }
+}
+
+async function loadOlderTurns(sessionId, { manual = false } = {}) {
+  const detail = state.activeDetail;
+  if (!detail || detail.id !== sessionId) return;
+  if (!detail.hasOlder || Number(detail.oldestSeq || 1) <= 1) return;
+  if (state.loadingOlderFor === sessionId) return;
+
+  if (olderAbort) {
+    try { olderAbort.abort(); } catch {}
+  }
+  const ctl = new AbortController();
+  olderAbort = ctl;
+  const timeoutId = setTimeout(() => {
+    try { ctl.abort(new Error("timeout")); } catch {}
+  }, 12_000);
+
+  state.loadingOlderFor = sessionId;
+  state.olderErrorFor = "";
+  state.olderErrorMsg = "";
+  state.pagedSessions.add(sessionId);
+  state.lastOlderLoadAt = Date.now();
+  patchTimelineHistoryBar();
+
+  try {
+    const beforeSeq = Number(detail.oldestSeq || 1);
+    const qs = new URLSearchParams({
+      detail: sessionId,
+      before: String(beforeSeq),
+      limit: "30",
+    });
+    const res = await apiFetch(`/api/ui/sessions?${qs.toString()}`, { signal: ctl.signal });
+    if (ctl.signal.aborted || state.selectedId !== sessionId || state.activeDetail?.id !== sessionId) {
+      return;
+    }
+    if (!res.ok || !res.data?.session) {
+      throw new Error(res.data?.error || UI_COPY.session.retryOlderTurns || "Failed");
+    }
+    const incoming = res.data.session;
+    const rawOlder = Array.isArray(incoming.timeline) ? incoming.timeline : [];
+    const existingSeqs = new Set(
+      (state.activeDetail.timeline || [])
+        .map((t) => Number(t.seq))
+        .filter((n) => Number.isFinite(n))
+    );
+    const uniqueOlder = rawOlder.filter((t) => {
+      const sq = Number(t.seq);
+      return !Number.isFinite(sq) || !existingSeqs.has(sq);
+    });
+
+    const nextOldest = Number(incoming.oldestSeq ?? uniqueOlder[0]?.seq ?? 1);
+    const nextHasOlder = Boolean(incoming.hasOlder && nextOldest > 1 && uniqueOlder.length > 0);
+    const nextOlderCount = nextHasOlder ? Math.max(0, Number(incoming.olderCount ?? nextOldest - 1)) : 0;
+
+    state.activeDetail = {
+      ...state.activeDetail,
+      timeline: [...uniqueOlder, ...(state.activeDetail.timeline || [])],
+      oldestSeq: nextOldest,
+      hasOlder: nextHasOlder,
+      olderCount: nextOlderCount,
+      totalTurns: Number(incoming.totalTurns || state.activeDetail.totalTurns || 0),
+    };
+    putDetailCache(sessionId, { session: state.activeDetail });
+
+    const tl = document.getElementById("timeline-region");
+    const bar = document.getElementById("timeline-history-bar");
+    if (tl && bar) {
+      const prevHeight = tl.scrollHeight;
+      const prevTop = tl.scrollTop;
+      if (uniqueOlder.length > 0) {
+        const olderHtml = uniqueOlder
+          .map((item, idx) => renderSingleTimelineItemMarkup(sessionId, item, idx))
+          .join("");
+        bar.insertAdjacentHTML("afterend", olderHtml);
+      }
+      state.loadingOlderFor = "";
+      patchTimelineHistoryBar();
+      const inner = tl.querySelector(".timeline-inner");
+      if (inner) inner.dataset.oldestSeq = String(nextOldest);
+      tl.dataset.renderedSig = computeTimelineSignature(state.activeDetail);
+      tl.dataset.turnsSig = computeTurnsSignature(state.activeDetail);
+      const delta = tl.scrollHeight - prevHeight;
+      const nextTop = manual && delta > 0 ? Math.max(0, prevTop + delta - 12) : prevTop + Math.max(0, delta);
+      tl.scrollTop = nextTop;
+      if (typeof tl.__setLastTop === "function") tl.__setLastTop(nextTop);
+      putDetailCache(sessionId, { scrollTop: nextTop, stickyBottom: state.stickyBottom });
+    }
+  } catch (err) {
+    if (ctl.signal.aborted && err?.message !== "timeout") return;
+    if (state.selectedId === sessionId) {
+      state.olderErrorFor = sessionId;
+      state.olderErrorMsg = err?.message || UI_COPY.session.retryOlderTurns || "Failed";
+    }
+  } finally {
+    clearTimeout(timeoutId);
+    if (olderAbort === ctl) olderAbort = null;
+    if (state.loadingOlderFor === sessionId) {
+      state.loadingOlderFor = "";
+    }
+    if (state.selectedId === sessionId) {
+      patchTimelineHistoryBar();
+    }
   }
 }
 
@@ -1115,14 +1594,88 @@ async function syncRightPanelForSession({ force = false } = {}) {
   }
 }
 
+let syncInflight = null;
+let backupPollTimer = null;
+let lastListSyncAt = 0;
+
+function hasAnyActiveSession() {
+  if (state.activeDetail?.status === "running" || state.activeDetail?.status === "waiting") return true;
+  return state.sessions.some((s) => s.status === "running" || s.status === "waiting");
+}
+
+function scheduleAdaptiveBackupPoll() {
+  clearTimeout(backupPollTimer);
+  if (!state.authenticated || document.hidden) return;
+  const intervalMs = hasAnyActiveSession() ? 6_000 : 25_000;
+  backupPollTimer = setTimeout(() => {
+    if (!state.authenticated || document.hidden) return;
+    void syncVisibleCockpitState({ reason: sseSource?.readyState === 1 ? "pulse" : "poll" });
+  }, intervalMs);
+}
+
+async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
+  if (!state.authenticated || document.hidden) return;
+  const now = Date.now();
+  if (reason === "pulse" && !hasAnyActiveSession() && now - lastListSyncAt < 18_000) {
+    scheduleAdaptiveBackupPoll();
+    return;
+  }
+  if (syncInflight) return syncInflight;
+
+  syncInflight = (async () => {
+    lastListSyncAt = Date.now();
+    const prevListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
+    const prevTurnsSig = document.getElementById("timeline-region")?.dataset.turnsSig || "";
+    const prevDetailStatus = state.activeDetail?.status || "";
+
+    await refreshSessionsSlice({ skipPatch: true });
+    let detailChanged = false;
+    if (state.selectedId) {
+      const detailRes = await fetchSessionDetail(state.selectedId, { silent: true });
+      detailChanged = Boolean(detailRes && !detailRes.unchanged && !detailRes.aborted);
+    }
+
+    const nextListSig = state.sessions.map((s) => `${s.id}:${s.status}:${s.updatedAt}`).join("|");
+    const nextTurnsSig = state.activeDetail ? computeTurnsSignature(state.activeDetail) : "";
+    const nextDetailStatus = state.activeDetail?.status || "";
+    if (detailChanged || nextListSig !== prevListSig || nextDetailStatus !== prevDetailStatus || nextTurnsSig !== prevTurnsSig) {
+      patchLiveRegions({ timelineChanged: nextTurnsSig !== prevTurnsSig });
+    }
+    scheduleAdaptiveBackupPoll();
+  })().finally(() => {
+    syncInflight = null;
+  });
+
+  return syncInflight;
+}
+
+function bindVisibilitySyncEngine() {
+  if (document.documentElement.dataset.visBound === "1") return;
+  document.documentElement.dataset.visBound = "1";
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopSse();
+      return;
+    }
+    if (!state.authenticated) return;
+    startSse();
+    void syncVisibleCockpitState({ reason: "resume" });
+  });
+}
+
 function startSse() {
   stopSse();
+  if (document.hidden) return;
   try {
     sseSource = new EventSource("/api/ui/stream", { withCredentials: true });
     sseSource.onmessage = async (ev) => {
       try {
+        if (document.hidden) return;
         const msg = JSON.parse(ev.data || "{}");
-        if (msg.type === "connected") return;
+        if (msg.type === "connected") {
+          scheduleAdaptiveBackupPoll();
+          return;
+        }
         if (msg.type === "auth_revoked") {
           state.authenticated = false;
           state.authError = UI_COPY.auth.sessionExpired;
@@ -1141,46 +1694,47 @@ function startSse() {
           }
           return;
         }
-        await loadCockpitData({ keepExtra: true });
-        patchLiveRegions();
+        const reason = msg.type === "pulse" ? "pulse" : "event";
+        await syncVisibleCockpitState({ reason });
       } catch {}
     };
   } catch {}
+  scheduleAdaptiveBackupPoll();
 }
 
 function stopSse() {
+  clearTimeout(backupPollTimer);
+  backupPollTimer = null;
   if (sseSource) {
     try { sseSource.close(); } catch {}
     sseSource = null;
   }
 }
 
-function getFilteredSessions() {
-  const q = state.searchQuery.trim().toLowerCase();
-  const pf = String(state.projectFilter || "all").trim();
+function matchSessionProjectFilter(s, pf) {
+  if (pf === "__ungrouped__") return !s.projectKey;
+  const pfNorm = String(pf || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const sKey = String(s.projectKey || "").toLowerCase();
+  const sPath = String(s.projectPath || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const sCwd = String(s.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const sProj = String(s.projectName || "").toLowerCase();
+  return sKey === pfNorm || sPath === pfNorm || sCwd === pfNorm || sProj === pfNorm;
+}
+
+function getFilteredSessions({ includeHidden = false } = {}) {
+  const qRaw = state.searchQuery.trim().toLowerCase();
+  const qTokens = qRaw ? qRaw.split(/\s+/).filter(Boolean) : [];
+  const engSet = isAllEnginesSelected() ? null : new Set(state.engineFilters);
+  const projList = isAllProjectsSelected() ? null : state.projectFilters;
+
   return state.sessions.filter((s) => {
-    if (state.engineFilter !== "all" && s.engine !== state.engineFilter) return false;
-    if (pf !== "all") {
-      if (pf === "__ungrouped__") {
-        if (s.projectKey) return false;
-      } else {
-        const pfNorm = pf.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-        const sKey = String(s.projectKey || "").toLowerCase();
-        const sPath = String(s.projectPath || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-        const sCwd = String(s.cwd || "").replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-        const sProj = String(s.projectName || "").toLowerCase();
-        if (sKey !== pfNorm && sPath !== pfNorm && sCwd !== pfNorm && sProj !== pfNorm) return false;
-      }
-    }
-    if (!q) return true;
-    return (
-      String(s.title || "").toLowerCase().includes(q) ||
-      String(s.cwd || "").toLowerCase().includes(q) ||
-      String(s.projectName || "").toLowerCase().includes(q) ||
-      String(s.worktreeName || "").toLowerCase().includes(q) ||
-      String(s.preview || "").toLowerCase().includes(q) ||
-      String(s.engine || "").toLowerCase().includes(q)
-    );
+    if (!includeHidden && state.hiddenSessionIds.has(s.id)) return false;
+    if (state.runningOnly && s.status !== "running") return false;
+    if (engSet && !engSet.has(s.engine)) return false;
+    if (projList && !projList.some((pf) => matchSessionProjectFilter(s, pf))) return false;
+    if (qTokens.length === 0) return true;
+    const hay = `${s.title || ""}\n${s.cwd || ""}\n${s.projectName || ""}\n${s.worktreeName || ""}\n${s.preview || ""}\n${s.engine || ""}`.toLowerCase();
+    return qTokens.every((t) => hay.includes(t));
   });
 }
 
@@ -1196,8 +1750,12 @@ function getEngineCounts() {
 }
 
 function getSessionCountLabel() {
+  const visibleCount = getFilteredSessions().length;
+  const hasLocalOnlyFilter = state.hiddenSessionIds.size > 0;
   const filteredTotal =
-    state.stats?.filteredTotal !== undefined ? state.stats.filteredTotal : getFilteredSessions().length;
+    !hasLocalOnlyFilter && state.stats?.filteredTotal !== undefined
+      ? state.stats.filteredTotal
+      : visibleCount;
   const totalCount = state.stats?.totalCount !== undefined ? state.stats.totalCount : state.sessions.length;
   return `${filteredTotal}/${totalCount}`;
 }
@@ -1254,11 +1812,12 @@ function getEngineFilterItems() {
     "kimi",
     "qwen-code",
   ];
+  const selectedSet = new Set(state.engineFilters);
   const dynamicExtra = Object.keys(counts).filter(
-    (eng) => !preferredOrder.includes(eng) && ((counts[eng] || 0) > 0 || state.engineFilter === eng)
+    (eng) => !preferredOrder.includes(eng) && ((counts[eng] || 0) > 0 || selectedSet.has(eng))
   );
   const candidates = [...preferredOrder, ...dynamicExtra];
-  const shown = candidates.filter((eng) => eng === "all" || (counts[eng] || 0) > 0 || state.engineFilter === eng);
+  const shown = candidates.filter((eng) => eng === "all" || (counts[eng] || 0) > 0 || selectedSet.has(eng));
   const finalList = shown.length > 1 ? shown : ["all", "dsh", "codex", "claude", "antigravity"];
   return finalList.map((eng) => ({
     id: eng,
@@ -1276,17 +1835,23 @@ function renderComboListMarkup(kind) {
     if (items.length === 0) {
       return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
     }
+    const allSel = isAllEnginesSelected();
+    const engSet = new Set(state.engineFilters);
     return items
-      .map(
-        (it) => `
-          <button type="button" class="combo-item${state.engineFilter === it.id ? " is-active" : ""}" data-action="filter-engine" data-engine="${esc(it.id)}">
+      .map((it) => {
+        const checked = it.id === "all" ? allSel : engSet.has(it.id);
+        return `
+          <button type="button" class="combo-item${checked ? " is-active" : ""}" data-action="filter-engine" data-engine="${esc(it.id)}">
             <div class="combo-item-top">
-              <span class="combo-item-name">${esc(it.label)}</span>
+              <span class="combo-item-left">
+                <span class="combo-check">${checked ? ICONS.check : ""}</span>
+                <span class="combo-item-name">${esc(it.label)}</span>
+              </span>
               <span class="combo-item-meta">${it.count}</span>
             </div>
           </button>
-        `
-      )
+        `;
+      })
       .join("");
   }
 
@@ -1315,18 +1880,24 @@ function renderComboListMarkup(kind) {
     if (items.length === 0) {
       return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
     }
+    const allSel = isAllProjectsSelected();
+    const projSet = new Set(state.projectFilters);
     return items
-      .map(
-        (it) => `
-          <button type="button" class="combo-item${state.projectFilter === it.path ? " is-active" : ""}" data-action="filter-project" data-project="${esc(it.path)}">
+      .map((it) => {
+        const checked = it.path === "all" ? allSel : projSet.has(it.path);
+        return `
+          <button type="button" class="combo-item${checked ? " is-active" : ""}" data-action="filter-project" data-project="${esc(it.path)}">
             <div class="combo-item-top">
-              <span class="combo-item-name">${esc(it.name)}</span>
+              <span class="combo-item-left">
+                <span class="combo-check">${checked ? ICONS.check : ""}</span>
+                <span class="combo-item-name">${esc(it.name)}</span>
+              </span>
               ${it.sessionCount > 0 ? `<span class="combo-item-meta">${it.sessionCount}</span>` : ""}
             </div>
             ${it.sub ? `<div class="combo-item-sub" title="${esc(it.path)}">${esc(it.sub)}</div>` : ""}
           </button>
-        `
-      )
+        `;
+      })
       .join("");
   }
 
@@ -1378,6 +1949,75 @@ function renderComboListMarkup(kind) {
       .join("");
   }
 
+  if (kind === "create-model" || kind === "composer-model") {
+    const isCreate = kind === "create-model";
+    const engine = isCreate ? state.createEngine : state.activeDetail?.engine || "";
+    const curVal = isCreate ? state.createModel : getSavedModelPref(engine);
+    const cat = resolveEngineCatalog(engine);
+    const models = resolveModelOptionsForEngine(engine);
+    const allItems = [
+      {
+        id: "",
+        label: UI_COPY.session.modelDefault || "Default",
+        sub: cat?.defaultModel ? `${cat.defaultModel}` : "",
+      },
+      ...models.map((m) => ({
+        id: m.id,
+        label: m.label || m.id,
+        sub: m.id !== m.label ? m.id : "",
+      })),
+    ].filter(
+      (it) =>
+        !q ||
+        it.label.toLowerCase().includes(q) ||
+        String(it.id || "").toLowerCase().includes(q) ||
+        String(it.sub || "").toLowerCase().includes(q)
+    );
+    if (allItems.length === 0) {
+      return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
+    }
+    const actionName = isCreate ? "pick-create-model" : "pick-composer-model";
+    return allItems
+      .map(
+        (it) => `
+          <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}" data-action="${actionName}" data-model="${esc(it.id)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${esc(it.label)}</span>
+              ${curVal === it.id ? `<span class="combo-item-meta">ON</span>` : ""}
+            </div>
+            ${it.sub ? `<div class="combo-item-sub">${esc(it.sub)}</div>` : ""}
+          </button>
+        `
+      )
+      .join("");
+  }
+
+  if (kind === "create-effort" || kind === "composer-effort") {
+    const isCreate = kind === "create-effort";
+    const engine = isCreate ? state.createEngine : state.activeDetail?.engine || "";
+    const modelId = isCreate ? state.createModel : getSavedModelPref(engine);
+    const curVal = isCreate ? state.createEffort : getSavedEffortPref(engine);
+    const cat = resolveEngineCatalog(engine);
+    const efforts = resolveEffortOptionsForEngine(engine, modelId);
+    const items = [
+      { id: "", label: effortDisplayLabel(""), sub: cat?.defaultEffort ? effortDisplayLabel(cat.defaultEffort) : "" },
+      ...efforts.map((eff) => ({ id: eff, label: effortDisplayLabel(eff), sub: eff })),
+    ];
+    const actionName = isCreate ? "pick-create-effort" : "pick-composer-effort";
+    return items
+      .map(
+        (it) => `
+          <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}" data-action="${actionName}" data-effort="${esc(it.id)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${esc(it.label)}</span>
+              ${it.sub && it.sub !== it.label ? `<span class="combo-item-meta">${esc(it.sub)}</span>` : curVal === it.id ? `<span class="combo-item-meta">ON</span>` : ""}
+            </div>
+          </button>
+        `
+      )
+      .join("");
+  }
+
   if (kind === "skills") {
     const sid = state.activeDetail?.id || "";
     const picked = new Set(state.selectedSkillsBySession.get(sid) || []);
@@ -1408,18 +2048,60 @@ function renderComboListMarkup(kind) {
   return "";
 }
 
-function renderFilterCombosMarkup() {
+function getEngineTriggerSummary() {
   const counts = getEngineCounts();
-  const activeEngCount = counts[state.engineFilter] || 0;
-  const activeProjObj = (state.projects || []).find((p) => p.path === state.projectFilter);
-  const activeProjLabel =
-    state.projectFilter === "all"
-      ? UI_COPY.session.allProjects || "All Projects"
-      : activeProjObj?.name || shortPath(state.projectFilter);
-  const activeProjCount =
-    state.projectFilter === "all"
-      ? state.stats?.totalCount ?? state.sessions.length
-      : activeProjObj?.sessionCount || 0;
+  if (isAllEnginesSelected()) {
+    return {
+      label: engineLabel("all"),
+      count: String(counts.all || 0),
+    };
+  }
+  if (state.engineFilters.length === 1) {
+    const eng = state.engineFilters[0];
+    return {
+      label: engineLabel(eng),
+      count: String(counts[eng] || 0),
+    };
+  }
+  const sum = state.engineFilters.reduce((acc, e) => acc + (counts[e] || 0), 0);
+  return {
+    label: (UI_COPY.session.selectedCount || "{count} selected").replace("{count}", String(state.engineFilters.length)),
+    count: String(sum || state.engineFilters.length),
+  };
+}
+
+function getProjectTriggerSummary() {
+  if (isAllProjectsSelected()) {
+    return {
+      label: UI_COPY.session.allProjects || "All Projects",
+      count: String(state.stats?.totalCount ?? state.sessions.length),
+    };
+  }
+  if (state.projectFilters.length === 1) {
+    const pf = state.projectFilters[0];
+    const obj = (state.projects || []).find((p) => p.path === pf);
+    return {
+      label: obj?.name || shortPath(pf),
+      count: String(obj?.sessionCount || 0),
+    };
+  }
+  return {
+    label: (UI_COPY.session.selectedCount || "{count} selected").replace("{count}", String(state.projectFilters.length)),
+    count: String(state.projectFilters.length),
+  };
+}
+
+function renderFilterCombosMarkup() {
+  const engTrig = getEngineTriggerSummary();
+  const projTrig = getProjectTriggerSummary();
+  const engFoot =
+    state.engineFilters.length > 0
+      ? `<div class="combo-foot"><span class="combo-foot-meta">${esc(engTrig.label)}</span><button type="button" class="btn btn-ghost btn-compact" data-action="clear-combo-filter" data-combo="engine">${esc(UI_COPY.session.clearFilter || "Clear")}</button></div>`
+      : "";
+  const projFoot =
+    state.projectFilters.length > 0
+      ? `<div class="combo-foot"><span class="combo-foot-meta">${esc(projTrig.label)}</span><button type="button" class="btn btn-ghost btn-compact" data-action="clear-combo-filter" data-combo="project">${esc(UI_COPY.session.clearFilter || "Clear")}</button></div>`
+      : "";
 
   return `
     <div class="filter-combo-row">
@@ -1432,8 +2114,8 @@ function renderFilterCombosMarkup() {
           aria-label="${esc(wbCopy().engineFilterLabel || "Engine")}"
         >
           <span class="combo-trigger-text">
-            <span>${esc(engineLabel(state.engineFilter))}</span>
-            <span class="combo-trigger-count">${activeEngCount}</span>
+            <span>${esc(engTrig.label)}</span>
+            <span class="combo-trigger-count">${esc(engTrig.count)}</span>
           </span>
           <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
@@ -1444,6 +2126,7 @@ function renderFilterCombosMarkup() {
                   <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().engineSearchPlaceholder || "Search engine...")}" autocomplete="off" />
                 </div>
                 <div class="combo-list" id="combo-list-region">${renderComboListMarkup("engine")}</div>
+                ${engFoot}
               </div>`
             : ""
         }
@@ -1458,8 +2141,8 @@ function renderFilterCombosMarkup() {
           aria-label="${esc(UI_COPY.session.projectFilterLabel || "Project")}"
         >
           <span class="combo-trigger-text">
-            <span>${esc(activeProjLabel)}</span>
-            ${activeProjCount > 0 ? `<span class="combo-trigger-count">${activeProjCount}</span>` : ""}
+            <span>${esc(projTrig.label)}</span>
+            ${Number(projTrig.count) > 0 ? `<span class="combo-trigger-count">${esc(projTrig.count)}</span>` : ""}
           </span>
           <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
@@ -1470,6 +2153,7 @@ function renderFilterCombosMarkup() {
                   <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().projectSearchPlaceholder || "Search project...")}" autocomplete="off" />
                 </div>
                 <div class="combo-list" id="combo-list-region">${renderComboListMarkup("project")}</div>
+                ${projFoot}
               </div>`
             : ""
         }
@@ -1488,6 +2172,7 @@ function renderFilterCombosMarkup() {
 
 function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   const selected = s.id === state.selectedId;
+  const checked = state.batchMode && state.selectedBatchIds.has(s.id);
   const stClass = `status-${esc(s.status || "ready")}`;
   const queueBadge = s.queuedCount > 0 ? ` · ${UI_COPY.session.queuedBadge} ${s.queuedCount}` : "";
   const wtBadge = s.worktreeName ? `<span class="worktree-pill" title="${esc(s.cwd || "")}">${esc(s.worktreeName)}</span>` : "";
@@ -1499,9 +2184,10 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
     ? s.projectName
     : shortPath(s.cwd);
   return `
-    <button type="button" class="session-item${selected ? " is-selected" : ""}${inProjectGroup ? " is-in-group" : ""}" data-action="select-session" data-id="${esc(s.id)}">
+    <button type="button" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}" data-action="select-session" data-id="${esc(s.id)}">
       <div class="session-item-top">
         <span class="session-engine-wrap">
+          ${state.batchMode ? `<span class="session-batch-box">${checked ? ICONS.check : ""}</span>` : ""}
           <span class="session-engine">${esc(engineLabel(s.engine))}</span>
           ${wtBadge}
         </span>
@@ -1520,7 +2206,31 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
   `;
 }
 
+function renderSessionListSkeletonMarkup(count = 6) {
+  return `
+    <div class="skel-session-list">
+      ${Array.from({ length: count })
+        .map(
+          () => `
+            <div class="skel-session-card">
+              <div style="display:flex;justify-content:space-between;gap:8px;">
+                <span class="lmcp-skel" style="width:74px;height:14px;"></span>
+                <span class="lmcp-skel" style="width:52px;height:14px;"></span>
+              </div>
+              <span class="lmcp-skel" style="width:82%;height:16px;"></span>
+              <span class="lmcp-skel" style="width:64%;height:13px;"></span>
+            </div>
+          `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
 function renderSessionListMarkup() {
+  if (state.listLoading && state.sessions.length === 0) {
+    return renderSessionListSkeletonMarkup(6);
+  }
   const totalCount = state.stats?.totalCount ?? state.sessions.length;
   if (totalCount === 0 && state.sessions.length === 0) {
     return `
@@ -1533,7 +2243,7 @@ function renderSessionListMarkup() {
 
   const useProjectSections =
     state.sessionView === "projects" &&
-    state.projectFilter === "all" &&
+    isAllProjectsSelected() &&
     !state.searchQuery.trim() &&
     Array.isArray(state.stats?.projectGroups) &&
     state.stats.projectGroups.length > 0;
@@ -1547,7 +2257,12 @@ function renderSessionListMarkup() {
       byGroup.get(k).push(s);
     }
 
-    const groups = state.stats.projectGroups.filter((g) => g.totalCount > 0);
+    const hasSubFilter = !isAllEnginesSelected() || state.runningOnly || state.hiddenSessionIds.size > 0;
+    const groups = state.stats.projectGroups.filter((g) => {
+      if (g.totalCount <= 0) return false;
+      if (hasSubFilter) return (byGroup.get(g.key) || []).length > 0;
+      return true;
+    });
     if (groups.length === 0) {
       return `
         <div class="empty-state">
@@ -1563,7 +2278,7 @@ function renderSessionListMarkup() {
         const defaultOpen = items.length > 0 || g.runningCount > 0;
         const isOpen = state.expandedProjects.has(g.key) ? Boolean(state.expandedProjects.get(g.key)) : defaultOpen;
         const label = g.isUngrouped ? wbCopy().ungroupedProject || "Other Sessions" : g.name || shortPath(g.path);
-        const remaining = Math.max(0, g.totalCount - items.length);
+        const remaining = hasSubFilter ? 0 : Math.max(0, g.totalCount - items.length);
         const isLoading = state.loadingProjectKey === g.key;
         const remTpl = (wbCopy().remainingCount || "{n} more").replace("{n}", String(remaining));
 
@@ -1580,7 +2295,7 @@ function renderSessionListMarkup() {
                 <span class="project-section-chevron">${ICONS.chevronRight}</span>
                 <span class="project-section-name">${esc(label)}</span>
                 ${g.runningCount > 0 ? `<span class="project-running-dot" title="${esc(UI_COPY.status.running)}"></span>` : ""}
-                <span class="project-section-count">${g.totalCount}</span>
+                <span class="project-section-count">${hasSubFilter ? items.length : g.totalCount}</span>
               </button>
               ${
                 !g.isUngrouped && state.capabilities?.agents && g.path
@@ -1759,7 +2474,8 @@ function renderToolStepMarkup(step, stepKey) {
 }
 
 function renderProcessGroupMarkup(detailId, group, idx) {
-  const gKey = `${detailId}:pg:${idx}`;
+  const keyToken = group.seq !== undefined && group.seq !== null ? `s${group.seq}` : `i${idx}`;
+  const gKey = `${detailId}:pg:${keyToken}`;
   // Backward compatibility if legacy tool_group item appears
   const steps = Array.isArray(group.steps)
     ? group.steps
@@ -1776,7 +2492,7 @@ function renderProcessGroupMarkup(detailId, group, idx) {
   const durLabel = dur ? `${UI_COPY.session.processTookPrefix}${dur}` : "";
 
   return `
-    <section class="process-group${open ? " is-open" : ""}${group.active ? " is-active" : ""}${group.unrecoveredError ? " has-error" : ""}">
+    <section class="process-group${open ? " is-open" : ""}${group.active ? " is-active" : ""}${group.unrecoveredError ? " has-error" : ""}" data-turn-seq="${esc(group.seq ?? "")}">
       <button type="button" class="process-header" data-action="toggle-process" data-key="${esc(gKey)}">
         <div class="process-header-left">
           <span class="process-icon">${group.active ? `<span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span>` : ICONS.layers}</span>
@@ -1817,9 +2533,135 @@ function renderProcessGroupMarkup(detailId, group, idx) {
   `;
 }
 
+function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
+  if (!item) return "";
+  if (item.kind === "process_group" || item.kind === "tool_group") {
+    return renderProcessGroupMarkup(detailId, item, idx);
+  }
+  if (item.kind === "user") {
+    const rel = formatRelativeTime(item.time);
+    return `
+      <article class="turn-user" data-turn-seq="${esc(item.seq ?? "")}">
+        <div class="turn-user-bubble">${esc(item.text)}</div>
+        <div class="turn-foot">
+          ${rel ? `<span>${esc(rel)}</span>` : ""}
+          <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
+            ${ICONS.copy}
+            <span>${esc(UI_COPY.session.copyText)}</span>
+          </button>
+        </div>
+      </article>
+    `;
+  }
+  const rel = formatRelativeTime(item.time);
+  const mdHtml = renderTurnMarkdownCached(detailId, item);
+  return `
+    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}" data-turn-seq="${esc(item.seq ?? "")}">
+      ${mdHtml}
+      ${
+        !item.isStageReply
+          ? `<div class="turn-foot">
+              ${rel ? `<span>${esc(rel)}</span>` : ""}
+              <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
+                ${ICONS.copy}
+                <span>${esc(UI_COPY.session.copyText)}</span>
+              </button>
+            </div>`
+          : ""
+      }
+    </article>
+  `;
+}
+
+function renderTimelineSkeletonMarkup() {
+  return `
+    <div class="skel-timeline">
+      <div class="skel-turn is-user">
+        <span class="lmcp-skel" style="width:46%;height:42px;"></span>
+      </div>
+      <div class="skel-turn">
+        <span class="lmcp-skel" style="width:32%;height:26px;"></span>
+        <span class="lmcp-skel" style="width:88%;height:16px;"></span>
+        <span class="lmcp-skel" style="width:72%;height:16px;"></span>
+      </div>
+      <div class="skel-turn is-user">
+        <span class="lmcp-skel" style="width:38%;height:38px;"></span>
+      </div>
+      <div class="skel-turn">
+        <span class="lmcp-skel" style="width:80%;height:16px;"></span>
+        <span class="lmcp-skel" style="width:65%;height:16px;"></span>
+      </div>
+    </div>
+  `;
+}
+
+function renderTimelineHistoryBarContent(detail) {
+  if (!detail) return "";
+  const hasOlder = Boolean(detail.hasOlder && Number(detail.oldestSeq || 1) > 1);
+  const isLoading = state.loadingOlderFor === detail.id;
+  const isErr = state.olderErrorFor === detail.id;
+  if (hasOlder) {
+    const rem = Math.max(1, Number(detail.olderCount || Number(detail.oldestSeq || 1) - 1));
+    const nextBatch = Math.min(30, rem);
+    let label = "";
+    if (isLoading) {
+      label = UI_COPY.session.loadingOlderTurns || "Loading older history...";
+    } else if (isErr) {
+      label = UI_COPY.session.retryOlderTurns || "Failed to load older history · Retry";
+    } else {
+      const base = (UI_COPY.session.loadOlderTurns || "Load {count} older turns").replace("{count}", String(nextBatch));
+      label = rem > nextBatch ? `${base} (${rem})` : base;
+    }
+    return `
+      <button type="button" class="timeline-history-btn${isErr ? " is-error" : ""}" data-action="load-older-turns" ${isLoading ? "disabled" : ""}>
+        <span class="${isLoading ? "spin-glyph" : ""}" style="display:inline-flex;">${isLoading ? ICONS.loader : ICONS.arrowUp}</span>
+        <span>${esc(label)}</span>
+      </button>
+    `;
+  }
+  const totalTurns = Number(detail.totalTurns || (detail.timeline || []).length || 0);
+  if (state.pagedSessions.has(detail.id) || totalTurns > 30) {
+    const label = (UI_COPY.session.reachedHistoryStart || "Beginning of session · {total} turns").replace(
+      "{total}",
+      String(totalTurns)
+    );
+    return `<span class="timeline-history-end">${esc(label)}</span>`;
+  }
+  return "";
+}
+
+function patchTimelineHistoryBar() {
+  const bar = document.getElementById("timeline-history-bar");
+  if (!bar || !state.activeDetail) return;
+  const html = renderTimelineHistoryBarContent(state.activeDetail);
+  bar.innerHTML = html;
+  bar.hidden = !html;
+}
+
+function computeTurnsSignature(detail) {
+  if (!detail) return "";
+  const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  const tailItem = items[items.length - 1];
+  const tailHash = tailItem
+    ? `${tailItem.seq ?? ""}:${tailItem.kind || ""}:${(tailItem.text || "").length}:${tailItem.steps?.length || 0}:${tailItem.active ? 1 : 0}`
+    : "";
+  return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${tailHash}`;
+}
+
+function computeTimelineSignature(detail) {
+  if (!detail) return "";
+  return `${computeTurnsSignature(detail)}|${detail.version || ""}|${detail.status || ""}`;
+}
+
 function renderTimelineMarkup(detail) {
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  if (state.showDetailSkeleton === detail.id && items.length === 0) {
+    return renderTimelineSkeletonMarkup();
+  }
   if (items.length === 0) {
+    if (state.loadingDetailFor === detail.id) {
+      return "";
+    }
     return `
       <div class="empty-state">
         <div class="empty-hint">${esc(detail.preview || statusLabel(detail.status))}</div>
@@ -1827,53 +2669,16 @@ function renderTimelineMarkup(detail) {
     `;
   }
 
-  const rowsHtml = items
-    .map((item, idx) => {
-      if (item.kind === "process_group" || item.kind === "tool_group") {
-        return renderProcessGroupMarkup(detail.id, item, idx);
-      }
-      if (item.kind === "user") {
-        const rel = formatRelativeTime(item.time);
-        return `
-          <article class="turn-user">
-            <div class="turn-user-bubble">${esc(item.text)}</div>
-            <div class="turn-foot">
-              ${rel ? `<span>${esc(rel)}</span>` : ""}
-              <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
-                ${ICONS.copy}
-                <span>${esc(UI_COPY.session.copyText)}</span>
-              </button>
-            </div>
-          </article>
-        `;
-      }
-      const rel = formatRelativeTime(item.time);
-      const mdHtml = renderMarkdown(item.text, { copyCodeLabel: UI_COPY.session.copyCode });
-      return `
-        <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}">
-          ${mdHtml}
-          ${
-            !item.isStageReply
-              ? `<div class="turn-foot">
-                  ${rel ? `<span>${esc(rel)}</span>` : ""}
-                  <button type="button" class="msg-action-btn" data-action="copy-raw" data-copy="${esc(item.text)}">
-                    ${ICONS.copy}
-                    <span>${esc(UI_COPY.session.copyText)}</span>
-                  </button>
-                </div>`
-              : ""
-          }
-        </article>
-      `;
-    })
-    .join("");
+  const barInner = renderTimelineHistoryBarContent(detail);
+  const barHtml = `<div class="timeline-history-bar" id="timeline-history-bar"${barInner ? "" : " hidden"}>${barInner}</div>`;
+  const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
 
   const tailRunning =
     detail.status === "running"
       ? `<div class="running-tail"><span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span><span>${esc(UI_COPY.status.running)}...</span></div>`
       : "";
 
-  return `<div class="timeline-inner">${rowsHtml}${tailRunning}</div>`;
+  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${tailRunning}</div>`;
 }
 
 function renderPermissionBannerMarkup(detail) {
@@ -1910,8 +2715,10 @@ function renderPermissionBannerMarkup(detail) {
 function renderTelemetryMarkup(detail) {
   const u = detail?.usage;
   const ctxLbl = wbCopy().contextLabel || "CTX";
-  if (!u || (!u.contextTokens && !u.quotaLabel && !u.model)) {
-    return `<span class="composer-telemetry" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
+  const prefModel = detail?.engine ? getSavedModelPref(detail.engine) : "";
+  const effModel = prefModel || u?.model || "";
+  if (!u || (!u.contextTokens && !u.quotaLabel && !effModel)) {
+    return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
   }
   const parts = [];
   if (u.contextTokens > 0) {
@@ -1922,15 +2729,101 @@ function renderTelemetryMarkup(detail) {
   if (u.quotaLabel) {
     parts.push(`<span class="composer-telemetry-val">${esc(u.quotaLabel)}</span>`);
   }
-  if (parts.length === 0 && u.model) {
-    parts.push(`<span class="composer-telemetry-val">${esc(u.model)}</span>`);
+  if (parts.length === 0 && effModel) {
+    parts.push(`<span class="composer-telemetry-val">${esc(effModel)}</span>`);
   }
   const titleParts = [
-    u.model ? `Model: ${u.model}` : "",
+    effModel ? `Model: ${effModel}` : "",
     u.contextTokens ? `Context: ${u.contextTokens.toLocaleString()}${u.contextWindow ? ` / ${u.contextWindow.toLocaleString()}` : ""}` : "",
     u.quotaLabel ? `Quota: ${u.quotaLabel}` : "",
   ].filter(Boolean);
-  return `<span class="composer-telemetry" title="${esc(titleParts.join(" · "))}">${parts.join(" · ")}</span>`;
+  return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(titleParts.join(" · "))}">${parts.join(" · ")}</span>`;
+}
+
+function renderComposerModelSelectorsMarkup(detail) {
+  if (!detail?.engine) return "";
+  const eng = detail.engine;
+  const cat = resolveEngineCatalog(eng);
+  const models = resolveModelOptionsForEngine(eng);
+  const hasModels = models.length > 0 || Boolean(cat?.defaultModel);
+  const savedModel = getSavedModelPref(eng);
+  const efforts = resolveEffortOptionsForEngine(eng, savedModel);
+  const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
+  const rawEff = getSavedEffortPref(eng);
+  const curEffort = rawEff && efforts.includes(rawEff) ? rawEff : "";
+  if (!hasModels && !showEffort) return "";
+
+  const modelText = savedModel ? modelDisplayLabel(eng, savedModel) : UI_COPY.session.modelLabel || "Model";
+  const effText = curEffort ? effortDisplayLabel(curEffort) : UI_COPY.session.effortLabel || "Reasoning";
+
+  return `
+    ${
+      hasModels
+        ? `<div class="composer-select-wrap" data-combo-root="composer-model">
+            <button
+              type="button"
+              class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || savedModel ? " is-active" : ""}"
+              data-action="toggle-combo"
+              data-combo="composer-model"
+              title="${esc(`${UI_COPY.session.modelLabel || "Model"}: ${modelDisplayLabel(eng, savedModel)}`)}"
+            >
+              ${ICONS.cpu}
+              <span>${esc(modelText)}</span>
+            </button>
+            ${
+              state.openCombo === "composer-model"
+                ? `<div class="combo-popover combo-popover-up" data-combo-popover="composer-model">
+                    <div class="combo-search-wrap">
+                      <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(UI_COPY.session.modelSearchPlaceholder || "Search model...")}" autocomplete="off" />
+                    </div>
+                    <div class="combo-list" id="combo-list-region">${renderComboListMarkup("composer-model")}</div>
+                  </div>`
+                : ""
+            }
+          </div>`
+        : ""
+    }
+    ${
+      showEffort
+        ? `<div class="composer-select-wrap" data-combo-root="composer-effort">
+            <button
+              type="button"
+              class="composer-tool-btn${state.openCombo === "composer-effort" || curEffort ? " is-active" : ""}"
+              data-action="toggle-combo"
+              data-combo="composer-effort"
+              title="${esc(`${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(curEffort)}`)}"
+            >
+              ${ICONS.sliders}
+              <span>${esc(effText)}</span>
+            </button>
+            ${
+              state.openCombo === "composer-effort"
+                ? `<div class="combo-popover combo-popover-up" data-combo-popover="composer-effort">
+                    <div class="combo-list" id="combo-list-region">${renderComboListMarkup("composer-effort")}</div>
+                  </div>`
+                : ""
+            }
+          </div>`
+        : ""
+    }
+  `;
+}
+
+function renderRightListSkeletonMarkup(count = 6) {
+  return `
+    <div class="skel-wb-list">
+      ${Array.from({ length: count })
+        .map(
+          (_, i) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <span class="lmcp-skel" style="width:${52 + ((i * 13) % 34)}%;height:15px;"></span>
+              <span class="lmcp-skel" style="width:40px;height:13px;"></span>
+            </div>
+          `
+        )
+        .join("")}
+    </div>
+  `;
 }
 
 function renderDetailPaneMarkup() {
@@ -2072,6 +2965,7 @@ function renderDetailPaneMarkup() {
               ${ICONS.target}
               <span>${esc(wbCopy().goalBtn || "GOAL")}</span>
             </button>
+            ${renderComposerModelSelectorsMarkup(detail)}
           </div>
           <div class="composer-bar-right">
             ${renderTelemetryMarkup(detail)}
@@ -2131,7 +3025,7 @@ function renderDetailPaneMarkup() {
       </div>
     </div>
     <div class="timeline-stage">
-      <div class="timeline-scroll" id="timeline-region">
+      <div class="timeline-scroll" id="timeline-region" data-rendered-sig="${esc(computeTimelineSignature(detail))}" data-turns-sig="${esc(computeTurnsSignature(detail))}">
         ${renderTimelineMarkup(detail)}
       </div>
       <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
@@ -2224,7 +3118,7 @@ function renderRightFilesMarkup() {
   const crumb = state.filesSub ? `${shortPath(state.filesCwd)}/${state.filesSub}` : shortPath(state.filesCwd) || "—";
   let listHtml = "";
   if (state.filesLoading) {
-    listHtml = `<div class="empty-state"><div class="empty-hint">${esc(wb.filesLoading || "Loading...")}</div></div>`;
+    listHtml = renderRightListSkeletonMarkup(6);
   } else if (state.filesError) {
     listHtml = `<div class="empty-state"><div class="empty-hint">${esc(state.filesError)}</div></div>`;
   } else if (state.filesEntries.length === 0) {
@@ -2276,7 +3170,7 @@ function renderRightDiffMarkup() {
   const d = state.diffData;
   let body = "";
   if (state.diffLoading) {
-    body = `<div class="empty-state"><div class="empty-hint">${esc(wb.filesLoading || "Loading...")}</div></div>`;
+    body = renderRightListSkeletonMarkup(5);
   } else if (state.diffError) {
     body = `<div class="empty-state"><div class="empty-hint">${esc(state.diffError)}</div></div>`;
   } else if (!d || !d.isGit) {
@@ -2474,9 +3368,13 @@ function scrollTimelineToBottom() {
   const tl = document.getElementById("timeline-region");
   if (!tl) return;
   tl.scrollTop = tl.scrollHeight;
+  if (typeof tl.__setLastTop === "function") tl.__setLastTop(tl.scrollTop);
   state.stickyBottom = true;
   const pill = document.getElementById("scroll-bottom-pill");
   if (pill) pill.hidden = true;
+  if (state.selectedId) {
+    putDetailCache(state.selectedId, { scrollTop: tl.scrollTop, stickyBottom: true });
+  }
 }
 
 function bindTimelineScrollTracker() {
@@ -2484,18 +3382,52 @@ function bindTimelineScrollTracker() {
   if (!tl || tl.dataset.scrollBound === "1") return;
   tl.dataset.scrollBound = "1";
   let lastTop = tl.scrollTop;
+  tl.__setLastTop = (v) => {
+    lastTop = Number(v) || 0;
+  };
+  const maybeLoadOlder = (scrolledUp) => {
+    const detail = state.activeDetail;
+    if (
+      scrolledUp &&
+      tl.scrollTop <= 160 &&
+      detail &&
+      detail.id === state.selectedId &&
+      detail.hasOlder &&
+      Number(detail.oldestSeq || 1) > 1 &&
+      state.loadingOlderFor !== detail.id &&
+      state.olderErrorFor !== detail.id
+    ) {
+      void loadOlderTurns(detail.id);
+    }
+  };
   tl.addEventListener(
     "scroll",
     () => {
-      const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
+      const curTop = tl.scrollTop;
+      const dist = tl.scrollHeight - curTop - tl.clientHeight;
       if (dist < STICKY_BOTTOM_THRESHOLD) {
         state.stickyBottom = true;
-      } else if (tl.scrollTop < lastTop) {
+      } else if (curTop < lastTop - 1) {
         state.stickyBottom = false;
       }
-      lastTop = tl.scrollTop;
+      const scrolledUp = curTop < lastTop - 1;
+      lastTop = curTop;
       const pill = document.getElementById("scroll-bottom-pill");
       if (pill) pill.hidden = state.stickyBottom || dist < 120;
+      if (state.selectedId && getDetailCache(state.selectedId)) {
+        putDetailCache(state.selectedId, { scrollTop: curTop, stickyBottom: state.stickyBottom });
+      }
+      maybeLoadOlder(scrolledUp);
+    },
+    { passive: true }
+  );
+  tl.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.deltaY < 0 && tl.scrollTop <= 2) {
+        state.stickyBottom = false;
+        maybeLoadOlder(true);
+      }
     },
     { passive: true }
   );
@@ -2647,7 +3579,28 @@ function appendToComposerDraft(snippet) {
   }
 }
 
-function patchLiveRegions() {
+function renderBatchBarMarkup() {
+  if (!state.batchMode) return "";
+  const cnt = state.selectedBatchIds.size;
+  const cntText = (UI_COPY.session.batchSelectedCount || "{count} selected").replace("{count}", String(cnt));
+  return `
+    <div class="batch-action-bar" id="batch-bar-region">
+      <div class="batch-bar-head">
+        <span>${esc(cntText)}</span>
+        <span>${esc(UI_COPY.session.batchTip || "")}</span>
+      </div>
+      <div class="batch-bar-actions">
+        <button type="button" class="btn btn-compact" data-action="batch-select-all">${esc(UI_COPY.session.batchSelectAll || "Select visible")}</button>
+        <button type="button" class="btn btn-compact" data-action="batch-clear" ${cnt === 0 ? "disabled" : ""}>${esc(UI_COPY.session.batchClearSel || "Clear")}</button>
+        <button type="button" class="btn btn-compact" data-action="batch-copy-links" ${cnt === 0 ? "disabled" : ""}>${esc(UI_COPY.session.batchCopyLinks || "Copy Links")}</button>
+        <button type="button" class="btn btn-compact" data-action="batch-copy-summary" ${cnt === 0 ? "disabled" : ""}>${esc(UI_COPY.session.batchCopySummary || "Copy Summary")}</button>
+        <button type="button" class="btn btn-danger btn-compact" data-action="batch-hide" ${cnt === 0 ? "disabled" : ""}>${esc(UI_COPY.session.batchHide || "Hide")}</button>
+      </div>
+    </div>
+  `;
+}
+
+function patchSessionListOnly() {
   const listEl = document.getElementById("session-list-region");
   const countEl = document.getElementById("session-count-region");
   if (listEl) {
@@ -2656,6 +3609,14 @@ function patchLiveRegions() {
     listEl.scrollTop = prevTop;
   }
   if (countEl) countEl.textContent = getSessionCountLabel();
+  const batchEl = document.getElementById("batch-bar-region");
+  if (batchEl && state.batchMode) {
+    batchEl.outerHTML = renderBatchBarMarkup();
+  }
+}
+
+function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {}) {
+  patchSessionListOnly();
   if (!state.openCombo || state.openCombo === "skills") {
     const comboEl = document.getElementById("filter-combos-region");
     if (comboEl) comboEl.innerHTML = renderFilterCombosMarkup();
@@ -2664,18 +3625,60 @@ function patchLiveRegions() {
   const timelineEl = document.getElementById("timeline-region");
   const headerEl = document.getElementById("detail-header-region");
   if (timelineEl && state.activeDetail) {
-    const prevTop = timelineEl.scrollTop;
-    const wasSticky = state.stickyBottom;
-    timelineEl.innerHTML = renderTimelineMarkup(state.activeDetail);
-    if (wasSticky) {
-      timelineEl.scrollTop = timelineEl.scrollHeight;
-    } else {
-      timelineEl.scrollTop = prevTop;
+    const nextSig = computeTimelineSignature(state.activeDetail);
+    const nextTurnsSig = computeTurnsSignature(state.activeDetail);
+    const prevRenderedSig = timelineEl.dataset.renderedSig || "";
+    const prevTurnsSig = timelineEl.dataset.turnsSig || "";
+    if (!forceTimeline && !timelineChanged && prevTurnsSig === nextTurnsSig && prevRenderedSig !== nextSig) {
+      timelineEl.dataset.renderedSig = nextSig;
+      const inner = timelineEl.querySelector(".timeline-inner");
+      if (inner) {
+        const curTail = inner.querySelector(".running-tail");
+        if (state.activeDetail.status === "running") {
+          if (!curTail) {
+            inner.insertAdjacentHTML(
+              "beforeend",
+              `<div class="running-tail"><span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span><span>${esc(UI_COPY.status.running)}...</span></div>`
+            );
+          }
+        } else if (curTail) {
+          curTail.remove();
+        }
+      }
+    } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
+      const prevTop = timelineEl.scrollTop;
+      const wasSticky = state.stickyBottom;
+      timelineEl.innerHTML = renderTimelineMarkup(state.activeDetail);
+      timelineEl.dataset.renderedSig = nextSig;
+      timelineEl.dataset.turnsSig = nextTurnsSig;
+      if (wasSticky) {
+        timelineEl.scrollTop = timelineEl.scrollHeight;
+      } else {
+        timelineEl.scrollTop = prevTop;
+      }
+      if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
     }
   }
   const permEl = document.getElementById("permission-region");
   if (permEl && state.activeDetail) {
     permEl.innerHTML = renderPermissionBannerMarkup(state.activeDetail);
+  }
+  const telEl = document.getElementById("composer-telemetry-region");
+  if (telEl && state.activeDetail) {
+    telEl.outerHTML = renderTelemetryMarkup(state.activeDetail);
+  }
+  if (state.activeDetail?.canReply && !state.sending) {
+    const willQueue = state.activeDetail.status === "running" && state.activeDetail.engine !== "antigravity";
+    const inp = document.getElementById("composer-input");
+    if (inp) {
+      const nextPh = willQueue ? UI_COPY.session.queuePlaceholder : UI_COPY.session.inputPlaceholder;
+      if (inp.placeholder !== nextPh) inp.placeholder = nextPh;
+    }
+    const sendBtn = document.querySelector("#composer-form .composer-send-btn");
+    if (sendBtn) {
+      const nextLbl = willQueue ? UI_COPY.session.queueSend : UI_COPY.session.send;
+      if (sendBtn.textContent !== nextLbl) sendBtn.textContent = nextLbl;
+    }
   }
   if (headerEl && state.activeDetail) {
     const tmp = document.createElement("div");
@@ -2683,6 +3686,240 @@ function patchLiveRegions() {
     const nextHeader = tmp.querySelector("#detail-header-region");
     if (nextHeader) headerEl.innerHTML = nextHeader.innerHTML;
   }
+}
+
+function renderCreateModelFieldsMarkup() {
+  const eng = state.createEngine || "";
+  if (!eng) return "";
+  const cat = resolveEngineCatalog(eng);
+  const models = resolveModelOptionsForEngine(eng);
+  const hasModels = models.length > 0 || Boolean(cat?.defaultModel);
+  const efforts = resolveEffortOptionsForEngine(eng, state.createModel);
+  const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
+  if (!hasModels && !showEffort) return "";
+  const modelLabel = modelDisplayLabel(eng, state.createModel);
+  const effLabel = effortDisplayLabel(state.createEffort);
+
+  return `
+    <div class="create-model-grid${hasModels && showEffort ? "" : " is-single"}">
+      ${
+        hasModels
+          ? `<div class="field-group">
+              <label class="field-label">${esc(UI_COPY.session.modelLabel || "Model")}</label>
+              <div class="combo-wrap is-modal-combo" data-combo-root="create-model">
+                <button type="button" class="combo-trigger is-modal-trigger${state.openCombo === "create-model" ? " is-open" : ""}" data-action="toggle-combo" data-combo="create-model">
+                  <span class="combo-trigger-text"><span>${esc(modelLabel)}</span></span>
+                  <span class="combo-caret">${ICONS.chevronDown}</span>
+                </button>
+                ${
+                  state.openCombo === "create-model"
+                    ? `<div class="combo-popover combo-popover-modal" data-combo-popover="create-model">
+                        <div class="combo-search-wrap">
+                          <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(UI_COPY.session.modelSearchPlaceholder || "Search model...")}" autocomplete="off" />
+                        </div>
+                        <div class="combo-list" id="combo-list-region">${renderComboListMarkup("create-model")}</div>
+                      </div>`
+                    : ""
+                }
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        showEffort
+          ? `<div class="field-group">
+              <label class="field-label">${esc(UI_COPY.session.effortLabel || "Reasoning")}</label>
+              <div class="combo-wrap is-modal-combo" data-combo-root="create-effort">
+                <button type="button" class="combo-trigger is-modal-trigger${state.openCombo === "create-effort" ? " is-open" : ""}" data-action="toggle-combo" data-combo="create-effort">
+                  <span class="combo-trigger-text"><span>${esc(effLabel)}</span></span>
+                  <span class="combo-caret">${ICONS.chevronDown}</span>
+                </button>
+                ${
+                  state.openCombo === "create-effort"
+                    ? `<div class="combo-popover combo-popover-modal" data-combo-popover="create-effort">
+                        <div class="combo-list" id="combo-list-region">${renderComboListMarkup("create-effort")}</div>
+                      </div>`
+                    : ""
+                }
+              </div>
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
+
+function formatQuotaResetDisplay(rawReset) {
+  if (!rawReset) return "";
+  const num = Number(rawReset);
+  const dt = Number.isFinite(num) && num > 0 ? new Date(num > 1e12 ? num : num * 1000) : new Date(rawReset);
+  if (Number.isNaN(dt.getTime())) return String(rawReset);
+  const diffMs = dt.getTime() - Date.now();
+  if (diffMs > 0 && diffMs < 7 * 86_400_000) {
+    const mins = Math.round(diffMs / 60_000);
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    if (hrs < 48) return remM > 0 ? `${hrs}h ${remM}m` : `${hrs}h`;
+  }
+  return dt.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function resolveQuotaBucketFraction(b) {
+  if (!b || typeof b !== "object") return null;
+  if (b.remainingFraction !== undefined && b.remainingFraction !== null && Number.isFinite(Number(b.remainingFraction))) {
+    return Math.max(0, Math.min(1, Number(b.remainingFraction)));
+  }
+  if (b.remainingPercent !== undefined && b.remainingPercent !== null && Number.isFinite(Number(b.remainingPercent))) {
+    return Math.max(0, Math.min(1, Number(b.remainingPercent) / 100));
+  }
+  if (b.usedPercent !== undefined && b.usedPercent !== null && Number.isFinite(Number(b.usedPercent))) {
+    return Math.max(0, Math.min(1, 1 - Number(b.usedPercent) / 100));
+  }
+  return null;
+}
+
+function renderQuotaBucketBar(label, remainingFraction, resetRaw) {
+  const hasVal = remainingFraction !== null && remainingFraction !== undefined && Number.isFinite(Number(remainingFraction));
+  const remPct = hasVal ? Math.max(0, Math.min(100, Math.round(Number(remainingFraction) * 100))) : 0;
+  const fillCls = !hasVal ? "" : remPct <= 15 ? " is-crit" : remPct <= 35 ? " is-warn" : "";
+  const resetStr = formatQuotaResetDisplay(resetRaw);
+  const pctLabel = hasVal ? `${remPct}% ${UI_COPY.session.quotaRemaining || "left"}` : "—";
+  return `
+    <div class="quota-bucket">
+      <div class="quota-bucket-meta">
+        <span>${esc(label)}${resetStr ? ` · ${esc(UI_COPY.session.quotaResetAt || "Resets")} ${esc(resetStr)}` : ""}</span>
+        <span class="quota-bucket-pct">${esc(pctLabel)}</span>
+      </div>
+      <div class="quota-bar-track"><div class="quota-bar-fill${fillCls}" style="width:${remPct}%"></div></div>
+    </div>
+  `;
+}
+
+function renderQuotaModalMarkup() {
+  const s = UI_COPY.session;
+  let contentHtml = "";
+  if (state.quotaLoading && !state.quotaData) {
+    contentHtml = renderRightListSkeletonMarkup(5);
+  } else if (state.quotaError && !state.quotaData) {
+    contentHtml = `<div class="auth-error">${esc(state.quotaError)}</div>`;
+  } else {
+    const engines = Array.isArray(state.quotaData?.engines) ? state.quotaData.engines : [];
+    const cardsHtml = engines
+      .map((item) => {
+        const u = item.usageSummary || {};
+        const hasQuota = Boolean(item.quotaSupported);
+        const liveOk = hasQuota && item.quotaStatus === "ok";
+        const badgeText = liveOk
+          ? "LIVE"
+          : hasQuota
+          ? s.quotaUnavailable || "Unavailable"
+          : s.quotaNotExposed || "Global quota not exposed";
+
+        let quotaBody = "";
+        if (item.engine === "antigravity" && Array.isArray(item.groups) && item.groups.length > 0) {
+          quotaBody = item.groups
+            .map((grp) => {
+              const grpTitle = grp.name || grp.label || grp.id || "";
+              const buckets = Array.isArray(grp.buckets) ? grp.buckets : [];
+              const bars = buckets
+                .map((b) => {
+                  const lbl =
+                    b.name && b.name !== grpTitle && b.window
+                      ? `${b.name} (${b.window})`
+                      : b.window || b.name || b.label || "window";
+                  return renderQuotaBucketBar(lbl, resolveQuotaBucketFraction(b), b.resetAt || b.resetTime);
+                })
+                .join("");
+              return `${grpTitle ? `<div class="quota-group-label">${esc(grpTitle)}</div>` : ""}${bars}`;
+            })
+            .join("");
+        } else if (item.engine === "codex" && Array.isArray(item.buckets) && item.buckets.length > 0) {
+          const metaLine = [
+            item.planType ? `${s.quotaPlan || "Plan"}: ${item.planType}` : "",
+            item.credits?.balance !== undefined && item.credits?.balance !== null
+              ? `${s.quotaCredits || "Credits"}: ${item.credits.balance}`
+              : "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          quotaBody = `
+            ${metaLine ? `<div class="field-hint">${esc(metaLine)}</div>` : ""}
+            ${item.buckets
+              .map((b) =>
+                renderQuotaBucketBar(
+                  b.window || b.label || b.name || b.id || "window",
+                  resolveQuotaBucketFraction(b),
+                  b.resetAt || b.resetTime
+                )
+              )
+              .join("")}
+          `;
+        } else if (item.error) {
+          quotaBody = `<div class="field-hint">${esc(item.error)}</div>`;
+        }
+
+        const ctxUsed = u.latestContextTokens > 0 ? formatTokensCompact(u.latestContextTokens) : "";
+        const ctxWin = u.contextWindow > 0 ? ` / ${formatTokensCompact(u.contextWindow)}` : "";
+        const obsTok = u.totalTokensObserved > 0 ? formatTokensCompact(u.totalTokensObserved) : "";
+
+        return `
+          <section class="quota-engine-card">
+            <div class="quota-engine-head">
+              <span class="quota-engine-name">${esc(engineLabel(item.engine))}</span>
+              <span class="quota-badge${liveOk ? " is-live" : ""}">${esc(badgeText)}</span>
+            </div>
+            ${quotaBody}
+            <div class="quota-usage-kv">
+              <span class="quota-usage-k">${esc(s.quotaRecentSessions || "Sessions")}</span>
+              <span class="quota-usage-v">${u.sessionCount || 0}</span>
+              ${
+                u.latestModel
+                  ? `<span class="quota-usage-k">${esc(s.quotaLatestModel || "Latest Model")}</span><span class="quota-usage-v" title="${esc(u.latestModel)}">${esc(u.latestModel)}</span>`
+                  : ""
+              }
+              ${
+                ctxUsed
+                  ? `<span class="quota-usage-k">${esc(s.quotaLatestContext || "Context")}</span><span class="quota-usage-v">${esc(ctxUsed + ctxWin)}</span>`
+                  : ""
+              }
+              ${
+                obsTok
+                  ? `<span class="quota-usage-k">${esc(s.quotaCumulative || "Observed")}</span><span class="quota-usage-v">${esc(obsTok)}</span>`
+                  : ""
+              }
+            </div>
+          </section>
+        `;
+      })
+      .join("");
+
+    contentHtml = `
+      <div class="quota-hint-banner">${esc(s.quotaHint || "")}</div>
+      <div class="quota-grid">${cardsHtml}</div>
+    `;
+  }
+
+  return `
+    <div class="modal-backdrop is-quota-backdrop" data-action="close-modals">
+      <div class="modal-card quota-modal-card" data-stop-prop="1">
+        <div class="modal-head hg-hatch">
+          <div class="modal-head-left">
+            <span class="modal-tag">[ ${esc(s.quotaTag || "SYS // QUOTA")} ]</span>
+            <h3 class="modal-title">${esc(s.quotaTitle || "Global Engine Quota & Usage")}</h3>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button type="button" class="btn btn-compact" data-action="refresh-quota" ${state.quotaLoading ? "disabled" : ""}>
+              ${ICONS.refresh}
+              <span>${esc(state.quotaLoading ? s.quotaRefreshing || "Refreshing..." : s.quotaRefresh || "Refresh")}</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
+          </div>
+        </div>
+        <div class="modal-body">${contentHtml}</div>
+      </div>
+    </div>
+  `;
 }
 
 function renderModalsMarkup() {
@@ -2800,6 +4037,7 @@ function renderModalsMarkup() {
                         }
                       </div>
                     </div>
+                    ${renderCreateModelFieldsMarkup()}
                     <div class="field-group">
                       <label class="field-label" for="create-prompt">${esc(UI_COPY.createModal.promptLabel)}</label>
                       <textarea
@@ -2888,6 +4126,10 @@ function renderModalsMarkup() {
     `;
   }
 
+  if (state.showQuotaModal) {
+    return renderQuotaModalMarkup();
+  }
+
   if (state.showPermsModal) {
     const caps = state.capabilities || {};
     const rows = [
@@ -2957,7 +4199,24 @@ function render() {
   if (!root) return;
 
   if (state.booting) {
-    root.innerHTML = `<div class="auth-screen"><div class="empty-hint">${esc(UI_COPY.connection.connecting)}</div></div>`;
+    root.innerHTML = `
+      <div class="skel-boot-wrap">
+        <header class="skel-boot-top">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span class="lmcp-skel" style="width:26px;height:26px;"></span>
+            <span class="lmcp-skel" style="width:140px;height:18px;"></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="lmcp-skel" style="width:76px;height:30px;"></span>
+            <span class="lmcp-skel" style="width:76px;height:30px;"></span>
+          </div>
+        </header>
+        <div class="skel-boot-body">
+          <aside class="skel-boot-side">${renderSessionListSkeletonMarkup(6)}</aside>
+          <main style="padding:20px;">${renderTimelineSkeletonMarkup()}</main>
+        </div>
+      </div>
+    `;
     return;
   }
 
@@ -3042,6 +4301,10 @@ function render() {
                 </button>`
               : ""
           }
+          <button type="button" class="btn btn-icon-mobile" data-action="open-quota" title="${esc(UI_COPY.session.quotaBtn || "Quota")}" aria-label="${esc(UI_COPY.session.quotaBtn || "Quota")}">
+            ${ICONS.gauge}
+            <span class="btn-label-desktop">${esc(UI_COPY.session.quotaBtn || "Quota")}</span>
+          </button>
           <button type="button" class="btn btn-icon-mobile" data-action="open-perms" title="${esc(UI_COPY.nav.permissions)}" aria-label="${esc(UI_COPY.nav.permissions)}">
             ${ICONS.shield}
             <span class="btn-label-desktop">${esc(UI_COPY.nav.permissions)}</span>
@@ -3066,7 +4329,14 @@ function render() {
         <aside class="session-pane">
           <div class="pane-kicker hg-hatch">
             <span>[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
-            <span id="session-count-region">${esc(getSessionCountLabel())}</span>
+            <div class="pane-kicker-right">
+              <span id="session-count-region">${esc(getSessionCountLabel())}</span>
+              <button
+                type="button"
+                class="pane-kicker-btn${state.batchMode ? " is-active" : ""}"
+                data-action="toggle-batch-mode"
+              >${esc(state.batchMode ? UI_COPY.session.batchDone || "Done" : UI_COPY.session.batchSelect || "Select")}</button>
+            </div>
           </div>
           <div class="filter-bar">
             <div class="search-box">
@@ -3096,6 +4366,13 @@ function render() {
                 <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
                 <span>${esc(UI_COPY.nav.runningOnly)}</span>
               </label>
+              ${
+                state.hiddenSessionIds.size > 0
+                  ? `<button type="button" class="btn btn-ghost restore-hidden-btn" data-action="batch-unhide-all">${esc(
+                      (UI_COPY.session.batchUnhideAll || "Restore ({count})").replace("{count}", String(state.hiddenSessionIds.size))
+                    )}</button>`
+                  : ""
+              }
               <div class="view-switch" role="group">
                 <button
                   type="button"
@@ -3115,6 +4392,7 @@ function render() {
           <div class="session-list" id="session-list-region">
             ${renderSessionListMarkup()}
           </div>
+          ${renderBatchBarMarkup()}
         </aside>
 
         <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
@@ -3146,7 +4424,7 @@ function render() {
       "scroll",
       () => {
         const useProjMode =
-          state.sessionView === "projects" && state.projectFilter === "all" && !state.searchQuery.trim();
+          state.sessionView === "projects" && isAllProjectsSelected() && !state.searchQuery.trim();
         if (useProjMode || !state.hasMore || state.loadingMore) return;
         const remainPx = sessListEl.scrollHeight - sessListEl.scrollTop - sessListEl.clientHeight;
         if (remainPx < 140) {
@@ -3156,8 +4434,15 @@ function render() {
       { passive: true }
     );
   }
+  const tl = document.getElementById("timeline-region");
   if (state.stickyBottom) {
     scrollTimelineToBottom();
+  } else if (tl) {
+    const cached = getDetailCache(state.selectedId);
+    if (cached && cached.scrollTop !== null && cached.scrollTop !== undefined) {
+      tl.scrollTop = cached.scrollTop;
+      if (typeof tl.__setLastTop === "function") tl.__setLastTop(tl.scrollTop);
+    }
   }
   const composerEl = document.getElementById("composer-input");
   if (composerEl) autoResizeComposer(composerEl);
@@ -3199,6 +4484,30 @@ document.addEventListener("mousedown", (e) => {
     e.preventDefault();
     e.target.focus({ preventScroll: true });
   }
+});
+
+document.addEventListener("pointerover", (e) => {
+  if (state.batchMode) return;
+  const itemEl = e.target instanceof Element ? e.target.closest('[data-action="select-session"]') : null;
+  if (!itemEl) return;
+  const id = itemEl.dataset.id || "";
+  if (!id || id === state.selectedId || getDetailCache(id)?.session) return;
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(() => {
+    void prefetchSessionDetail(id);
+  }, 90);
+});
+
+document.addEventListener("focusin", (e) => {
+  if (state.batchMode) return;
+  const itemEl = e.target instanceof Element ? e.target.closest('[data-action="select-session"]') : null;
+  if (!itemEl) return;
+  const id = itemEl.dataset.id || "";
+  if (!id || id === state.selectedId || getDetailCache(id)?.session) return;
+  clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(() => {
+    void prefetchSessionDetail(id);
+  }, 90);
 });
 
 // Event delegation
@@ -3297,21 +4606,133 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "filter-engine") {
-    state.engineFilter = actionEl.dataset.engine || "all";
+  if (action === "filter-engine" || action === "filter-project") {
+    const isEng = action === "filter-engine";
+    const val = isEng ? actionEl.dataset.engine || "all" : actionEl.dataset.project || "all";
+    const list = isEng ? [...state.engineFilters] : [...state.projectFilters];
+    let next = [];
+    if (val !== "all") {
+      const idx = list.indexOf(val);
+      next = idx >= 0 ? list.filter((x) => x !== val) : [...list, val];
+    }
+    if (isEng) state.engineFilters = next;
+    else state.projectFilters = next;
+    syncLegacyFilterMirrors();
+
+    const rootCombo = document.querySelector(`[data-combo-root="${isEng ? "engine" : "project"}"]`);
+    if (rootCombo) {
+      const listEl = rootCombo.querySelector("#combo-list-region");
+      if (listEl) listEl.innerHTML = renderComboListMarkup(isEng ? "engine" : "project");
+      const trigText = rootCombo.querySelector(".combo-trigger-text");
+      const summ = isEng ? getEngineTriggerSummary() : getProjectTriggerSummary();
+      if (trigText) {
+        trigText.innerHTML = `<span>${esc(summ.label)}</span>${Number(summ.count) > 0 || isEng ? `<span class="combo-trigger-count">${esc(summ.count)}</span>` : ""}`;
+      }
+      const pop = rootCombo.querySelector("[data-combo-popover]");
+      if (pop) {
+        const prevFoot = pop.querySelector(".combo-foot");
+        if (next.length > 0) {
+          const footHtml = `<div class="combo-foot"><span class="combo-foot-meta">${esc(summ.label)}</span><button type="button" class="btn btn-ghost btn-compact" data-action="clear-combo-filter" data-combo="${isEng ? "engine" : "project"}">${esc(UI_COPY.session.clearFilter || "Clear")}</button></div>`;
+          if (prevFoot) prevFoot.outerHTML = footHtml;
+          else pop.insertAdjacentHTML("beforeend", footHtml);
+        } else if (prevFoot) {
+          prevFoot.remove();
+        }
+      }
+    }
+    patchSessionListOnly();
+    clearTimeout(filterRefreshTimer);
+    filterRefreshTimer = setTimeout(() => {
+      void refreshSessionsSlice();
+    }, 90);
+    return;
+  }
+
+  if (action === "clear-combo-filter") {
+    const kind = actionEl.dataset.combo || "";
+    if (kind === "engine") state.engineFilters = [];
+    if (kind === "project") state.projectFilters = [];
+    syncLegacyFilterMirrors();
     state.openCombo = "";
     state.comboQuery = "";
+    patchSessionListOnly();
+    const comboEl = document.getElementById("filter-combos-region");
+    if (comboEl) comboEl.innerHTML = renderFilterCombosMarkup();
     await refreshSessionsSlice();
+    return;
+  }
+
+  if (action === "toggle-batch-mode") {
+    state.batchMode = !state.batchMode;
+    if (!state.batchMode) {
+      state.selectedBatchIds.clear();
+      state.lastBatchAnchorId = "";
+    }
     render();
     return;
   }
 
-  if (action === "filter-project") {
-    state.projectFilter = actionEl.dataset.project || "all";
-    state.openCombo = "";
-    state.comboQuery = "";
-    await refreshSessionsSlice();
+  if (action === "batch-select-all") {
+    for (const s of getFilteredSessions()) {
+      state.selectedBatchIds.add(s.id);
+    }
+    patchSessionListOnly();
+    return;
+  }
+
+  if (action === "batch-clear") {
+    state.selectedBatchIds.clear();
+    state.lastBatchAnchorId = "";
+    patchSessionListOnly();
+    return;
+  }
+
+  if (action === "batch-copy-links" || action === "batch-copy-summary") {
+    const picked = state.sessions.filter((s) => state.selectedBatchIds.has(s.id));
+    if (picked.length === 0) return;
+    const text =
+      action === "batch-copy-links"
+        ? picked.map((s) => `${window.location.origin}${buildSessionUrl(s)}`).join("\n")
+        : picked
+            .map(
+              (s) =>
+                `- [${engineLabel(s.engine)}] ${s.title || UI_COPY.session.untitled}${s.cwd ? ` (${shortPath(s.cwd)})` : ""}\n  ${window.location.origin}${buildSessionUrl(s)}`
+            )
+            .join("\n");
+    const ok = await copyPlainText(text);
+    if (ok) {
+      pushToast((UI_COPY.session.batchCopiedToast || "Copied {count} sessions").replace("{count}", String(picked.length)));
+    }
+    return;
+  }
+
+  if (action === "batch-hide") {
+    const count = state.selectedBatchIds.size;
+    if (count === 0) return;
+    for (const id of state.selectedBatchIds) {
+      state.hiddenSessionIds.add(id);
+    }
+    writeJsonStorage(HIDDEN_SESSIONS_KEY, Array.from(state.hiddenSessionIds));
+    state.selectedBatchIds.clear();
+    state.lastBatchAnchorId = "";
+    state.batchMode = false;
+    pushToast((UI_COPY.session.batchHiddenToast || "Hid {count} sessions").replace("{count}", String(count)));
     render();
+    return;
+  }
+
+  if (action === "batch-unhide-all") {
+    state.hiddenSessionIds.clear();
+    writeJsonStorage(HIDDEN_SESSIONS_KEY, []);
+    pushToast(UI_COPY.session.batchRestoredToast || "Restored all hidden sessions");
+    render();
+    return;
+  }
+
+  if (action === "load-older-turns") {
+    if (state.selectedId) {
+      await loadOlderTurns(state.selectedId, { manual: true });
+    }
     return;
   }
 
@@ -3356,6 +4777,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "pick-create-engine") {
     state.createEngine = actionEl.dataset.engine || state.createEngine;
+    syncCreateModelSelection(state.createEngine, { resetFromSaved: true });
     state.openCombo = "";
     state.comboQuery = "";
     render();
@@ -3364,6 +4786,56 @@ document.addEventListener("click", async (e) => {
 
   if (action === "pick-create-cwd") {
     state.createCwd = actionEl.dataset.path || state.createCwd;
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "pick-create-model") {
+    const nextModel = actionEl.dataset.model || "";
+    state.createModel = nextModel;
+    setSavedModelPref(state.createEngine, nextModel);
+    const efforts = resolveEffortOptionsForEngine(state.createEngine, nextModel);
+    if (state.createEffort && !efforts.includes(state.createEffort)) {
+      state.createEffort = "";
+      setSavedEffortPref(state.createEngine, "");
+    }
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "pick-create-effort") {
+    const nextEff = actionEl.dataset.effort || "";
+    state.createEffort = nextEff;
+    setSavedEffortPref(state.createEngine, nextEff);
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "pick-composer-model" && state.activeDetail) {
+    const eng = state.activeDetail.engine;
+    const nextModel = actionEl.dataset.model || "";
+    setSavedModelPref(eng, nextModel);
+    const efforts = resolveEffortOptionsForEngine(eng, nextModel);
+    const curEff = getSavedEffortPref(eng);
+    if (curEff && !efforts.includes(curEff)) {
+      setSavedEffortPref(eng, "");
+    }
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "pick-composer-effort" && state.activeDetail) {
+    const eng = state.activeDetail.engine;
+    const nextEff = actionEl.dataset.effort || "";
+    setSavedEffortPref(eng, nextEff);
     state.openCombo = "";
     state.comboQuery = "";
     render();
@@ -3573,6 +5045,11 @@ document.addEventListener("click", async (e) => {
   if (action === "logout") {
     await apiFetch("/api/ui/logout", { method: "POST" });
     stopSse();
+    abortOlderLoad();
+    detailCache.clear();
+    markdownHtmlCache.clear();
+    state.batchMode = false;
+    state.selectedBatchIds.clear();
     state.authenticated = false;
     state.activeDetail = null;
     render();
@@ -3582,11 +5059,58 @@ document.addEventListener("click", async (e) => {
   if (action === "select-session") {
     const id = actionEl.dataset.id || "";
     if (!id) return;
+    if (state.batchMode) {
+      const visible = getFilteredSessions();
+      if (e.shiftKey && state.lastBatchAnchorId) {
+        const aIdx = visible.findIndex((s) => s.id === state.lastBatchAnchorId);
+        const bIdx = visible.findIndex((s) => s.id === id);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+          for (let i = lo; i <= hi; i++) {
+            state.selectedBatchIds.add(visible[i].id);
+          }
+          state.lastBatchAnchorId = id;
+          patchSessionListOnly();
+          return;
+        }
+      }
+      if (state.selectedBatchIds.has(id)) state.selectedBatchIds.delete(id);
+      else state.selectedBatchIds.add(id);
+      state.lastBatchAnchorId = id;
+      patchSessionListOnly();
+      return;
+    }
+
+    const prevTl = document.getElementById("timeline-region");
+    if (prevTl && state.selectedId) {
+      putDetailCache(state.selectedId, { scrollTop: prevTl.scrollTop, stickyBottom: state.stickyBottom });
+    }
+    abortOlderLoad();
+    clearTimeout(detailSkeletonTimer);
+    state.loadingDetailFor = "";
+    state.showDetailSkeleton = "";
+
     state.selectedId = id;
-    state.stickyBottom = true;
     state.tabletDrawerOpen = false;
     state.openCombo = "";
     state.mobileDetailOpen = true;
+
+    const cached = getDetailCache(id);
+    if (cached?.session) {
+      state.activeDetail = cached.session;
+      state.stickyBottom = cached.stickyBottom !== false;
+      syncSessionUrl(cached.session);
+      render();
+      if (state.rightPanelOpen) void syncRightPanelForSession();
+      const res = await fetchSessionDetail(id, { silent: true });
+      if (!res?.unchanged && !res?.aborted && state.selectedId === id) {
+        patchLiveRegions({ timelineChanged: true });
+        if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
+      }
+      return;
+    }
+
+    state.stickyBottom = true;
     const summaryMatch = state.sessions.find((s) => s.id === id);
     if (summaryMatch) {
       syncSessionUrl(summaryMatch);
@@ -3595,7 +5119,8 @@ document.addEventListener("click", async (e) => {
         render();
       }
     }
-    await fetchSessionDetail(id);
+    const res = await fetchSessionDetail(id);
+    if (res?.aborted || state.selectedId !== id) return;
     if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
     render();
     if (state.rightPanelOpen) {
@@ -3620,7 +5145,7 @@ document.addEventListener("click", async (e) => {
     const wrap = actionEl.closest(".process-group");
     const currentlyOpen = wrap ? wrap.classList.contains("is-open") : false;
     state.userToggledGroups.set(key, !currentlyOpen);
-    patchLiveRegions();
+    patchLiveRegions({ forceTimeline: true });
     return;
   }
 
@@ -3628,7 +5153,7 @@ document.addEventListener("click", async (e) => {
     const key = actionEl.dataset.key || "";
     if (state.expandedStepDetails.has(key)) state.expandedStepDetails.delete(key);
     else state.expandedStepDetails.add(key);
-    patchLiveRegions();
+    patchLiveRegions({ forceTimeline: true });
     return;
   }
 
@@ -3686,8 +5211,10 @@ document.addEventListener("click", async (e) => {
     state.showCreateModal = true;
     state.showProjectModal = false;
     state.showPermsModal = false;
+    state.showQuotaModal = false;
     state.tabletDrawerOpen = false;
     render();
+    void refreshModelsCatalog({ refresh: false });
     return;
   }
 
@@ -3695,6 +5222,7 @@ document.addEventListener("click", async (e) => {
     state.showProjectModal = true;
     state.showCreateModal = false;
     state.showPermsModal = false;
+    state.showQuotaModal = false;
     state.tabletDrawerOpen = false;
     render();
     return;
@@ -3704,7 +5232,25 @@ document.addEventListener("click", async (e) => {
     state.showPermsModal = true;
     state.showCreateModal = false;
     state.showProjectModal = false;
+    state.showQuotaModal = false;
     render();
+    return;
+  }
+
+  if (action === "open-quota") {
+    state.openCombo = "";
+    state.comboQuery = "";
+    state.showQuotaModal = true;
+    state.showCreateModal = false;
+    state.showProjectModal = false;
+    state.showPermsModal = false;
+    render();
+    void loadQuotaOverview({ refresh: false });
+    return;
+  }
+
+  if (action === "refresh-quota") {
+    void loadQuotaOverview({ refresh: true });
     return;
   }
 
@@ -3712,6 +5258,7 @@ document.addEventListener("click", async (e) => {
     state.showCreateModal = false;
     state.showProjectModal = false;
     state.showPermsModal = false;
+    state.showQuotaModal = false;
     render();
   }
 });
@@ -3760,12 +5307,12 @@ document.addEventListener("input", async (e) => {
     state.searchQuery = e.target.value;
     const clearBtn = document.getElementById("session-search-clear");
     if (clearBtn) clearBtn.hidden = !state.searchQuery;
-    patchLiveRegions();
+    patchSessionListOnly();
     if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
     searchDebounceTimer = setTimeout(async () => {
       await refreshSessionsSlice();
-      patchLiveRegions();
-    }, 180);
+      patchSessionListOnly();
+    }, 150);
   }
 });
 
@@ -3812,13 +5359,16 @@ document.addEventListener("keydown", (e) => {
     form?.requestSubmit();
   } else if (e.key === "Escape") {
     if (state.openCombo) {
-      state.openCombo = "";
-      state.comboQuery = "";
-      render();
-    } else if (state.showCreateModal || state.showProjectModal || state.showPermsModal) {
+      dismissOpenComboInPlace();
+    } else if (state.showCreateModal || state.showProjectModal || state.showPermsModal || state.showQuotaModal) {
       state.showCreateModal = false;
       state.showProjectModal = false;
       state.showPermsModal = false;
+      state.showQuotaModal = false;
+      render();
+    } else if (state.batchMode) {
+      state.batchMode = false;
+      state.selectedBatchIds.clear();
       render();
     } else if (state.tabletDrawerOpen) {
       state.tabletDrawerOpen = false;
@@ -3885,13 +5435,18 @@ document.addEventListener("submit", async (e) => {
     if (!prompt || state.sending) return;
     const skills = state.selectedSkillsBySession.get(sid) || [];
     const goalMode = Boolean(state.goalModeBySession.get(sid));
+    const eng = state.activeDetail.engine || "";
+    const model = getSavedModelPref(eng);
+    const effOpts = resolveEffortOptionsForEngine(eng, model);
+    const rawEffort = getSavedEffortPref(eng);
+    const effort = rawEffort && effOpts.includes(rawEffort) ? rawEffort : "";
     state.sending = true;
     state.stickyBottom = true;
     state.openCombo = "";
     render();
     const res = await apiFetch("/api/ui/sessions/send", {
       method: "POST",
-      body: JSON.stringify({ id: sid, prompt, skills, goalMode }),
+      body: JSON.stringify({ id: sid, prompt, skills, goalMode, model, effort }),
     });
     state.sending = false;
     if (res.ok) {
@@ -3927,7 +5482,8 @@ document.addEventListener("submit", async (e) => {
       state.showProjectModal = false;
       state.projectNameInput = "";
       if (createdPath) {
-        state.projectFilter = createdPath;
+        state.projectFilters = [createdPath];
+        syncLegacyFilterMirrors();
         state.createCwd = createdPath;
       }
       const pm = UI_COPY.projectModal || {};
@@ -3949,12 +5505,16 @@ document.addEventListener("submit", async (e) => {
     if (!prompt || state.creating) return;
     state.creating = true;
     render();
+    const effOpts = resolveEffortOptionsForEngine(state.createEngine, state.createModel);
+    const effort = state.createEffort && effOpts.includes(state.createEffort) ? state.createEffort : "";
     const res = await apiFetch("/api/ui/sessions/create", {
       method: "POST",
       body: JSON.stringify({
         engine: state.createEngine,
         cwd: state.createCwd,
         newSession: true,
+        model: state.createModel || "",
+        effort,
         prompt,
       }),
     });

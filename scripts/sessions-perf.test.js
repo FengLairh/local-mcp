@@ -28,10 +28,25 @@ import {
   readCodexSqliteThreads,
 } from "../src/ui/session-index.js";
 
+const deferredTempDirs = [];
+test.after(async () => {
+  for (const dir of deferredTempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 async function temporary(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "lmcp-perf-"));
   t.after(async () => {
-    await rm(dir, { recursive: true, force: true });
+    try {
+      await rm(dir, { recursive: true, force: true });
+    } catch (err) {
+      if (err && (err.code === "EBUSY" || err.code === "EPERM" || err.code === "ENOTEMPTY")) {
+        deferredTempDirs.push(dir);
+        return;
+      }
+      throw err;
+    }
   });
   return dir;
 }
@@ -548,4 +563,417 @@ test("createSessionController supports >24 Codex sessions, direct SQLite detail 
   assert.equal(detail.session.timeline.length, 3);
   assert.equal(detail.session.timeline[1].kind, "process_group");
   assert.equal(detail.session.timeline[1].steps[0].variant, "bash");
+});
+
+test("ui-cache.sqlite WAL persistence, FTS5 trigram/CJK queries, multi-select filtering, cold-start cache, and 130-turn cursor pagination", async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createSessionController } = await import("../src/ui/sessions.js");
+
+  const home = await realpath(await temporary(t));
+  const repoAlpha = path.join(home, "workspace", "alpha-app");
+  const repoBeta = path.join(home, "workspace", "beta-workbench");
+  await mkdir(repoAlpha, { recursive: true });
+  await mkdir(repoBeta, { recursive: true });
+  await mkdir(path.join(repoAlpha, ".git"), { recursive: true });
+  await mkdir(path.join(repoBeta, ".git"), { recursive: true });
+
+  // 1. Seed a 130-turn Antigravity session (65 user + 65 DONE planner responses) with token usage
+  const longAgSid = "1d24a0ab-71a7-4138-933e-250f2a3e9001";
+  const agLog = path.join(home, ".gemini", "antigravity", "brain", longAgSid, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(agLog), { recursive: true });
+  await writeFile(
+    path.join(home, ".gemini", "antigravity", "brain", longAgSid, "metadata.json"),
+    JSON.stringify({ workspace: repoAlpha }),
+    "utf8"
+  );
+  const agLines = [];
+  for (let i = 1; i <= 65; i += 1) {
+    const tsUser = new Date(Date.now() - (200 - i * 2) * 1000).toISOString();
+    const tsDone = new Date(Date.now() - (199 - i * 2) * 1000).toISOString();
+    agLines.push(JSON.stringify({ source: "USER", type: "USER_INPUT", content: `Question turn ${i} 在线工作台优化`, created_at: tsUser }));
+    agLines.push(
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        model: "gemini-3.5-pro",
+        input_tokens: 30000 + i * 100,
+        cache_read_tokens: 5000,
+        output_tokens: 420,
+        content: `Answer turn ${i}: completed step \`npm run check\`.`,
+        tool_calls: [],
+        created_at: tsDone,
+      })
+    );
+  }
+  await writeFile(agLog, agLines.join("\n") + "\n", "utf8");
+
+  // 2. Seed additional Claude + Codex sessions with CJK & ASCII FTS keywords
+  const claudeSid = "11112222-3333-4444-5555-666677778888";
+  const claudeFile = path.join(home, ".claude", "projects", "beta-workbench", `${claudeSid}.jsonl`);
+  await mkdir(path.dirname(claudeFile), { recursive: true });
+  await writeFile(
+    claudeFile,
+    [
+      JSON.stringify({ type: "user", cwd: repoBeta, message: { role: "user", content: "排查部署问题 special-needle-cjk 在线工作台检索" }, timestamp: new Date().toISOString() }),
+      JSON.stringify({ type: "assistant", cwd: repoBeta, message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text: "Completed CJK FTS check" }], usage: { input_tokens: 2100, output_tokens: 180 } }, timestamp: new Date().toISOString() }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const codexSid = "019c7777-0000-7000-8000-000000000077";
+  const codexFile = path.join(home, ".codex", "sessions", "2026", "12", "10", `rollout-2026-12-10-${codexSid}.jsonl`);
+  await mkdir(path.dirname(codexFile), { recursive: true });
+  await writeFile(
+    codexFile,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: codexSid, cwd: repoBeta } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "user_message", message: "Benchmark SQLite WAL index" } }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "Index ready" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const dbPath = path.join(home, ".local-mcp", "ui-cache.sqlite");
+  const fakeHub = {
+    events: { on() {}, off() {} },
+    probeEngines: () => [
+      { engine: "antigravity", installed: true, available: true, supportsPush: true },
+      { engine: "claude", installed: true, available: true, cliInstalled: true, supportsPush: true },
+      { engine: "codex", installed: true, available: true, cliInstalled: true, supportsPush: true },
+    ],
+    store: { listRegistered: () => [], listTasks: () => [], baseDir: path.join(home, "hub") },
+  };
+  const cfg = createRuntimeConfig({ cwd: repoAlpha, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
+
+  const ctl1 = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath });
+  const tCold0 = performance.now();
+  const list1 = ctl1.listSessions({ view: "recent", limit: 30 });
+  const coldListMs = performance.now() - tCold0;
+  assert.equal(list1.sessions.length, 3);
+  assert.equal(ctl1.uiDb.ftsMode, "trigram");
+
+  // Warm FTS5 CJK + ASCII search + multi-select filtering benchmark
+  const tFts0 = performance.now();
+  const cjkHit = ctl1.listSessions({ view: "recent", q: "工作台检索" });
+  const ascHit = ctl1.listSessions({ view: "recent", engineFilters: ["codex", "claude"], projectFilters: [repoBeta] });
+  const ftsQueryMs = (performance.now() - tFts0) / 2;
+  assert.equal(cjkHit.sessions.length, 1);
+  assert.equal(cjkHit.sessions[0].id, `claude:${claudeSid}`);
+  assert.equal(ascHit.sessions.length, 2);
+  assert.ok(ftsQueryMs < 50, `Expected fast SQLite query, got ${ftsQueryMs.toFixed(2)}ms`);
+
+  // Cold detail parse populates session_turns SQLite table
+  const fullKey = `antigravity:${longAgSid}`;
+  const tParse0 = performance.now();
+  const page1 = ctl1.getSessionDetail(fullKey, { limit: 30 });
+  const coldDetailMs = performance.now() - tParse0;
+  assert.equal(page1.unchanged, false);
+  assert.equal(page1.session.totalTurns, 130);
+  assert.equal(page1.session.timeline.length, 30);
+  assert.equal(page1.session.oldestSeq, 101);
+  assert.equal(page1.session.newestSeq, 130);
+  assert.equal(page1.session.hasOlder, true);
+  assert.equal(page1.session.olderCount, 100);
+  assert.equal(page1.session.usage?.model, "gemini-3.5-pro");
+  assert.ok(page1.session.usage?.contextTokens > 0);
+  assert.equal(page1.session.usage?.outputTokens, 420);
+
+  // Version unchanged short-circuit + warm SQLite hit timing
+  const unchangedRes = ctl1.getSessionDetail(fullKey, { limit: 30, version: page1.session.version });
+  assert.equal(unchangedRes.unchanged, true);
+  assert.equal(unchangedRes.version, page1.session.version);
+
+  const tWarmDetail0 = performance.now();
+  const warmPage1 = ctl1.getSessionDetail(fullKey, { limit: 30 });
+  const warmDetailMs = performance.now() - tWarmDetail0;
+  assert.equal(warmPage1.session.timeline.length, 30);
+
+  // Cursor paginate backward all the way to seq=1 without gaps/duplicates
+  const collectedSeqs = warmPage1.session.timeline.map((x) => x.seq);
+  let cursor = warmPage1.session.oldestSeq;
+  let hasOlder = warmPage1.session.hasOlder;
+  while (hasOlder) {
+    const olderPage = ctl1.getSessionDetail(fullKey, { before: cursor, limit: 30 });
+    assert.ok(olderPage.session.timeline.length > 0);
+    const pageSeqs = olderPage.session.timeline.map((x) => x.seq);
+    assert.ok(pageSeqs[pageSeqs.length - 1] < cursor, "older page seqs must be strictly before cursor");
+    collectedSeqs.unshift(...pageSeqs);
+    cursor = olderPage.session.oldestSeq;
+    hasOlder = olderPage.session.hasOlder;
+  }
+  assert.equal(cursor, 1);
+  assert.equal(collectedSeqs.length, 130);
+  for (let i = 0; i < 130; i += 1) {
+    assert.equal(collectedSeqs[i], i + 1);
+  }
+  ctl1.close();
+
+  // Verify WAL journal mode directly + cold-start SQLite instant index on ctl2 restart
+  const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+  const jMode = verifyDb.prepare("PRAGMA journal_mode").get();
+  assert.equal(String(jMode?.journal_mode || "").toLowerCase(), "wal");
+  verifyDb.close();
+
+  const ctl2 = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath });
+  t.after(() => ctl2.close());
+  const tRestart0 = performance.now();
+  const coldStartList = ctl2.listSessions({ view: "recent", limit: 30 });
+  const restartColdHitMs = performance.now() - tRestart0;
+  assert.equal(coldStartList.sessions.length, 3);
+  console.log(
+    `[PERF] coldList=${coldListMs.toFixed(2)}ms restartColdHit=${restartColdHitMs.toFixed(2)}ms ftsQuery=${ftsQueryMs.toFixed(2)}ms coldDetail130=${coldDetailMs.toFixed(2)}ms warmDetail30=${warmDetailMs.toFixed(2)}ms`
+  );
+});
+
+test("authoritative cross-engine status calibration prevents old working tasks and crashed DB rows from poisoning finished sessions", async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createAgentHub } = await import("../src/agents/hub.js");
+  const { createSessionController, scanWorkBuddySessions } = await import("../src/ui/sessions.js");
+
+  const home = await realpath(await temporary(t));
+  const workDir = path.join(home, "repo");
+  await mkdir(workDir, { recursive: true });
+
+  // 1. Seed repro session antigravity:1d24a0ab-... finished 14h ago with PLANNER_RESPONSE status DONE
+  const sidRepro = "1d24a0ab-71a7-4138-933e-250f2a3e82f4";
+  const agReproLog = path.join(home, ".gemini", "antigravity", "brain", sidRepro, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(agReproLog), { recursive: true });
+  await writeFile(
+    agReproLog,
+    [
+      JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Fix status bug" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "All fixed.", tool_calls: [] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  const fourteenHoursAgo = new Date(Date.now() - 14 * 3600 * 1000);
+  await utimes(agReproLog, fourteenHoursAgo, fourteenHoursAgo);
+
+  // 2. Seed session where latest task itself is stuck working (pid: null) AFTER DONE was written post-baseline
+  const sidPostBaseline = "2e35b1bc-71a7-4138-933e-250f2a3e82f5";
+  const agDoneLog = path.join(home, ".gemini", "antigravity", "brain", sidPostBaseline, ".system_generated", "logs", "transcript.jsonl");
+  await mkdir(path.dirname(agDoneLog), { recursive: true });
+  await writeFile(
+    agDoneLog,
+    [
+      JSON.stringify({ source: "USER", type: "USER_INPUT", content: "Latest prompt" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Finished cleanly.", tool_calls: [] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // 3. Seed stale crashed WorkBuddy DB row ('running' 3 hours ago)
+  const wbDir = path.join(home, ".workbuddy");
+  await mkdir(wbDir, { recursive: true });
+  const wbDb = new DatabaseSync(path.join(wbDir, "workbuddy.db"));
+  wbDb.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, custom_title TEXT, status TEXT, updated_at INTEGER, created_at INTEGER, deleted_at INTEGER)");
+  const threeHoursAgoMs = Date.now() - 3 * 3600 * 1000;
+  wbDb
+    .prepare("INSERT INTO sessions VALUES (?, ?, ?, '', 'running', ?, ?, NULL)")
+    .run("wb-crashed-1", workDir, "Old crashed WB turn", threeHoursAgoMs, threeHoursAgoMs - 60_000);
+  wbDb.close();
+  const wbScanned = scanWorkBuddySessions(home);
+  assert.equal(wbScanned.length, 1);
+  assert.equal(wbScanned[0].status, "ready", "stale WorkBuddy SQLite running row must degrade to ready");
+
+  const hubDir = path.join(home, "hub");
+  const hub1 = createAgentHub({ baseDir: hubDir, homeDir: home, defaultCwd: workDir });
+
+  // Seed: two old stuck working tasks (pid: null) + one newer completed task on sidRepro
+  const tOld1 = hub1.store.createTask({ engine: "antigravity", sessionId: sidRepro, prompt: "turn 1", cwd: workDir, pid: null, status: "working" });
+  const tOld2 = hub1.store.createTask({ engine: "antigravity", sessionId: sidRepro, prompt: "turn 2", cwd: workDir, pid: null, status: "working" });
+  await new Promise((r) => setTimeout(r, 15));
+  const tNewDone = hub1.store.createTask({ engine: "antigravity", sessionId: sidRepro, prompt: "turn 6", cwd: workDir, status: "completed" });
+  assert.equal(tNewDone.status, "completed");
+
+  // Latest task stuck at working with baseline earlier than DONE log
+  const postBaseTask = hub1.store.createTask({
+    engine: "antigravity",
+    sessionId: sidPostBaseline,
+    prompt: "done after baseline",
+    cwd: workDir,
+    pid: null,
+    status: "working",
+  });
+  hub1.store.updateTask(postBaseTask.taskId, {
+    baseline: { mtimeMs: Date.now() - 60_000, size: 10 },
+  });
+
+  // Orphaned ACP task across restart + dead OS pid task
+  const acpOrphan = hub1.store.createTask({
+    engine: "codex",
+    sessionId: "019c0000-0000-7000-8000-000000000999",
+    prompt: "orphaned acp",
+    cwd: workDir,
+    status: "working",
+  });
+  hub1.store.updateTask(acpOrphan.taskId, { transport: "acp" });
+  const deadPidTask = hub1.store.createTask({
+    engine: "antigravity",
+    sessionId: "33334444-0000-0000-0000-000000000001",
+    prompt: "dead agy cli",
+    cwd: workDir,
+    pid: 99999999,
+    status: "working",
+  });
+  hub1.store.updateTask(deadPidTask.taskId, { transport: "agy_cli" });
+
+  // Simulate restart: new AgentHub reconciles orphaned ACP + dead agy_cli PID + superseded older tasks
+  const hub2 = createAgentHub({ baseDir: hubDir, homeDir: home, defaultCwd: workDir });
+  assert.equal(hub2.store.getTask(acpOrphan.taskId).status, "failed");
+  assert.equal(hub2.store.getTask(deadPidTask.taskId).status, "failed");
+  assert.equal(hub2.store.getTask(tOld1.taskId).status, "completed");
+  assert.equal(hub2.store.getTask(tOld2.taskId).status, "completed");
+
+  const cfg = createRuntimeConfig({ cwd: workDir, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
+  const ctl = createSessionController({
+    config: cfg,
+    agentHub: hub2,
+    homeDir: home,
+    dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite"),
+  });
+  t.after(() => ctl.close());
+
+  const listing = ctl.listSessions({ view: "recent", limit: 20 });
+  const reproList = listing.sessions.find((s) => s.id === `antigravity:${sidRepro}`);
+  const postBaseList = listing.sessions.find((s) => s.id === `antigravity:${sidPostBaseline}`);
+  assert.equal(reproList?.status, "ready", "list status must not stay poisoned as running");
+  assert.equal(reproList?.canStop, false);
+  assert.equal(postBaseList?.status, "ready", "post-baseline DONE log must calibrate stuck working task to ready");
+
+  const reproDetail = ctl.getSessionDetail(`antigravity:${sidRepro}`);
+  const postBaseDetail = ctl.getSessionDetail(`antigravity:${sidPostBaseline}`);
+  assert.equal(reproDetail.session?.status, "ready", "detail status must match list ready");
+  assert.equal(reproDetail.session?.canStop, false);
+  assert.equal(postBaseDetail.session?.status, "ready", "detail status must match list ready");
+});
+
+test("quota overview returns real Codex/other-engine telemetry and model/effort pass-through respects defaults & engine caps", async (t) => {
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createSessionController } = await import("../src/ui/sessions.js");
+
+  const home = await realpath(await temporary(t));
+  const repo = path.join(home, "repo");
+  await mkdir(path.join(home, ".codex", "sessions", "2026", "12", "10"), { recursive: true });
+  await mkdir(path.join(home, ".claude"), { recursive: true });
+  await mkdir(repo, { recursive: true });
+
+  await writeFile(
+    path.join(home, ".codex", "config.toml"),
+    'model = "gpt-5.3-codex"\nmodel_reasoning_effort = "medium"\n',
+    "utf8"
+  );
+  await writeFile(
+    path.join(home, ".codex", "models_cache.json"),
+    JSON.stringify({
+      models: [
+        {
+          slug: "gpt-5.3-codex",
+          visibility: "list",
+          supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }],
+        },
+      ],
+    }),
+    "utf8"
+  );
+  await writeFile(
+    path.join(home, ".codex", "sessions", "2026", "12", "10", "rollout-2026-12-10-019c8888-0000-7000-8000-000000000001.jsonl"),
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: "019c8888-0000-7000-8000-000000000001", cwd: repo } }),
+      JSON.stringify({ type: "turn_context", payload: { model: "gpt-5.3-codex" } }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: { last_token_usage: { total_tokens: 45000 }, model_context_window: 258400 },
+          rate_limits: { plan_type: "plus", primary: { used_percent: 25, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 3600 } },
+        },
+      }),
+      JSON.stringify({ type: "event_msg", payload: { type: "task_complete", last_agent_message: "ok" } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    path.join(home, ".claude", "settings.json"),
+    JSON.stringify({ model: "sonnet", effortLevel: "high" }),
+    "utf8"
+  );
+
+  const dispatched = [];
+  const pushed = [];
+  const fakeHub = {
+    events: { on() {}, off() {} },
+    probeEngines: () => [
+      { engine: "codex", installed: true, available: true, cliInstalled: true, supportsPush: true },
+      { engine: "claude", installed: true, available: true, cliInstalled: true, supportsPush: true },
+      { engine: "dsh", installed: true, available: true, cliInstalled: true, supportsPush: false },
+    ],
+    providers: new Map([
+      [
+        "codex",
+        {
+          probe: () => ({ engine: "codex", installed: true, available: true, supportsPush: true }),
+          async pushMessage(opts) {
+            pushed.push(opts);
+            return { delivered: true, transport: "codex_exec_resume" };
+          },
+        },
+      ],
+    ]),
+    store: {
+      listRegistered: () => [],
+      listTasks: () => [],
+      createTask: (tObj) => ({ taskId: "task-1", ...tObj }),
+      updateTask: () => null,
+      baseDir: path.join(home, "hub"),
+    },
+    async dispatchTask(opts) {
+      dispatched.push(opts);
+      return { task: { taskId: "t-new", engine: opts.engine, sessionId: "new-1" } };
+    },
+    async pushTask(prov, task, params) {
+      return await prov.pushMessage(params);
+    },
+  };
+
+  const cfg = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
+  const ctl = createSessionController({
+    config: cfg,
+    agentHub: fakeHub,
+    homeDir: home,
+    dbPath: path.join(home, ".local-mcp", "ui-cache.sqlite"),
+  });
+  t.after(() => ctl.close());
+
+  const quota = await ctl.getQuotaOverview({ refresh: true });
+  const codexQuota = quota.engines.find((e) => e.engine === "codex");
+  const claudeQuota = quota.engines.find((e) => e.engine === "claude");
+  assert.equal(codexQuota?.quotaStatus, "ok");
+  assert.equal(codexQuota?.planType, "plus");
+  assert.equal(codexQuota?.buckets?.[0]?.remainingPercent, 75);
+  assert.equal(codexQuota?.usageSummary?.latestModel, "gpt-5.3-codex");
+  assert.equal(claudeQuota?.quotaSupported, false);
+  assert.equal(claudeQuota?.quotaStatus, "not_exposed");
+
+  const catalog = ctl.getModelsCatalogSync();
+  assert.equal(catalog.codex.supportsEffort, true);
+  assert.ok(catalog.codex.efforts.includes("xhigh"));
+  assert.equal(catalog.claude.supportsEffort, true);
+  assert.equal(catalog.dsh.supportsEffort, false);
+
+  await ctl.createNewSession({ engine: "codex", cwd: repo, prompt: "hi", model: "gpt-5.3-codex", effort: "xhigh" });
+  assert.equal(dispatched[0].model, "gpt-5.3-codex");
+  assert.equal(dispatched[0].effort, "xhigh");
+
+  // Default empty model/effort does not pass overrides
+  await ctl.createNewSession({ engine: "codex", cwd: repo, prompt: "default", model: "", effort: "" });
+  assert.equal("model" in dispatched[1], false);
+  assert.equal("effort" in dispatched[1], false);
+
+  ctl.listSessions();
+  await ctl.sendToSession({ id: "codex:019c8888-0000-7000-8000-000000000001", prompt: "follow", model: "gpt-5.3-codex", effort: "high" });
+  assert.equal(pushed[0].model, "gpt-5.3-codex");
+  assert.equal(pushed[0].effort, "high");
 });
