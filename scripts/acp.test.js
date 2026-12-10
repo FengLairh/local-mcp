@@ -213,7 +213,7 @@ async function handlePrompt(rpcId, params) {
           toolCallId: "tc_exec_1",
           title: "Run terminal probe",
           kind: "execute",
-          rawInput: { command: process.execPath + " -e term-ok" },
+          rawInput: { command: "custom-unsafe-runner --probe" },
         },
         options: [
           { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
@@ -444,6 +444,38 @@ test("AcpClient implements standard ACP v1 lifecycle, permission policy, fs/term
   });
   assert.equal(execDenied.decision, "deny");
   assert.equal(execDenied.reason, "allow_shell_disabled");
+
+  const safeShellCfg = createRuntimeConfig({
+    cwd: workDir,
+    env: {
+      ALLOW_WRITES: "1",
+      ALLOW_SHELL: "1",
+      ALLOW_UNSAFE_SHELL: "0",
+      LOCAL_CONTROL_ROOTS: workDir,
+    },
+  });
+  const quotedSafeExec = evaluateAcpPermissionPolicy({
+    toolCall: { kind: "execute", rawInput: { command: '"/opt/Author Software/bin/node" --version' } },
+    options: [{ optionId: "allow_once", kind: "allow_once" }],
+    sessionCwd: workDir,
+    config: safeShellCfg,
+  });
+  assert.equal(quotedSafeExec.decision, "allow");
+  const quotedWinExec = evaluateAcpPermissionPolicy({
+    toolCall: { kind: "execute", rawInput: { command: '"C:\\Program Files\\nodejs\\node.exe" --version' } },
+    options: [{ optionId: "allow_once", kind: "allow_once" }],
+    sessionCwd: workDir,
+    config: safeShellCfg,
+  });
+  assert.equal(quotedWinExec.decision, "allow");
+  const unsafeExecAsk = evaluateAcpPermissionPolicy({
+    toolCall: { kind: "execute", rawInput: { command: "custom-unsafe-runner --probe" } },
+    options: [{ optionId: "allow_once", kind: "allow_once" }],
+    sessionCwd: workDir,
+    config: safeShellCfg,
+  });
+  assert.equal(unsafeExecAsk.decision, "ask");
+  assert.equal(unsafeExecAsk.reason, "shell_execution_requires_confirmation");
   await client.close();
 
   // 5. Cancellation via session/cancel

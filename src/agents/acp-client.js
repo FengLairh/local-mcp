@@ -184,11 +184,13 @@ function extractPathsFromToolCall(toolCall = {}) {
 function extractCommandInfo(toolCall = {}) {
   const raw = toolCall.rawInput;
   let cmdLine = "";
+  let firstToken = "";
   if (typeof raw === "string") {
     cmdLine = raw.trim();
   } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     if (Array.isArray(raw.command)) {
       cmdLine = raw.command.map(String).join(" ").trim();
+      firstToken = String(raw.command[0] || "").trim();
     } else {
       cmdLine = String(raw.command || raw.cmd || raw.CommandLine || raw.script || "").trim();
     }
@@ -197,15 +199,23 @@ function extractCommandInfo(toolCall = {}) {
     const m = toolCall.title.match(/^(?:run|exec|execute|shell)[:\s]+(.+)$/i);
     if (m?.[1]) cmdLine = m[1].trim();
   }
-  const tokens = cmdLine ? cmdLine.split(/\s+/).filter(Boolean) : [];
-  const executable = tokens[0] ? tokens[0].replace(/^["']|["']$/g, "") : "";
+  if (!firstToken && cmdLine) {
+    const quoted = cmdLine.match(/^(?:"([^"]+)"|'([^']+)')(?:\s|$)/);
+    if (quoted) {
+      firstToken = quoted[1] || quoted[2] || "";
+    } else {
+      const tokens = cmdLine.split(/\s+/).filter(Boolean);
+      firstToken = tokens[0] ? tokens[0].replace(/^["']|["']$/g, "") : "";
+    }
+  }
+  const executable = firstToken.replace(/^["']|["']$/g, "");
   return { cmdLine, executable, hasShellMeta: SHELL_META_RE.test(cmdLine) };
 }
 
 function isSafeExecutableAllowed(executable, safeExecutables) {
   if (!executable || !(safeExecutables instanceof Set)) return false;
   if (safeExecutables.has(executable)) return true;
-  const base = path.basename(executable);
+  const base = String(executable).split(/[\\/]/).pop() || "";
   const noExt = base.replace(/\.(?:exe|cmd|bat)$/i, "");
   return safeExecutables.has(base) || safeExecutables.has(noExt);
 }
