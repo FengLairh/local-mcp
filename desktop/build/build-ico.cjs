@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { createAppIconPng } = require("./icon-gen.cjs");
+const { createAppIconPng } = require("../icon-gen.cjs");
 
 function buildIcoFromPngs(pngBuffersWithSizes) {
   const count = pngBuffersWithSizes.length;
@@ -31,7 +31,7 @@ function buildIcoFromPngs(pngBuffersWithSizes) {
 }
 
 function buildWindowsIcon() {
-  const outDir = path.resolve(__dirname, ".generated");
+  const outDir = path.resolve(__dirname, "..", ".generated");
   fs.mkdirSync(outDir, { recursive: true });
   const sizes = [16, 32, 48, 256];
   const entries = sizes.map((size) => ({ size, png: createAppIconPng(size, null) }));

@@ -17,7 +17,7 @@
   - `desktop/main.cjs` 与 `desktop/preload.cjs`：主进程窗口生命周期、系统托盘、macOS DMG 只读运行自动迁入引导与前端安全桥接。
   - `desktop/runtime-manager.cjs`：后端进程守护、智能公网隧道调度（Tunnl.gg、localhost.run、Cloudflare 临时与授权固定域名、自定义 FRP）、`desktop-settings.json` 磁盘热同步与在线更新管理。
   - `desktop/hot-updater.cjs`：运行时 ABI（当前代际 `b4`）与主进程哈希（`mainProcessHash`）计算、增量热更新包校验、嵌套 Junction/符号链接安全拆解清理与原地热切换或秒级重连引导。
-  - `desktop/build-release.cjs`、`desktop/build-msi-assets.cjs`、`desktop/msi-l10n/`、`desktop/win-uninstall-cleanup.ps1` 与 `desktop/build-release-mac.cjs`：Windows WiX 单用户多语种 MSI / 便携版 ZIP / 热更包构建与分级卸载清理，以及 macOS `arm64` DMG / ZIP 构建。
+  - `desktop/build/`（`vite.config.mjs`、`build-release.cjs`、`build-release-mac.cjs`、`build-ico.cjs`、`build-msi-assets.cjs`、`dmg-guide-gen.cjs`、`release-bins.cjs`、`msi-embed-l10n.ps1`、`msi-l10n/`、`render-dmg-bg-mac.swift`）与 `desktop/win-uninstall-cleanup.ps1`：前端构建、Windows WiX 单用户多语种 MSI / 便携版 ZIP 与 macOS `arm64` DMG / ZIP 打包工具及分级卸载清理。
   - `desktop/renderer-src/`：桌面端界面源码，构建产物输出至 `desktop/renderer-dist/`。
 - `bin/cli.js` 与 `scripts/`：命令行入口（含 `localmcp ui` 扫码、`mesh install`、`service install`）、`localmcp-cli` 发布打包（`pack-npm.js`）、双端一行极速安装脚本（`install.ps1`、`install.sh`）、版本直链同步（`sync-version.js`）、真机发版 E2E 门禁（`verify-release-e2e.mjs`）、Release 说明生成与历史旧包清理（`format-release-notes.mjs`、`prune-old-releases.mjs`）及微信群动态二维码更新脚本（`update-wechat-group-qr.mjs`）。
 
@@ -38,13 +38,13 @@
 ### 1.3 文档体系与单一职责映射
 
 - `AGENTS.md`：工程架构、分支资源边界、双轨更新、工作树隔离与三段式原子发版宪章（开发者与 AI Agent 首读入口）。
-- `DESIGN.md`：桌面端与 `/ui` 远程工作台共享的 `ZENITH` / `ECLIPSE` 机能工业视觉规范、色彩令牌、8 栏导航与 8 组系统设置区块准则。
+- `docs/DESIGN.md`：桌面端与 `/ui` 远程工作台共享的 `ZENITH` / `ECLIPSE` 机能工业视觉规范、色彩令牌、8 栏导航与 8 组系统设置区块准则。
 - `docs/AGENT_SETUP.md`：面向外部 AI Agent 的本机一键静默安装、本地 MCP 回环接入与自定义 FRP 零表单 `desktop-settings.json` 原子热同步执行规范。
 - `README.md`（English 默认主文档）、`docs/README_ZH.md`（简体中文）、`docs/README_JA.md`（日本語）：三语结构对齐的用户下载、三步快速接入与社区联系文档。
 
 ## 2. 界面与文案实现准则
 
-- **统一机能工业设计**：桌面端与在线 `/ui` 远程工作台共享同一套极昼（`极昼 · 浅` / `ZENITH`）与曜黑（`曜黑 · 暗` / `ECLIPSE`）原创机能工业视觉语言，搭配内置离线 `Chakra Petch` 机能字体与首屏水波纹动态舞台，详情以 `DESIGN.md` 为准。
+- **统一机能工业设计**：桌面端与在线 `/ui` 远程工作台共享同一套极昼（`极昼 · 浅` / `ZENITH`）与曜黑（`曜黑 · 暗` / `ECLIPSE`）原创机能工业视觉语言，搭配内置离线 `Chakra Petch` 机能字体与首屏水波纹动态舞台，详情以 `docs/DESIGN.md` 为准。
 - **暗色暖金高亮**：暗色模式统一使用暖金色（`#dfb053`，配深色前景字 `#16130d`）呈现主操作按钮、选中态边框、状态指示点与进度高亮。
 - **先定文案后写组件**：新增或修改界面文案时，先在 `src/ui/copy.js` 的 `UI_LOCALES`（`zh`、`en`、`ja`）中同步定死精炼直白的词条，再由桌面端与 `/ui` 引用。
 - **导航与设置区块独立成组**：桌面端主导航轨固定为 `01`–`08` 八栏（`01 接入`、`02 权限`、`03 工作区`、`04 智能体`、`05 引导`、`06 技能`、`07 扩展技能`、`08 日志`）；`系统设置` 页按职责边界拆分为 8 个独立 `.hg-panel` 卡片（`01 // UPDATE` 版本与更新、`02 // DISPLAY` 界面与语言、`03 // STARTUP` 启动与驻留、`04 // AUTH` 访问密钥、`05 // CLOUDFLARE` 固定域名、`06 // FRP` 自定义通道、`07 // ABOUT` 关于与联系、`08 // MAINTENANCE` 维护重置与卸载），每组配独立 `.hg-hatch` 标题栏。
@@ -69,7 +69,7 @@
   npm run desktop:ui
   npm run desktop
   ```
-  - 仅运行无状态命令行服务端：`npm start`（配置项参考 `.env.example`）。
+  - 仅运行无状态命令行服务端：`npm start`（配置项参考 `docs/env.example`）。
   - 本地构建安装包：Windows 执行 `npm run desktop:release`，macOS 执行 `npm run desktop:release-mac`（缺失 `electron` / `cloudflared` / `frpc` / `cua-driver` / `Everything.exe` 时自动按固定版本拉取缓存）。
 - **双端一行极速安装与 Agent 自动配置**：
   - Windows 一行安装：`irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex`
@@ -92,7 +92,7 @@
 
 ## 6. 打包不变量、真机 E2E 门禁与三段式原子发版流程
 
-- **依赖与发布包白名单**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`），第三方组件声明统一维护于 `THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`；安装包与便携包严格排除 `GUIDE.md` 与 `.env` 等个人私密文件。
+- **依赖与发布包白名单**：`package.json` 的生产 `dependencies` 保持精简的 5 个核心运行时包（`@modelcontextprotocol/sdk`、`dotenv`、`uuid`、`zod`、`ajv`），第三方组件声明统一维护于 `docs/THIRD_PARTY_NOTICES.md`；`localmcp-cli` 发布包顶层目录保持为 `["LICENSE", "NOTICE", "README.md", "bin", "package.json", "src"]`；安装包与便携包严格排除 `GUIDE.md` 与 `.env` 等个人私密文件。
 - **版本号、多语种更新说明与下载直链自动同步**：修改 `package.json` 版本号与 `version.json` 的 `notesI18n`（`zh`、`en`、`ja`）后执行 `npm run version:sync`（`scripts/sync-version.js`），自动同步 `version.json` 顶层兼容 `notes`、`downloads` 版本直链、`docs/badges/version.svg` 以及三语 README 下载直链校验；`npm run check` 强制校验全部 JS/CJS/MJS 语法、PowerShell 脚本 AST、唯一 `desktop/renderer-dist` 入口 bundle 及 `version.json` 三语完整性。
 - **日常修改验证三步门禁**：
   1. 修改桌面端前端源码后执行 `npm run desktop:ui` 生成最新静态产物。

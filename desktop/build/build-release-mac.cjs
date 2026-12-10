@@ -6,7 +6,7 @@ const path = require("node:path");
 const { ensureCloudflaredBinary, ensureCuaDriverBinaries } = require("./release-bins.cjs");
 const { createMacDmgBackgroundPng, createMacDmgInstallHelperHtml } = require("./dmg-guide-gen.cjs");
 
-const ROOT_DIR = path.resolve(__dirname, "..");
+const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
@@ -136,9 +136,9 @@ async function main() {
       fs.chmodSync(path.join(binDir, item.name), 0o755);
     }
 
-    const { createAppIconPng } = require("./icon-gen.cjs");
+    const { createAppIconPng } = require("../icon-gen.cjs");
     fs.writeFileSync(iconPng, createAppIconPng(512, null));
-    const swiftBgScript = path.join(ROOT_DIR, "desktop", "render-dmg-bg-mac.swift");
+    const swiftBgScript = path.join(__dirname, "render-dmg-bg-mac.swift");
     let renderedSwiftBg = false;
     if (fs.existsSync(swiftBgScript)) {
       const swiftRes = spawnSync("swift", [swiftBgScript, dmgBgPng], { stdio: "pipe" });

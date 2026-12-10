@@ -4,7 +4,7 @@ const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
-const { FRP_VERSION, resolveFrpcBinary } = require("./frp-helper.cjs");
+const { FRP_VERSION, resolveFrpcBinary } = require("../frp-helper.cjs");
 
 const CLOUDFLARED_VERSION = process.env.CLOUDFLARED_VERSION || "2026.11.2";
 const CUA_DRIVER_VERSION = process.env.CUA_DRIVER_VERSION || "0.73.1";

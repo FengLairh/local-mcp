@@ -2417,7 +2417,7 @@ test("macOS DMG guide generator, auto-eject, DMG run detection, and Downloads ce
   const dir = await temporary(t);
   const { createRequire } = await import("node:module");
   const req = createRequire(import.meta.url);
-  const dmgGen = req("../desktop/dmg-guide-gen.cjs");
+  const dmgGen = req("../desktop/build/dmg-guide-gen.cjs");
   const hu = req("../desktop/hot-updater.cjs");
   const { adoptDownloadedCloudflareCert } = req("../desktop/runtime-manager.cjs");
 
@@ -2704,7 +2704,7 @@ test("factoryReset rotates 36-char UUID key and respects clearGuide flag, and pr
 });
 
 test("injectWixUninstallCleanup injects non-upgrade WiX CustomAction and win-uninstall-cleanup.ps1 passes PowerShell AST check", async t => {
-  const { injectWixUninstallCleanup } = await import("../desktop/build-release.cjs");
+  const { injectWixUninstallCleanup } = await import("../desktop/build/build-release.cjs");
 
   const sampleWithSeq = `<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">

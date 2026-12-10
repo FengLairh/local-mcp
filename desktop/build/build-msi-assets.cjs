@@ -224,7 +224,7 @@ module.exports = {
 };
 
 if (require.main === module) {
-  const outDir = path.join(__dirname, ".generated");
+  const outDir = path.join(__dirname, "..", ".generated");
   const res = ensureMsiAssets(outDir);
   console.log("[msi-assets] Generated:", res);
 }

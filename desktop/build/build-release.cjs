@@ -15,7 +15,7 @@ const {
 
 const rcedit = typeof rceditMod === "function" ? rceditMod : rceditMod.rcedit;
 
-const ROOT_DIR = path.resolve(__dirname, "..");
+const ROOT_DIR = path.resolve(__dirname, "..", "..");
 const RELEASE_DIR = path.join(ROOT_DIR, "dist-release");
 const DISPLAY_NAME = "本地智控";
 const ASCII_NAME = "LocalMCP";
@@ -228,7 +228,7 @@ function buildAndEmbedLocalizedMsiTransforms({ baseMsiPath, savedWxsPath, appOut
   const baseWxs = fs.readFileSync(savedWxsPath, "utf8");
   const candleExe = path.join(wixDir, "candle.exe");
   const lightExe = path.join(wixDir, "light.exe");
-  const l10nDir = path.join(ROOT_DIR, "desktop", "msi-l10n");
+  const l10nDir = path.join(__dirname, "msi-l10n");
 
   const locales = [
     {
@@ -290,7 +290,7 @@ function buildAndEmbedLocalizedMsiTransforms({ baseMsiPath, savedWxsPath, appOut
       transformSpecs.push(`${loc.lcid}=${locMsiPath}`);
     }
 
-    const embedScript = path.join(ROOT_DIR, "desktop", "msi-embed-l10n.ps1");
+    const embedScript = path.join(__dirname, "msi-embed-l10n.ps1");
     execFileSync(
       "powershell.exe",
       [
@@ -557,7 +557,7 @@ async function main() {
     const ebConfigPath = path.join(RELEASE_DIR, "_eb-msi.cjs");
     const savedWxsPath = path.join(RELEASE_DIR, "_msi-project-patched.wxs");
     const cabCacheDir = path.join(RELEASE_DIR, "_msi-cab-cache");
-    const enWxlPath = path.join(ROOT_DIR, "desktop", "msi-l10n", "en-US.wxl");
+    const enWxlPath = path.join(__dirname, "msi-l10n", "en-US.wxl");
     fs.rmSync(cabCacheDir, { recursive: true, force: true });
     fs.mkdirSync(cabCacheDir, { recursive: true });
 
@@ -592,7 +592,7 @@ async function main() {
         artifactName: msiName,
       },
     };
-    const buildReleaseModulePath = path.join(ROOT_DIR, "desktop", "build-release.cjs");
+    const buildReleaseModulePath = path.join(__dirname, "build-release.cjs");
     const injectOpts = {
       dialogBmpPath: msiAssets.dialogBmpPath,
       bannerBmpPath: msiAssets.bannerBmpPath,
