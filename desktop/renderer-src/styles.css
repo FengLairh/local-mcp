@@ -151,6 +151,7 @@
     background: var(--background);
     color: var(--foreground);
     -webkit-font-smoothing: antialiased;
+    -webkit-app-region: no-drag;
     user-select: none;
   }
   .font-mono {
@@ -209,7 +210,9 @@
   -webkit-app-region: no-drag;
 }
 
-.win-no-drag {
+.win-no-drag,
+.win-dragbar button,
+.win-dragbar input {
   -webkit-app-region: no-drag;
 }
 
@@ -264,6 +267,7 @@
   pointer-events: none;
   z-index: 1;
   opacity: 0;
+  contain: strict;
   transition: opacity 140ms linear;
 }
 
@@ -272,7 +276,7 @@
   right: 0;
   top: 0;
   height: 1px;
-  transform: translate3d(0, var(--sy, -100px), 0);
+  transform: translate3d(0, -100px, 0);
   background: linear-gradient(
     90deg,
     transparent 0%,
@@ -287,7 +291,7 @@
   bottom: 0;
   left: 0;
   width: 1px;
-  transform: translate3d(var(--sx, -100px), 0, 0);
+  transform: translate3d(-100px, 0, 0);
   background: linear-gradient(
     180deg,
     transparent 0%,
@@ -352,6 +356,7 @@
   border: 1.5px solid rgba(224, 172, 66, 0.45);
   opacity: 0;
   pointer-events: none;
+  backface-visibility: hidden;
   contain: layout style paint;
 }
 
@@ -612,6 +617,50 @@
 .dark .hg-accent-chip {
   background: var(--hg-accent);
   color: var(--hg-accent-ink);
+}
+
+.hg-fps-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.hg-fps-hud:hover {
+  border-color: var(--border-strong);
+  color: var(--foreground);
+}
+
+.hg-fps-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted-foreground);
+}
+
+.hg-fps-dot[data-level="good"] {
+  background: var(--hg-ok);
+}
+
+.hg-fps-dot[data-level="warn"] {
+  background: var(--hg-warn);
+}
+
+.hg-fps-dot[data-level="bad"] {
+  background: var(--hg-err);
 }
 
 .hg-view-enter {

@@ -152,6 +152,128 @@ const SessionClock = React.memo(function SessionClock({ connectedAt }) {
   );
 });
 
+const PerfHud = React.memo(function PerfHud({ resetHint }) {
+  const dotRef = useRef(null);
+  const textRef = useRef(null);
+  const resetFnRef = useRef(null);
+
+  useEffect(() => {
+    const capacity = 120;
+    const samples = new Float64Array(capacity);
+    const scratch = new Float64Array(capacity);
+    let count = 0;
+    let cursor = 0;
+    let rafId = 0;
+    let lastFrameTs = 0;
+    let lastPaintTs = 0;
+    let active = !document.hidden;
+
+    const resetSamples = () => {
+      count = 0;
+      cursor = 0;
+      lastFrameTs = 0;
+      lastPaintTs = 0;
+    };
+    resetFnRef.current = resetSamples;
+
+    const renderIdle = () => {
+      if (dotRef.current) dotRef.current.dataset.level = "idle";
+    };
+
+    const tick = (now) => {
+      rafId = 0;
+      if (!active) return;
+      if (lastFrameTs > 0) {
+        const dt = now - lastFrameTs;
+        if (dt > 0.5 && dt < 500) {
+          samples[cursor] = dt;
+          cursor = (cursor + 1) % capacity;
+          if (count < capacity) count += 1;
+        }
+      }
+      lastFrameTs = now;
+
+      if (count >= 8 && now - lastPaintTs >= 500) {
+        lastPaintTs = now;
+        let sum = 0;
+        for (let i = 0; i < count; i += 1) {
+          const v = samples[i];
+          scratch[i] = v;
+          sum += v;
+        }
+        const slice = scratch.subarray(0, count);
+        slice.sort();
+        const avgDt = sum / count;
+        const p50Dt = slice[Math.floor(count * 0.5)];
+        const p99Idx = Math.min(count - 1, Math.floor(count * 0.99));
+        const p99Dt = slice[p99Idx];
+        const avgFps = Math.max(1, Math.min(999, Math.round(1000 / Math.max(0.5, avgDt))));
+        const lowFps = Math.max(1, Math.min(avgFps, Math.round(1000 / Math.max(0.5, p99Dt))));
+        if (textRef.current) {
+          textRef.current.textContent = `${avgFps} FPS · Low ${lowFps} · ${p50Dt.toFixed(1)}ms`;
+        }
+        if (dotRef.current) {
+          dotRef.current.dataset.level = lowFps >= 45 ? "good" : lowFps >= 25 ? "warn" : "bad";
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const start = () => {
+      if (active && rafId) return;
+      active = true;
+      lastFrameTs = 0;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    const stop = () => {
+      active = false;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      lastFrameTs = 0;
+      renderIdle();
+    };
+
+    const onFocus = () => {
+      if (!document.hidden) start();
+    };
+    const onBlur = () => {
+      stop();
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+
+    if (!document.hidden) start();
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      resetFnRef.current = null;
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  return (
+    <button
+      type="button"
+      className="hg-fps-hud"
+      title={resetHint}
+      onClick={() => resetFnRef.current?.()}
+    >
+      <span ref={dotRef} className="hg-fps-dot" data-level="idle" aria-hidden="true" />
+      <span ref={textRef}>-- FPS · Low -- · --ms</span>
+    </button>
+  );
+});
+
 function formatShortTime(iso) {
   if (!iso) return "";
   const d = new Date(iso);
@@ -1262,6 +1384,8 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const lastPhaseRef = useRef("idle");
   const stageRef = useRef(null);
+  const crosshairXRef = useRef(null);
+  const crosshairYRef = useRef(null);
   const coreFrameRef = useRef(null);
   const gimbalRef = useRef(null);
   const coordRef = useRef(null);
@@ -1290,10 +1414,9 @@ export default function App() {
   useEffect(() => {
     let winFocused = true;
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
-    let winMoving = false;
 
     const applyPause = () => {
-      const paused = !winFocused || !winVisible || winMoving || document.hidden;
+      const paused = !winFocused || !winVisible || document.hidden;
       perfPausedRef.current = paused;
       document.documentElement.classList.toggle("perf-paused", paused);
       if (paused && stageRef.current) {
@@ -1317,7 +1440,6 @@ export default function App() {
       if (!act || typeof act !== "object") return;
       if (typeof act.focused === "boolean") winFocused = act.focused;
       if (typeof act.visible === "boolean") winVisible = act.visible;
-      if (typeof act.moving === "boolean") winMoving = act.moving;
       applyPause();
     });
 
@@ -1371,8 +1493,12 @@ export default function App() {
     const flush = () => {
       rafId = 0;
       if (perfPausedRef.current || perfLiteRef.current) return;
-      el.style.setProperty("--sx", `${pendingX}px`);
-      el.style.setProperty("--sy", `${pendingY}px`);
+      if (crosshairXRef.current) {
+        crosshairXRef.current.style.transform = `translate3d(0,${pendingY}px,0)`;
+      }
+      if (crosshairYRef.current) {
+        crosshairYRef.current.style.transform = `translate3d(${pendingX}px,0,0)`;
+      }
       if (!el.classList.contains("is-tracking")) {
         el.classList.add("is-tracking");
       }
@@ -2297,8 +2423,8 @@ export default function App() {
           ref={stageRef}
           className="hg-stage relative flex min-w-0 flex-1 flex-col overflow-hidden"
         >
-          <span className="hg-crosshair-x" aria-hidden="true" />
-          <span className="hg-crosshair-y" aria-hidden="true" />
+          <span ref={crosshairXRef} className="hg-crosshair-x" aria-hidden="true" />
+          <span ref={crosshairYRef} className="hg-crosshair-y" aria-hidden="true" />
 
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             {view === "connect" && (
@@ -4945,9 +5071,12 @@ export default function App() {
               )}
           </div>
 
-          <footer className="flex h-6 shrink-0 items-center justify-between border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
-            <span ref={coordRef}>{liteEffective ? "LITE // MCP.LOCAL" : "X:000 Y:000 // MCP.LOCAL"}</span>
-            <span>
+          <footer className="grid h-7 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
+            <span ref={coordRef} className="truncate">
+              {liteEffective ? "LITE // MCP.LOCAL" : "X:000 Y:000 // MCP.LOCAL"}
+            </span>
+            <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
+            <span className="justify-self-end whitespace-nowrap">
               v{state.updateInfo?.currentVersion || "0.1.1"} · {state.allowedRoots.length} ROOTS
             </span>
           </footer>

@@ -182,8 +182,7 @@ class McpDesktopApplication {
     this.macDmgPromptShown = false;
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
-    this.winMoveDebounceTimer = null;
-    this.winActivity = { focused: false, visible: false, moving: false };
+    this.winActivity = { focused: false, visible: false };
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
     this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
     const paths = resolveRuntimePaths();
@@ -265,8 +264,7 @@ class McpDesktopApplication {
     const next = { ...this.winActivity, ...patch };
     if (
       next.focused === this.winActivity.focused &&
-      next.visible === this.winActivity.visible &&
-      next.moving === this.winActivity.moving
+      next.visible === this.winActivity.visible
     ) {
       return;
     }
@@ -711,10 +709,10 @@ class McpDesktopApplication {
       minHeight: 500,
       show: false,
       transparent: false,
-      frame: isMac ? true : false,
-      thickFrame: !isMac,
+      frame: true,
+      titleBarStyle: isMac ? "hiddenInset" : "hidden",
       roundedCorners: true,
-      ...(isMac ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 11 } } : {}),
+      ...(isMac ? { trafficLightPosition: { x: 14, y: 11 } } : {}),
       backgroundColor: dark ? "#111110" : "#f5f4f1",
       autoHideMenuBar: true,
       webPreferences: {
@@ -731,26 +729,7 @@ class McpDesktopApplication {
       },
     });
     this.win = win;
-    this.winActivity = { focused: false, visible: false, moving: false };
-
-    const markMovingBurst = () => {
-      if (this.win !== win || win.isDestroyed()) return;
-      if (!this.winActivity.moving) {
-        this.emitWindowActivity({ moving: true });
-      }
-      clearTimeout(this.winMoveDebounceTimer);
-      this.winMoveDebounceTimer = setTimeout(() => {
-        this.winMoveDebounceTimer = null;
-        if (this.win === win && !win.isDestroyed()) {
-          this.emitWindowActivity({ moving: false });
-        }
-      }, 220);
-    };
-
-    win.on("will-move", markMovingBurst);
-    win.on("move", markMovingBurst);
-    win.on("will-resize", markMovingBurst);
-    win.on("resize", markMovingBurst);
+    this.winActivity = { focused: false, visible: false };
 
     win.once("ready-to-show", () => {
       if (this.win !== win || win.isDestroyed()) return;
@@ -839,11 +818,11 @@ class McpDesktopApplication {
     });
 
     win.on("hide", () => {
-      this.emitWindowActivity({ visible: false, focused: false, moving: false });
+      this.emitWindowActivity({ visible: false, focused: false });
     });
 
     win.on("minimize", () => {
-      this.emitWindowActivity({ visible: false, focused: false, moving: false });
+      this.emitWindowActivity({ visible: false, focused: false });
     });
 
     win.on("restore", () => {
@@ -851,12 +830,10 @@ class McpDesktopApplication {
     });
 
     win.on("closed", () => {
-      clearTimeout(this.winMoveDebounceTimer);
-      this.winMoveDebounceTimer = null;
       if (this.win === win) {
         this.win = null;
       }
-      this.winActivity = { focused: false, visible: false, moving: false };
+      this.winActivity = { focused: false, visible: false };
       this.scheduleTrayMemoryReclaim();
     });
 
@@ -865,7 +842,6 @@ class McpDesktopApplication {
       this.emitWindowActivity({
         focused: win.isFocused(),
         visible: win.isVisible(),
-        moving: false,
       });
     });
 
@@ -2006,7 +1982,6 @@ if (gotSingleInstanceLock) {
       desktopApp.disposedDone = true;
       desktopApp.cancelTrayMemoryReclaim?.();
       clearTimeout(desktopApp.gpuHealthyTimer);
-      clearTimeout(desktopApp.winMoveDebounceTimer);
       desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
       void desktopApp.runtime.dispose().finally(() => {

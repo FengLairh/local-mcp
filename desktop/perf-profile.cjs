@@ -167,6 +167,10 @@ function applyChromiumStartupSwitches(app, { userDataDir = "", env = process.env
     app.commandLine.appendSwitch("disable-accelerated-video-decode");
     app.commandLine.appendSwitch("disable-accelerated-video-encode");
     app.commandLine.appendSwitch("disable-gpu-memory-buffer-video-frames");
+    if (!gpuFallbackActive) {
+      app.commandLine.appendSwitch("enable-gpu-rasterization");
+      app.commandLine.appendSwitch("enable-zero-copy");
+    }
     app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
   } catch {}
 

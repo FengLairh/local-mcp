@@ -10218,6 +10218,8 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
 
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
   assert.doesNotMatch(mainSrc, /^\s*app\.disableHardwareAcceleration\(\);/m);
+  assert.doesNotMatch(mainSrc, /win\.on\(["']will-move["']/);
+  assert.match(mainSrc, /titleBarStyle:\s*isMac\s*\?\s*["']hiddenInset["']\s*:\s*["']hidden["']/);
   assert.match(mainSrc, /transparent:\s*false/);
   assert.match(mainSrc, /spellcheck:\s*false/);
   assert.match(mainSrc, /reclaimMemoryAfterWindowClosed/);
@@ -10235,6 +10237,8 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
 
   const appSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
   assert.match(appSrc, /state\.updateInfo\?\.hasUpdate\s*&&\s*localizedNotes\.length\s*>\s*0/);
+  assert.match(appSrc, /function PerfHud/);
+  assert.doesNotMatch(appSrc, /setProperty\(["']--sx["']/);
 
   const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
   const dupRoot = await temporary(t);
