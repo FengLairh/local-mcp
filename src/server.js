@@ -24,6 +24,7 @@ const agentHub = createAgentHub({
   getAllowedRoots: () => config.state.allowedRoots,
   resolveAllowedCwd: async (candidate, opts = {}) =>
     config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: opts.mustExist !== false }),
+  config,
 });
 
 const portProxy = createPortProxy({ config });
@@ -424,6 +425,7 @@ const shutdown = () => {
   mcpSseClients.clear();
   portProxy.dispose();
   uiRouter.close();
+  void agentHub.close?.().catch(() => {});
   httpServer.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 2000).unref();
 };

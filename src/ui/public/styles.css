@@ -1946,3 +1946,61 @@ button {
     background: var(--elevated);
   }
 }
+
+/* ACP Permission Request Banner */
+.permission-banner {
+  margin: 0 18px 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--gold);
+  border-radius: 4px;
+  background: var(--elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.permission-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.permission-tag {
+  color: var(--gold);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.permission-kind {
+  font-size: 13px;
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  padding: 0 6px;
+}
+
+.permission-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+.permission-meta {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 2px;
+  background: var(--rail);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--fg);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.permission-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

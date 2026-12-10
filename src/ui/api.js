@@ -403,6 +403,25 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/sessions/permission") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.respondToPermission({
+          id: String(body.id || ""),
+          taskId: String(body.taskId || ""),
+          requestId: String(body.requestId || ""),
+          optionId: String(body.optionId || ""),
+          allow: typeof body.allow === "boolean" ? body.allow : undefined,
+          cancelled: Boolean(body.cancelled),
+        });
+        await audit.record({ tool: "ui_session_permission", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "审批失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/clear-queue") {
       try {
         const body = await readJsonBody(req);

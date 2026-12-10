@@ -519,9 +519,25 @@ function getEngineCounts() {
 
 function renderEngineTabsMarkup() {
   const counts = getEngineCounts();
-  const baseEngines = ["all", "antigravity", "codex", "claude", "dsh", "zcode", "opencode"];
-  const shown = baseEngines.filter((eng) => eng === "all" || (counts[eng] || 0) > 0 || state.engineFilter === eng);
-  // If none have sessions yet, show main 5
+  const preferredOrder = [
+    "all",
+    "antigravity",
+    "codex",
+    "claude",
+    "dsh",
+    "zcode",
+    "opencode",
+    "workbuddy",
+    "gemini",
+    "cursor",
+    "kimi",
+    "qwen-code",
+  ];
+  const dynamicExtra = Object.keys(counts).filter(
+    (eng) => !preferredOrder.includes(eng) && ((counts[eng] || 0) > 0 || state.engineFilter === eng)
+  );
+  const candidates = [...preferredOrder, ...dynamicExtra];
+  const shown = candidates.filter((eng) => eng === "all" || (counts[eng] || 0) > 0 || state.engineFilter === eng);
   const finalTabs = shown.length > 1 ? shown : ["all", "dsh", "codex", "claude", "antigravity"];
 
   return finalTabs
@@ -817,6 +833,37 @@ function renderTimelineMarkup(detail) {
   return `<div class="timeline-inner">${rowsHtml}${tailRunning}</div>`;
 }
 
+function renderPermissionBannerMarkup(detail) {
+  const perm = detail?.pendingPermission;
+  if (!perm || !state.capabilities?.agents) return "";
+  const opts = Array.isArray(perm.options) ? perm.options : [];
+  const locText =
+    perm.command ||
+    (Array.isArray(perm.locations) && perm.locations.length > 0 ? perm.locations.join(", ") : "");
+  const btnHtml = opts
+    .map((opt) => {
+      const kind = String(opt.kind || "");
+      const isAllow = kind.startsWith("allow");
+      const isReject = kind.startsWith("reject");
+      const cls = isAllow ? "btn btn-gold" : isReject ? "btn btn-danger" : "btn btn-ghost";
+      return `<button type="button" class="${cls}" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-option-id="${esc(opt.optionId)}">${esc(opt.name || opt.optionId)}</button>`;
+    })
+    .join("");
+  const cancelBtn = `<button type="button" class="btn btn-ghost" data-action="acp-permission" data-session-id="${esc(detail.id)}" data-task-id="${esc(detail.activeTaskId || "")}" data-request-id="${esc(perm.requestId || "")}" data-cancelled="1">${esc(UI_COPY.session.permissionCancel || "Cancel")}</button>`;
+
+  return `
+    <div class="permission-banner">
+      <div class="permission-head">
+        <span class="permission-tag">${esc(UI_COPY.session.permissionTitle || "Permission Request")}</span>
+        ${perm.kind ? `<span class="permission-kind">${esc(perm.kind)}</span>` : ""}
+      </div>
+      <div class="permission-title">${esc(perm.title || "")}</div>
+      ${locText ? `<pre class="permission-meta">${esc(locText)}</pre>` : ""}
+      <div class="permission-actions">${btnHtml}${cancelBtn}</div>
+    </div>
+  `;
+}
+
 function renderDetailPaneMarkup() {
   const detail = state.activeDetail;
   if (!detail) {
@@ -887,6 +934,8 @@ function renderDetailPaneMarkup() {
     `;
   }
 
+  const permissionHtml = renderPermissionBannerMarkup(detail);
+
   return `
     <div class="detail-header" id="detail-header-region">
       <div class="detail-header-left">
@@ -939,6 +988,7 @@ function renderDetailPaneMarkup() {
       ${ICONS.arrowDown}
       <span>${esc(UI_COPY.nav.scrollToBottom)}</span>
     </button>
+    <div id="permission-region">${permissionHtml}</div>
     <div class="composer-wrap" id="composer-region">
       ${composerHtml}
     </div>
@@ -1001,6 +1051,10 @@ function patchLiveRegions() {
     } else {
       timelineEl.scrollTop = prevTop;
     }
+  }
+  const permEl = document.getElementById("permission-region");
+  if (permEl && state.activeDetail) {
+    permEl.innerHTML = renderPermissionBannerMarkup(state.activeDetail);
   }
   if (headerEl && state.activeDetail) {
     const tmp = document.createElement("div");
@@ -1594,6 +1648,25 @@ document.addEventListener("click", async (e) => {
       method: "POST",
       body: JSON.stringify({ id: state.activeDetail.id }),
     });
+    await loadCockpitData();
+    render();
+    return;
+  }
+
+  if (action === "acp-permission") {
+    const res = await apiFetch("/api/ui/sessions/permission", {
+      method: "POST",
+      body: JSON.stringify({
+        id: btn.dataset.sessionId || state.activeDetail?.id || "",
+        taskId: btn.dataset.taskId || "",
+        requestId: btn.dataset.requestId || "",
+        optionId: btn.dataset.optionId || "",
+        cancelled: btn.dataset.cancelled === "1",
+      }),
+    });
+    if (!res.ok) {
+      pushToast(res.data?.error || UI_COPY.session.permissionFailed || "Permission failed", true);
+    }
     await loadCockpitData();
     render();
     return;

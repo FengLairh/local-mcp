@@ -172,7 +172,9 @@ function classifyToolVariant(rawName) {
     n === "replace_file_content" ||
     n === "multi_replace_file_content" ||
     n === "multi_edit" ||
-    n === "notebook_edit"
+    n === "notebook_edit" ||
+    n === "delete_file" ||
+    n === "move_file"
   ) {
     return "edit";
   }
@@ -585,11 +587,12 @@ function foldTimelineItems(rawItems, opts = {}) {
       explicitDurationMs = Math.max(explicitDurationMs, Math.round(item.durationMs));
       continue;
     }
-    if (item.kind === "thinking") {
+    if (item.kind === "thinking" || item.kind === "thought") {
       const cleanThink = stripInjectedXml(item.text || "");
       if (!cleanThink) continue;
-      if (!groupStartTime && item.time) groupStartTime = item.time;
-      if (item.time) groupEndTime = item.time;
+      const itemTime = item.time || item.timestamp || "";
+      if (!groupStartTime && itemTime) groupStartTime = itemTime;
+      if (itemTime) groupEndTime = itemTime;
       const prevStep = pendingSteps[pendingSteps.length - 1];
       if (prevStep && prevStep.stepKind === "thinking") {
         prevStep.text = `${prevStep.text}\n\n${cleanThink}`.slice(0, 2400);
@@ -599,14 +602,15 @@ function foldTimelineItems(rawItems, opts = {}) {
           stepKind: "thinking",
           text: cleanThink.slice(0, 2400),
           preview: summarizeThinkingPreview(cleanThink),
-          time: item.time || "",
+          time: itemTime,
         });
       }
       continue;
     }
     if (item.kind === "tool") {
-      if (!groupStartTime && item.time) groupStartTime = item.time;
-      if (item.time) groupEndTime = item.time;
+      const itemTime = item.time || item.timestamp || "";
+      if (!groupStartTime && itemTime) groupStartTime = itemTime;
+      if (itemTime) groupEndTime = itemTime;
       pendingSteps.push(item.stepKind === "tool" ? item : normalizeToolStep(item, cwd));
       continue;
     }
@@ -2019,12 +2023,20 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, detailId)),
       ...(disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)),
       ...(disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)),
+      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
+        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
+      ),
     ];
 
     // Attach reply capability from live provider probes or registered agents
     for (const item of rawList) {
       const p = probeMap.get(item.engine);
-      if (item.engine === "zcode") {
+      if (item.transport === "acp") {
+        item.canReply = true;
+        item.acpSupported = true;
+        item.foregroundPush = false;
+        item.queueSupported = true;
+      } else if (item.engine === "zcode") {
         if (item.inboxArmed) {
           item.canReply = true;
           item.foregroundPush = true;
@@ -2061,10 +2073,70 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
           item.canReply = true;
           item.registeredAgentId = reg.agentId;
         }
+      } else if (item.engine === "antigravity" && p?.acpSupported) {
+        item.canReply = true;
+        item.acpSupported = true;
       }
     }
 
-    const byKey = new Map(rawList.map((s) => [s.id, s]));
+    const byKey = new Map();
+    for (const s of rawList) {
+      if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
+    }
+
+    const buildAcpRawItems = (acpEvents, taskCwd) => {
+      if (!Array.isArray(acpEvents?.items)) return null;
+      const out = [];
+      for (const ev of acpEvents.items) {
+        if (!ev) continue;
+        if (ev.kind === "thought" || ev.kind === "thinking") {
+          out.push({ kind: "thinking", text: ev.text || "", time: ev.timestamp || "" });
+        } else if (ev.kind === "user" || ev.kind === "assistant") {
+          out.push({ kind: ev.kind, text: ev.text || "", time: ev.timestamp || "" });
+        } else if (ev.kind === "plan" && Array.isArray(ev.entries)) {
+          out.push({
+            kind: "tool",
+            name: "update_plan",
+            arguments: {
+              todos: ev.entries.map((entry) => ({
+                content: entry?.content || entry?.title || "",
+                status: entry?.status || "pending",
+              })),
+            },
+            status: "ok",
+            time: ev.timestamp || "",
+          });
+        } else if (ev.kind === "tool") {
+          const diffObj = ev.diff || (Array.isArray(ev.diffs) ? ev.diffs[0] : null);
+          const args = diffObj
+            ? {
+                file_path: ev.filePath || diffObj.path || "",
+                old_string: diffObj.oldText ?? "",
+                new_string: diffObj.newText ?? "",
+              }
+            : ev.rawInput !== undefined
+            ? ev.rawInput
+            : ev.input || ev.title || "";
+          const step = normalizeToolStep(
+            {
+              id: ev.toolCallId || "",
+              name: diffObj ? "edit_file" : ev.name || "acp_tool",
+              arguments: args,
+              output: ev.output || "",
+              status: ev.status === "error" ? "error" : ev.status === "running" ? "running" : "ok",
+              isError: ev.status === "error",
+              time: ev.timestamp || "",
+            },
+            taskCwd
+          );
+          if (!diffObj && ev.title && ev.title !== step.summary && (!step.summary || step.summary === step.name)) {
+            step.summary = sanitizeSensitiveText(ev.title).slice(0, 140);
+          }
+          out.push({ kind: "tool", ...step });
+        }
+      }
+      return out;
+    };
 
     // Overlay live tasks from AgentHub store (newest last so latest task wins)
     const tasks = agentHub.store.listTasks({ limit: 60 }).reverse();
@@ -2074,17 +2146,34 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       const taskUiStatus = mapTaskStatusToUi(task);
       const alivePid = Boolean(task.pid && isPidAlive(task.pid));
       const existing = byKey.get(key);
+      const needFull = detailId === key;
+      const acpTimeline = needFull || task.transport === "acp" ? agentHub.acpManager?.readTaskTimeline?.(task.taskId) : null;
+      const pendingPermission =
+        task.status === "input_required"
+          ? task.inputRequests?.acp_permission || acpTimeline?.pendingPermission || null
+          : null;
 
       if (existing) {
         existing.activeTaskId = task.taskId;
+        if (task.transport) existing.transport = task.transport;
         if (taskUiStatus === "running" || taskUiStatus === "waiting") {
           existing.status = taskUiStatus;
         } else if (taskUiStatus === "error" && Date.now() - Date.parse(task.lastUpdatedAt || 0) < 300_000) {
           existing.status = "error";
         }
+        existing.pendingPermission = pendingPermission;
         existing.canStop = Boolean(
           existing.status === "running" && (alivePid || task.remoteStopSupported)
         );
+        if (needFull && acpTimeline?.items?.length) {
+          const acpRaw = buildAcpRawItems(acpTimeline, task.cwd || existing.cwd || "");
+          if (acpRaw) {
+            existing.timeline = foldTimelineItems(acpRaw, {
+              sessionStatus: existing.status,
+              cwd: task.cwd || existing.cwd || "",
+            });
+          }
+        }
         const taskTs = Date.parse(task.lastUpdatedAt || task.createdAt || "") || 0;
         if (taskTs > existing.mtimeMs) {
           existing.mtimeMs = taskTs;
@@ -2093,16 +2182,20 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         if (!existing.cwd && task.cwd) existing.cwd = task.cwd;
       } else {
         const ts = Date.parse(task.lastUpdatedAt || task.createdAt || "") || Date.now();
-        const needFull = detailId === key;
         const outPreview = sanitizeSensitiveText(task.result?.summary || task.statusMessage || "").slice(0, 140);
-        const timeline = needFull
-          ? foldTimelineItems([
-              { kind: "user", text: task.prompt || "", time: task.createdAt },
-              ...(task.result?.summary
-                ? [{ kind: "assistant", text: task.result.summary, time: task.lastUpdatedAt }]
-                : []),
-            ])
-          : undefined;
+        let timeline;
+        if (needFull) {
+          const acpRaw = buildAcpRawItems(acpTimeline, task.cwd || "");
+          timeline = acpRaw
+            ? foldTimelineItems(acpRaw, { sessionStatus: taskUiStatus, cwd: task.cwd || "" })
+            : foldTimelineItems([
+                { kind: "user", text: task.prompt || "", time: task.createdAt },
+                ...(task.result?.summary
+                  ? [{ kind: "assistant", text: task.result.summary, time: task.lastUpdatedAt }]
+                  : []),
+              ]);
+        }
+        const probeForEngine = probeMap.get(task.engine);
         byKey.set(key, {
           id: key,
           sessionId: sid || task.taskId,
@@ -2111,10 +2204,16 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
           title: summarizeTitle(task.title && !task.title.startsWith("Task ") ? task.title : task.prompt, `任务 ${task.taskId.slice(0, 8)}`),
           cwd: task.cwd || "",
           status: taskUiStatus,
+          transport: task.transport || probeForEngine?.transport || "",
+          acpSupported: Boolean(probeForEngine?.acpSupported || task.transport === "acp"),
           updatedAt: new Date(ts).toISOString(),
           mtimeMs: ts,
           preview: outPreview,
-          canReply: Boolean(sid && probeMap.get(task.engine)?.available),
+          pendingPermission,
+          canReply: Boolean(
+            sid &&
+              (probeForEngine?.available || probeForEngine?.acpSupported || task.transport === "acp")
+          ),
           canStop: Boolean(taskUiStatus === "running" && (alivePid || task.remoteStopSupported)),
           timeline,
         });
@@ -2128,11 +2227,12 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       if (detailId === id) {
         session.queuedItems = q;
         if (session.activeTaskId && (!session.timeline || session.timeline.length === 0)) {
-          const out = agentHub.store.readTaskOutput(session.activeTaskId, { offset: 0, limit: 8000 });
+          const out = agentHub.store.readTaskOutput(session.activeTaskId, { cursor: 0, maxChars: 8000 });
           const task = agentHub.store.getTask(session.activeTaskId);
           const items = [];
           if (task?.prompt) items.push({ kind: "user", text: task.prompt, time: task.createdAt });
-          if (out?.chunk) items.push({ kind: "assistant", text: out.chunk, time: task?.lastUpdatedAt || "" });
+          const outText = out?.text || out?.chunk || "";
+          if (outText) items.push({ kind: "assistant", text: outText, time: task?.lastUpdatedAt || "" });
           session.timeline = foldTimelineItems(items);
         }
       }
@@ -2188,6 +2288,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         bundledBin: Boolean(p.bundledBin),
         windowDetected: Boolean(p.windowDetected),
         transport: p.transport || "none",
+        acpSupported: Boolean(p.acpSupported),
+        acpCommand: p.acpCommand || "",
+        protocolVersion: p.acpSupported ? p.protocolVersion ?? 1 : null,
         foregroundHint: p.foregroundHint || "",
         issue: p.issue ?? null,
         nextStep: p.nextStep || "",
@@ -2219,6 +2322,24 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
     const provider = agentHub.providers.get(session.engine);
     const probe = provider?.probe();
+    const isAcpSession = Boolean(
+      session.transport === "acp" ||
+        probe?.transport === "acp" ||
+        agentHub.acpManager?.hasSession?.(session.sessionId) ||
+        (session.engine === "antigravity" && !probe?.running && probe?.acpSupported)
+    );
+    if (isAcpSession) {
+      const res = await agentHub.dispatchTask({
+        target: `${session.engine}:${session.sessionId}`,
+        engine: session.engine,
+        prompt: cleanPrompt,
+        cwd,
+        profile: "acp",
+        from_agent: "web-ui",
+      });
+      emitChange({ type: "session_dispatched", sessionId: session.id, taskId: res?.task?.taskId, transport: "acp" });
+      return res;
+    }
     if (!provider || !probe?.available || typeof provider.pushMessage !== "function") {
       throw new Error(probe?.nextStep || "当前工具不支持直接继续对话");
     }
@@ -2423,6 +2544,35 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return { ok: true, stopped: false };
   }
 
+  async function respondToPermission({ id = "", taskId = "", requestId = "", optionId = "", allow, cancelled = false } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    let resolvedTaskId = String(taskId || "").trim();
+    let resolvedSessionId = "";
+    if (id) {
+      const { sessions } = collectAll({ detailId: id });
+      const found = sessions.find((s) => s.id === id);
+      if (found) {
+        if (!resolvedTaskId && found.activeTaskId) resolvedTaskId = found.activeTaskId;
+        if (found.sessionId) resolvedSessionId = found.sessionId;
+      }
+    }
+    const res = agentHub.respondToAcpPermission({
+      taskId: resolvedTaskId,
+      sessionId: resolvedSessionId,
+      requestId,
+      optionId,
+      allow,
+      cancelled: Boolean(cancelled),
+    });
+    if (!res.ok) {
+      throw new Error(res.error || "未找到待审批的 ACP 权限请求");
+    }
+    emitChange({ type: "session_permission_resolved", sessionId: id || resolvedSessionId, taskId: res.taskId });
+    return res;
+  }
+
   function close() {
     clearInterval(queueTimer);
     agentHub?.events?.off?.("change", onHubChange);
@@ -2441,6 +2591,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     sendToSession,
     clearQueue,
     stopSession,
+    respondToPermission,
     close,
   };
 }

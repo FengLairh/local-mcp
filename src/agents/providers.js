@@ -49,6 +49,11 @@ import {
   inspectZCodeCliAuth,
   resolveExecutableWithOrigin,
 } from "./availability.js";
+import { ACP_AGENT_CATALOG, detectAcpAgent } from "./acp-registry.js";
+import { createAcpProvider } from "./acp-runner.js";
+import { isPidAlive, killProcessTree, resolveCliInvocation } from "./process-utils.js";
+
+export { isPidAlive, killProcessTree };
 
 const execFileAsync = promisify(execFile);
 const PLATFORM = os.platform();
@@ -57,46 +62,6 @@ const UUID_FIND_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 export function isUuid(value) {
   return UUID_RE.test(String(value ?? "").trim());
-}
-
-export function isPidAlive(pid) {
-  if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
-}
-
-export async function killProcessTree(pid) {
-  if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
-  if (!isPidAlive(pid)) return false;
-  try {
-    if (PLATFORM === "win32") {
-      await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-        timeout: 5000,
-        windowsHide: true,
-      }).catch(() => {});
-      return !isPidAlive(pid);
-    }
-    try {
-      process.kill(-pid, "SIGTERM");
-    } catch {
-      process.kill(pid, "SIGTERM");
-    }
-    await new Promise((r) => setTimeout(r, 300));
-    if (isPidAlive(pid)) {
-      try {
-        process.kill(-pid, "SIGKILL");
-      } catch {
-        process.kill(pid, "SIGKILL");
-      }
-    }
-    return !isPidAlive(pid);
-  } catch {
-    return !isPidAlive(pid);
-  }
 }
 
 let cachedBinDirs = null;
@@ -944,6 +909,7 @@ export function createAntigravityAdapter({
   return {
     name: "antigravity",
     supportsPush: true,
+    usesCustomSpawnCli: typeof spawnCliOverride === "function",
 
     captureBaseline(targetId) {
       return captureTranscriptBaseline(targetId, resolveBrainDir(), getNow());
@@ -1487,65 +1453,6 @@ export function createAntigravityAdapter({
       };
     },
   };
-}
-
-function resolveCliInvocation(bin, args, baseEnv = childEnvironment()) {
-  const env = { ...baseEnv, FORCE_COLOR: "0" };
-  if (/\.(?:cjs|mjs|js)$/i.test(bin)) {
-    return { bin: process.execPath, args: [bin, ...args], env };
-  }
-  if (PLATFORM === "win32" && /\.(cmd|bat)$/i.test(bin)) {
-    const name = path.basename(bin, path.extname(bin)).toLowerCase();
-    const packages = {
-      codex: "@openai/codex",
-      gemini: "@google/gemini-cli",
-      claude: "@anthropic-ai/claude-code",
-      codebuddy: "@tencent-ai/codebuddy-code",
-      cbc: "@tencent-ai/codebuddy-code",
-      opencode: "opencode-ai",
-    };
-    if (packages[name]) {
-      const dir = path.join(path.dirname(bin), "node_modules", packages[name]);
-      const pkgPath = path.join(dir, "package.json");
-      if (existsSync(pkgPath)) {
-        const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-        const rel = typeof pkg.bin === "string" ? pkg.bin : pkg.bin?.[name] || Object.values(pkg.bin || {})[0];
-        if (rel) {
-          const entry = path.resolve(dir, rel);
-          if (/\.(?:mjs|cjs|js)$/i.test(entry) && existsSync(entry)) {
-            return { bin: process.execPath, args: [entry, ...args], env };
-          }
-        }
-      }
-    }
-    if (name === "dsh") {
-      const binDir = path.dirname(bin);
-      const hostExe = path.resolve(binDir, "..", "..", "..", "..", "DeepSeek Harness.exe");
-      const cliEntry = path.resolve(
-        binDir,
-        "..",
-        "..",
-        "..",
-        "app.asar",
-        "dsh",
-        "node_modules",
-        "@deepseek-ai",
-        "dsh-desktop-host",
-        "lib",
-        "cli.js"
-      );
-      if (existsSync(hostExe)) {
-        return {
-          bin: hostExe,
-          args: ["--expose-internals", cliEntry, ...args],
-          env: { ...env, ELECTRON_RUN_AS_NODE: "1" },
-        };
-      }
-    }
-    const comSpec = process.env.ComSpec || "cmd.exe";
-    return { bin: comSpec, args: ["/d", "/c", bin, ...args], env };
-  }
-  return { bin, args, env };
 }
 
 async function execCliCommand(bin, args, { cwd, timeoutMs = 20_000 } = {}) {
@@ -4262,5 +4169,24 @@ export function createDefaultProviders(options = {}) {
       env: options.env,
     }),
   ];
-  return new Map(list.map((p) => [p.name, p]));
+  const map = new Map(list.map((p) => [p.name, p]));
+  const acpEnv = options.env || process.env;
+  const acpManager = options.acpManager || null;
+  for (const def of ACP_AGENT_CATALOG) {
+    if (map.has(def.engine)) continue;
+    const isBuiltInCore = def.engine === "kimi" || def.engine === "qwen-code";
+    const detected = isBuiltInCore ? null : detectAcpAgent(def, { env: acpEnv, home });
+    if (isBuiltInCore || detected?.acpSupported) {
+      map.set(
+        def.engine,
+        createAcpProvider({
+          def,
+          env: acpEnv,
+          homeDir: home,
+          acpManager,
+        })
+      );
+    }
+  }
+  return map;
 }

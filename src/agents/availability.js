@@ -42,6 +42,8 @@ const OFFICIAL_INSTALL_HINTS = Object.freeze({
   trae: "请先安装 Trae 桌面端并打开窗口。",
   qoder: "请先安装 Qoder 桌面端并打开窗口。",
   kiro: "请先安装 Kiro 桌面端并打开窗口。",
+  kimi: "请先安装 Kimi CLI（如 `npm i -g @moonshot-ai/kimi-code` 或 `curl -LsSf https://code.kimi.com/install.sh | bash`）以启用标准 ACP 调度。",
+  "qwen-code": "请先安装 Qwen Code CLI（如 `npm i -g @qwen-code/qwen-code`）以启用标准 ACP 调度。",
 });
 
 function readJsonSafe(filePath) {
@@ -917,6 +919,8 @@ const DESKTOP_OPEN_LABELS = Object.freeze({
   windsurf: "Windsurf",
   opencode: "OpenCode",
   gemini: "Gemini",
+  kimi: "Kimi",
+  "qwen-code": "Qwen Code",
 });
 
 export function isBlockingAvailabilityIssue(issue) {
@@ -946,7 +950,7 @@ export function resolveActivationMode(probe, issue) {
 }
 
 export function applyAvailabilityToProbe(baseProbe, availability) {
-  const isCliTransport = /_(?:cli|exec|queue|exec_resume)$/i.test(String(baseProbe?.transport || ""));
+  const isCliTransport = /^(?:acp$|.+_(?:cli|exec|queue|exec_resume)$)/i.test(String(baseProbe?.transport || ""));
   const merged = {
     ...baseProbe,
     cliInstalled:
@@ -1174,6 +1178,15 @@ export function evaluateEngineAvailability(
       return buildNotOnPathHint(probe.engine, probe.executable);
     }
     return { issue: null, nextStep: "" };
+  }
+
+  if (probe.transport === "acp") {
+    return {
+      issue: ISSUE_CODES.NOT_INSTALLED,
+      nextStep:
+        OFFICIAL_INSTALL_HINTS[engine] ||
+        `请先安装 ${probe?.engine || "目标智能体"} 后重试，再运行 list 刷新状态。`,
+    };
   }
 
   return {

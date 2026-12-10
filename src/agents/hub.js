@@ -15,6 +15,8 @@ import {
   evaluateEngineAvailability,
   findExecutableOnPath,
 } from "./availability.js";
+import { detectAcpAgent, enrichProbeWithAcp } from "./acp-registry.js";
+import { AcpTaskManager, parsePermissionReplyMessage } from "./acp-runner.js";
 import {
   scanAntigravitySessions,
   scanClaudeSessions,
@@ -30,17 +32,38 @@ import {
 const ENGINE_ALIASES = new Map([
   ["ag", "antigravity"],
   ["antigravity", "antigravity"],
+  ["antigravity-acp", "antigravity"],
   ["codex", "codex"],
+  ["codex-acp", "codex"],
   ["claude", "claude"],
+  ["claude-acp", "claude"],
+  ["claude-agent-acp", "claude"],
   ["gemini", "gemini"],
+  ["gemini-cli", "gemini"],
   ["opencode", "opencode"],
+  ["opencode-v2", "opencode"],
   ["dsh", "dsh"],
   ["workbuddy", "workbuddy"],
   ["codebuddy", "workbuddy"],
+  ["codebuddy-code", "workbuddy"],
   ["cbc", "workbuddy"],
   ["cursor", "cursor"],
+  ["cursor-agent", "cursor"],
   ["windsurf", "windsurf"],
   ["zcode", "zcode"],
+  ["kimi", "kimi"],
+  ["kimi-code", "kimi"],
+  ["qwen-code", "qwen-code"],
+  ["qwen_code", "qwen-code"],
+  ["qwen", "qwen-code"],
+  ["auggie", "auggie"],
+  ["cline", "cline"],
+  ["github-copilot-cli", "github-copilot-cli"],
+  ["copilot", "github-copilot-cli"],
+  ["qoder", "qoder"],
+  ["kiro", "kiro"],
+  ["kiro-cli", "kiro"],
+  ["goose", "goose"],
 ]);
 
 const ENGINE_NAMES = new Set(ENGINE_ALIASES.values());
@@ -151,14 +174,38 @@ function formatTaskDeliveryHeader(taskId, sender, replyTo) {
 }
 
 export class AgentHub {
-  constructor({ baseDir, resolveAllowedCwd, defaultCwd, getAllowedRoots, audit, providers, homeDir } = {}) {
+  constructor({
+    baseDir,
+    resolveAllowedCwd,
+    defaultCwd,
+    getAllowedRoots,
+    audit,
+    providers,
+    homeDir,
+    config = null,
+    acpClientFactory,
+  } = {}) {
     this.store = new AgentStore(baseDir);
-    this.providers = providers || createDefaultProviders();
     this.resolveAllowedCwd = resolveAllowedCwd || (async (p) => p || defaultCwd || process.cwd());
     this.defaultCwd = defaultCwd || process.cwd();
     this.getAllowedRoots =
       typeof getAllowedRoots === "function" ? getAllowedRoots : () => (this.defaultCwd ? [this.defaultCwd] : []);
     this.homeDir = homeDir || os.homedir();
+    this.config = config;
+    this.acpManager = new AcpTaskManager({
+      hub: this,
+      config,
+      env: process.env,
+      homeDir: this.homeDir,
+      ...(acpClientFactory ? { clientFactory: acpClientFactory } : {}),
+    });
+    this.providers =
+      providers ||
+      createDefaultProviders({
+        env: process.env,
+        homeDir: this.homeDir,
+        acpManager: this.acpManager,
+      });
     this.audit = audit || (async () => {});
     this.events = new EventEmitter();
     this.events.setMaxListeners(50);
@@ -167,10 +214,25 @@ export class AgentHub {
     this.reconcileStaleTasks();
   }
 
+  respondToAcpPermission({ taskId = "", sessionId = "", requestId = "", optionId = "", allow, cancelled = false } = {}) {
+    return this.acpManager.respondToPermission({
+      taskId,
+      sessionId,
+      requestId,
+      optionId,
+      allow,
+      cancelled,
+    });
+  }
+
+  async close() {
+    await this.acpManager.close();
+  }
+
   _recordSessionIndex({ engine, sessionId, cwd = "", title = "", updatedAt = "" } = {}) {
     const normEngine = normalizeEngineName(engine);
     const sid = String(sessionId || "").trim();
-    if (!normEngine || !sid || !isCanonicalCandidateSessionId(normEngine, sid)) return;
+    if (!normEngine || !sid || (!isCanonicalCandidateSessionId(normEngine, sid) && !this.acpManager?.hasSession?.(sid))) return;
     const key = `${normEngine}:${sid.toLowerCase()}`;
     const existing = this._sessionIndex.get(key);
     this._sessionIndex.set(key, {
@@ -195,7 +257,7 @@ export class AgentHub {
       if (!eng || !sid) return;
       if (filterEngine && eng !== filterEngine) return;
       if (!this.providers.has(eng) && eng !== filterEngine) return;
-      if (!isCanonicalCandidateSessionId(eng, sid)) return;
+      if (!isCanonicalCandidateSessionId(eng, sid) && !this.acpManager?.hasSession?.(sid)) return;
       const key = `${eng}:${sid.toLowerCase()}`;
       const prev = dedup.get(key);
       if (!prev) {
@@ -384,6 +446,14 @@ export class AgentHub {
           resolvedFromShortId: res.resolvedFromShortId,
         };
       }
+      if (this.acpManager?.hasSession?.(spec.sessionId)) {
+        return {
+          kind: "session",
+          engine: spec.engine,
+          sessionId: spec.sessionId,
+          resolvedFromShortId: false,
+        };
+      }
       if (isShortOrInvalidSessionId(spec.engine, spec.sessionId)) {
         this._throwSessionNotFoundError(cleanTarget, spec.engine);
       }
@@ -449,7 +519,7 @@ export class AgentHub {
   reconcileStaleTasks() {
     const working = this.store.listTasks({ limit: 100, status: "working" });
     for (const task of working) {
-      if (task.engine !== "antigravity" && task.engine !== "custom" && task.pid && !isPidAlive(task.pid)) {
+      if ((task.engine !== "antigravity" || task.transport === "acp") && task.engine !== "custom" && task.pid && !isPidAlive(task.pid)) {
         this.store.updateTask(task.taskId, {
           status: "failed",
           statusMessage: "Task process no longer running after server restart",
@@ -479,10 +549,13 @@ export class AgentHub {
       const raw = provider.probe();
       if (raw && (raw.issue !== undefined || raw.nextStep !== undefined)) {
         out.push(
-          applyAvailabilityToProbe(raw, {
-            issue: raw.issue ?? null,
-            nextStep: raw.nextStep ?? "",
-          })
+          enrichProbeWithAcp(
+            applyAvailabilityToProbe(raw, {
+              issue: raw.issue ?? null,
+              nextStep: raw.nextStep ?? "",
+            }),
+            { home: this.homeDir }
+          )
         );
       } else if (raw) {
         const binName =
@@ -490,15 +563,22 @@ export class AgentHub {
             ? ["agy"]
             : raw.engine === "workbuddy"
             ? ["codebuddy", "cbc", "workbuddy"]
+            : raw.engine === "qwen-code"
+            ? ["qwen", "qwen-code"]
             : [raw.engine];
-        const onPath = raw.executable ? Boolean(findExecutableOnPath(binName)) : true;
+        const onPath =
+          typeof raw.onPath === "boolean"
+            ? raw.onPath
+            : raw.executable
+            ? Boolean(findExecutableOnPath(binName))
+            : true;
         const availability = evaluateEngineAvailability(raw, {
           onPath,
           cliEntry: raw.executable || "",
           home: this.homeDir,
           skipLiveAuthCommand: true,
         });
-        out.push(applyAvailabilityToProbe(raw, availability));
+        out.push(enrichProbeWithAcp(applyAvailabilityToProbe(raw, availability), { home: this.homeDir }));
       }
     }
     this._probeCache = { at: now, value: out };
@@ -620,6 +700,35 @@ export class AgentHub {
           }
         } else if (provider) {
           collected.push(...scanner(this.homeDir).map(mapScannedSession));
+        }
+      }
+
+      const coveredEngines = new Set(["antigravity", ...scannerByEngine.map(([eng]) => eng)]);
+      for (const [engName, provider] of this.providers.entries()) {
+        if (coveredEngines.has(engName) || !wantEngine(engName)) continue;
+        if (typeof provider?.listSessions === "function") {
+          const customSessions = provider.listSessions({ limit: maxLimit }) || [];
+          const meta = pushMetaFor(engName);
+          for (const item of customSessions) {
+            collected.push({
+              id: item.id || `${engName}:${item.sessionId}`,
+              ...meta,
+              ...item,
+              ...(item.cwd && !item.projectName ? { projectName: path.basename(item.cwd) } : {}),
+            });
+          }
+        }
+      }
+
+      const seenIds = new Set(collected.map((item) => item?.id).filter(Boolean));
+      for (const acpSess of this.acpManager.listKnownSessions({ engine: filterEngine })) {
+        if (!wantEngine(acpSess.engine)) continue;
+        if (!seenIds.has(acpSess.id)) {
+          seenIds.add(acpSess.id);
+          collected.push({
+            agentId: formatShortAgentId(acpSess.engine, acpSess.sessionId),
+            ...acpSess,
+          });
         }
       }
 
@@ -925,6 +1034,7 @@ export class AgentHub {
       title = "",
       model = "",
       profile = "",
+      mode = "",
       as_user = true,
       headless = false,
       wait_seconds = 0,
@@ -984,8 +1094,22 @@ export class AgentHub {
     }
     const resolvedCwd = projectTarget.cwd;
     const ttlMs = ttl_seconds ? Math.max(60, Number(ttl_seconds)) * 1000 : DEFAULT_TASK_TTL_MS;
-    const cleanTarget = String(target || "").trim();
-    const cleanEngine = engine ? normalizeEngineName(engine) : "";
+    let rawTargetInput = String(target || "").trim();
+    let rawEngineInput = String(engine || "").trim();
+    let forceAcp = String(profile || "").trim().toLowerCase() === "acp";
+    if (/^acp:/i.test(rawEngineInput)) {
+      forceAcp = true;
+      rawEngineInput = rawEngineInput.slice(4).trim();
+    }
+    if (!forceAcp && /^acp:/i.test(rawTargetInput)) {
+      const maybeEng = normalizeEngineName(rawTargetInput.slice(4));
+      if (ENGINE_NAMES.has(maybeEng)) {
+        forceAcp = true;
+        rawTargetInput = maybeEng;
+      }
+    }
+    const cleanTarget = rawTargetInput;
+    const cleanEngine = rawEngineInput ? normalizeEngineName(rawEngineInput) : "";
     const normalizedTargetEngine = cleanTarget ? normalizeEngineName(cleanTarget) : "";
 
     const forceNewSession = Boolean(new_session);
@@ -1086,7 +1210,25 @@ export class AgentHub {
         await provider.refreshProbe().catch(() => {});
       }
       const latestProbe = provider?.probe();
-      if (!provider || !latestProbe?.available || typeof provider.pushMessage !== "function") {
+      const acpInfo = detectAcpAgent(sessionSpec.engine, { home: this.homeDir });
+      const acpCapable = Boolean(
+        acpInfo.acpSupported ||
+          this.acpManager.hasSession(sessionSpec.sessionId) ||
+          this.acpManager.hasCustomClientFactory
+      );
+      const useAcpSession = Boolean(
+        !provider?.usesCustomSpawnCli &&
+          acpCapable &&
+          (forceAcp ||
+            latestProbe?.transport === "acp" ||
+            this.acpManager.hasSession(sessionSpec.sessionId) ||
+            (resolvedFromAgent === "web-ui" &&
+              sessionSpec.engine === "antigravity" &&
+              !latestProbe?.running &&
+              !latestProbe?.foregroundPush))
+      );
+
+      if (!useAcpSession && (!provider || !latestProbe?.available || typeof provider.pushMessage !== "function")) {
         const availability = latestProbe
           ? latestProbe.issue !== undefined
             ? { issue: latestProbe.issue, nextStep: latestProbe.nextStep || "" }
@@ -1122,23 +1264,39 @@ export class AgentHub {
         prompt,
         cwd: resolvedCwd,
         ttlMs,
-        remoteStopSupported: chosenEngine !== "antigravity",
+        remoteStopSupported: useAcpSession ? true : chosenEngine !== "antigravity",
       });
-      const pushRes = await this.pushTask(provider, task, {
-        targetId: sessionSpec.sessionId,
-        title: title || `Task ${task.taskId}`,
-        message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
-        cwd: resolvedCwd,
-        model,
-        asUser: as_user !== false,
-        headless: Boolean(headless),
-        taskId: task.taskId,
-        store: this.store,
-      });
-      transport = pushRes?.transport || "";
-      foregroundVisible = pushRes?.foregroundVisible;
-      task = this.store.getTask(task.taskId) || task;
-      delivery = "push";
+      if (useAcpSession) {
+        task =
+          (await this.acpManager.startTask({
+            task,
+            engine: chosenEngine,
+            prompt,
+            cwd: resolvedCwd,
+            sessionId: sessionSpec.sessionId,
+            modeId: mode || "",
+            policyMode: profile && profile !== "acp" ? profile : "default",
+          })) || task;
+        transport = "acp";
+        foregroundVisible = false;
+        delivery = "push";
+      } else {
+        const pushRes = await this.pushTask(provider, task, {
+          targetId: sessionSpec.sessionId,
+          title: title || `Task ${task.taskId}`,
+          message: `${formatTaskDeliveryHeader(task.taskId, resolvedSender, resolvedReplyTo)}\n${prompt}`,
+          cwd: resolvedCwd,
+          model,
+          asUser: as_user !== false,
+          headless: Boolean(headless),
+          taskId: task.taskId,
+          store: this.store,
+        });
+        transport = pushRes?.transport || "";
+        foregroundVisible = pushRes?.foregroundVisible;
+        task = this.store.getTask(task.taskId) || task;
+        delivery = "push";
+      }
     } else if (resolvedSpec.kind === "custom") {
       chosenEngine = "custom";
       this.store.registerAgent({
@@ -1194,7 +1352,24 @@ export class AgentHub {
         await provider.refreshProbe().catch(() => {});
       }
       const latestProbe = provider.probe();
-      if (!latestProbe.available) {
+      const acpInfo = detectAcpAgent(resolvedEngine, { home: this.homeDir });
+      const acpCapable = Boolean(acpInfo.acpSupported || this.acpManager.hasCustomClientFactory);
+      const useAcpNew = Boolean(
+        !provider?.usesCustomSpawnCli &&
+          acpCapable &&
+          (latestProbe?.transport === "acp" ||
+            forceAcp ||
+            (resolvedEngine === "antigravity" &&
+              !latestProbe?.running &&
+              !latestProbe?.foregroundPush &&
+              ((resolvedFromAgent === "web-ui" && (Boolean(latestProbe?.executable) || acpInfo.acpSupported)) ||
+                (headless && Boolean(latestProbe?.executable)))) ||
+            (resolvedEngine === "cursor" &&
+              !latestProbe?.available &&
+              (Boolean(headless) || resolvedFromAgent === "web-ui")))
+      );
+
+      if (!latestProbe.available && !useAcpNew) {
         const availability =
           latestProbe.issue !== undefined
             ? { issue: latestProbe.issue, nextStep: latestProbe.nextStep || "" }
@@ -1216,39 +1391,53 @@ export class AgentHub {
         prompt,
         cwd: registeredTarget?.workspace || resolvedCwd,
         ttlMs,
-        remoteStopSupported: resolvedEngine !== "antigravity",
+        remoteStopSupported: useAcpNew ? true : resolvedEngine !== "antigravity",
       });
 
       try {
-        const launched = await provider.dispatch({
-          prompt,
-          cwd: task.cwd,
-          strictProjectWindow,
-          title: task.title,
-          model,
-          profile,
-          headless: Boolean(headless),
-          taskId: task.taskId,
-          store: this.store,
-        });
-        transport = launched.transport || "";
-        foregroundVisible = launched.foregroundVisible;
-        if (launched.initialOutput) {
-          this.store.appendTaskOutput(task.taskId, `${launched.initialOutput}\n`);
+        if (useAcpNew) {
+          task =
+            (await this.acpManager.startTask({
+              task,
+              engine: resolvedEngine,
+              prompt,
+              cwd: task.cwd,
+              modeId: mode || "",
+              policyMode: profile && profile !== "acp" ? profile : "default",
+            })) || task;
+          transport = "acp";
+          foregroundVisible = false;
+        } else {
+          const launched = await provider.dispatch({
+            prompt,
+            cwd: task.cwd,
+            strictProjectWindow,
+            title: task.title,
+            model,
+            profile,
+            headless: Boolean(headless),
+            taskId: task.taskId,
+            store: this.store,
+          });
+          transport = launched.transport || "";
+          foregroundVisible = launched.foregroundVisible;
+          if (launched.initialOutput) {
+            this.store.appendTaskOutput(task.taskId, `${launched.initialOutput}\n`);
+          }
+          task = this.store.updateTask(task.taskId, {
+            sessionId: launched.sessionId || task.sessionId,
+            pid: launched.pid ?? task.pid,
+            status: launched.status || "working",
+            statusMessage: launched.statusMessage || task.statusMessage,
+            ...(transport ? { transport } : {}),
+            ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
+            ...(launched.status === "completed" && launched.initialOutput
+              ? { result: { summary: launched.initialOutput, ...(launched.sessionId ? { sessionId: launched.sessionId } : {}) } }
+              : {}),
+            remoteStopSupported:
+              launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
+          });
         }
-        task = this.store.updateTask(task.taskId, {
-          sessionId: launched.sessionId || task.sessionId,
-          pid: launched.pid ?? task.pid,
-          status: launched.status || "working",
-          statusMessage: launched.statusMessage || task.statusMessage,
-          ...(transport ? { transport } : {}),
-          ...(typeof foregroundVisible === "boolean" ? { foregroundVisible } : {}),
-          ...(launched.status === "completed" && launched.initialOutput
-            ? { result: { summary: launched.initialOutput, ...(launched.sessionId ? { sessionId: launched.sessionId } : {}) } }
-            : {}),
-          remoteStopSupported:
-            launched.remoteStopSupported !== undefined ? launched.remoteStopSupported : task.remoteStopSupported,
-        });
         if (task.sessionId) {
           this._recordSessionIndex({
             engine: task.engine,
@@ -1334,6 +1523,9 @@ export class AgentHub {
     let task = this.store.getTask(taskId);
     if (!task) return null;
     if (TERMINAL_TASK_STATUSES.has(task.status)) return task;
+    if (task.transport === "acp" || this.acpManager.hasTask(task.taskId)) {
+      return task;
+    }
 
     const provider = this.providers.get(task.engine);
     if (provider?.inspect) {
@@ -1402,7 +1594,10 @@ export class AgentHub {
     if (action === "cancel") {
       const provider = this.providers.get(task.engine);
       let cancelMeta = { processKilled: false, remoteStopSupported: Boolean(task.remoteStopSupported) };
-      if (!TERMINAL_TASK_STATUSES.has(task.status) && provider?.cancel) {
+      if (!TERMINAL_TASK_STATUSES.has(task.status) && (task.transport === "acp" || this.acpManager.hasTask(task.taskId))) {
+        const stopped = await this.acpManager.cancelTask(task.taskId).catch(() => false);
+        cancelMeta = { processKilled: Boolean(stopped), remoteStopSupported: true };
+      } else if (!TERMINAL_TASK_STATUSES.has(task.status) && provider?.cancel) {
         cancelMeta = await provider.cancel(task, message).catch(() => cancelMeta);
       }
       task = this.store.updateTask(task.taskId, {
@@ -1567,6 +1762,49 @@ export class AgentHub {
       existingTaskBefore && existingTaskBefore.status === "input_required" && targetMatchesTask
     );
 
+    if (
+      existingTaskBefore &&
+      existingTaskBefore.status === "input_required" &&
+      (existingTaskBefore.inputRequests?.acp_permission || this.acpManager.hasPendingPermission(task_id))
+    ) {
+      const pendingPerm = existingTaskBefore.inputRequests?.acp_permission || {};
+      const parsed = parsePermissionReplyMessage(message, pendingPerm.options || []);
+      if (parsed.matched) {
+        const permRes = this.acpManager.respondToPermission({
+          taskId: task_id,
+          optionId: parsed.optionId || "",
+          allow: parsed.allow,
+          cancelled: Boolean(parsed.cancelled),
+        });
+        if (permRes.ok) {
+          const latestTask = this.store.getTask(task_id) || existingTaskBefore;
+          await this.audit({
+            tool: "agent_notify",
+            action: "send",
+            toAgent: reg ? reg.agentId : cleanTo,
+            fromAgent: resolvedFromAgent || undefined,
+            delivery: "push",
+            transport: "acp",
+            taskId: task_id,
+          });
+          return this._withPiggyback(
+            {
+              ok: true,
+              action: "send",
+              toAgent: reg ? reg.agentId : cleanTo,
+              ...(latestTask.sessionId ? { sessionId: latestTask.sessionId } : {}),
+              delivery: "push",
+              transport: "acp",
+              foregroundVisible: false,
+              resumed: true,
+              task: this._formatTaskView(latestTask),
+            },
+            resolvedFromAgent
+          );
+        }
+      }
+    }
+
     let pushBaseline = null;
     let pushPid = null;
     if (pushEngine && this.providers.has(pushEngine)) {
@@ -1575,7 +1813,31 @@ export class AgentHub {
         await provider.refreshProbe().catch(() => {});
       }
       const probe = provider.probe();
-      if (probe.available && provider.pushMessage && (pushTargetId || probe.windowDetected)) {
+      if (pushTargetId && (probe.transport === "acp" || this.acpManager.hasSession(pushTargetId))) {
+        const acpTask = this.store.createTask({
+          engine: pushEngine,
+          targetAgent: formatShortAgentId(pushEngine, pushTargetId),
+          fromAgent: resolvedFromAgent,
+          fromSession: resolvedFromSession,
+          replyTo: resolvedReplyTo,
+          sessionId: pushTargetId,
+          title: title || "ACP notification",
+          prompt: message,
+          cwd: resolvedCwd || reg?.workspace || this.defaultCwd,
+          ttlMs: DEFAULT_TASK_TTL_MS,
+          remoteStopSupported: true,
+        });
+        await this.acpManager.startTask({
+          task: acpTask,
+          engine: pushEngine,
+          prompt: message,
+          cwd: acpTask.cwd,
+          sessionId: pushTargetId,
+        });
+        delivery = "push";
+        transport = "acp";
+        foregroundVisible = false;
+      } else if (probe.available && provider.pushMessage && (pushTargetId || probe.windowDetected)) {
         if (pushTargetId) {
           this._recordSessionIndex({
             engine: pushEngine,
