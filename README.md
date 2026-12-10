@@ -111,12 +111,38 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 
 ## Built-in Tools & Skills
 
-On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the top of instructions, and syncs auto-localized skills (`~/.agents`, `~/.codex`, `~/.claude`, `~/.cursor`, `~/.dsh`):
+Auto-pruned per OS on connect, with `GUIDE.md` rules and localized local skills synced (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`).
 
-- **Files & Millisecond Search**: `list_directory`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `transfer_file`, `search_files` (native Windows Everything IPC reuse + bundled fallback, native Spotlight `mdfind` on macOS)
-- **Shell, Port Preview & Zero-Drop Control**: `computer_status`, `code_diagnostics`, `run_shell`, `run_powershell`, `run_command`, `expose_port` (SSH-free local port & reverse cloud-sandbox preview over active tunnel), `self_update` (runtime introspection, auto-update policy control, zero-drop in-place backend reload, and SHA-256 verified full-package silent upgrades)
-- **Background Desktop Control**: `desktop_inspect`, `desktop_act`, `take_screenshot`, `open_target`, `run_applescript` + pointer fallback (Cua accessibility tree inspection & actions without stealing mouse focus)
-- **Multi-Agent Mesh & Skill Packs**: `agent_list`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`, plus auto-localized `localmcp-mesh` and cross-platform `localmcp-calendar` (Windows + macOS)
+<details>
+<summary><strong>View full tool &amp; skill list</strong></summary>
+
+<br>
+
+| Category | Tool / Skill | Description |
+| :--- | :--- | :--- |
+| Files & Search | `list_directory` | List files in authorized roots |
+| Files & Search | `read_file` | Read file contents |
+| Files & Search | `write_file` | Create or overwrite files |
+| Files & Search | `edit_file` | Replace targeted text snippets |
+| Files & Search | `apply_patch` | Apply multi-file patches |
+| Files & Search | `transfer_file` | Transfer files across endpoints |
+| Files & Search | `search_files` | Millisecond search via Windows Everything IPC / macOS Spotlight |
+| Shell & Tunnel | `computer_status` | Inspect host OS and runtime state |
+| Shell & Tunnel | `code_diagnostics` | Collect code diagnostics and errors |
+| Shell & Tunnel | `run_shell` / `run_powershell` / `run_command` | Run guarded shell commands |
+| Shell & Tunnel | `expose_port` | SSH-free local port & reverse sandbox preview over active tunnel |
+| Shell & Tunnel | `self_update` | Zero-drop in-place reload & SHA-256 silent upgrade |
+| Desktop Control | `desktop_inspect` | Read accessibility UI tree in background without stealing focus |
+| Desktop Control | `desktop_act` | Background click / type & pointer fallback |
+| Desktop Control | `take_screenshot` | Capture screen or window screenshot |
+| Desktop Control | `open_target` | Open local files, apps, or URLs |
+| Desktop Control | `run_applescript` | Native macOS AppleScript automation |
+| Multi-Agent | `agent_list` / `agent_register` | Discover and register local agent sessions |
+| Multi-Agent | `agent_dispatch` / `agent_result` / `agent_notify` | Cross-session task dispatch, results, and notifications |
+| Skill Packs | `localmcp-mesh` | Multi-agent collaboration skill pack |
+| Skill Packs | `localmcp-calendar` | Local calendar & reminders skill pack (Windows + macOS) |
+
+</details>
 
 <br>
 

@@ -111,12 +111,38 @@
 
 ## 内置工具与技能
 
-连接后按运行平台精简暴露核心工具，自动置顶注入 `GUIDE.md` 偏好规则与本机技能索引（自动同步 `~/.agents`、`~/.codex`、`~/.claude`、`~/.cursor`、`~/.dsh` 等目录，随界面语言自动切换中/英/日技能文档）：
+按运行平台自动精简暴露，同时注入 `GUIDE.md` 规则与本机技能索引（同步 `~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`，随语言切换中/英/日文档）。
 
-- **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 优先走原生 IPC 复用本机 Everything 或内置索引、macOS 调 Spotlight `mdfind` 毫秒检索）
-- **终端、端口预览与自更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（免 SSH 复用现有隧道透出本地端口或云端沙箱反向预览）、`self_update`（运行态自省、自动更新策略控制、不断隧道原地重载及 SHA-256 校验全量静默升级）
-- **无焦点桌面操控**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` 及键鼠兜底（内置 Cua Driver 后台读取无障碍树并点按输入，不抢占鼠标焦点）
-- **多智能体协同与技能包**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，内置 `localmcp-mesh` 多智能体协作与 `localmcp-calendar`（Windows + macOS 本地日程提醒）一键技能包
+<details>
+<summary><strong>查看全部内置工具与技能清单</strong></summary>
+
+<br>
+
+| 类别 | 工具 / 技能 | 说明 |
+| :--- | :--- | :--- |
+| 文件与检索 | `list_directory` | 列出授权目录文件 |
+| 文件与检索 | `read_file` | 读取文件内容 |
+| 文件与检索 | `write_file` | 创建或覆盖写入文件 |
+| 文件与检索 | `edit_file` | 按片段精准替换文本 |
+| 文件与检索 | `apply_patch` | 应用多文件补丁 |
+| 文件与检索 | `transfer_file` | 跨端传输文件 |
+| 文件与检索 | `search_files` | Windows Everything IPC / macOS Spotlight 毫秒检索 |
+| 终端与端口 | `computer_status` | 查看本机系统与运行状态 |
+| 终端与端口 | `code_diagnostics` | 获取代码诊断与报错信息 |
+| 终端与端口 | `run_shell` / `run_powershell` / `run_command` | 受控执行终端命令 |
+| 终端与端口 | `expose_port` | 免 SSH 复用当前隧道透出本地端口或反向预览 |
+| 终端与端口 | `self_update` | 不断隧道原地重载与 SHA-256 静默升级 |
+| 无焦点操控 | `desktop_inspect` | 后台读取无障碍 UI 树（不抢焦点） |
+| 无焦点操控 | `desktop_act` | 后台点按 / 输入与键鼠兜底 |
+| 无焦点操控 | `take_screenshot` | 截取屏幕或窗口画面 |
+| 无焦点操控 | `open_target` | 打开本地文件、应用或 URL |
+| 无焦点操控 | `run_applescript` | macOS 原生 AppleScript 控制 |
+| 多智能体 | `agent_list` / `agent_register` | 发现与注册本机智能体会话 |
+| 多智能体 | `agent_dispatch` / `agent_result` / `agent_notify` | 跨会话派发任务、取回执与通知 |
+| 内置技能包 | `localmcp-mesh` | 多智能体协同技能包 |
+| 内置技能包 | `localmcp-calendar` | Windows / macOS 本地日程提醒技能包 |
+
+</details>
 
 <br>
 

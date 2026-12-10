@@ -111,12 +111,38 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 
 ## 内蔵ツールとスキル
 
-OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優先ルールと多言語対応ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動連携します：
+OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルールと多言語ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動同期します。
 
-- **ファイル操作＆ミリ秒検索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows はネイティブ IPC で既存 Everything を優先再利用／内蔵フォールバック、macOS は Spotlight `mdfind` で高速検索）
-- **シェル・ポートプレビュー＆自己更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（SSH 不要のローカルポート＆クラウドサンドボックス逆中継プレビュー）、`self_update`（ランタイム自己診断・自動更新制御・トンネル無瞬断インプレース再読込・SHA-256 検証付きフルパッケージサイレント更新）
-- **背景デスクトップ操作**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` ほか（マウスを奪わない Cua 背景アクセシビリティ操作）
-- **マルチエージェント連携＆スキルパック**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`、および表示言語に自動追従する `localmcp-mesh`・`localmcp-calendar`（Windows / macOS カレンダー連携）
+<details>
+<summary><strong>内蔵ツール・スキル一覧を見る</strong></summary>
+
+<br>
+
+| カテゴリ | ツール / スキル | 説明 |
+| :--- | :--- | :--- |
+| ファイル・検索 | `list_directory` | 許可フォルダ内の一覧を取得 |
+| ファイル・検索 | `read_file` | ファイル内容を読み取り |
+| ファイル・検索 | `write_file` | ファイルの新規作成・上書き |
+| ファイル・検索 | `edit_file` | 指定箇所の部分置換 |
+| ファイル・検索 | `apply_patch` | 複数ファイルへのパッチ適用 |
+| ファイル・検索 | `transfer_file` | 端末間のファイル転送 |
+| ファイル・検索 | `search_files` | Windows Everything IPC / macOS Spotlight による高速検索 |
+| シェル・中継 | `computer_status` | 端末状態と稼働情報の取得 |
+| シェル・中継 | `code_diagnostics` | コード診断・エラー情報の取得 |
+| シェル・中継 | `run_shell` / `run_powershell` / `run_command` | 制御付きコマンド実行 |
+| シェル・中継 | `expose_port` | SSH 不要のローカルポート＆逆中継プレビュー |
+| シェル・中継 | `self_update` | 無瞬断インプレース再読込＆SHA-256 サイレント更新 |
+| 背景操作 | `desktop_inspect` | フォーカスを奪わずに UI ツリーを読み取り |
+| 背景操作 | `desktop_act` | 背景クリック・入力およびポインタ補完 |
+| 背景操作 | `take_screenshot` | 画面・ウィンドウのスクリーンショット取得 |
+| 背景操作 | `open_target` | ローカルファイル・アプリ・URL を開く |
+| 背景操作 | `run_applescript` | macOS ネイティブ AppleScript 操作 |
+| マルチエージェント | `agent_list` / `agent_register` | ローカルエージェントセッションの検出・登録 |
+| マルチエージェント | `agent_dispatch` / `agent_result` / `agent_notify` | セッション間のタスク指示・結果取得・通知 |
+| スキルパック | `localmcp-mesh` | マルチエージェント協調スキルパック |
+| スキルパック | `localmcp-calendar` | ローカル予定・リマインダースキルパック（Windows + macOS） |
+
+</details>
 
 <br>
 
