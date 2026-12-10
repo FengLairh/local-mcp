@@ -2179,20 +2179,26 @@ export default function App() {
     }
   };
 
+  const watchdogFailures = Number(state.tunnelWatchdog?.consecutiveFailures) || 0;
+  const watchdogMaxStrikes = Number(state.tunnelWatchdog?.maxStrikes) || 3;
+  const isWatchdogSyncing = state.phase === "connected" && watchdogFailures >= 2;
+  const isSyncingState =
+    isWatchdogSyncing || state.phase === "connecting" || state.phase === "disconnecting";
+
   const coreFrameClass =
-    state.phase === "connected"
-      ? "hg-core-frame is-connected"
-      : state.phase === "connecting" || state.phase === "disconnecting"
+    isSyncingState
       ? "hg-core-frame is-connecting"
+      : state.phase === "connected"
+      ? "hg-core-frame is-connected"
       : state.phase === "error"
       ? "hg-core-frame is-error"
       : "hg-core-frame";
 
   const statusTag =
-    state.phase === "connected"
-      ? UI_COPY.connection.connected
-      : state.phase === "connecting"
+    isWatchdogSyncing || state.phase === "connecting"
       ? UI_COPY.connection.connecting
+      : state.phase === "connected"
+      ? UI_COPY.connection.connected
       : state.phase === "disconnecting"
       ? UI_COPY.connection.disconnecting
       : state.phase === "error"
@@ -2208,11 +2214,21 @@ export default function App() {
       ? dCopy.connect.coreRetry
       : dCopy.connect.coreStart;
 
+  const reconnectInfo = state.reconnectState;
   const coreHint =
-    state.phase === "connected"
+    isWatchdogSyncing
+      ? dCopy.connect.watchdogRecheck
+          .replace("{strike}", String(watchdogFailures))
+          .replace("{max}", String(watchdogMaxStrikes))
+      : state.phase === "connected"
       ? dCopy.connect.hintConnected
       : state.phase === "connecting"
-      ? state.phaseDetail || (local ? dCopy.connect.hintStartingLocal : dCopy.connect.hintStartingTunnel)
+      ? reconnectInfo
+        ? dCopy.connect.reconnecting
+            .replace("{attempt}", String(reconnectInfo.attempt))
+            .replace("{max}", String(reconnectInfo.maxAttempts))
+            .replace("{sec}", String(reconnectInfo.waitSec))
+        : state.phaseDetail || (local ? dCopy.connect.hintStartingLocal : dCopy.connect.hintStartingTunnel)
       : state.phase === "disconnecting"
       ? dCopy.connect.hintStopping
       : state.phase === "error"
@@ -2485,10 +2501,12 @@ export default function App() {
                             size={ICON_SIZE.hero}
                             strokeWidth={ICON_STROKE}
                             className={`hg-core-icon ${
-                              state.phase === "connected"
+                              isSyncingState
+                                ? "text-[var(--hg-warn)]"
+                                : state.phase === "connected"
                                 ? "text-[#e0ac42] dark:text-[#dfb053]"
                                 : state.phase === "error"
-                                ? "text-destructive"
+                                ? "text-[var(--hg-err)]"
                                 : "text-foreground/85"
                             }`}
                           />
@@ -5062,19 +5080,23 @@ export default function App() {
 
             <span
               className={`win-drag-passive inline-flex h-6 items-center gap-1.5 font-mono text-[13px] leading-none font-semibold tracking-wide ${
-                state.phase === "connected"
+                isSyncingState
+                  ? "text-[var(--hg-warn)]"
+                  : state.phase === "connected"
                   ? "text-[#b8821e] dark:text-[#dfb053]"
                   : state.phase === "error"
-                  ? "text-destructive"
+                  ? "text-[var(--hg-err)]"
                   : "text-muted-foreground"
               }`}
             >
               <span
                 className={`size-1.5 shrink-0 rounded-full ${
-                  state.phase === "connected"
+                  isSyncingState
+                    ? "bg-[var(--hg-warn)]"
+                    : state.phase === "connected"
                     ? "bg-[#e0ac42] dark:bg-[#dfb053]"
                     : state.phase === "error"
-                    ? "bg-destructive"
+                    ? "bg-[var(--hg-err)]"
                     : "bg-muted-foreground/60"
                 }`}
               />

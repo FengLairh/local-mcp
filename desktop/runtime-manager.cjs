@@ -171,6 +171,22 @@ function isTunnelTransportError(err) {
   return hasTransportSignal;
 }
 
+function parseCloudflaredMetricsOrigin(line) {
+  const m = String(line || "").match(
+    /Starting metrics server on\s+(?:https?:\/\/)?(\[[^\]]+\]:\d+|[a-zA-Z0-9.-]+:\d+)/i
+  );
+  if (!m) return "";
+  let hostPort = m[1];
+  if (/^localhost:/i.test(hostPort)) {
+    hostPort = `127.0.0.1:${hostPort.slice("localhost:".length)}`;
+  } else if (/^0\.0\.0\.0:/i.test(hostPort)) {
+    hostPort = `127.0.0.1:${hostPort.slice("0.0.0.0:".length)}`;
+  } else if (/^\[::\]:/i.test(hostPort)) {
+    hostPort = `127.0.0.1:${hostPort.slice("[::]:".length)}`;
+  }
+  return `http://${hostPort}`;
+}
+
 function compareSemver(a, b) {
   const pa = String(a || "0.0.0")
     .replace(/^v/i, "")
@@ -463,6 +479,49 @@ class RuntimeManager extends EventEmitter {
     this.sseReconnectTimer = null;
     this.agentDiscoveryTimer = null;
     this.performanceContext = detectHardwareProfile();
+
+    this.tunnelWatchdogTimer = null;
+    this.tunnelWatchdogAbortController = null;
+    this.tunnelWatchdogRunToken = 0;
+    this.tunnelWatchdogGen = 0;
+    this.tunnelWatchdogInFlight = null;
+    this.tunnelWatchdogInFlightTrigger = "";
+    this.tunnelWatchdogConsecutiveFailures = 0;
+    this.tunnelWatchdogFirstFailAt = 0;
+    this.tunnelWatchdogLastCheckAt = 0;
+    this.tunnelWatchdogLastReason = "";
+    this.tunnelWatchdogLastResult = "";
+    this.tunnelWatchdogIntervalMs =
+      Number(options.tunnelWatchdogIntervalMs) > 0 ? Number(options.tunnelWatchdogIntervalMs) : 45000;
+    this.tunnelWatchdogQuickIntervalMs =
+      Number(options.tunnelWatchdogQuickIntervalMs) > 0 ? Number(options.tunnelWatchdogQuickIntervalMs) : 60000;
+    this.tunnelWatchdogSshIntervalMs =
+      Number(options.tunnelWatchdogSshIntervalMs) > 0 ? Number(options.tunnelWatchdogSshIntervalMs) : 150000;
+    this.tunnelWatchdogFastRetryDelaysMs =
+      Array.isArray(options.tunnelWatchdogFastRetryDelaysMs) && options.tunnelWatchdogFastRetryDelaysMs.length > 0
+        ? options.tunnelWatchdogFastRetryDelaysMs.map((n) => Math.max(10, Number(n) || 2000))
+        : [2000, 4000];
+    this.tunnelWatchdogQuickFastRetryDelaysMs =
+      Array.isArray(options.tunnelWatchdogQuickFastRetryDelaysMs) &&
+      options.tunnelWatchdogQuickFastRetryDelaysMs.length > 0
+        ? options.tunnelWatchdogQuickFastRetryDelaysMs.map((n) => Math.max(10, Number(n) || 3000))
+        : [3000, 6000];
+    this.tunnelWatchdogProbeTimeoutMs =
+      Number(options.tunnelWatchdogProbeTimeoutMs) > 0 ? Number(options.tunnelWatchdogProbeTimeoutMs) : 5000;
+    this.tunnelWatchdogMetricsTimeoutMs =
+      Number(options.tunnelWatchdogMetricsTimeoutMs) > 0 ? Number(options.tunnelWatchdogMetricsTimeoutMs) : 2000;
+    this.reconnectDelaysMs =
+      Array.isArray(options.reconnectDelaysMs) && options.reconnectDelaysMs.length > 0
+        ? options.reconnectDelaysMs.map((n) => Math.max(10, Number(n) || 2000))
+        : [2000, 4000, 8000, 16000, 30000, 60000];
+    this.reconnectJitterRatio =
+      options.reconnectJitterRatio !== undefined && Number.isFinite(Number(options.reconnectJitterRatio))
+        ? Math.max(0, Math.min(0.5, Number(options.reconnectJitterRatio)))
+        : 0.2;
+    this.reconnectWaitSec = 0;
+    this._uiCopyMod = null;
+    this.hasActiveTunInterfaceFn =
+      typeof options.hasActiveTunInterface === "function" ? options.hasActiveTunInterface : hasActiveTunInterface;
   }
 
   setPerformanceContext(profile) {
@@ -2452,7 +2511,9 @@ class RuntimeManager extends EventEmitter {
   }
 
   computeTrayLevel() {
-    if (this.phase === "connected") return "healthy";
+    if (this.phase === "connected") {
+      return (this.tunnelWatchdogConsecutiveFailures || 0) >= 2 ? "partial" : "healthy";
+    }
     if (this.phase === "connecting" || this.phase === "disconnecting") return "partial";
     if (this.phase === "error") return "error";
     return "stopped";
@@ -2555,6 +2616,22 @@ class RuntimeManager extends EventEmitter {
       },
       communityPrompt: this.getCommunityPromptState(),
       performance: this.getPerformanceInfo(),
+      tunnelWatchdog: {
+        active: Boolean(this.tunnelWatchdogTimer || this.tunnelWatchdogInFlight),
+        consecutiveFailures: this.tunnelWatchdogConsecutiveFailures || 0,
+        maxStrikes: this.getTunnelWatchdogPolicy().fastRetryDelaysMs.length + 1,
+        lastCheckAt: this.tunnelWatchdogLastCheckAt ? new Date(this.tunnelWatchdogLastCheckAt).toISOString() : "",
+        lastReason: this.tunnelWatchdogLastReason || "",
+        lastResult: this.tunnelWatchdogLastResult || "",
+      },
+      reconnectState:
+        this.reconnectAttempt > 0
+          ? {
+              attempt: this.reconnectAttempt,
+              maxAttempts: (this.reconnectDelaysMs || []).length || 6,
+              waitSec: this.reconnectWaitSec || 0,
+            }
+          : null,
       settings: {
         connectionMode: this.settings.connectionMode,
         primarySkillDir: this.settings.primarySkillDir,
@@ -2623,6 +2700,9 @@ class RuntimeManager extends EventEmitter {
   }
 
   async initialize() {
+    if (!this._uiCopyMod) {
+      this._uiCopyMod = await this.importAppModule("src", "ui", "copy.js").catch(() => null);
+    }
     const nextLaunchCount = (Number(this.settings.launchCount) || 0) + 1;
     this.saveSettings({
       launchCount: nextLaunchCount,
@@ -2786,6 +2866,9 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
+    this.stopTunnelWatchdog();
+    this.reconnectAttempt = 0;
+    this.reconnectWaitSec = 0;
     this.generation += 1;
     const gen = this.generation;
     this.phase = "connecting";
@@ -2793,6 +2876,9 @@ class RuntimeManager extends EventEmitter {
     this.errorMessage = "";
     this.publicOrigin = "";
     this.connectedAt = null;
+    this.tunnelWatchdogLastCheckAt = 0;
+    this.tunnelWatchdogLastReason = "";
+    this.tunnelWatchdogLastResult = "";
     this.emitState();
 
     try {
@@ -2837,6 +2923,9 @@ class RuntimeManager extends EventEmitter {
         this.saveSettings({ everConnected: true });
       }
       this.ensureBackendSse(port, secret);
+      if (this.settings.connectionMode !== "local") {
+        this.startTunnelWatchdog(gen);
+      }
       this.writeAppLog("info", `Session ready on ${origin} (${this.activeProvider})`);
       this.emitState();
       return this.getSnapshot();
@@ -2863,6 +2952,7 @@ class RuntimeManager extends EventEmitter {
     ) {
       return this.getSnapshot();
     }
+    this.stopTunnelWatchdog();
     this.generation += 1;
     this.phase = "disconnecting";
     this.phaseDetail = "正在关闭隧道与本地服务";
@@ -2878,6 +2968,9 @@ class RuntimeManager extends EventEmitter {
     this.activeProvider = "";
     this.sessionPort = null;
     this.sessionSecret = "";
+    this.tunnelWatchdogLastCheckAt = 0;
+    this.tunnelWatchdogLastReason = "";
+    this.tunnelWatchdogLastResult = "";
     this.writeAppLog("info", "Quick tunnel session stopped");
     this.emitState();
     return this.getSnapshot();
@@ -2994,11 +3087,13 @@ class RuntimeManager extends EventEmitter {
   }
 
   async cleanupChildrenOnly() {
+    this.stopTunnelWatchdog();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     this.reconnectAttempt = 0;
+    this.reconnectWaitSec = 0;
     this.stopBackendSse();
     const backend = this.backendChild;
     this.backendChild = null;
@@ -3857,24 +3952,49 @@ class RuntimeManager extends EventEmitter {
     });
   }
 
+  _getConnectCopy() {
+    try {
+      return this._uiCopyMod?.getUiCopy?.(this.settings?.language || "auto")?.desktop?.connect || null;
+    } catch {
+      return null;
+    }
+  }
+
   scheduleTunnelReconnect(gen, provider, reason) {
     if (this.generation !== gen) return;
+    this.stopTunnelWatchdog();
     const targetMode = this.settings.tunnelProvider === "auto" ? "auto" : provider;
-    const delays = [3000, 6000, 12000, 20000, 30000];
+    const delays = this.reconnectDelaysMs || [2000, 4000, 8000, 16000, 30000, 60000];
     const attempt = (this.reconnectAttempt || 0) + 1;
+    const connectCopy = this._getConnectCopy();
     if (attempt > delays.length) {
       this.reconnectAttempt = 0;
+      this.reconnectWaitSec = 0;
       this.phase = "error";
       this.phaseDetail = "";
-      this.errorMessage = `${reason}（自动重连失败）`;
+      const exhaustedTpl = connectCopy?.reconnectExhausted || "自动重连失败 ({max}/{max})";
+      this.errorMessage = `${reason}（${exhaustedTpl.replace(/\{max\}/g, String(delays.length))}）`;
       void this.cleanupChildrenOnly();
       this.emitState();
       return;
     }
     this.reconnectAttempt = attempt;
-    const waitMs = delays[attempt - 1];
+    const baseWaitMs = delays[attempt - 1];
+    const jitterFactor =
+      this.reconnectJitterRatio > 0 ? 1 + (Math.random() * 2 - 1) * this.reconnectJitterRatio : 1;
+    const waitMs = Math.max(10, Math.round(baseWaitMs * jitterFactor));
+    const waitSec = Math.max(1, Math.round(waitMs / 1000));
+    this.reconnectWaitSec = waitSec;
     this.phase = "connecting";
-    this.phaseDetail = `通道断开，${Math.round(waitMs / 1000)}秒后自动重连 (${attempt}/${delays.length})`;
+    const reconnectTpl = connectCopy?.reconnecting || "重连 {attempt}/{max} · {sec}s";
+    this.phaseDetail = reconnectTpl
+      .replace("{attempt}", String(attempt))
+      .replace("{max}", String(delays.length))
+      .replace("{sec}", String(waitSec));
+    this.writeAppLog(
+      "warn",
+      `Scheduling tunnel reconnect (${targetMode}, attempt ${attempt}/${delays.length}, base=${baseWaitMs}ms, wait=${waitMs}ms): ${reason}`
+    );
     this.emitState();
 
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -3890,6 +4010,7 @@ class RuntimeManager extends EventEmitter {
           return;
         }
         this.reconnectAttempt = 0;
+        this.reconnectWaitSec = 0;
         this.publicOrigin = origin;
         this.writeSessionEnvFile(this.sessionPort, this.sessionSecret, {
           tunnelMode: this.activeProvider || "cloudflare_quick",
@@ -3899,6 +4020,7 @@ class RuntimeManager extends EventEmitter {
         this.phase = "connected";
         this.phaseDetail = "";
         this.errorMessage = "";
+        this.startTunnelWatchdog(gen);
         this.writeAppLog("info", `Tunnel auto-reconnected on ${origin} (${this.activeProvider})`);
         this.emitState();
       } catch (err) {
@@ -3907,6 +4029,7 @@ class RuntimeManager extends EventEmitter {
         this.scheduleTunnelReconnect(gen, targetMode, err.message || reason);
       }
     }, waitMs);
+    this.reconnectTimer.unref?.();
   }
 
   async spawnTunnlGgTunnel(gen, port) {
@@ -4112,6 +4235,9 @@ class RuntimeManager extends EventEmitter {
     await this.reapStaleConfigProcesses(cfgPath);
     if (this.generation !== gen) return "";
 
+    const metricsPort = await this.pickFreeMetricsPort();
+    if (this.generation !== gen) return "";
+
     return await new Promise((resolve, reject) => {
       let settled = false;
       let child = null;
@@ -4123,16 +4249,25 @@ class RuntimeManager extends EventEmitter {
         }
       }, this.cfAuthRegisterTimeoutMs || 25000);
 
-      child = spawn(cfBin, ["tunnel", "--config", cfgPath, "--protocol", "http2", "--no-autoupdate", "run"], {
-        cwd: this.dataDir,
-        env: cfEnv,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      });
+      child = spawn(
+        cfBin,
+        ["tunnel", "--config", cfgPath, "--protocol", "http2", "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`, "run"],
+        {
+          cwd: this.dataDir,
+          env: cfEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        }
+      );
+      child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
       this._registerTunnelChild(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
+        const metricsOrigin = parseCloudflaredMetricsOrigin(line);
+        if (metricsOrigin) {
+          child._cfMetricsOrigin = metricsOrigin;
+        }
         if (/failed|error|ERR|FTL|unauthorized|invalid|timeout/i.test(line)) {
           lastErrLine = line.trim();
         }
@@ -4197,6 +4332,8 @@ class RuntimeManager extends EventEmitter {
           "-o",
           "ServerAliveInterval=30",
           "-o",
+          "ServerAliveCountMax=3",
+          "-o",
           "ExitOnForwardFailure=yes",
           "-T",
           "-R",
@@ -4251,6 +4388,8 @@ class RuntimeManager extends EventEmitter {
   async spawnQuickTunnelAndWaitOrigin(gen, port) {
     const cfBin = this.resolveCloudflaredBinary();
     const localUrl = `http://127.0.0.1:${port}`;
+    const metricsPort = await this.pickFreeMetricsPort();
+    if (this.generation !== gen) return "";
 
     return await new Promise((resolve, reject) => {
       let settled = false;
@@ -4263,16 +4402,25 @@ class RuntimeManager extends EventEmitter {
         }
       }, 35000);
 
-      child = spawn(cfBin, ["tunnel", "--url", localUrl, "--protocol", "http2", "--no-autoupdate"], {
-        cwd: this.dataDir,
-        env: buildCleanTunnelEnv(),
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      });
+      child = spawn(
+        cfBin,
+        ["tunnel", "--url", localUrl, "--protocol", "http2", "--no-autoupdate", "--metrics", `127.0.0.1:${metricsPort}`],
+        {
+          cwd: this.dataDir,
+          env: buildCleanTunnelEnv(),
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        }
+      );
+      child._cfMetricsCandidateOrigin = `http://127.0.0.1:${metricsPort}`;
       this._registerTunnelChild(child);
 
       let lastErrLine = "";
       this.pipeChildLogs("tunnel", gen, child, this.tunnelLogPath, (line) => {
+        const metricsOrigin = parseCloudflaredMetricsOrigin(line);
+        if (metricsOrigin) {
+          child._cfMetricsOrigin = metricsOrigin;
+        }
         if (/429|failed|error|ERR|FTL|no such host|timeout/i.test(line)) {
           lastErrLine = line.trim();
         }
@@ -4317,6 +4465,550 @@ class RuntimeManager extends EventEmitter {
         }
       });
     });
+  }
+
+  async isLocalBackendHealthy(port = this.sessionPort, timeoutMs = 2000) {
+    if (!port) return false;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`, {
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      await res.body?.cancel?.().catch(() => {});
+      return res.status === 200;
+    } catch {
+      return false;
+    }
+  }
+
+  async pickFreeMetricsPort() {
+    for (let port = 20241; port <= 20249; port += 1) {
+      const probe = await this.isPortBindable(port, "127.0.0.1");
+      if (probe.ok) return port;
+    }
+    return await this.pickFreePort({ min: 45100, max: 49999 });
+  }
+
+  getTunnelWatchdogPolicy(provider = this.activeProvider || this.settings.tunnelProvider) {
+    const normalized = provider === "cloudflare" ? "cloudflare_quick" : String(provider || "").trim();
+    if (normalized === "cloudflare_auth") {
+      return {
+        provider: "cloudflare_auth",
+        tier: "fixed",
+        intervalMs: this.tunnelWatchdogIntervalMs,
+        fastRetryDelaysMs: [...this.tunnelWatchdogFastRetryDelaysMs],
+        checkLocalMetrics: true,
+        allowPublicTimeoutFailure: true,
+        allowGateway502_503Failure: true,
+        allowUnlockScreenTrigger: true,
+      };
+    }
+    if (normalized === "frp_custom") {
+      return {
+        provider: "frp_custom",
+        tier: "fixed",
+        intervalMs: this.tunnelWatchdogIntervalMs,
+        fastRetryDelaysMs: [...this.tunnelWatchdogFastRetryDelaysMs],
+        checkLocalMetrics: false,
+        allowPublicTimeoutFailure: true,
+        allowGateway502_503Failure: true,
+        allowUnlockScreenTrigger: true,
+      };
+    }
+    if (normalized === "tunnl_gg" || normalized === "localhost_run") {
+      return {
+        provider: normalized,
+        tier: "free_ssh",
+        intervalMs: this.tunnelWatchdogSshIntervalMs,
+        fastRetryDelaysMs: [...this.tunnelWatchdogQuickFastRetryDelaysMs],
+        checkLocalMetrics: false,
+        allowPublicTimeoutFailure: true,
+        allowGateway502_503Failure: true,
+        allowUnlockScreenTrigger: false,
+      };
+    }
+    return {
+      provider: "cloudflare_quick",
+      tier: "free_ephemeral",
+      intervalMs: this.tunnelWatchdogQuickIntervalMs,
+      fastRetryDelaysMs: [...this.tunnelWatchdogQuickFastRetryDelaysMs],
+      checkLocalMetrics: true,
+      allowPublicTimeoutFailure: false,
+      allowGateway502_503Failure: false,
+      allowUnlockScreenTrigger: true,
+    };
+  }
+
+  async probeCloudflaredMetrics(child = this.tunnelChild, { signal } = {}) {
+    const confirmedOrigin = String(child?._cfMetricsOrigin || "").trim();
+    const candidateOrigin = String(child?._cfMetricsCandidateOrigin || "").trim();
+    const origin = confirmedOrigin || candidateOrigin;
+    if (!origin) {
+      return { available: false, ok: null, reason: "metrics_not_configured" };
+    }
+    const timeoutSignal = AbortSignal.timeout(this.tunnelWatchdogMetricsTimeoutMs);
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    try {
+      const res = await fetch(`${origin}/ready`, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        signal: combinedSignal,
+      });
+      const text = await res.text().catch(() => "");
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {}
+      }
+      const hasReadyField = Boolean(
+        data && typeof data === "object" && Object.prototype.hasOwnProperty.call(data, "readyConnections")
+      );
+      if (!confirmedOrigin && !hasReadyField) {
+        return { available: false, ok: null, reason: "metrics_unexpected_response" };
+      }
+      if (child && !child._cfMetricsOrigin) {
+        child._cfMetricsOrigin = origin;
+      }
+      const readyConnections =
+        hasReadyField && Number.isFinite(Number(data.readyConnections)) ? Number(data.readyConnections) : null;
+      if (res.status === 200 && (readyConnections === null || readyConnections > 0)) {
+        return {
+          available: true,
+          ok: true,
+          status: res.status,
+          readyConnections: readyConnections ?? 1,
+          origin,
+        };
+      }
+      return {
+        available: true,
+        ok: false,
+        status: res.status,
+        readyConnections: readyConnections ?? 0,
+        origin,
+        reason: readyConnections === 0 ? "ready_connections_zero" : `metrics_http_${res.status}`,
+      };
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      if (confirmedOrigin) {
+        return {
+          available: true,
+          ok: false,
+          readyConnections: 0,
+          origin,
+          reason: `metrics_unreachable:${err?.code || err?.name || err?.message || "error"}`,
+        };
+      }
+      return { available: false, ok: null, reason: "metrics_not_ready" };
+    }
+  }
+
+  async probePublicHealth(origin, options = {}) {
+    const cleanOrigin = String(origin || "").trim().replace(/\/+$/, "");
+    if (!cleanOrigin) {
+      return { ok: false, reason: "missing_public_origin" };
+    }
+    const provider = options.provider || this.activeProvider || this.settings.tunnelProvider || "cloudflare_quick";
+    const policy = options.policy || this.getTunnelWatchdogPolicy(provider);
+    const metrics = options.metrics || null;
+    const localPort = options.localPort ?? this.sessionPort;
+    const child = options.child !== undefined ? options.child : this.tunnelChild;
+    const signal = options.signal || null;
+    const timeoutSignal = AbortSignal.timeout(options.timeoutMs || this.tunnelWatchdogProbeTimeoutMs);
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+
+    try {
+      const res = await fetch(`${cleanOrigin}/health`, {
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          "user-agent": "localmcp-watchdog/1.0",
+        },
+        signal: combinedSignal,
+      });
+      await res.body?.cancel?.().catch(() => {});
+      const status = res.status;
+
+      if (status === 200) {
+        return { ok: true, status: 200 };
+      }
+      if (status === 429) {
+        return { ok: true, status: 429, rateLimited: true, reason: "http_429_rate_limited" };
+      }
+      if (status === 401 || status === 403 || status === 405) {
+        return { ok: true, status, authProtected: true };
+      }
+      if (status === 530) {
+        return { ok: false, status: 530, reason: "http_530" };
+      }
+      if (status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 526)) {
+        if (policy.tier === "free_ephemeral" && !policy.allowGateway502_503Failure && metrics?.available && metrics.ok) {
+          return {
+            ok: true,
+            status,
+            jitterIgnored: true,
+            reason: `quick_http_${status}_ignored_with_ready_metrics`,
+          };
+        }
+        return { ok: false, status, reason: `http_${status}` };
+      }
+      if (status >= 500) {
+        return { ok: false, status, reason: `http_${status}` };
+      }
+      return { ok: true, status };
+    } catch (err) {
+      if (signal?.aborted) {
+        throw err;
+      }
+      const isTransport = isTunnelTransportError(err);
+      if (policy.tier === "free_ephemeral" && !policy.allowPublicTimeoutFailure && isTransport) {
+        return {
+          ok: true,
+          jitterIgnored: true,
+          reason: `quick_transport_ignored:${err?.code || err?.name || "timeout"}`,
+        };
+      }
+      const tunActive =
+        options.tunActive !== undefined ? Boolean(options.tunActive) : Boolean(this.hasActiveTunInterfaceFn());
+      if (tunActive && isTransport) {
+        const childAlive = !child || (child.exitCode === null && child.signalCode === null);
+        const localOk = await this.isLocalBackendHealthy(localPort);
+        if (localOk && childAlive && (!metrics?.available || metrics.ok)) {
+          return {
+            ok: true,
+            tunLoopbackSkipped: true,
+            reason: "tun_transport_error_skipped",
+          };
+        }
+      }
+      const errTag =
+        err?.name === "TimeoutError" || err?.name === "AbortError"
+          ? "timeout"
+          : err?.code || err?.message || "fetch_failed";
+      return {
+        ok: false,
+        reason: `network_error:${errTag}`,
+      };
+    }
+  }
+
+  async probeTunnelLiveness({ provider, origin, policy, signal } = {}) {
+    const resolvedProvider = provider || this.activeProvider || this.settings.tunnelProvider || "cloudflare_quick";
+    const resolvedPolicy = policy || this.getTunnelWatchdogPolicy(resolvedProvider);
+    const resolvedOrigin = origin || this.publicOrigin;
+    const child = this.tunnelChild;
+
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      return { ok: false, reason: "tunnel_process_exited" };
+    }
+
+    let metrics = null;
+    if (resolvedPolicy.checkLocalMetrics) {
+      metrics = await this.probeCloudflaredMetrics(child, { signal });
+      if (metrics.available && !metrics.ok) {
+        return {
+          ok: false,
+          reason: metrics.reason || "cloudflared_not_ready",
+          readyConnections: metrics.readyConnections ?? 0,
+          metrics,
+        };
+      }
+    }
+
+    const pub = await this.probePublicHealth(resolvedOrigin, {
+      provider: resolvedPolicy.provider,
+      policy: resolvedPolicy,
+      metrics,
+      localPort: this.sessionPort,
+      child,
+      signal,
+    });
+    return {
+      ...pub,
+      ...(metrics ? { readyConnections: metrics.readyConnections, metrics } : {}),
+    };
+  }
+
+  startTunnelWatchdog(gen = this.generation) {
+    this.stopTunnelWatchdog();
+    if (
+      this.disposed ||
+      this.generation !== gen ||
+      this.phase !== "connected" ||
+      this.settings.connectionMode === "local" ||
+      !this.publicOrigin
+    ) {
+      return;
+    }
+    const provider = this.activeProvider || this.settings.tunnelProvider || "cloudflare_quick";
+    const policy = this.getTunnelWatchdogPolicy(provider);
+    this.tunnelWatchdogGen = gen;
+    this.tunnelWatchdogConsecutiveFailures = 0;
+    this.tunnelWatchdogFirstFailAt = 0;
+    this.tunnelWatchdogLastReason = "";
+    this.tunnelWatchdogLastResult = "";
+    this.writeAppLog(
+      "info",
+      `[Watchdog] Started (${policy.provider}, tier=${policy.tier}, interval=${policy.intervalMs}ms, fastRetry=${policy.fastRetryDelaysMs.join("/")}ms)`
+    );
+    this._scheduleNextTunnelWatchdog(gen, this.tunnelWatchdogRunToken, policy.intervalMs, "periodic");
+  }
+
+  stopTunnelWatchdog() {
+    if (this.tunnelWatchdogTimer) {
+      clearTimeout(this.tunnelWatchdogTimer);
+      this.tunnelWatchdogTimer = null;
+    }
+    if (this.tunnelWatchdogAbortController) {
+      try {
+        this.tunnelWatchdogAbortController.abort();
+      } catch {}
+      this.tunnelWatchdogAbortController = null;
+    }
+    this.tunnelWatchdogRunToken = (this.tunnelWatchdogRunToken || 0) + 1;
+    this.tunnelWatchdogGen = 0;
+    this.tunnelWatchdogConsecutiveFailures = 0;
+    this.tunnelWatchdogFirstFailAt = 0;
+  }
+
+  _scheduleNextTunnelWatchdog(gen, token, delayMs, trigger = "periodic") {
+    if (this.tunnelWatchdogTimer) {
+      clearTimeout(this.tunnelWatchdogTimer);
+      this.tunnelWatchdogTimer = null;
+    }
+    if (
+      this.disposed ||
+      this.generation !== gen ||
+      this.tunnelWatchdogRunToken !== token ||
+      this.phase !== "connected" ||
+      this.settings.connectionMode === "local" ||
+      !this.publicOrigin
+    ) {
+      return;
+    }
+    const safeDelay = Math.max(10, Number(delayMs) || 45000);
+    this.tunnelWatchdogTimer = setTimeout(() => {
+      this.tunnelWatchdogTimer = null;
+      if (this.disposed || this.generation !== gen || this.tunnelWatchdogRunToken !== token) {
+        return;
+      }
+      void this._runTunnelWatchdogProbe(gen, token, trigger);
+    }, safeDelay);
+    this.tunnelWatchdogTimer.unref?.();
+  }
+
+  async _runTunnelWatchdogProbe(gen, token, trigger = "periodic") {
+    const isStale = () =>
+      this.disposed ||
+      this.generation !== gen ||
+      this.tunnelWatchdogRunToken !== token ||
+      this.phase !== "connected" ||
+      this.settings.connectionMode === "local" ||
+      !this.publicOrigin;
+
+    if (isStale()) {
+      return { checked: false, aborted: true };
+    }
+
+    if (this.backendHotSwapping) {
+      this._scheduleNextTunnelWatchdog(gen, token, 2000, trigger);
+      return { checked: false, skipped: true, reason: "backend_hot_swapping" };
+    }
+
+    const provider = this.activeProvider || this.settings.tunnelProvider || "cloudflare_quick";
+    const policy = this.getTunnelWatchdogPolicy(provider);
+    const ac = new AbortController();
+    this.tunnelWatchdogAbortController = ac;
+    this.tunnelWatchdogInFlightTrigger = trigger;
+
+    const runPromise = (async () => {
+      try {
+        const probe = await this.probeTunnelLiveness({
+          gen,
+          provider,
+          origin: this.publicOrigin,
+          policy,
+          trigger,
+          signal: ac.signal,
+        });
+
+        if (isStale()) {
+          return { checked: false, aborted: true };
+        }
+
+        this.tunnelWatchdogLastCheckAt = Date.now();
+
+        if (probe.ok) {
+          const prevFailures = this.tunnelWatchdogConsecutiveFailures;
+          this.tunnelWatchdogConsecutiveFailures = 0;
+          this.tunnelWatchdogFirstFailAt = 0;
+          this.tunnelWatchdogLastReason = probe.reason || "";
+          this.tunnelWatchdogLastResult = probe.rateLimited
+            ? "rate_limited_ignored"
+            : probe.tunLoopbackSkipped
+            ? "tun_skipped"
+            : probe.jitterIgnored
+            ? "jitter_ignored"
+            : "healthy";
+
+          if (prevFailures > 0) {
+            this.writeAppLog(
+              "info",
+              `[Watchdog] Tunnel recovered on check #${prevFailures + 1} (${policy.provider}, trigger=${trigger}${probe.rateLimited ? ", 429_ignored" : ""}); anomaly state cleared`
+            );
+            if (prevFailures >= 2) {
+              this.emitState();
+            }
+          } else if (trigger === "power_resume" || trigger === "unlock_screen") {
+            this.writeAppLog(
+              "info",
+              `[Watchdog] Tunnel verified healthy after ${trigger} (${policy.provider}, ${this.publicOrigin})`
+            );
+          } else if (probe.rateLimited) {
+            this.writeAppLog(
+              "warn",
+              `[Watchdog] Public probe received HTTP 429 (${policy.provider}); keeping active tunnel and skipping penalty`
+            );
+          }
+
+          this._scheduleNextTunnelWatchdog(gen, token, policy.intervalMs, "periodic");
+          return { checked: true, ok: true, ...probe };
+        }
+
+        const nextStrike = this.tunnelWatchdogConsecutiveFailures + 1;
+        this.tunnelWatchdogConsecutiveFailures = nextStrike;
+        if (nextStrike === 1) {
+          this.tunnelWatchdogFirstFailAt = Date.now();
+        }
+        const reason = probe.reason || "probe_failed";
+        this.tunnelWatchdogLastReason = reason;
+        this.tunnelWatchdogLastResult = `failed_${nextStrike}`;
+        const maxStrikes = policy.fastRetryDelaysMs.length + 1;
+
+        if (nextStrike < maxStrikes) {
+          const fastDelayMs = policy.fastRetryDelaysMs[nextStrike - 1];
+          this.writeAppLog(
+            "warn",
+            `[Watchdog] Tunnel check #${nextStrike}/${maxStrikes} failed (${policy.provider}, trigger=${trigger}, reason=${reason}); scheduling fast recheck in ${fastDelayMs}ms`
+          );
+          if (nextStrike >= 2) {
+            this.emitState();
+          }
+          this._scheduleNextTunnelWatchdog(gen, token, fastDelayMs, `fast_recheck_${nextStrike + 1}`);
+          return {
+            checked: true,
+            ok: false,
+            strike: nextStrike,
+            maxStrikes,
+            action: "recheck_scheduled",
+            nextDelayMs: fastDelayMs,
+            reason,
+          };
+        }
+
+        this.writeAppLog(
+          "error",
+          `[Watchdog] Tunnel confirmed dead after ${nextStrike}/${maxStrikes} consecutive checks (${policy.provider}, trigger=${trigger}, reason=${reason}); terminating stale child and reconnecting`
+        );
+        this.stopTunnelWatchdog();
+        await this.killTunnelOnly();
+        if (this.disposed || this.generation !== gen || this.phase === "idle" || this.phase === "disconnecting") {
+          return { checked: true, ok: false, strike: nextStrike, maxStrikes, aborted: true, reason };
+        }
+        const reconnectLabel = `${this.getProviderLabel(policy.provider)}运行期探活失败 (${reason})`;
+        this.scheduleTunnelReconnect(gen, policy.provider, reconnectLabel);
+        return {
+          checked: true,
+          ok: false,
+          strike: nextStrike,
+          maxStrikes,
+          action: "reconnect_triggered",
+          reason,
+        };
+      } catch (err) {
+        if (isStale() || ac.signal.aborted) {
+          return { checked: false, aborted: true };
+        }
+        this.writeAppLog("warn", `[Watchdog] Unexpected probe exception: ${err?.message || err}`);
+        this._scheduleNextTunnelWatchdog(gen, token, policy.intervalMs, "periodic");
+        return { checked: true, ok: false, error: err?.message || String(err) };
+      } finally {
+        if (this.tunnelWatchdogAbortController === ac) {
+          this.tunnelWatchdogAbortController = null;
+        }
+        if (this.tunnelWatchdogInFlight === runPromise) {
+          this.tunnelWatchdogInFlight = null;
+          this.tunnelWatchdogInFlightTrigger = "";
+        }
+      }
+    })();
+
+    this.tunnelWatchdogInFlight = runPromise;
+    return await runPromise;
+  }
+
+  async triggerTunnelHealthCheck(trigger = "power_resume") {
+    if (trigger === "power_resume") {
+      this.reconnectAttempt = 0;
+      this.reconnectWaitSec = 0;
+    }
+    if (
+      this.disposed ||
+      this.phase !== "connected" ||
+      this.settings.connectionMode === "local" ||
+      !this.publicOrigin
+    ) {
+      return { checked: false, skipped: true, reason: "not_connected" };
+    }
+    const provider = this.activeProvider || this.settings.tunnelProvider || "cloudflare_quick";
+    const policy = this.getTunnelWatchdogPolicy(provider);
+    if (trigger === "unlock_screen" && !policy.allowUnlockScreenTrigger) {
+      return { checked: false, skipped: true, reason: "unlock_screen_skipped_for_free_ssh" };
+    }
+    if (this.tunnelWatchdogInFlight && this.tunnelWatchdogInFlightTrigger === trigger) {
+      return await this.tunnelWatchdogInFlight;
+    }
+    if (this.tunnelWatchdogTimer) {
+      clearTimeout(this.tunnelWatchdogTimer);
+      this.tunnelWatchdogTimer = null;
+    }
+    if (this.tunnelWatchdogAbortController) {
+      try {
+        this.tunnelWatchdogAbortController.abort();
+      } catch {}
+      this.tunnelWatchdogAbortController = null;
+    }
+    this.tunnelWatchdogRunToken = (this.tunnelWatchdogRunToken || 0) + 1;
+    this.tunnelWatchdogGen = this.generation;
+    return await this._runTunnelWatchdogProbe(this.generation, this.tunnelWatchdogRunToken, trigger);
+  }
+
+  async handlePowerResume(trigger = "power_resume") {
+    if (this.disposed) {
+      return { handled: false, reason: "disposed" };
+    }
+    if (trigger === "power_resume") {
+      this.reconnectAttempt = 0;
+      this.reconnectWaitSec = 0;
+    }
+    if (this.settings.connectionMode === "local") {
+      return { handled: false, reason: "local_mode" };
+    }
+    if (this.phase === "connected") {
+      const checkRes = await this.triggerTunnelHealthCheck(trigger);
+      return { handled: true, phase: this.phase, checkRes };
+    }
+    if (trigger === "power_resume" && this.phase === "connecting" && this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      const provider = this.activeProvider || this.settings.tunnelProvider || "cloudflare_quick";
+      this.writeAppLog("info", "[Watchdog] System power_resume cleared pending backoff timer; retrying reconnect immediately");
+      this.scheduleTunnelReconnect(this.generation, provider, "系统休眠唤醒恢复重连");
+      return { handled: true, phase: this.phase, resetBackoff: true };
+    }
+    return { handled: false, phase: this.phase };
   }
 
   async verifyPublicEndpoint(gen, endpointUrl, secret, options = {}) {
@@ -4366,19 +5058,7 @@ class RuntimeManager extends EventEmitter {
     const probeIntervalMs = options.probeIntervalMs ?? 1500;
     const maxDurationMs = options.maxDurationMs || 30000;
 
-    const checkLocalHealth = async () => {
-      if (!localPort) return false;
-      try {
-        const res = await fetch(`http://127.0.0.1:${localPort}/health`, {
-          signal: AbortSignal.timeout(2000),
-        });
-        return res.status === 200;
-      } catch {
-        return false;
-      }
-    };
-
-    let localHealthOk = await checkLocalHealth();
+    let localHealthOk = await this.isLocalBackendHealthy(localPort);
     let consecutiveTunTransportErrors = 0;
 
     const deadline = Date.now() + maxDurationMs;
@@ -4413,7 +5093,7 @@ class RuntimeManager extends EventEmitter {
           const childAlive = Boolean(child && child.exitCode === null && child.signalCode === null);
           const childRegistered = Boolean(child?._tunnelRegistered);
           if (consecutiveTunTransportErrors >= 3 && childAlive && childRegistered) {
-            localHealthOk = await checkLocalHealth();
+            localHealthOk = await this.isLocalBackendHealthy(localPort);
             if (localHealthOk) {
               this.writeAppLog(
                 "warn",
@@ -5183,6 +5863,7 @@ class RuntimeManager extends EventEmitter {
 
   async dispose() {
     this.disposed = true;
+    this.stopTunnelWatchdog();
     if (this.hotSwapTimer) {
       clearTimeout(this.hotSwapTimer);
       this.hotSwapTimer = null;
@@ -5219,6 +5900,7 @@ module.exports = {
   hasActiveTunInterface,
   buildCleanTunnelEnv,
   isTunnelTransportError,
+  parseCloudflaredMetricsOrigin,
   TUNNEL_SUBDOMAIN_MAX_LENGTH,
   MAX_TUNNEL_SUBDOMAIN_PREFIX_LENGTH,
   sanitizeDnsLabel,

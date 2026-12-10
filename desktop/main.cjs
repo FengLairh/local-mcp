@@ -10,6 +10,7 @@ const {
   Notification,
   nativeImage,
   nativeTheme,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -180,6 +181,10 @@ class McpDesktopApplication {
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
     this.winDragEndTimer = null;
+    this.powerResumeTimer = null;
+    this.lastPowerCheckAtMs = 0;
+    this._onPowerResume = null;
+    this._onUnlockScreen = null;
     this.lastNormalBounds = null;
     this.winActivity = { focused: false, visible: false, maximized: false, dragging: false };
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
@@ -491,6 +496,7 @@ class McpDesktopApplication {
     nativeTheme.on("updated", () => {
       this.syncWindowOverlayTheme();
     });
+    this.bindPowerMonitorEvents();
 
     if (IS_SMOKE_TEST) {
       setTimeout(async () => {
@@ -1264,7 +1270,11 @@ async function doOpenDir(){
       error: "连接未成功",
     };
     const appTitle = copy?.brand?.name || APP_DISPLAY_NAME;
-    this.tray.setToolTip(`${appTitle} - ${t[snapshot.phase] || t.idle}`);
+    const trayPhase =
+      snapshot.phase === "connected" && (snapshot.tunnelWatchdog?.consecutiveFailures || 0) >= 2
+        ? "connecting"
+        : snapshot.phase;
+    this.tray.setToolTip(`${appTitle} - ${t[trayPhase] || t.idle}`);
     this.rebuildTrayMenu(snapshot, copy);
   }
 
@@ -1436,6 +1446,67 @@ async function doOpenDir(){
         }
       } catch {}
     });
+  }
+
+  scheduleTunnelWakeHealthCheck(trigger = "power_resume", delayMs = 1500) {
+    if (this.quitting || this.disposedDone || IS_SMOKE_TEST) return;
+    if (this.runtime?.settings?.connectionMode === "local") return;
+    const isConnected = this.runtime?.phase === "connected";
+    const isWaitingReconnect =
+      trigger === "power_resume" && this.runtime?.phase === "connecting" && Boolean(this.runtime?.reconnectTimer);
+    if (!isConnected && !isWaitingReconnect) return;
+    const now = Date.now();
+    if (trigger === "unlock_screen") {
+      if (this.powerResumeTimer || now - this.lastPowerCheckAtMs < 60000) {
+        return;
+      }
+    }
+    clearTimeout(this.powerResumeTimer);
+    this.runtime?.writeAppLog?.(
+      "info",
+      `[Watchdog] System ${trigger} detected; scheduling tunnel health check in ${delayMs}ms`
+    );
+    this.powerResumeTimer = setTimeout(() => {
+      this.powerResumeTimer = null;
+      if (this.quitting || this.disposedDone) return;
+      this.lastPowerCheckAtMs = Date.now();
+      const wakeFn =
+        typeof this.runtime?.handlePowerResume === "function"
+          ? () => this.runtime.handlePowerResume(trigger)
+          : () => this.runtime?.triggerTunnelHealthCheck?.(trigger);
+      void wakeFn()?.catch?.((err) => {
+        this.runtime?.writeAppLog?.("warn", `[Watchdog] ${trigger} check error: ${err?.message || err}`);
+      });
+    }, delayMs);
+    this.powerResumeTimer.unref?.();
+  }
+
+  bindPowerMonitorEvents() {
+    if (IS_SMOKE_TEST || !powerMonitor || typeof powerMonitor.on !== "function") return;
+    this.cleanupPowerMonitorEvents();
+    this._onPowerResume = () => {
+      this.scheduleTunnelWakeHealthCheck("power_resume", 1500);
+    };
+    this._onUnlockScreen = () => {
+      this.scheduleTunnelWakeHealthCheck("unlock_screen", 1500);
+    };
+    powerMonitor.on("resume", this._onPowerResume);
+    powerMonitor.on("unlock-screen", this._onUnlockScreen);
+  }
+
+  cleanupPowerMonitorEvents() {
+    clearTimeout(this.powerResumeTimer);
+    this.powerResumeTimer = null;
+    if (powerMonitor && typeof powerMonitor.removeListener === "function") {
+      if (this._onPowerResume) {
+        powerMonitor.removeListener("resume", this._onPowerResume);
+      }
+      if (this._onUnlockScreen) {
+        powerMonitor.removeListener("unlock-screen", this._onUnlockScreen);
+      }
+    }
+    this._onPowerResume = null;
+    this._onUnlockScreen = null;
   }
 
   applyAutoLaunchSetting(launchAtStartup, silentStartup) {
@@ -2072,6 +2143,7 @@ if (gotSingleInstanceLock) {
       desktopApp.quitting = true;
       desktopApp.disposedDone = true;
       desktopApp.cancelTrayMemoryReclaim?.();
+      desktopApp.cleanupPowerMonitorEvents?.();
       clearTimeout(desktopApp.gpuHealthyTimer);
       clearTimeout(desktopApp.winDragEndTimer);
       desktopApp.closeCfAuthOverlay?.();

@@ -19,6 +19,7 @@ import {
   sanitizeDnsLabel,
   sanitizeCfAuthPrefixInput,
   generateTunnelSubdomainPrefix,
+  parseCloudflaredMetricsOrigin,
 } from "../desktop/runtime-manager.cjs";
 import {
   extractCpuTag,
@@ -10456,6 +10457,471 @@ test("Short session IDs resolve across immediate new_session index, task store, 
   assert.equal(disambiguated.structuredContent.task.sessionId, collideUuidB);
   assert.ok(apiCalls[0].includes(collideUuidB));
 });
+
+test("Tunnel Watchdog: tiered policy, metrics parser, 3-strike recovery vs self-heal, free tunnel 429/jitter protection, power_resume, and generation race safety", async (t) => {
+  const waitUntil = async (fn, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (await fn()) return true;
+      await delay(15);
+    }
+    return Boolean(await fn());
+  };
+
+  const startTestHttpServer = async (handler) => {
+    const srv = createHttpServer(handler);
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address();
+    const origin = `http://127.0.0.1:${addr.port}`;
+    t.after(async () => {
+      try { srv.closeAllConnections?.(); } catch {}
+      await new Promise((r) => srv.close(r));
+    });
+    return { srv, origin, port: addr.port };
+  };
+
+  const isPidAlive = (pid) => {
+    if (!Number.isFinite(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // 1. Metrics origin parser + tiered policy assertions
+  assert.equal(parseCloudflaredMetricsOrigin("2026-12-10T10:00:00Z INF Starting metrics server on 127.0.0.1:20241/metrics"), "http://127.0.0.1:20241");
+  assert.equal(parseCloudflaredMetricsOrigin("INF Starting metrics server on localhost:20242/metrics"), "http://127.0.0.1:20242");
+  assert.equal(parseCloudflaredMetricsOrigin("INF Starting metrics server on [::1]:20243/metrics"), "http://[::1]:20243");
+  assert.equal(parseCloudflaredMetricsOrigin("INF Starting metrics server on 0.0.0.0:20244/metrics"), "http://127.0.0.1:20244");
+
+  const policyDir = await temporary(t);
+  const policyMgr = new RuntimeManager(root, { dataDir: policyDir });
+  t.after(() => policyMgr.dispose());
+  const authPol = policyMgr.getTunnelWatchdogPolicy("cloudflare_auth");
+  const frpPol = policyMgr.getTunnelWatchdogPolicy("frp_custom");
+  const quickPol = policyMgr.getTunnelWatchdogPolicy("cloudflare_quick");
+  const tunnlPol = policyMgr.getTunnelWatchdogPolicy("tunnl_gg");
+  const lhrPol = policyMgr.getTunnelWatchdogPolicy("localhost_run");
+  assert.equal(authPol.tier, "fixed");
+  assert.equal(authPol.intervalMs, 45000);
+  assert.deepEqual(authPol.fastRetryDelaysMs, [2000, 4000]);
+  assert.equal(frpPol.tier, "fixed");
+  assert.equal(frpPol.intervalMs, 45000);
+  assert.deepEqual(frpPol.fastRetryDelaysMs, [2000, 4000]);
+  assert.equal(quickPol.tier, "free_ephemeral");
+  assert.equal(quickPol.intervalMs, 60000);
+  assert.deepEqual(quickPol.fastRetryDelaysMs, [3000, 6000]);
+  assert.equal(tunnlPol.tier, "free_ssh");
+  assert.equal(tunnlPol.intervalMs, 150000);
+  assert.deepEqual(tunnlPol.fastRetryDelaysMs, [3000, 6000]);
+  assert.equal(tunnlPol.allowUnlockScreenTrigger, false);
+  assert.equal(lhrPol.tier, "free_ssh");
+  assert.equal(lhrPol.intervalMs, 150000);
+  assert.deepEqual(policyMgr.reconnectDelaysMs, [2000, 4000, 8000, 16000, 30000, 60000]);
+  assert.equal(policyMgr.reconnectJitterRatio, 0.2);
+
+  // Local mode must never arm Watchdog
+  policyMgr.settings.connectionMode = "local";
+  policyMgr.phase = "connected";
+  policyMgr.publicOrigin = "http://127.0.0.1:1";
+  policyMgr.startTunnelWatchdog(policyMgr.generation);
+  assert.equal(policyMgr.tunnelWatchdogTimer, null);
+  const localSkip = await policyMgr.triggerTunnelHealthCheck("power_resume");
+  assert.equal(localSkip.checked, false);
+  assert.equal(localSkip.reason, "not_connected");
+
+  // 2. Normal health check + 2-fail-then-3rd-recover (3-strike avoids false kill)
+  let publicStatusList = [200, 530, 530, 200];
+  let metricsReadyCount = 4;
+  let publicHits = 0;
+  let metricsHits = 0;
+  const pubSrvA = await startTestHttpServer((req, res) => {
+    if (req.url === "/health") {
+      publicHits += 1;
+      const code = publicStatusList.length > 0 ? publicStatusList.shift() : 200;
+      res.writeHead(code, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: code === 200 }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const metricsSrvA = await startTestHttpServer((req, res) => {
+    if (req.url === "/ready") {
+      metricsHits += 1;
+      res.writeHead(metricsReadyCount > 0 ? 200 : 503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: metricsReadyCount > 0 ? 200 : 503, readyConnections: metricsReadyCount }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const dirA = await temporary(t);
+  const mgrA = new RuntimeManager(root, {
+    dataDir: dirA,
+    tunnelWatchdogIntervalMs: 6000,
+    tunnelWatchdogFastRetryDelaysMs: [40, 50],
+    tunnelWatchdogProbeTimeoutMs: 500,
+    tunnelWatchdogMetricsTimeoutMs: 500,
+    hasActiveTunInterface: () => false,
+  });
+  t.after(() => mgrA.dispose());
+  let reconnectCallsA = 0;
+  mgrA.scheduleTunnelReconnect = () => {
+    reconnectCallsA += 1;
+  };
+  const sleeperScript = "setInterval(() => {}, 1000);";
+  const childA = spawn(process.execPath, ["-e", sleeperScript], { stdio: "ignore", windowsHide: true });
+  t.after(() => { try { if (isPidAlive(childA.pid)) childA.kill("SIGKILL"); } catch {} });
+  childA._cfMetricsOrigin = metricsSrvA.origin;
+  mgrA._registerTunnelChild(childA);
+  mgrA.settings.connectionMode = "tunnel";
+  mgrA.settings.tunnelProvider = "cloudflare_auth";
+  mgrA.activeProvider = "cloudflare_auth";
+  mgrA.phase = "connected";
+  mgrA.publicOrigin = pubSrvA.origin;
+  mgrA.sessionPort = pubSrvA.port;
+  mgrA.sessionSecret = "test-secret";
+
+  const emittedSnapshotsA = [];
+  mgrA.on("state", (snap) => emittedSnapshotsA.push(snap));
+
+  const healthyRes = await mgrA.triggerTunnelHealthCheck("periodic");
+  assert.equal(healthyRes.ok, true);
+  assert.equal(mgrA.tunnelWatchdogConsecutiveFailures, 0);
+  assert.equal(mgrA.computeTrayLevel(), "healthy");
+  assert.ok(metricsHits >= 1 && publicHits >= 1);
+
+  // Trigger 1st fail (530) -> keeps LINK ACTIVE (healthy tray, 0 state flicker) -> schedules fast recheck 2 (530 -> SYNCING/partial) -> schedules fast recheck 3 (200 -> recovers back to LINK ACTIVE/healthy)
+  const firstFailRes = await mgrA.triggerTunnelHealthCheck("periodic");
+  assert.equal(firstFailRes.ok, false);
+  assert.equal(firstFailRes.strike, 1);
+  assert.equal(firstFailRes.action, "recheck_scheduled");
+  assert.equal(firstFailRes.nextDelayMs, 40);
+  assert.equal(mgrA.computeTrayLevel(), "healthy", "1st transient failure must keep LINK ACTIVE without flicker");
+  assert.equal(emittedSnapshotsA.length, 0, "1st failure must not emit SYNCING state flicker");
+
+  const recoveredOk = await waitUntil(
+    () => publicHits >= 4 && mgrA.tunnelWatchdogConsecutiveFailures === 0 && mgrA.tunnelWatchdogLastResult === "healthy",
+    3000
+  );
+  assert.equal(recoveredOk, true, "3rd check recovery must reset failure count to 0");
+  assert.equal(reconnectCallsA, 0, "Recovery on 3rd check must not trigger reconnect");
+  assert.equal(isPidAlive(childA.pid), true, "Healthy recovery must not kill tunnel child");
+  assert.equal(mgrA.computeTrayLevel(), "healthy");
+  assert.ok(
+    emittedSnapshotsA.some((s) => s.phase === "connected" && s.tunnelWatchdog?.consecutiveFailures === 2 && s.trayLevel === "partial"),
+    "2nd failure must surface SYNCING/partial tray state before 3rd check"
+  );
+  const lastSnapA = emittedSnapshotsA[emittedSnapshotsA.length - 1];
+  assert.equal(lastSnapA.tunnelWatchdog?.consecutiveFailures, 0);
+  assert.equal(lastSnapA.trayLevel, "healthy");
+  const mainLogA = await readFile(mgrA.mainLogPath, "utf8");
+  assert.match(mainLogA, /Tunnel check #1\/3 failed/);
+  assert.match(mainLogA, /Tunnel check #2\/3 failed/);
+  assert.match(mainLogA, /Tunnel recovered on check #3/);
+
+  // 3. Zombie HTTP/2 returning 530 despite live process & readyConnections=4 -> 3 consecutive strikes -> kill & reconnect!
+  let zombieStatus = 530;
+  const pubSrvB = await startTestHttpServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(zombieStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: zombieStatus === 200 }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const dirB = await temporary(t);
+  const mgrB = new RuntimeManager(root, {
+    dataDir: dirB,
+    tunnelWatchdogIntervalMs: 5000,
+    tunnelWatchdogFastRetryDelaysMs: [35, 45],
+    tunnelWatchdogProbeTimeoutMs: 400,
+    tunnelWatchdogMetricsTimeoutMs: 400,
+    reconnectDelaysMs: [30, 60],
+    hasActiveTunInterface: () => false,
+  });
+  t.after(() => mgrB.dispose());
+
+  const staleChildB = spawn(process.execPath, ["-e", sleeperScript], { stdio: "ignore", windowsHide: true });
+  t.after(() => { try { if (isPidAlive(staleChildB.pid)) staleChildB.kill("SIGKILL"); } catch {} });
+  staleChildB._cfMetricsOrigin = metricsSrvA.origin;
+  mgrB._registerTunnelChild(staleChildB);
+  mgrB.settings.connectionMode = "tunnel";
+  mgrB.settings.tunnelProvider = "cloudflare_auth";
+  mgrB.activeProvider = "cloudflare_auth";
+  mgrB.phase = "connected";
+  mgrB.publicOrigin = pubSrvB.origin;
+  mgrB.sessionPort = pubSrvB.port;
+  mgrB.sessionSecret = "secret-b";
+
+  let rebuildCountB = 0;
+  mgrB.connectAndVerifyTunnel = async (_provider, gen) => {
+    rebuildCountB += 1;
+    zombieStatus = 200;
+    const freshChild = spawn(process.execPath, ["-e", sleeperScript], { stdio: "ignore", windowsHide: true });
+    t.after(() => { try { if (isPidAlive(freshChild.pid)) freshChild.kill("SIGKILL"); } catch {} });
+    freshChild._cfMetricsOrigin = metricsSrvA.origin;
+    if (mgrB.generation === gen) {
+      mgrB._registerTunnelChild(freshChild);
+    }
+    return pubSrvB.origin;
+  };
+  mgrB.notifyBackendReload = async () => true;
+
+  await mgrB.triggerTunnelHealthCheck("power_resume");
+  assert.equal(await waitUntil(() => !isPidAlive(staleChildB.pid), 4000), true, "Stale zombie child must be killed after 3 strikes");
+  assert.equal(
+    await waitUntil(() => rebuildCountB >= 1 && mgrB.phase === "connected" && Boolean(mgrB.tunnelWatchdogTimer), 4000),
+    true,
+    "Self-heal reconnect must restore connected phase and re-arm watchdog"
+  );
+  const mainLogB = await readFile(mgrB.mainLogPath, "utf8");
+  assert.match(mainLogB, /trigger=power_resume/);
+  assert.match(mainLogB, /Tunnel confirmed dead after 3\/3 consecutive checks/);
+
+  // 4. Free temporary tunnel protection (cloudflare_quick & tunnl_gg): 429 & transient timeout/jitter never mis-kill;
+  //    only readyConnections===0 or 3 consecutive 530 triggers conservative rebuild.
+  let quickMetricsReady = 2;
+  let quickPublicMode = "429"; // "429" | "timeout" | "502" | "530" | "200"
+  const quickMetricsSrv = await startTestHttpServer((req, res) => {
+    if (req.url === "/ready") {
+      res.writeHead(quickMetricsReady > 0 ? 200 : 503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: quickMetricsReady > 0 ? 200 : 503, readyConnections: quickMetricsReady }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const quickPubSrv = await startTestHttpServer((req, res) => {
+    if (req.url !== "/health") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (quickPublicMode === "timeout") {
+      return; // intentionally hang past probeTimeoutMs
+    }
+    const statusMap = { "429": 429, "502": 502, "530": 530, "200": 200 };
+    const code = statusMap[quickPublicMode] || 200;
+    res.writeHead(code, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: code === 200 }));
+  });
+
+  const dirQ = await temporary(t);
+  const mgrQ = new RuntimeManager(root, {
+    dataDir: dirQ,
+    tunnelWatchdogQuickIntervalMs: 8000,
+    tunnelWatchdogQuickFastRetryDelaysMs: [50, 60],
+    tunnelWatchdogProbeTimeoutMs: 120,
+    tunnelWatchdogMetricsTimeoutMs: 250,
+    hasActiveTunInterface: () => false,
+  });
+  t.after(() => mgrQ.dispose());
+  let quickReconnects = 0;
+  mgrQ.scheduleTunnelReconnect = () => {
+    quickReconnects += 1;
+  };
+  const quickChild = spawn(process.execPath, ["-e", sleeperScript], { stdio: "ignore", windowsHide: true });
+  t.after(() => { try { if (isPidAlive(quickChild.pid)) quickChild.kill("SIGKILL"); } catch {} });
+  quickChild._cfMetricsOrigin = quickMetricsSrv.origin;
+  mgrQ._registerTunnelChild(quickChild);
+  mgrQ.settings.connectionMode = "tunnel";
+  mgrQ.settings.tunnelProvider = "cloudflare_quick";
+  mgrQ.activeProvider = "cloudflare_quick";
+  mgrQ.phase = "connected";
+  mgrQ.publicOrigin = quickPubSrv.origin;
+
+  // 429 ignored
+  const q429 = await mgrQ.triggerTunnelHealthCheck("periodic");
+  assert.equal(q429.ok, true);
+  assert.equal(q429.rateLimited, true);
+  assert.equal(mgrQ.tunnelWatchdogConsecutiveFailures, 0);
+
+  // Timeout ignored while readyConnections > 0
+  quickPublicMode = "timeout";
+  const qTimeout = await mgrQ.triggerTunnelHealthCheck("periodic");
+  assert.equal(qTimeout.ok, true);
+  assert.equal(qTimeout.jitterIgnored, true);
+  assert.equal(mgrQ.tunnelWatchdogConsecutiveFailures, 0);
+
+  // Transient 502 ignored while readyConnections > 0
+  quickPublicMode = "502";
+  const q502 = await mgrQ.triggerTunnelHealthCheck("periodic");
+  assert.equal(q502.ok, true);
+  assert.equal(q502.jitterIgnored, true);
+  assert.equal(quickReconnects, 0);
+  assert.equal(isPidAlive(quickChild.pid), true);
+
+  // Metrics readyConnections === 0 across 3 conservative checks -> triggers kill & reconnect!
+  quickMetricsReady = 0;
+  const qZero1 = await mgrQ.triggerTunnelHealthCheck("periodic");
+  assert.equal(qZero1.ok, false);
+  assert.equal(qZero1.nextDelayMs, 50);
+  assert.equal(await waitUntil(() => quickReconnects === 1 && !isPidAlive(quickChild.pid), 4000), true);
+
+  // Free SSH tunnel (tunnl_gg / localhost_run): 429 exempt, unlock_screen skipped, power_resume 3-strike heals
+  let sshStatus = 429;
+  const sshSrv = await startTestHttpServer((req, res) => {
+    if (req.url === "/health") {
+      res.writeHead(sshStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: sshStatus === 200 }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const dirS = await temporary(t);
+  const mgrS = new RuntimeManager(root, {
+    dataDir: dirS,
+    tunnelWatchdogSshIntervalMs: 12000,
+    tunnelWatchdogQuickFastRetryDelaysMs: [40, 50],
+    tunnelWatchdogProbeTimeoutMs: 300,
+    hasActiveTunInterface: () => false,
+  });
+  t.after(() => mgrS.dispose());
+  let sshReconnects = 0;
+  mgrS.scheduleTunnelReconnect = () => {
+    sshReconnects += 1;
+  };
+  const sshChild = spawn(process.execPath, ["-e", sleeperScript], { stdio: "ignore", windowsHide: true });
+  t.after(() => { try { if (isPidAlive(sshChild.pid)) sshChild.kill("SIGKILL"); } catch {} });
+  mgrS._registerTunnelChild(sshChild);
+  mgrS.settings.connectionMode = "tunnel";
+  mgrS.settings.tunnelProvider = "tunnl_gg";
+  mgrS.activeProvider = "tunnl_gg";
+  mgrS.phase = "connected";
+  mgrS.publicOrigin = sshSrv.origin;
+
+  const sshUnlock = await mgrS.triggerTunnelHealthCheck("unlock_screen");
+  assert.equal(sshUnlock.checked, false);
+  assert.equal(sshUnlock.reason, "unlock_screen_skipped_for_free_ssh");
+
+  const ssh429 = await mgrS.triggerTunnelHealthCheck("power_resume");
+  assert.equal(ssh429.ok, true);
+  assert.equal(ssh429.rateLimited, true);
+  assert.equal(sshReconnects, 0);
+
+  sshStatus = 502;
+  await mgrS.triggerTunnelHealthCheck("power_resume");
+  assert.equal(await waitUntil(() => sshReconnects === 1 && !isPidAlive(sshChild.pid), 4000), true);
+
+  // 5. Generation switch / stopSession mid-recheck prevents stale reconnect & clears timers
+  const dirG = await temporary(t);
+  const mgrG = new RuntimeManager(root, {
+    dataDir: dirG,
+    tunnelWatchdogIntervalMs: 5000,
+    tunnelWatchdogFastRetryDelaysMs: [60, 60],
+    tunnelWatchdogProbeTimeoutMs: 300,
+    hasActiveTunInterface: () => false,
+  });
+  t.after(() => mgrG.dispose());
+  let staleReconnects = 0;
+  mgrG.scheduleTunnelReconnect = () => {
+    staleReconnects += 1;
+  };
+  mgrG.settings.connectionMode = "tunnel";
+  mgrG.settings.tunnelProvider = "frp_custom";
+  mgrG.activeProvider = "frp_custom";
+  mgrG.phase = "connected";
+  mgrG.publicOrigin = pubSrvB.origin;
+  zombieStatus = 530;
+
+  const gRes1 = await mgrG.triggerTunnelHealthCheck("periodic");
+  assert.equal(gRes1.ok, false);
+  assert.equal(gRes1.action, "recheck_scheduled");
+  await mgrG.stopSession();
+  await delay(200);
+  assert.equal(staleReconnects, 0, "stopSession/generation bump must cancel pending fast rechecks");
+  assert.equal(mgrG.tunnelWatchdogTimer, null);
+
+  // 6. Exponential backoff with +-20% jitter, exhaustion -> FAULT (error), and power_resume reset
+  const dirJ = await temporary(t);
+  const mgrJ = new RuntimeManager(root, {
+    dataDir: dirJ,
+    reconnectDelaysMs: [100, 200, 400],
+    reconnectJitterRatio: 0.2,
+  });
+  t.after(() => mgrJ.dispose());
+  mgrJ.settings.connectionMode = "tunnel";
+  mgrJ.settings.tunnelProvider = "cloudflare_auth";
+  mgrJ.activeProvider = "cloudflare_auth";
+  mgrJ.sessionPort = pubSrvB.port;
+  mgrJ.sessionSecret = "secret-j";
+  mgrJ.generation = 1;
+
+  const origSetTimeout = globalThis.setTimeout;
+  mgrJ.scheduleTunnelReconnect(1, "cloudflare_auth", "jitter test");
+  assert.equal(mgrJ.phase, "connecting");
+  assert.equal(mgrJ.reconnectAttempt, 1);
+  assert.equal(mgrJ.getSnapshot().reconnectState?.maxAttempts, 3);
+  clearTimeout(mgrJ.reconnectTimer);
+  mgrJ.reconnectTimer = null;
+
+  // Verify handlePowerResume resets high backoff attempt (3 -> 0 -> 1) when waiting on reconnectTimer
+  mgrJ.reconnectAttempt = 4;
+  mgrJ.reconnectTimer = origSetTimeout(() => {}, 60000);
+  mgrJ.reconnectTimer.unref?.();
+  const wakeReset = await mgrJ.handlePowerResume("power_resume");
+  assert.equal(wakeReset.resetBackoff, true);
+  assert.equal(mgrJ.reconnectAttempt, 1);
+  clearTimeout(mgrJ.reconnectTimer);
+  mgrJ.reconnectTimer = null;
+
+  // Verify +-20% jitter stays within bounds across samples and exhausting attempts transitions to FAULT ("error")
+  const realRandom = Math.random;
+  try {
+    Math.random = () => 0; // -20%
+    mgrJ.reconnectAttempt = 0;
+    mgrJ.scheduleTunnelReconnect(1, "cloudflare_auth", "min jitter");
+    const minLog = await readFile(mgrJ.mainLogPath, "utf8");
+    assert.match(minLog, /base=100ms, wait=80ms/);
+    clearTimeout(mgrJ.reconnectTimer);
+    mgrJ.reconnectTimer = null;
+
+    Math.random = () => 1; // +20%
+    mgrJ.reconnectAttempt = 1;
+    mgrJ.scheduleTunnelReconnect(1, "cloudflare_auth", "max jitter");
+    const maxLog = await readFile(mgrJ.mainLogPath, "utf8");
+    assert.match(maxLog, /base=200ms, wait=240ms/);
+    clearTimeout(mgrJ.reconnectTimer);
+    mgrJ.reconnectTimer = null;
+
+    mgrJ.reconnectAttempt = 3;
+    mgrJ.scheduleTunnelReconnect(1, "cloudflare_auth", "exhausted");
+    assert.equal(mgrJ.phase, "error");
+    assert.equal(mgrJ.computeTrayLevel(), "error");
+    assert.equal(mgrJ.reconnectAttempt, 0);
+  } finally {
+    Math.random = realRandom;
+  }
+
+  // 7. Verify desktop/main.cjs powerMonitor hooks, localhost_run ServerAliveCountMax, DESIGN.md tri-state UI, and copy.js zh/en/ja
+  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+  assert.match(mainSrc, /\bpowerMonitor\b/);
+  assert.match(mainSrc, /powerMonitor\.on\(["']resume["']/);
+  assert.match(mainSrc, /powerMonitor\.on\(["']unlock-screen["']/);
+  assert.match(mainSrc, /handlePowerResume/);
+  assert.match(mainSrc, /cleanupPowerMonitorEvents/);
+
+  const rmSrc = await readFile(path.join(root, "desktop", "runtime-manager.cjs"), "utf8");
+  assert.match(rmSrc, /"ServerAliveCountMax=3"/);
+
+  const appSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.match(appSrc, /isWatchdogSyncing/);
+  assert.match(appSrc, /--hg-warn/);
+  assert.match(appSrc, /--hg-err/);
+  assert.match(appSrc, /dCopy\.connect\.watchdogRecheck/);
+  assert.match(appSrc, /dCopy\.connect\.reconnecting/);
+
+  const { getUiCopy } = await import("../src/ui/copy.js");
+  for (const lang of ["zh", "en", "ja"]) {
+    const c = getUiCopy(lang);
+    assert.ok(c.desktop.connect.watchdogRecheck.includes("{strike}"));
+    assert.ok(c.desktop.connect.reconnecting.includes("{attempt}"));
+    assert.ok(c.desktop.connect.reconnectExhausted.includes("{max}"));
+  }
+});
+
+
 
 
 
