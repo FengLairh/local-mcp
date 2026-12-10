@@ -399,6 +399,47 @@ function consumeReconnectMarker(dataDir, maxAgeMs = 180_000) {
   }
 }
 
+function getPostUpdateMarkerPath(dataDir) {
+  return path.join(dataDir, ".mcp-artifacts", "post-update-state.json");
+}
+
+function writePostUpdateMarker(dataDir, { targetVersion = "", showWindow = false } = {}) {
+  if (!dataDir) return;
+  try {
+    const markerPath = getPostUpdateMarkerPath(dataDir);
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(
+      markerPath,
+      JSON.stringify({
+        targetVersion: String(targetVersion || "").trim(),
+        showWindow: Boolean(showWindow),
+        createdAt: Date.now(),
+      }),
+      "utf8"
+    );
+  } catch {}
+}
+
+function consumePostUpdateMarker(dataDir, maxAgeMs = 600_000) {
+  if (!dataDir) return null;
+  const markerPath = getPostUpdateMarkerPath(dataDir);
+  try {
+    if (!fs.existsSync(markerPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+    fs.rmSync(markerPath, { force: true });
+    const ts = Number(raw?.createdAt) || 0;
+    if (ts <= 0 || Date.now() - ts > maxAgeMs) return null;
+    return {
+      targetVersion: String(raw?.targetVersion || "").trim(),
+      showWindow: Boolean(raw?.showWindow),
+      createdAt: ts,
+    };
+  } catch {
+    try { fs.rmSync(markerPath, { force: true }); } catch {}
+    return null;
+  }
+}
+
 function buildWindowsSilentUpdateScript() {
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
@@ -519,11 +560,11 @@ function buildWindowsSilentUpdateScript() {
     "      $relaunchArgs = @()",
     "      if ($argsJson) { $relaunchArgs = @($argsJson | ConvertFrom-Json) }",
     "      if ($relaunchArgs.Count -gt 0) {",
-    "        Start-Process -FilePath $targetExe -ArgumentList $relaunchArgs",
+    "        Start-Process -FilePath $targetExe -ArgumentList $relaunchArgs -WindowStyle Normal",
     "      } else {",
-    "        Start-Process -FilePath $targetExe",
+    "        Start-Process -FilePath $targetExe -WindowStyle Normal",
     "      }",
-    "      Write-UpdLog \"[relaunch] launched $targetExe\"",
+    "      Write-UpdLog \"[relaunch] launched $targetExe args=$($relaunchArgs -join ' ')\"",
     "    } else {",
     "      Write-UpdLog \"[relaunch] skipped because LocalMCP is already running\"",
     "    }",
@@ -639,9 +680,9 @@ function buildWindowsPortableUpdateScript() {
     "  $relaunchArgs = @()",
     "  if ($argsJson) { $relaunchArgs = @($argsJson | ConvertFrom-Json) }",
     "  if ($relaunchArgs.Count -gt 0) {",
-    "    Start-Process -FilePath $targetExe -ArgumentList $relaunchArgs",
+    "    Start-Process -FilePath $targetExe -ArgumentList $relaunchArgs -WindowStyle Normal",
     "  } else {",
-    "    Start-Process -FilePath $targetExe",
+    "    Start-Process -FilePath $targetExe -WindowStyle Normal",
     "  }",
     "}",
     "if ($env:__MCP_UPD_VBS) { Remove-Item -LiteralPath $env:__MCP_UPD_VBS -Force -ErrorAction SilentlyContinue }",
@@ -1364,6 +1405,8 @@ module.exports = {
   launchMacDmgMoveToApplications,
   writeReconnectMarker,
   consumeReconnectMarker,
+  writePostUpdateMarker,
+  consumePostUpdateMarker,
   spawnDetachedWindowsPsScript,
   buildWindowsSilentUpdateScript,
   launchWindowsSilentInstaller,

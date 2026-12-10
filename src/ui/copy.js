@@ -723,6 +723,12 @@ const ZH_COPY = Object.freeze({
       title: "本地端口已自动切换",
       body: "原本地端口 {previousPort} 已被其他程序占用，已自动切换至 {nextPort}；若在本地 AI 客户端配置过固定本地地址，请同步更新。",
     },
+    updateSystemNotice: {
+      startingTitle: "正在后台静默更新至 v{ver}",
+      startingBody: "安装约需 30–60 秒，完成后将自动重启。",
+      completedTitle: "已更新至 v{ver}",
+      completedBody: "应用已自动重启，点击通知打开主窗口。",
+    },
     toolNames: {
       computer_status: "本机状态",
       list_roots: "授权目录",
@@ -1478,6 +1484,12 @@ const EN_COPY = Object.freeze({
       title: "Local Port Switched Automatically",
       body: "Local port {previousPort} is occupied by another program and has been switched to {nextPort}. Update any fixed local URL configured in your local AI clients.",
     },
+    updateSystemNotice: {
+      startingTitle: "Updating to v{ver}",
+      startingBody: "Installing silently in the background (30-60s). LocalMCP will relaunch automatically.",
+      completedTitle: "Updated to v{ver}",
+      completedBody: "LocalMCP has relaunched. Click to open the main window.",
+    },
     toolNames: {
       computer_status: "System Status",
       list_roots: "List Roots",
@@ -2232,6 +2244,12 @@ const JA_COPY = Object.freeze({
     localPortChangedNotice: {
       title: "ローカルポートを自動切り替えしました",
       body: "元のローカルポート {previousPort} が他のアプリに使用中のため {nextPort} に切り替えました。ローカル AI クライアントに固定 URL を設定している場合はあわせて更新してください。",
+    },
+    updateSystemNotice: {
+      startingTitle: "v{ver} へバックグラウンド更新中",
+      startingBody: "インストールには 30〜60 秒ほどかかります。完了後に自動再起動します。",
+      completedTitle: "v{ver} へ更新しました",
+      completedBody: "再起動が完了しました。クリックしてメインウィンドウを開きます。",
     },
     toolNames: {
       computer_status: "システム状態",

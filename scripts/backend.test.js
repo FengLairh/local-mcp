@@ -1084,6 +1084,18 @@ test("silent single-user updater handoff covers Windows /S user-dir, legacy take
   assert.equal(spawned[0].cmd, "wscript.exe");
   assert.equal(spawned[0].opts.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE, undefined);
   assert.ok((await stat(winRes.vbsPath)).isFile());
+  assert.match(await readFile(winRes.scriptPath, "utf8"), /-WindowStyle Normal/);
+  hu.writePostUpdateMarker(dir, { targetVersion: "0.2.7", showWindow: true });
+  const postMarker = hu.consumePostUpdateMarker(dir);
+  assert.equal(postMarker?.targetVersion, "0.2.7");
+  assert.equal(postMarker?.showWindow, true);
+  assert.equal(hu.consumePostUpdateMarker(dir), null);
+  const { getUiCopy } = await import("../src/ui/copy.js");
+  for (const locale of ["zh", "en", "ja"]) {
+    const notice = getUiCopy(locale).desktop.updateSystemNotice;
+    assert.ok(notice?.startingTitle?.includes("{ver}"));
+    assert.ok(notice?.completedTitle?.includes("{ver}"));
+  }
   const winMsiRes = hu.launchWindowsSilentInstaller({
     installerPath: path.join(dir, "LocalMCP-win-x64.msi"),
     currentPid: 42425,

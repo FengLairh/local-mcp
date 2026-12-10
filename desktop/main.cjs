@@ -54,6 +54,7 @@ const {
   cleanupLegacyHotUpdateArtifacts,
   cleanupLegacyNsisUserInstall,
   cleanupLegacyProgramFilesInstall,
+  consumePostUpdateMarker,
   consumeReconnectMarker,
   ejectMountedLocalMcpDmgs,
   healWindowsInstalledShortcuts,
@@ -68,6 +69,7 @@ const {
   launchWindowsUninstallScript,
   resolveMacAppBundlePath,
   resolveMacDmgVolumePath,
+  writePostUpdateMarker,
   writeReconnectMarker,
 } = require("./hot-updater.cjs");
 
@@ -431,7 +433,11 @@ class McpDesktopApplication {
     } catch {}
     this.registerIpcHandlers();
     this.bindRuntimeEvents();
-    const forceVisible = IS_SHOW_WINDOW || (IS_HOT_RELAUNCH && !IS_SILENT_LAUNCH);
+    const postUpdate = consumePostUpdateMarker(this.runtimePaths.dataDir);
+    const forceVisible =
+      IS_SHOW_WINDOW ||
+      (IS_HOT_RELAUNCH && !IS_SILENT_LAUNCH) ||
+      Boolean(postUpdate?.showWindow);
     const silent = !forceVisible && (IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup));
     const lightweight = this.runtime.settings.lightweightModeOnClose !== false;
     if (forceVisible || !silent || IS_SMOKE_TEST || !lightweight) {
@@ -496,6 +502,19 @@ class McpDesktopApplication {
       const shouldReconnect = IS_RECONNECT_ONCE || consumeReconnectMarker(this.runtimePaths.dataDir);
       if (this.runtime.settings.autoConnect || shouldReconnect) {
         void this.runtime.startSession();
+      }
+      if (postUpdate) {
+        const ver = this.runtime.appVersion || postUpdate.targetVersion || "";
+        const copy = this.getTrayCopy(this.runtime.getSnapshot());
+        const notice = copy?.desktop?.updateSystemNotice || {
+          completedTitle: "已更新至 v{ver}",
+          completedBody: "应用已自动重启，点击通知打开主窗口。",
+        };
+        this.showSystemNotice({
+          title: String(notice.completedTitle || "").replace(/\{ver\}/g, ver),
+          body: String(notice.completedBody || "").replace(/\{ver\}/g, ver),
+          onClick: () => this.showMainWindow(),
+        });
       }
       this.syncAutoUpdateTimers({ runInitial: true });
     }
@@ -940,6 +959,11 @@ class McpDesktopApplication {
             try { app.focus({ steal: true }); } catch {}
           }
         }
+        if (process.platform === "win32" && forceShow) {
+          try {
+            win.setAlwaysOnTop(true);
+          } catch {}
+        }
         if (shouldStartMaximized) {
           win.maximize();
           if (!win.isVisible()) win.show();
@@ -947,6 +971,16 @@ class McpDesktopApplication {
           win.show();
         }
         win.focus();
+        if (process.platform === "win32" && forceShow) {
+          const dropTop = setTimeout(() => {
+            if (!win.isDestroyed()) {
+              try {
+                win.setAlwaysOnTop(false);
+              } catch {}
+            }
+          }, 180);
+          dropTop.unref?.();
+        }
         this.syncAdaptiveZoom(win);
         this.emitWindowActivity({
           focused: win.isFocused(),
@@ -1244,6 +1278,35 @@ async function doOpenDir(){
     this.tray.on("click", () => this.showMainWindow());
     this.tray.on("double-click", () => this.showMainWindow());
     this.rebuildTrayMenu(snap);
+  }
+
+  showSystemNotice({ title, body, silent = false, onClick = null } = {}) {
+    if (IS_SMOKE_TEST || !title) return;
+    try {
+      if (Notification?.isSupported?.()) {
+        const n = new Notification({
+          title: String(title),
+          body: String(body || ""),
+          silent: Boolean(silent),
+        });
+        if (typeof onClick === "function") {
+          n.on("click", () => {
+            try {
+              onClick();
+            } catch {}
+          });
+        }
+        n.show();
+        return;
+      }
+      if (process.platform === "win32" && typeof this.tray?.displayBalloon === "function") {
+        this.tray.displayBalloon({
+          iconType: "info",
+          title: String(title),
+          content: String(body || ""),
+        });
+      }
+    } catch {}
   }
 
   getTrayCopy(snapshot) {
@@ -1550,17 +1613,38 @@ async function doOpenDir(){
 
   async launchPreparedFullUpdate({ prep = null, forceSilent = false } = {}) {
     const prepared = prep || (await this.runtime.downloadAndPrepareUpdate());
+    const targetVersion = String(
+      prepared?.version || this.runtime.updateInfo?.latestVersion || ""
+    ).trim();
     const relaunchArgs = ["--hot-relaunch", forceSilent ? "--silent" : "--show-window"];
     if (this.runtime.phase === "connected") {
       relaunchArgs.push("--reconnect-once");
       writeReconnectMarker(this.runtimePaths.dataDir);
     }
+    writePostUpdateMarker(this.runtimePaths.dataDir, {
+      targetVersion,
+      showWindow: !forceSilent,
+    });
+    const notifyUpdateStart = () => {
+      if (!targetVersion) return;
+      const copy = this.getTrayCopy(this.runtime.getSnapshot());
+      const notice = copy?.desktop?.updateSystemNotice || {
+        startingTitle: "正在后台静默更新至 v{ver}",
+        startingBody: "安装约需 30–60 秒，完成后将自动重启。",
+      };
+      this.showSystemNotice({
+        title: String(notice.startingTitle || "").replace(/\{ver\}/g, targetVersion),
+        body: String(notice.startingBody || "").replace(/\{ver\}/g, targetVersion),
+        silent: true,
+      });
+    };
 
     if (
       process.platform === "win32" &&
       (prepared.ext === ".exe" || prepared.ext === ".msi") &&
       this.runtimePaths.mode === "installed"
     ) {
+      notifyUpdateStart();
       launchWindowsSilentInstaller({
         installerPath: prepared.installerPath,
         currentPid: process.pid,
@@ -1578,6 +1662,7 @@ async function doOpenDir(){
       prepared.ext === ".zip" &&
       this.runtimePaths.mode === "portable"
     ) {
+      notifyUpdateStart();
       launchWindowsPortableUpdater({
         zipPath: prepared.installerPath,
         currentPid: process.pid,
@@ -1600,6 +1685,7 @@ async function doOpenDir(){
     if (process.platform === "darwin" && prepared.ext === ".zip") {
       const appBundlePath = resolveMacAppBundlePath(process.execPath);
       if (appBundlePath) {
+        notifyUpdateStart();
         launchMacSilentInstaller({
           zipPath: prepared.installerPath,
           currentPid: process.pid,
