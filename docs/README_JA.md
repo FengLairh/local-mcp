@@ -52,31 +52,10 @@
 | Windows x64 | ポータブル版（ZIP） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | ディスクイメージ（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択するか、下のワンライン導入コマンドをご利用ください（隔離属性を自動解除します）。
->
-> 過去バージョンおよび `SHA256SUMS.txt` は [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) をご確認ください。
+> macOS 初回起動時に未署名の警告が表示された場合は、「システム設定 → プライバシーとセキュリティ」から「このまま開く」を選択してください。過去バージョンと `SHA256SUMS.txt` は [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) をご確認ください。
 
-#### ワンライン高速インストール（レジューム対応・SHA-256 検証・自動サイレント導入）
-
-```powershell
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex
-```
-
-```bash
-# macOS (Apple Silicon)
-curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
-```
-
-#### AI Agent に自動導入・設定を任せる（Claude Code / Codex / Cursor / Antigravity へ貼り付け）
-
-```text
-https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を読み込み、手順に従ってこの端末へ LocalMCP を自動インストール・起動・設定してください（下に VPS または FRP 情報を追記した場合は、カスタム FRP 公開トンネルもあわせて設定してください）：
-```
-
-### CLI 版
-
-デスクトップ版インストーラー（MSI / DMG）には Electron 45.6 / Node 24.23 が同梱されており、別途 Node.js を導入する必要はありません。CLI / `npx localmcp-cli` のみシステム **Node.js >= 24** が必要です（`npx localmcp-cli` で起動、スマホ・タブレット対応コンソールの URL 表示は `npx localmcp-cli ui`）。
+- **AI Agent 自動導入**：Claude Code / Codex / Cursor / Antigravity に [AGENT_SETUP.md](AGENT_SETUP.md) を読み込ませると、導入・起動・カスタム FRP 設定まで自動で完了します。
+- **CLI 版（サーバー・ヘッドレス向け）**：**Node.js >= 24** が必要です。`npm i -g localmcp-cli` 後に `localmcp` で起動します。`status` / `ui` / `stop` や自動起動の詳細は [CLI ガイド](CLI.md) をご覧ください。
 
 <br>
 

@@ -52,31 +52,10 @@
 | Windows x64 | 绿色便携版（解压即用） | [LocalMCP-win-x64-portable.zip](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64-portable.zip) |
 | macOS Apple Silicon (M1–M4) | 安装镜像（DMG） | [LocalMCP-mac-arm64.dmg](https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.dmg) |
 
-> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可，或直接使用下方一行命令安装（自动清除隔离属性）。
->
-> 历史版本与校验文件 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
+> macOS 首次启动如遇未签名提示，在「系统设置 → 隐私与安全性」点击「仍要打开」即可；历史版本与 `SHA256SUMS.txt` 见 [GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest)。
 
-#### 一行命令极速安装（自动断点续传下载 + SHA-256 校验 + 静默安装启动）
-
-```powershell
-# Windows (PowerShell)
-irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex
-```
-
-```bash
-# macOS (Apple Silicon)
-curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash
-```
-
-#### 复制提示词交给 AI Agent 自动安装配置（粘贴到 Claude Code / Codex / Cursor / Antigravity）
-
-```text
-请阅读 https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md 并按规范在本机自动安装、启动与配置 LocalMCP（如我在下方补充了 VPS 或 FRP 信息，请一并配置自定义 FRP 固定公网通道）：
-```
-
-### 命令行（CLI）
-
-桌面安装包（MSI / DMG）已内置 Electron 45.6 / Node 24.23，无需用户单独安装 Node。仅命令行 / `npx localmcp-cli` 需要系统 **Node.js >= 24**：直接运行 `npx localmcp-cli` 启动服务，执行 `npx localmcp-cli ui` 输出手机 / 平板 / PC 自适应遥控工作台地址。
+- **AI Agent 自动安装**：让 Claude Code / Codex / Cursor / Antigravity 阅读 [AGENT_SETUP.md](AGENT_SETUP.md) 自动完成安装、启动与自定义 FRP 配置。
+- **命令行（CLI）**：服务器或无头模式需 **Node.js >= 24**，执行 `npm i -g localmcp-cli` 后运行 `localmcp` 启动，完整运维命令（`status` / `ui` / `stop` / 开机自启）见 [CLI 使用指南](CLI.md)。
 
 <br>
 
