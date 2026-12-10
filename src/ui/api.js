@@ -1,19 +1,105 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { createReadStream, readFileSync } from "node:fs";
+import { open, readdir, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { discoverLocalSkills } from "../core/context-discovery.js";
+import { isPathInside } from "../core/config.js";
 import { sendJson } from "../core/protocol.js";
 import { getUiCopy } from "./copy.js";
 import { renderQrSvg } from "./qr.js";
 import { createSessionController } from "./sessions.js";
+import { createShellManager } from "./shell-manager.js";
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(UI_DIR, "public");
 const COOKIE_NAME = "lmcp_ui_sess";
-const COOKIE_TTL_SECONDS = 7 * 24 * 3600;
-const LOGIN_WINDOW_MS = 5 * 60 * 1000;
+const COOKIE_TTL_SECONDS = 30 * 24 * 3600;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
+const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES = 5 * 1024 * 1024;
+const MAX_DIFF_CHARS = 160 * 1024;
+
+const SAFE_INLINE_IMAGE_MIME = Object.freeze({
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+});
+
+function extractSecretFromInput(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      const parsed = new URL(trimmed);
+      const fromQuery =
+        parsed.searchParams.get("secret-key") ||
+        parsed.searchParams.get("secret_key") ||
+        parsed.searchParams.get("key");
+      if (fromQuery) return fromQuery.trim();
+      const hashBody = parsed.hash.replace(/^#/, "");
+      if (hashBody) {
+        const hashParams = new URLSearchParams(hashBody);
+        const fromHash =
+          hashParams.get("k") ||
+          hashParams.get("secret-key") ||
+          hashParams.get("key");
+        if (fromHash) return fromHash.trim();
+      }
+    }
+  } catch {}
+  const qMatch = trimmed.match(/(?:^|[?&#])(?:secret-key|secret_key|key|k)=([^&#\s]+)/i);
+  if (qMatch?.[1]) {
+    try {
+      return decodeURIComponent(qMatch[1]).trim();
+    } catch {
+      return qMatch[1].trim();
+    }
+  }
+  return trimmed;
+}
+
+function runGitReadOnly(cwd, args) {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      args,
+      { cwd, timeout: 8000, maxBuffer: 2 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || ""),
+          stderr: String(stderr || ""),
+        });
+      }
+    );
+  });
+}
+
+async function detectBinaryBuffer(filePath, byteLen) {
+  const probeSize = Math.min(byteLen, 8192);
+  if (probeSize <= 0) return false;
+  let fh = null;
+  try {
+    fh = await open(filePath, "r");
+    const buf = Buffer.allocUnsafe(probeSize);
+    const { bytesRead } = await fh.read(buf, 0, probeSize, 0);
+    for (let i = 0; i < bytesRead; i++) {
+      if (buf[i] === 0) return true;
+    }
+    return false;
+  } finally {
+    await fh?.close?.().catch(() => {});
+  }
+}
 
 function safeEqualStr(a, b) {
   const left = Buffer.from(String(a ?? ""), "utf8");
@@ -67,11 +153,21 @@ const SECURITY_HEADERS = {
 };
 
 export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
-  const bootSalt = randomBytes(24).toString("hex");
   const loginFailures = new Map();
   const sseClients = new Map();
   const sessionCtl = createSessionController({ config, agentHub, homeDir });
+  const shellMgr = createShellManager({ config });
   const copyModuleSource = readFileSync(path.join(UI_DIR, "copy.js"));
+  let lastSeenSecretKey = String(config.state.secretKey || "");
+
+  function syncSecretRotationState() {
+    const activeSecret = String(config.state.secretKey || "");
+    if (activeSecret !== lastSeenSecretKey) {
+      lastSeenSecretKey = activeSecret;
+      loginFailures.clear();
+      revokeStaleSseClients();
+    }
+  }
 
   function revokeStaleSseClients() {
     if (sseClients.size === 0) return;
@@ -90,7 +186,11 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     }
   }
 
-  config?.onSecretRotated?.(() => revokeStaleSseClients());
+  config?.onSecretRotated?.(() => {
+    lastSeenSecretKey = String(config.state.secretKey || "");
+    loginFailures.clear();
+    revokeStaleSseClients();
+  });
 
   function requestCopy(req) {
     const acceptLang = String(req.headers["accept-language"] || "").split(",")[0].trim();
@@ -99,7 +199,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
 
   function signSessionToken(expiresAtMs) {
     const payload = String(expiresAtMs);
-    const sig = createHmac("sha256", `${bootSalt}:${config.state.secretKey}`)
+    const sig = createHmac("sha256", `lmcp-ui-session-v2:${config.state.secretKey}`)
       .update(payload)
       .digest("base64url");
     return `${payload}.${sig}`;
@@ -112,7 +212,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     const [expStr, sig] = raw.split(".", 2);
     const exp = Number(expStr);
     if (!Number.isFinite(exp) || exp <= Date.now()) return false;
-    const expected = createHmac("sha256", `${bootSalt}:${config.state.secretKey}`)
+    const expected = createHmac("sha256", `lmcp-ui-session-v2:${config.state.secretKey}`)
       .update(expStr)
       .digest("base64url");
     return safeEqualStr(sig, expected);
@@ -148,8 +248,63 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
   }
 
   sessionCtl.events.on("change", (ev) => broadcastSse(ev));
+  shellMgr.events.on("change", (ev) => broadcastSse(ev));
 
-  // Periodic lightweight pulse so live sessions update timeline/status on connected phones
+  function listEnabledSkills() {
+    const res = discoverLocalSkills({
+      homedir: homeDir || os.homedir(),
+      primarySkillDir: config.state.primarySkillDir || "",
+      disabledSkills: config.state.disabledSkills || [],
+      pinnedSkills: config.state.pinnedSkills || [],
+      maxSkillsPreview: 200,
+      useCache: true,
+    });
+    const list = Array.isArray(res?.skills) ? res.skills : [];
+    const seen = new Set();
+    const out = [];
+    for (const s of list) {
+      if (!s?.name || seen.has(s.name)) continue;
+      seen.add(s.name);
+      out.push({
+        name: s.name,
+        description: s.description || "",
+        path: s.path || "",
+        sourceLabel: s.sourceLabel || "",
+        pinned: Boolean(s.pinned),
+      });
+    }
+    return out;
+  }
+
+  function buildEnhancedPrompt({ prompt, skills, goalMode }) {
+    const basePrompt = String(prompt || "").trim();
+    if (!basePrompt) return "";
+    const parts = [];
+    if (goalMode) {
+      parts.push(
+        "[GOAL MODE]\nWork continuously toward the user's goal: plan, implement, verify with real checks, fix blockers on your own, and summarize concrete verified results before stopping."
+      );
+    }
+    if (Array.isArray(skills) && skills.length > 0) {
+      const available = listEnabledSkills();
+      const byName = new Map(available.map((s) => [s.name.toLowerCase(), s]));
+      const refs = [];
+      for (const rawName of skills.slice(0, 8)) {
+        const key = String(rawName || "").trim().toLowerCase();
+        const found = byName.get(key);
+        if (found) {
+          refs.push(`- ${found.name} (${found.path})${found.description ? `: ${found.description}` : ""}`);
+        }
+      }
+      if (refs.length > 0) {
+        parts.push(`[SKILL REFERENCES]\nRead and follow the referenced SKILL.md instructions before acting:\n${refs.join("\n")}`);
+      }
+    }
+    parts.push(basePrompt);
+    return parts.join("\n\n");
+  }
+
+  // Periodic lightweight pulse so live sessions update timeline/status on connected clients
   const pulseTimer = setInterval(() => {
     if (sseClients.size === 0) return;
     broadcastSse({ type: "pulse", time: new Date().toISOString() });
@@ -163,7 +318,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         ...SECURITY_HEADERS,
         "Content-Type": contentType,
         "Content-Security-Policy":
-          "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+          "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
       });
       res.end(content);
     } catch {
@@ -172,9 +327,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
   }
 
   async function handle(req, res, url) {
+    syncSecretRotationState();
     const pathname = url.pathname;
 
-    // 1. Static Web Cockpit shell (/ui & /ui/*)
+    // 1. Static Web Workbench shell (/ui & /ui/* SPA deep-link routes)
     if (req.method === "GET" || req.method === "HEAD") {
       if (pathname === "/ui" || pathname === "/ui/") {
         serveStaticAsset(res, "index.html", "text/html; charset=utf-8");
@@ -208,6 +364,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         serveStaticAsset(res, "icon.svg", "image/svg+xml; charset=utf-8");
         return true;
       }
+      if (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json)$/i.test(pathname)) {
+        serveStaticAsset(res, "index.html", "text/html; charset=utf-8");
+        return true;
+      }
     }
 
     if (!pathname.startsWith("/api/ui/")) return false;
@@ -224,7 +384,12 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       const now = Date.now();
       const bucket = loginFailures.get(ip);
       if (bucket && bucket.resetAt > now && bucket.count >= LOGIN_MAX_FAILURES) {
-        sendJson(res, 429, { ok: false, error: copy.auth.rateLimited }, SECURITY_HEADERS);
+        sendJson(
+          res,
+          429,
+          { ok: false, error: copy.auth.rateLimited, retryAfterSec: Math.ceil((bucket.resetAt - now) / 1000) },
+          SECURITY_HEADERS
+        );
         return true;
       }
 
@@ -236,7 +401,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         return true;
       }
 
-      const providedKey = String(body.key || "").trim();
+      const providedKey = extractSecretFromInput(body.key || body.url || "");
       const valid =
         (config.state.connectionMode === "local" && auth.isDirectLoopback(req)) ||
         (Boolean(providedKey) && Boolean(config.state.secretKey) && safeEqualStr(providedKey, config.state.secretKey));
@@ -358,6 +523,11 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     if (req.method === "POST" && pathname === "/api/ui/sessions/create") {
       try {
         const body = await readJsonBody(req);
+        const prompt = buildEnhancedPrompt({
+          prompt: body.prompt,
+          skills: body.skills,
+          goalMode: Boolean(body.goalMode),
+        });
         const created = await sessionCtl.createNewSession({
           engine: body.engine,
           project: body.project,
@@ -365,7 +535,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           createProject: Boolean(body.createProject ?? body.create_project),
           gitInit: body.gitInit !== false && body.git_init !== false,
           newSession: body.newSession,
-          prompt: body.prompt,
+          prompt,
         });
         await audit.record({ tool: "ui_session_create", engine: body.engine || "auto", ok: true, authKind: "ui-session" });
         sendJson(res, 200, created, SECURITY_HEADERS);
@@ -378,9 +548,14 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     if (req.method === "POST" && pathname === "/api/ui/sessions/send") {
       try {
         const body = await readJsonBody(req);
+        const prompt = buildEnhancedPrompt({
+          prompt: body.prompt,
+          skills: body.skills,
+          goalMode: Boolean(body.goalMode),
+        });
         const result = await sessionCtl.sendToSession({
           id: String(body.id || ""),
-          prompt: String(body.prompt || ""),
+          prompt,
           forceQueue: Boolean(body.queue),
         });
         await audit.record({ tool: "ui_session_send", ok: true, queued: Boolean(result.queued), authKind: "ui-session" });
@@ -433,6 +608,375 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/skills") {
+      const skills = listEnabledSkills();
+      sendJson(res, 200, { ok: true, count: skills.length, skills }, SECURITY_HEADERS);
+      return true;
+    }
+
+    // 3. Workspace files preview, edit, download & git diff
+    if (req.method === "GET" && pathname === "/api/ui/workspace/files") {
+      try {
+        const rawCwd = String(url.searchParams.get("cwd") || "").trim();
+        const rawSub = String(url.searchParams.get("sub") || "").trim();
+        if (!rawCwd) {
+          sendJson(res, 400, { ok: false, error: "Missing cwd" }, SECURITY_HEADERS);
+          return true;
+        }
+        const rootDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+        const targetDir = rawSub
+          ? await config.resolveAllowedPath(path.resolve(rootDir, rawSub), { mustExist: true, accessMode: "read" })
+          : rootDir;
+        if (!isPathInside(rootDir, targetDir)) {
+          sendJson(res, 403, { ok: false, error: "Subpath escapes project root" }, SECURITY_HEADERS);
+          return true;
+        }
+        const dirents = await readdir(targetDir, { withFileTypes: true });
+        const entries = [];
+        for (const d of dirents) {
+          if (d.name === ".env" || d.name.startsWith(".env.")) continue;
+          const full = path.join(targetDir, d.name);
+          const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+          let size = 0;
+          let mtimeMs = 0;
+          try {
+            const st = await stat(full);
+            size = st.size;
+            mtimeMs = st.mtimeMs;
+          } catch {}
+          entries.push({
+            name: d.name,
+            path: full,
+            relPath: rel,
+            kind: d.isDirectory() ? "dir" : "file",
+            size,
+            mtimeMs,
+          });
+        }
+        entries.sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
+          return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+        });
+        const relPath = path.relative(rootDir, targetDir).replace(/\\/g, "/");
+        sendJson(
+          res,
+          200,
+          { ok: true, cwd: rootDir, currentDir: targetDir, relPath, entries: entries.slice(0, 500) },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to list files" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/workspace/file") {
+      try {
+        const rawPath = String(url.searchParams.get("path") || "").trim();
+        if (!rawPath) {
+          sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
+          return true;
+        }
+        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+        const st = await stat(realPath);
+        if (!st.isFile()) {
+          sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);
+          return true;
+        }
+        const name = path.basename(realPath);
+        const ext = path.extname(name).toLowerCase();
+        const downloadUrl = `/api/ui/workspace/download?path=${encodeURIComponent(realPath)}`;
+
+        if (SAFE_INLINE_IMAGE_MIME[ext]) {
+          if (st.size <= MAX_IMAGE_PREVIEW_BYTES) {
+            sendJson(
+              res,
+              200,
+              {
+                ok: true,
+                kind: "image",
+                name,
+                path: realPath,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                previewUrl: `${downloadUrl}&inline=1`,
+                downloadUrl,
+              },
+              SECURITY_HEADERS
+            );
+            return true;
+          }
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              kind: "download",
+              reason: "too_large",
+              name,
+              path: realPath,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              downloadUrl,
+            },
+            SECURITY_HEADERS
+          );
+          return true;
+        }
+
+        if (st.size > MAX_TEXT_PREVIEW_BYTES) {
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              kind: "download",
+              reason: "too_large",
+              name,
+              path: realPath,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              downloadUrl,
+            },
+            SECURITY_HEADERS
+          );
+          return true;
+        }
+
+        const isBinary = await detectBinaryBuffer(realPath, st.size);
+        if (isBinary) {
+          sendJson(
+            res,
+            200,
+            {
+              ok: true,
+              kind: "download",
+              reason: "binary",
+              name,
+              path: realPath,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              downloadUrl,
+            },
+            SECURITY_HEADERS
+          );
+          return true;
+        }
+
+        const content = readFileSync(realPath, "utf8");
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            kind: "text",
+            name,
+            path: realPath,
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            content,
+            editable: Boolean(config.getCapabilities().writes),
+            downloadUrl,
+          },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to read file" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/workspace/file") {
+      try {
+        if (!config.getCapabilities().writes) {
+          sendJson(res, 403, { ok: false, error: "File writes are disabled in LocalMCP permissions." }, SECURITY_HEADERS);
+          return true;
+        }
+        const body = await readJsonBody(req, MAX_TEXT_PREVIEW_BYTES + 16384);
+        const rawPath = String(body.path || "").trim();
+        if (!rawPath || typeof body.content !== "string") {
+          sendJson(res, 400, { ok: false, error: "Missing path or content" }, SECURITY_HEADERS);
+          return true;
+        }
+        const byteLen = Buffer.byteLength(body.content, "utf8");
+        if (byteLen > MAX_TEXT_PREVIEW_BYTES) {
+          sendJson(res, 413, { ok: false, error: "File content exceeds 512 KB edit limit." }, SECURITY_HEADERS);
+          return true;
+        }
+        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: false, accessMode: "write" });
+        await writeFile(realPath, body.content, "utf8");
+        const st = await stat(realPath);
+        await audit.record({ tool: "ui_file_write", path: realPath, bytes: byteLen, ok: true, authKind: "ui-session" });
+        sendJson(
+          res,
+          200,
+          { ok: true, path: realPath, size: st.size, mtimeMs: st.mtimeMs },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to save file" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/workspace/download") {
+      try {
+        const rawPath = String(url.searchParams.get("path") || "").trim();
+        const wantInline = url.searchParams.get("inline") === "1";
+        if (!rawPath) {
+          sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
+          return true;
+        }
+        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+        const st = await stat(realPath);
+        if (!st.isFile()) {
+          sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);
+          return true;
+        }
+        const name = path.basename(realPath);
+        const ext = path.extname(name).toLowerCase();
+        const inlineMime = wantInline ? SAFE_INLINE_IMAGE_MIME[ext] : "";
+        const safeFallbackName = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+        const headers = {
+          ...SECURITY_HEADERS,
+          "Content-Length": String(st.size),
+          "Content-Type": inlineMime || "application/octet-stream",
+          "Content-Disposition": inlineMime
+            ? `inline; filename="${safeFallbackName}"; filename*=UTF-8''${encodeURIComponent(name)}`
+            : `attachment; filename="${safeFallbackName}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        };
+        res.writeHead(200, headers);
+        const stream = createReadStream(realPath);
+        stream.on("error", () => {
+          try { res.end(); } catch {}
+        });
+        stream.pipe(res);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to download file" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/workspace/diff") {
+      try {
+        const rawCwd = String(url.searchParams.get("cwd") || "").trim();
+        if (!rawCwd) {
+          sendJson(res, 400, { ok: false, error: "Missing cwd" }, SECURITY_HEADERS);
+          return true;
+        }
+        const rootDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+        const check = await runGitReadOnly(rootDir, ["rev-parse", "--is-inside-work-tree"]);
+        if (!check.ok || check.stdout.trim() !== "true") {
+          sendJson(res, 200, { ok: true, isGit: false, files: [], unstaged: "", staged: "" }, SECURITY_HEADERS);
+          return true;
+        }
+        const [statusRes, unstagedRes, stagedRes] = await Promise.all([
+          runGitReadOnly(rootDir, ["status", "--porcelain=v1", "-uall"]),
+          runGitReadOnly(rootDir, ["diff", "--no-color"]),
+          runGitReadOnly(rootDir, ["diff", "--cached", "--no-color"]),
+        ]);
+        const files = statusRes.stdout
+          .split(/\r?\n/)
+          .filter((l) => l.length >= 4)
+          .slice(0, 200)
+          .map((line) => ({
+            code: line.slice(0, 2).trim() || "M",
+            path: line.slice(3).trim(),
+          }));
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            isGit: true,
+            cwd: rootDir,
+            files,
+            unstaged: unstagedRes.stdout.slice(0, MAX_DIFF_CHARS),
+            staged: stagedRes.stdout.slice(0, MAX_DIFF_CHARS),
+            truncated: unstagedRes.stdout.length > MAX_DIFF_CHARS || stagedRes.stdout.length > MAX_DIFF_CHARS,
+          },
+          SECURITY_HEADERS
+        );
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to read git diff" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    // 4. Persistent keep-alive Shell endpoints
+    if (req.method === "GET" && pathname === "/api/ui/shell/list") {
+      sendJson(res, 200, { ok: true, shells: shellMgr.listShells() }, SECURITY_HEADERS);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shell/open") {
+      try {
+        const body = await readJsonBody(req);
+        const shell = await shellMgr.openShell({ cwd: body.cwd || "", title: body.title || "" });
+        await audit.record({ tool: "ui_shell_open", cwd: shell.cwd, ok: true, authKind: "ui-session" });
+        sendJson(res, 200, { ok: true, shell }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err.message || "Failed to open shell" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/shell/output") {
+      try {
+        const id = String(url.searchParams.get("id") || "").trim();
+        const since = Number(url.searchParams.get("since") || 0);
+        const data = shellMgr.readOutput(id, since);
+        sendJson(res, 200, { ok: true, ...data }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 404, { ok: false, error: err.message || "Shell not found" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shell/input") {
+      try {
+        const body = await readJsonBody(req);
+        const shell = shellMgr.sendInput(body.id, body.data, { echo: body.echo !== false });
+        sendJson(res, 200, { ok: true, shell }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "Failed to send input" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shell/interrupt") {
+      try {
+        const body = await readJsonBody(req);
+        const shell = shellMgr.interruptShell(body.id);
+        sendJson(res, 200, { ok: true, shell }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "Failed to interrupt shell" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shell/clear") {
+      try {
+        const body = await readJsonBody(req);
+        const shell = shellMgr.clearBuffer(body.id);
+        sendJson(res, 200, { ok: true, shell }, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "Failed to clear shell" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/shell/close") {
+      try {
+        const body = await readJsonBody(req);
+        const result = shellMgr.closeShell(body.id);
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "Failed to close shell" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "GET" && pathname === "/api/ui/qr") {
       const origin = auth.publicOrigin(req);
       const isLocal = config.state.connectionMode === "local";
@@ -465,6 +1009,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
 
   function close() {
     clearInterval(pulseTimer);
+    shellMgr.closeAll();
     sessionCtl.close();
     for (const [res] of sseClients) {
       try { res.end(); } catch {}
@@ -472,5 +1017,5 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
     sseClients.clear();
   }
 
-  return { handle, close, sessionCtl };
+  return { handle, close, sessionCtl, shellMgr };
 }

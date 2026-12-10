@@ -29,6 +29,17 @@ const ICONS = {
   plan: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>`,
   question: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`,
   tool: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`,
+  chevronDown: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="6 9 12 15 18 9"></polyline></svg>`,
+  panelRight: `<svg width="15" height="15" ${ICON_ATTR}><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="15" y1="4" x2="15" y2="20"></line></svg>`,
+  folder: `<svg width="14" height="14" ${ICON_ATTR}><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`,
+  gitBranch: `<svg width="14" height="14" ${ICON_ATTR}><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>`,
+  download: `<svg width="14" height="14" ${ICON_ATTR}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
+  quote: `<svg width="13" height="13" ${ICON_ATTR}><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"></path><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"></path></svg>`,
+  sparkles: `<svg width="13" height="13" ${ICON_ATTR}><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg>`,
+  target: `<svg width="13" height="13" ${ICON_ATTR}><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg>`,
+  refresh: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`,
+  arrowUp: `<svg width="14" height="14" ${ICON_ATTR}><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>`,
+  trash: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 767px)");
@@ -43,6 +54,14 @@ function isTabletViewport() {
 }
 
 const STICKY_BOTTOM_THRESHOLD = 52;
+const DEFAULT_LEFT_W = 308;
+const DEFAULT_RIGHT_W = 400;
+
+function readClampedWidth(key, fallback, min, max) {
+  const n = Number(localStorage.getItem(key));
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
 
 const state = {
   booting: true,
@@ -64,9 +83,20 @@ const state = {
   runningOnly: false,
   searchQuery: "",
   selectedId: "",
+  pendingRoute: null,
   mobileDetailOpen: false,
   tabletDrawerOpen: false,
   pcSidebarCollapsed: false,
+  leftWidth: readClampedWidth("lmcp_ui_left_w", DEFAULT_LEFT_W, 220, 460),
+  rightWidth: readClampedWidth("lmcp_ui_right_w", DEFAULT_RIGHT_W, 300, 680),
+  rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
+  rightTab: localStorage.getItem("lmcp_ui_right_tab") || "files",
+  openCombo: "",
+  comboQuery: "",
+  skills: [],
+  skillsLoaded: false,
+  selectedSkillsBySession: new Map(),
+  goalModeBySession: new Map(),
   activeDetail: null,
   stickyBottom: true,
   userToggledGroups: new Map(), // gKey -> boolean
@@ -74,6 +104,28 @@ const state = {
   draftBySession: new Map(),
   sending: false,
   stopping: false,
+  filesCwd: "",
+  filesSub: "",
+  filesEntries: [],
+  filesLoading: false,
+  filesError: "",
+  openFile: null,
+  fileEditing: false,
+  fileDraft: "",
+  fileSaving: false,
+  diffCwd: "",
+  diffData: null,
+  diffLoading: false,
+  diffError: "",
+  shells: [],
+  activeShellId: "",
+  shellChunksById: new Map(),
+  shellSeqById: new Map(),
+  shellHistory: [],
+  shellHistoryIdx: -1,
+  shellCmdDraft: "",
+  shellLoading: false,
+  quoteText: "",
   showCreateModal: false,
   creating: false,
   createEngine: "",
@@ -91,6 +143,7 @@ const state = {
 let sseSource = null;
 let loadSeq = 0;
 let detailAbort = null;
+let quoteDebounceTimer = null;
 
 function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
@@ -264,15 +317,148 @@ async function apiFetch(url, options = {}) {
   return { status: res.status, ok: res.ok, data };
 }
 
-function extractHashSecret() {
-  const hash = window.location.hash || "";
-  if (!hash.startsWith("#")) return "";
-  const params = new URLSearchParams(hash.slice(1));
-  const key = (params.get("k") || params.get("secret-key") || "").trim();
+function wbCopy() {
+  return UI_COPY.workbench || {};
+}
+
+function formatBytes(n) {
+  const num = Number(n) || 0;
+  if (num < 1024) return `${num} B`;
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`;
+  return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatTokensCompact(n) {
+  const num = Number(n) || 0;
+  if (num <= 0) return "";
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 1000) return `${(num / 1000).toFixed(num >= 100000 ? 0 : 1)}k`;
+  return String(num);
+}
+
+function parseRouteFromPathname(pathname) {
+  const clean = String(pathname || "").replace(/\/+$/, "");
+  let m = clean.match(/^\/ui\/([^/]+)\/session\/([^/]+)$/i);
+  if (!m) {
+    m = clean.match(/^\/ui\/([^/]+)\/session([^/]+)$/i);
+  }
+  if (!m) return null;
+  try {
+    return {
+      engine: decodeURIComponent(m[1]).toLowerCase(),
+      sessionId: decodeURIComponent(m[2]),
+    };
+  } catch {
+    return { engine: m[1].toLowerCase(), sessionId: m[2] };
+  }
+}
+
+function buildSessionUrl(session) {
+  if (!session?.id) return "/ui";
+  const engine = String(session.engine || "").trim() || "session";
+  let rawId = String(session.sessionId || session.id || "").trim();
+  const prefix = `${engine}:`;
+  if (rawId.startsWith(prefix)) rawId = rawId.slice(prefix.length);
+  return `/ui/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;
+}
+
+function syncSessionUrl(session, { replace = false } = {}) {
+  if (!session) return;
+  const targetPath = buildSessionUrl(session);
+  if (window.location.pathname === targetPath) return;
+  try {
+    const fn = replace ? window.history.replaceState : window.history.pushState;
+    fn.call(window.history, { lmcpDetail: session.id }, "", targetPath);
+  } catch {}
+}
+
+function matchSessionForRoute(route, sessions) {
+  if (!route || !Array.isArray(sessions) || sessions.length === 0) return null;
+  const eng = route.engine;
+  const sid = route.sessionId;
+  const composite = `${eng}:${sid}`;
+  return (
+    sessions.find((s) => s.id === composite) ||
+    sessions.find((s) => String(s.engine || "").toLowerCase() === eng && s.sessionId === sid) ||
+    sessions.find((s) => s.id === sid || s.sessionId === sid) ||
+    null
+  );
+}
+
+function extractUrlSecret() {
+  const url = new URL(window.location.href);
+  let key = (
+    url.searchParams.get("secret-key") ||
+    url.searchParams.get("secret_key") ||
+    url.searchParams.get("key") ||
+    ""
+  ).trim();
+  let changed = false;
   if (key) {
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    url.searchParams.delete("secret-key");
+    url.searchParams.delete("secret_key");
+    url.searchParams.delete("key");
+    changed = true;
+  }
+  if (!key && url.hash.startsWith("#")) {
+    const hashParams = new URLSearchParams(url.hash.slice(1));
+    key = (hashParams.get("k") || hashParams.get("secret-key") || hashParams.get("key") || "").trim();
+    if (key) {
+      url.hash = "";
+      changed = true;
+    }
+  }
+  if (changed) {
+    window.history.replaceState(null, "", url.pathname + url.search);
   }
   return key;
+}
+
+function renderAnsiHtml(rawText) {
+  const text = String(rawText || "");
+  const re = /\x1b\[([0-9;]*)m/g;
+  let out = "";
+  let lastIdx = 0;
+  let fg = "";
+  let bold = false;
+  let dim = false;
+
+  const emit = (slice) => {
+    if (!slice) return;
+    const classes = [];
+    if (bold) classes.push("ansi-bold");
+    if (dim) classes.push("ansi-dim");
+    if (fg) classes.push(`ansi-fg-${fg}`);
+    const safe = esc(slice);
+    out += classes.length ? `<span class="${classes.join(" ")}">${safe}</span>` : safe;
+  };
+
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    emit(text.slice(lastIdx, m.index));
+    lastIdx = re.lastIndex;
+    const codes = (m[1] || "0").split(";").map((c) => Number(c || 0));
+    for (const code of codes) {
+      if (code === 0) {
+        fg = "";
+        bold = false;
+        dim = false;
+      } else if (code === 1) {
+        bold = true;
+      } else if (code === 2) {
+        dim = true;
+      } else if (code === 22) {
+        bold = false;
+        dim = false;
+      } else if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+        fg = String(code);
+      } else if (code === 39) {
+        fg = "";
+      }
+    }
+  }
+  emit(text.slice(lastIdx));
+  return out;
 }
 
 /* Mobile VisualViewport & Outer-Scroll Guard (ported from DSH viewport.ts) */
@@ -338,8 +524,23 @@ function bindMobileViewportEngine() {
     { passive: false }
   );
 
-  // Sync mobile hardware Back / edge-swipe with detail screen
-  window.addEventListener("popstate", (ev) => {
+  // Sync browser Back / Forward with deep-link session routes
+  window.addEventListener("popstate", async (ev) => {
+    const parsed = parseRouteFromPathname(window.location.pathname);
+    if (parsed) {
+      const matched = matchSessionForRoute(parsed, state.sessions);
+      if (matched && matched.id !== state.selectedId) {
+        state.selectedId = matched.id;
+        state.stickyBottom = true;
+        state.mobileDetailOpen = true;
+        state.activeDetail = { ...matched, timeline: [] };
+        render();
+        await fetchSessionDetail(matched.id);
+        render();
+        syncRightPanelForSession();
+        return;
+      }
+    }
     if (isPhoneViewport() && state.mobileDetailOpen && !ev.state?.lmcpDetail) {
       state.mobileDetailOpen = false;
       render();
@@ -357,12 +558,15 @@ async function bootstrap() {
   applyTheme(state.theme);
   syncLanguage();
   bindMobileViewportEngine();
+  bindSelectionQuoteEngine();
 
-  const hashKey = extractHashSecret();
-  if (hashKey) {
+  state.pendingRoute = parseRouteFromPathname(window.location.pathname);
+
+  const urlSecret = extractUrlSecret();
+  if (urlSecret) {
     const loginRes = await apiFetch("/api/ui/login", {
       method: "POST",
-      body: JSON.stringify({ key: hashKey }),
+      body: JSON.stringify({ key: urlSecret }),
     });
     if (!loginRes.ok) {
       state.booting = false;
@@ -391,6 +595,9 @@ async function bootstrap() {
   await loadCockpitData({ initial: true });
   state.booting = false;
   render();
+  if (state.rightPanelOpen) {
+    void syncRightPanelForSession({ force: true });
+  }
   startSse();
 }
 
@@ -428,11 +635,23 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId } 
   }
 
   let effectiveTargetId = targetId;
+  if (initial && state.pendingRoute) {
+    const matched = matchSessionForRoute(state.pendingRoute, state.sessions);
+    state.pendingRoute = null;
+    if (matched) {
+      effectiveTargetId = matched.id;
+      state.selectedId = matched.id;
+      state.mobileDetailOpen = true;
+      syncSessionUrl(matched, { replace: true });
+    }
+  }
+
   if (initial && !effectiveTargetId && !isPhoneViewport()) {
     const visible = getFilteredSessions();
     if (visible.length > 0) {
       effectiveTargetId = visible[0].id;
       state.selectedId = effectiveTargetId;
+      syncSessionUrl(visible[0], { replace: true });
     } else if (isTabletViewport()) {
       state.tabletDrawerOpen = true;
     }
@@ -465,6 +684,192 @@ async function fetchSessionDetail(sessionId, parentSeq = loadSeq) {
   }
 }
 
+async function ensureSkillsLoaded() {
+  if (state.skillsLoaded) return;
+  const res = await apiFetch("/api/ui/skills");
+  if (res.ok) {
+    state.skills = Array.isArray(res.data?.skills) ? res.data.skills : [];
+    state.skillsLoaded = true;
+  }
+}
+
+function getActiveWorkspaceCwd() {
+  return state.activeDetail?.cwd || state.allowedRoots[0] || "";
+}
+
+async function loadWorkspaceFiles(cwd, sub = "") {
+  if (!cwd) {
+    state.filesCwd = "";
+    state.filesSub = "";
+    state.filesEntries = [];
+    state.filesError = wbCopy().filesNoCwd || "No workspace directory";
+    patchRightPane();
+    return;
+  }
+  state.filesLoading = true;
+  state.filesError = "";
+  state.filesCwd = cwd;
+  state.filesSub = sub;
+  patchRightPane();
+  const params = new URLSearchParams({ cwd });
+  if (sub) params.set("sub", sub);
+  const res = await apiFetch(`/api/ui/workspace/files?${params.toString()}`);
+  state.filesLoading = false;
+  if (res.ok) {
+    state.filesCwd = res.data.cwd || cwd;
+    state.filesSub = res.data.relPath || "";
+    state.filesEntries = Array.isArray(res.data.entries) ? res.data.entries : [];
+    state.filesError = "";
+  } else {
+    state.filesEntries = [];
+    state.filesError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
+  }
+  patchRightPane();
+}
+
+async function openWorkspaceFile(filePath, relPath = "") {
+  state.filesLoading = true;
+  state.fileEditing = false;
+  state.fileDraft = "";
+  patchRightPane();
+  const res = await apiFetch(`/api/ui/workspace/file?path=${encodeURIComponent(filePath)}`);
+  state.filesLoading = false;
+  if (res.ok) {
+    state.openFile = { ...res.data, relPath: relPath || res.data.name };
+    state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
+  } else {
+    pushToast(res.data?.error || "Failed to open file", true);
+  }
+  patchRightPane();
+}
+
+async function saveOpenWorkspaceFile() {
+  if (!state.openFile || state.openFile.kind !== "text" || state.fileSaving) return;
+  state.fileSaving = true;
+  patchRightPane();
+  const res = await apiFetch("/api/ui/workspace/file", {
+    method: "POST",
+    body: JSON.stringify({ path: state.openFile.path, content: state.fileDraft }),
+  });
+  state.fileSaving = false;
+  if (res.ok) {
+    state.openFile = {
+      ...state.openFile,
+      content: state.fileDraft,
+      size: res.data?.size ?? state.openFile.size,
+      mtimeMs: res.data?.mtimeMs ?? state.openFile.mtimeMs,
+    };
+    state.fileEditing = false;
+    pushToast(wbCopy().filesSavedToast || "Saved");
+  } else {
+    pushToast(res.data?.error || wbCopy().filesSaveFailed || "Save failed", true);
+  }
+  patchRightPane();
+}
+
+async function loadWorkspaceDiff(cwd) {
+  if (!cwd) {
+    state.diffCwd = "";
+    state.diffData = null;
+    state.diffError = wbCopy().filesNoCwd || "No workspace directory";
+    patchRightPane();
+    return;
+  }
+  state.diffLoading = true;
+  state.diffError = "";
+  state.diffCwd = cwd;
+  patchRightPane();
+  const res = await apiFetch(`/api/ui/workspace/diff?cwd=${encodeURIComponent(cwd)}`);
+  state.diffLoading = false;
+  if (res.ok) {
+    state.diffData = res.data;
+    state.diffError = "";
+  } else {
+    state.diffData = null;
+    state.diffError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
+  }
+  patchRightPane();
+}
+
+async function loadShellList({ autoSelect = true } = {}) {
+  const res = await apiFetch("/api/ui/shell/list");
+  if (!res.ok) return;
+  state.shells = Array.isArray(res.data?.shells) ? res.data.shells : [];
+  if (autoSelect && (!state.activeShellId || !state.shells.some((s) => s.id === state.activeShellId))) {
+    state.activeShellId = state.shells[0]?.id || "";
+  }
+  if (state.activeShellId) {
+    await fetchShellOutput(state.activeShellId);
+  } else {
+    patchRightPane();
+  }
+}
+
+async function fetchShellOutput(shellId, { full = false } = {}) {
+  if (!shellId) return;
+  const since = full ? 0 : state.shellSeqById.get(shellId) || 0;
+  const res = await apiFetch(`/api/ui/shell/output?id=${encodeURIComponent(shellId)}&since=${since}`);
+  if (!res.ok) return;
+  if (res.data?.shell) {
+    const idx = state.shells.findIndex((s) => s.id === shellId);
+    if (idx >= 0) state.shells[idx] = res.data.shell;
+    else state.shells.push(res.data.shell);
+  }
+  const incoming = Array.isArray(res.data?.chunks) ? res.data.chunks : [];
+  const prev = full || res.data?.truncated ? [] : state.shellChunksById.get(shellId) || [];
+  if (incoming.length > 0 || full || res.data?.truncated) {
+    const merged = [...prev, ...incoming].slice(-800);
+    state.shellChunksById.set(shellId, merged);
+  }
+  if (Number.isFinite(Number(res.data?.latestSeq))) {
+    state.shellSeqById.set(shellId, Number(res.data.latestSeq));
+  }
+  patchShellViewportOnly();
+}
+
+async function openNewShell() {
+  if (state.shellLoading) return;
+  state.shellLoading = true;
+  patchRightPane();
+  const cwd = getActiveWorkspaceCwd();
+  const res = await apiFetch("/api/ui/shell/open", {
+    method: "POST",
+    body: JSON.stringify({ cwd }),
+  });
+  state.shellLoading = false;
+  if (res.ok && res.data?.shell) {
+    state.shells = [...state.shells.filter((s) => s.id !== res.data.shell.id), res.data.shell];
+    state.activeShellId = res.data.shell.id;
+    state.shellChunksById.set(res.data.shell.id, []);
+    state.shellSeqById.set(res.data.shell.id, 0);
+    await fetchShellOutput(res.data.shell.id, { full: true });
+    patchRightPane();
+    document.getElementById("shell-cmd-input")?.focus();
+  } else {
+    pushToast(res.data?.error || wbCopy().shellDisabled || "Failed to open shell", true);
+    patchRightPane();
+  }
+}
+
+async function syncRightPanelForSession({ force = false } = {}) {
+  if (!state.rightPanelOpen) return;
+  const cwd = getActiveWorkspaceCwd();
+  if (state.rightTab === "files") {
+    if (force || state.filesCwd !== cwd) {
+      state.openFile = null;
+      state.fileEditing = false;
+      await loadWorkspaceFiles(cwd, "");
+    }
+  } else if (state.rightTab === "diff") {
+    if (force || state.diffCwd !== cwd) {
+      await loadWorkspaceDiff(cwd);
+    }
+  } else if (state.rightTab === "shell") {
+    await loadShellList({ autoSelect: true });
+    patchRightPane();
+  }
+}
+
 function startSse() {
   stopSse();
   try {
@@ -473,6 +878,24 @@ function startSse() {
       try {
         const msg = JSON.parse(ev.data || "{}");
         if (msg.type === "connected") return;
+        if (msg.type === "auth_revoked") {
+          state.authenticated = false;
+          state.authError = UI_COPY.auth.sessionExpired;
+          stopSse();
+          render();
+          return;
+        }
+        if (msg.type === "shell_output" || msg.type === "shell_exit" || msg.type === "shell_state") {
+          if (state.rightPanelOpen && state.rightTab === "shell") {
+            if (msg.type === "shell_state") {
+              await loadShellList({ autoSelect: true });
+              patchRightPane();
+            } else if (msg.shellId && msg.shellId === state.activeShellId) {
+              await fetchShellOutput(msg.shellId);
+            }
+          }
+          return;
+        }
         await loadCockpitData();
         patchLiveRegions();
       } catch {}
@@ -517,7 +940,7 @@ function getEngineCounts() {
   return counts;
 }
 
-function renderEngineTabsMarkup() {
+function getEngineFilterItems() {
   const counts = getEngineCounts();
   const preferredOrder = [
     "all",
@@ -538,25 +961,180 @@ function renderEngineTabsMarkup() {
   );
   const candidates = [...preferredOrder, ...dynamicExtra];
   const shown = candidates.filter((eng) => eng === "all" || (counts[eng] || 0) > 0 || state.engineFilter === eng);
-  const finalTabs = shown.length > 1 ? shown : ["all", "dsh", "codex", "claude", "antigravity"];
+  const finalList = shown.length > 1 ? shown : ["all", "dsh", "codex", "claude", "antigravity"];
+  return finalList.map((eng) => ({
+    id: eng,
+    label: engineLabel(eng),
+    count: counts[eng] || 0,
+  }));
+}
 
-  return finalTabs
-    .map((eng) => {
-      const cnt = counts[eng] || 0;
-      return `
+function renderComboListMarkup(kind) {
+  const q = state.comboQuery.trim().toLowerCase();
+  if (kind === "engine") {
+    const items = getEngineFilterItems().filter(
+      (it) => !q || it.label.toLowerCase().includes(q) || it.id.toLowerCase().includes(q)
+    );
+    if (items.length === 0) {
+      return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
+    }
+    return items
+      .map(
+        (it) => `
+          <button type="button" class="combo-item${state.engineFilter === it.id ? " is-active" : ""}" data-action="filter-engine" data-engine="${esc(it.id)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${esc(it.label)}</span>
+              <span class="combo-item-meta">${it.count}</span>
+            </div>
+          </button>
+        `
+      )
+      .join("");
+  }
+
+  if (kind === "project") {
+    const allItem = {
+      path: "all",
+      name: UI_COPY.session.allProjects || "All Projects",
+      sessionCount: state.sessions.length,
+      sub: "",
+    };
+    const items = [
+      allItem,
+      ...(state.projects || []).map((p) => ({
+        path: p.path,
+        name: p.name || shortPath(p.path),
+        sessionCount: p.sessionCount || 0,
+        sub: shortPath(p.path),
+      })),
+    ].filter(
+      (it) =>
+        !q ||
+        it.name.toLowerCase().includes(q) ||
+        String(it.path || "").toLowerCase().includes(q)
+    );
+    if (items.length === 0) {
+      return `<div class="combo-empty">${esc(wbCopy().noFilterMatch || "No matches")}</div>`;
+    }
+    return items
+      .map(
+        (it) => `
+          <button type="button" class="combo-item${state.projectFilter === it.path ? " is-active" : ""}" data-action="filter-project" data-project="${esc(it.path)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${esc(it.name)}</span>
+              ${it.sessionCount > 0 ? `<span class="combo-item-meta">${it.sessionCount}</span>` : ""}
+            </div>
+            ${it.sub ? `<div class="combo-item-sub" title="${esc(it.path)}">${esc(it.sub)}</div>` : ""}
+          </button>
+        `
+      )
+      .join("");
+  }
+
+  if (kind === "skills") {
+    const sid = state.activeDetail?.id || "";
+    const picked = new Set(state.selectedSkillsBySession.get(sid) || []);
+    const items = (state.skills || []).filter(
+      (s) =>
+        !q ||
+        String(s.name || "").toLowerCase().includes(q) ||
+        String(s.description || "").toLowerCase().includes(q)
+    );
+    if (items.length === 0) {
+      return `<div class="combo-empty">${esc(wbCopy().skillEmpty || "No local skills")}</div>`;
+    }
+    return items
+      .slice(0, 80)
+      .map(
+        (s) => `
+          <button type="button" class="combo-item${picked.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}">
+            <div class="combo-item-top">
+              <span class="combo-item-name">${s.pinned ? "★ " : ""}/${esc(s.name)}</span>
+              ${picked.has(s.name) ? `<span class="combo-item-meta">ON</span>` : ""}
+            </div>
+            ${s.description ? `<div class="combo-item-sub">${esc(s.description)}</div>` : ""}
+          </button>
+        `
+      )
+      .join("");
+  }
+  return "";
+}
+
+function renderFilterCombosMarkup() {
+  const counts = getEngineCounts();
+  const activeEngCount = counts[state.engineFilter] || 0;
+  const activeProjObj = (state.projects || []).find((p) => p.path === state.projectFilter);
+  const activeProjLabel =
+    state.projectFilter === "all"
+      ? UI_COPY.session.allProjects || "All Projects"
+      : activeProjObj?.name || shortPath(state.projectFilter);
+  const activeProjCount =
+    state.projectFilter === "all" ? state.sessions.length : activeProjObj?.sessionCount || 0;
+
+  return `
+    <div class="filter-combo-row">
+      <div class="combo-wrap" data-combo-root="engine">
         <button
           type="button"
-          role="tab"
-          class="tab-chip${state.engineFilter === eng ? " is-active" : ""}"
-          data-action="filter-engine"
-          data-engine="${esc(eng)}"
+          class="combo-trigger${state.openCombo === "engine" ? " is-open" : ""}"
+          data-action="toggle-combo"
+          data-combo="engine"
+          aria-label="${esc(wbCopy().engineFilterLabel || "Engine")}"
         >
-          <span>${esc(engineLabel(eng))}</span>
-          ${cnt > 0 ? `<span class="tab-chip-count">${cnt}</span>` : ""}
+          <span class="combo-trigger-text">
+            <span>${esc(engineLabel(state.engineFilter))}</span>
+            <span class="combo-trigger-count">${activeEngCount}</span>
+          </span>
+          <span class="combo-caret">${ICONS.chevronDown}</span>
         </button>
-      `;
-    })
-    .join("");
+        ${
+          state.openCombo === "engine"
+            ? `<div class="combo-popover" data-combo-popover="engine">
+                <div class="combo-search-wrap">
+                  <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().engineSearchPlaceholder || "Search engine...")}" autocomplete="off" />
+                </div>
+                <div class="combo-list" id="combo-list-region">${renderComboListMarkup("engine")}</div>
+              </div>`
+            : ""
+        }
+      </div>
+
+      <div class="combo-wrap" data-combo-root="project">
+        <button
+          type="button"
+          class="combo-trigger${state.openCombo === "project" ? " is-open" : ""}"
+          data-action="toggle-combo"
+          data-combo="project"
+          aria-label="${esc(UI_COPY.session.projectFilterLabel || "Project")}"
+        >
+          <span class="combo-trigger-text">
+            <span>${esc(activeProjLabel)}</span>
+            ${activeProjCount > 0 ? `<span class="combo-trigger-count">${activeProjCount}</span>` : ""}
+          </span>
+          <span class="combo-caret">${ICONS.chevronDown}</span>
+        </button>
+        ${
+          state.openCombo === "project"
+            ? `<div class="combo-popover combo-popover-right" data-combo-popover="project">
+                <div class="combo-search-wrap">
+                  <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().projectSearchPlaceholder || "Search project...")}" autocomplete="off" />
+                </div>
+                <div class="combo-list" id="combo-list-region">${renderComboListMarkup("project")}</div>
+              </div>`
+            : ""
+        }
+      </div>
+
+      ${
+        state.capabilities?.agents
+          ? `<button type="button" class="btn btn-ghost btn-icon project-add-btn" data-action="open-project-modal" title="${esc(
+              UI_COPY.projectModal?.title || "Create Project"
+            )}" aria-label="${esc(UI_COPY.projectModal?.button || "New Project")}">${ICONS.plus}</button>`
+          : ""
+      }
+    </div>
+  `;
 }
 
 function renderSessionListMarkup() {
@@ -864,8 +1442,46 @@ function renderPermissionBannerMarkup(detail) {
   `;
 }
 
+function renderTelemetryMarkup(detail) {
+  const u = detail?.usage;
+  const ctxLbl = wbCopy().contextLabel || "CTX";
+  if (!u || (!u.contextTokens && !u.quotaLabel && !u.model)) {
+    return `<span class="composer-telemetry" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
+  }
+  const parts = [];
+  if (u.contextTokens > 0) {
+    const used = formatTokensCompact(u.contextTokens);
+    const total = u.contextWindow > 0 ? ` / ${formatTokensCompact(u.contextWindow)}` : "";
+    parts.push(`${esc(ctxLbl)} <span class="composer-telemetry-val">${esc(used)}${esc(total)}</span>`);
+  }
+  if (u.quotaLabel) {
+    parts.push(`<span class="composer-telemetry-val">${esc(u.quotaLabel)}</span>`);
+  }
+  if (parts.length === 0 && u.model) {
+    parts.push(`<span class="composer-telemetry-val">${esc(u.model)}</span>`);
+  }
+  const titleParts = [
+    u.model ? `Model: ${u.model}` : "",
+    u.contextTokens ? `Context: ${u.contextTokens.toLocaleString()}${u.contextWindow ? ` / ${u.contextWindow.toLocaleString()}` : ""}` : "",
+    u.quotaLabel ? `Quota: ${u.quotaLabel}` : "",
+  ].filter(Boolean);
+  return `<span class="composer-telemetry" title="${esc(titleParts.join(" · "))}">${parts.join(" · ")}</span>`;
+}
+
 function renderDetailPaneMarkup() {
   const detail = state.activeDetail;
+  const rightBtnHtml = `
+    <button
+      type="button"
+      class="btn${state.rightPanelOpen ? " btn-gold" : ""}"
+      data-action="toggle-right-panel"
+      title="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
+    >
+      ${ICONS.panelRight}
+      <span class="btn-label-desktop">${esc(wbCopy().toolsBtn || "Workspace")}</span>
+    </button>
+  `;
+
   if (!detail) {
     return `
       <div class="detail-header" id="detail-header-region">
@@ -880,6 +1496,7 @@ function renderDetailPaneMarkup() {
               : ""
           }
         </div>
+        <div class="detail-header-actions">${rightBtnHtml}</div>
       </div>
       <div class="empty-state">
         <div class="empty-hint">${esc(UI_COPY.session.selectHint)}</div>
@@ -898,6 +1515,8 @@ function renderDetailPaneMarkup() {
   const draft = state.draftBySession.get(detail.id) || "";
   const agentsAllowed = Boolean(state.capabilities?.agents);
   const queuedItems = detail.queuedItems || [];
+  const pickedSkills = state.selectedSkillsBySession.get(detail.id) || [];
+  const goalActive = Boolean(state.goalModeBySession.get(detail.id));
 
   let composerHtml = "";
   if (!agentsAllowed) {
@@ -911,6 +1530,32 @@ function renderDetailPaneMarkup() {
       : willQueue
       ? UI_COPY.session.queueSend
       : UI_COPY.session.send;
+    const chipsHtml =
+      goalActive || pickedSkills.length > 0
+        ? `
+          <div class="composer-chips">
+            ${
+              goalActive
+                ? `<span class="composer-chip is-goal">
+                    ${ICONS.target}
+                    <span>${esc(wbCopy().goalBtn || "GOAL")}</span>
+                    <button type="button" class="composer-chip-remove" data-action="toggle-goal-mode" aria-label="Remove goal">&times;</button>
+                  </span>`
+                : ""
+            }
+            ${pickedSkills
+              .map(
+                (sk) => `
+                  <span class="composer-chip">
+                    <span>/${esc(sk)}</span>
+                    <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">&times;</button>
+                  </span>
+                `
+              )
+              .join("")}
+          </div>
+        `
+        : "";
     composerHtml = `
       ${
         queuedItems.length > 0
@@ -923,13 +1568,50 @@ function renderDetailPaneMarkup() {
           : ""
       }
       <form id="composer-form" class="composer-card">
+        ${
+          state.openCombo === "skills"
+            ? `<div class="skill-popover" data-combo-popover="skills">
+                <div class="combo-search-wrap">
+                  <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search skills...")}" autocomplete="off" />
+                </div>
+                <div class="combo-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
+              </div>`
+            : ""
+        }
+        ${chipsHtml}
         <textarea
           id="composer-input"
           class="composer-textarea"
-          rows="1"
+          rows="2"
           placeholder="${esc(placeholder)}"
         >${esc(draft)}</textarea>
-        <button type="submit" class="btn btn-gold composer-send-btn" ${state.sending ? "disabled" : ""}>${esc(btnText)}</button>
+        <div class="composer-bar">
+          <div class="composer-bar-left">
+            <button
+              type="button"
+              class="composer-tool-btn${state.openCombo === "skills" || pickedSkills.length > 0 ? " is-active" : ""}"
+              data-action="toggle-combo"
+              data-combo="skills"
+              title="${esc(wbCopy().skillPickerTitle || "Local Skills")}"
+            >
+              ${ICONS.sparkles}
+              <span>${esc(wbCopy().skillBtn || "Skills")}${pickedSkills.length > 0 ? ` (${pickedSkills.length})` : ""}</span>
+            </button>
+            <button
+              type="button"
+              class="composer-tool-btn${goalActive ? " is-active" : ""}"
+              data-action="toggle-goal-mode"
+              title="${esc(wbCopy().goalTitle || "Standard Goal Mode")}"
+            >
+              ${ICONS.target}
+              <span>${esc(wbCopy().goalBtn || "GOAL")}</span>
+            </button>
+          </div>
+          <div class="composer-bar-right">
+            ${renderTelemetryMarkup(detail)}
+            <button type="submit" class="btn btn-gold composer-send-btn" ${state.sending ? "disabled" : ""}>${esc(btnText)}</button>
+          </div>
+        </div>
       </form>
     `;
   }
@@ -974,6 +1656,7 @@ function renderDetailPaneMarkup() {
             `
             : ""
         }
+        ${rightBtnHtml}
         ${
           agentsAllowed
             ? `<button type="button" class="btn btn-icon mobile-only-btn" data-action="open-create" aria-label="${esc(UI_COPY.nav.newSession)}">${ICONS.plus}</button>`
@@ -995,10 +1678,325 @@ function renderDetailPaneMarkup() {
   `;
 }
 
+function renderRightFilesMarkup() {
+  const wb = wbCopy();
+  if (state.openFile) {
+    const f = state.openFile;
+    const canEdit = f.kind === "text" && f.editable;
+    const isDirty = state.fileEditing && state.fileDraft !== String(f.content || "");
+    let bodyHtml = "";
+    if (f.kind === "text") {
+      if (state.fileEditing) {
+        bodyHtml = `<textarea id="file-editor-input" class="wb-file-editor" spellcheck="false">${esc(state.fileDraft)}</textarea>`;
+      } else {
+        bodyHtml = `<pre class="wb-file-preview-pre">${esc(f.content || "")}</pre>`;
+      }
+    } else if (f.kind === "image") {
+      bodyHtml = `
+        <div class="wb-image-wrap">
+          <img src="${esc(f.previewUrl)}" alt="${esc(f.name)}" />
+          <div class="wb-file-meta">${esc(f.name)} · ${esc(formatBytes(f.size))}</div>
+        </div>
+      `;
+    } else {
+      const hint = f.reason === "binary" ? wb.filesBinaryHint : wb.filesLargeHint;
+      bodyHtml = `
+        <div class="wb-scroll">
+          <div class="wb-download-card">
+            <div style="font-weight:600;word-break:break-all;">${esc(f.name)}</div>
+            <div class="wb-file-meta">${esc(formatBytes(f.size))}</div>
+            <div class="field-hint">${esc(hint || "Download to inspect locally")}</div>
+            <div>
+              <a class="btn btn-gold" href="${esc(f.downloadUrl)}" download="${esc(f.name)}">
+                ${ICONS.download}
+                <span>${esc(wb.filesDownload || "Download")}</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="wb-toolbar">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+          <button type="button" class="btn btn-ghost btn-compact" data-action="files-back-list">${ICONS.back}</button>
+          <span class="wb-path-crumb" title="${esc(f.path)}">${esc(f.relPath || f.name)}${isDirty ? " *" : ""}</span>
+        </div>
+        <div class="wb-toolbar-actions">
+          ${
+            state.activeDetail?.canReply && f.relPath
+              ? `<button type="button" class="btn btn-ghost btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}">@</button>`
+              : ""
+          }
+          ${
+            f.kind === "text" && !state.fileEditing && canEdit
+              ? `<button type="button" class="btn btn-compact" data-action="file-start-edit">${esc(wb.filesEdit || "Edit")}</button>`
+              : ""
+          }
+          ${
+            f.kind === "text" && state.fileEditing
+              ? `
+                <button type="button" class="btn btn-gold btn-compact" data-action="file-save" ${state.fileSaving ? "disabled" : ""}>${esc(state.fileSaving ? wb.filesSaving || "Saving..." : wb.filesSave || "Save")}</button>
+                <button type="button" class="btn btn-ghost btn-compact" data-action="file-cancel-edit">${esc(wb.filesCancel || "Cancel")}</button>
+              `
+              : ""
+          }
+          <a class="btn btn-ghost btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" title="${esc(wb.filesDownload || "Download")}">${ICONS.download}</a>
+        </div>
+      </div>
+      ${f.kind === "text" && !canEdit ? `<div class="wb-toolbar" style="padding:4px 10px;"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
+      ${bodyHtml}
+    `;
+  }
+
+  const crumb = state.filesSub ? `${shortPath(state.filesCwd)}/${state.filesSub}` : shortPath(state.filesCwd) || "—";
+  let listHtml = "";
+  if (state.filesLoading) {
+    listHtml = `<div class="empty-state"><div class="empty-hint">${esc(wb.filesLoading || "Loading...")}</div></div>`;
+  } else if (state.filesError) {
+    listHtml = `<div class="empty-state"><div class="empty-hint">${esc(state.filesError)}</div></div>`;
+  } else if (state.filesEntries.length === 0) {
+    listHtml = `<div class="empty-state"><div class="empty-hint">${esc(wb.filesEmpty || "Empty")}</div></div>`;
+  } else {
+    listHtml = `
+      <div class="wb-file-list">
+        ${state.filesEntries
+          .map(
+            (ent) => `
+              <button
+                type="button"
+                class="wb-file-row"
+                data-action="${ent.kind === "dir" ? "files-open-dir" : "files-open-file"}"
+                data-path="${esc(ent.path)}"
+                data-rel="${esc(ent.relPath)}"
+              >
+                <span class="wb-file-left">
+                  <span style="color:${ent.kind === "dir" ? "var(--gold)" : "var(--muted)"};display:inline-flex;">${ent.kind === "dir" ? ICONS.folder : ICONS.fileRead}</span>
+                  <span class="wb-file-name">${esc(ent.name)}</span>
+                </span>
+                <span class="wb-file-meta">${ent.kind === "dir" ? "/" : esc(formatBytes(ent.size))}</span>
+              </button>
+            `
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  return `
+    <div class="wb-toolbar">
+      <span class="wb-path-crumb" title="${esc(state.filesCwd)}">${esc(crumb)}</span>
+      <div class="wb-toolbar-actions">
+        ${
+          state.filesSub
+            ? `<button type="button" class="btn btn-ghost btn-compact" data-action="files-go-up" title="${esc(wb.filesUp || "Up")}">${ICONS.arrowUp}</button>`
+            : ""
+        }
+        <button type="button" class="btn btn-ghost btn-compact" data-action="files-refresh" title="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
+      </div>
+    </div>
+    <div class="wb-scroll">${listHtml}</div>
+  `;
+}
+
+function renderRightDiffMarkup() {
+  const wb = wbCopy();
+  const d = state.diffData;
+  let body = "";
+  if (state.diffLoading) {
+    body = `<div class="empty-state"><div class="empty-hint">${esc(wb.filesLoading || "Loading...")}</div></div>`;
+  } else if (state.diffError) {
+    body = `<div class="empty-state"><div class="empty-hint">${esc(state.diffError)}</div></div>`;
+  } else if (!d || !d.isGit) {
+    body = `<div class="empty-state"><div class="empty-hint">${esc(wb.diffNotGit || "Not a Git repo")}</div></div>`;
+  } else if ((d.files || []).length === 0 && !d.unstaged && !d.staged) {
+    body = `<div class="empty-state"><div class="empty-hint">${esc(wb.diffClean || "Clean")}</div></div>`;
+  } else {
+    const filesHtml = (d.files || [])
+      .map(
+        (f) => `
+          <button type="button" class="wb-file-row" data-action="diff-open-file" data-rel="${esc(f.path)}">
+            <span class="wb-file-left">
+              <span class="wb-git-badge">${esc(f.code)}</span>
+              <span class="wb-file-name">${esc(f.path)}</span>
+            </span>
+          </button>
+        `
+      )
+      .join("");
+    body = `
+      <div class="wb-scroll">
+        <div class="wb-file-list">${filesHtml}</div>
+        ${
+          d.staged
+            ? `<div class="wb-diff-section">
+                <div class="wb-diff-title">${esc(wb.diffStaged || "Staged")}</div>
+                <pre class="tool-detail-pre is-diff"><code>${renderDiffLines(d.staged)}</code></pre>
+              </div>`
+            : ""
+        }
+        ${
+          d.unstaged
+            ? `<div class="wb-diff-section">
+                <div class="wb-diff-title">${esc(wb.diffUnstaged || "Working Tree")}</div>
+                <pre class="tool-detail-pre is-diff"><code>${renderDiffLines(d.unstaged)}</code></pre>
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+  }
+  return `
+    <div class="wb-toolbar">
+      <span class="wb-path-crumb">${esc(shortPath(state.diffCwd || getActiveWorkspaceCwd()) || "Git")}</span>
+      <div class="wb-toolbar-actions">
+        <button type="button" class="btn btn-ghost btn-compact" data-action="diff-refresh" title="${esc(wb.diffRefresh || "Refresh")}">${ICONS.refresh}</button>
+      </div>
+    </div>
+    ${body}
+  `;
+}
+
+function renderShellOutputMarkup(shellId) {
+  const chunks = state.shellChunksById.get(shellId) || [];
+  return chunks
+    .map((c) => {
+      const cls =
+        c.stream === "input"
+          ? "shell-line-input"
+          : c.stream === "stderr"
+          ? "shell-line-stderr"
+          : c.stream === "meta"
+          ? "shell-line-meta"
+          : "";
+      const html = c.stream === "stdout" ? renderAnsiHtml(c.data) : esc(c.data);
+      return cls ? `<span class="${cls}">${html}</span>` : html;
+    })
+    .join("");
+}
+
+function renderRightShellMarkup() {
+  const wb = wbCopy();
+  if (!state.capabilities?.shell) {
+    return `<div class="empty-state"><div class="empty-hint">${esc(wb.shellDisabled || "Shell disabled")}</div></div>`;
+  }
+  const active = state.shells.find((s) => s.id === state.activeShellId) || null;
+  const tabsHtml = state.shells
+    .map(
+      (s) => `
+        <button type="button" class="shell-tab${s.id === state.activeShellId ? " is-active" : ""}" data-action="shell-select" data-shell-id="${esc(s.id)}">
+          <span class="status-dot" style="background:${s.status === "running" ? "var(--ok)" : "var(--muted)"}"></span>
+          <span>${esc(s.title || s.shellName)}</span>
+        </button>
+      `
+    )
+    .join("");
+
+  if (!active) {
+    return `
+      <div class="shell-tabs-bar">
+        <div class="shell-tabs-list">${tabsHtml}</div>
+        <button type="button" class="btn btn-gold btn-compact" data-action="shell-new" ${state.shellLoading ? "disabled" : ""}>
+          ${ICONS.plus}
+          <span>${esc(wb.shellNew || "New Shell")}</span>
+        </button>
+      </div>
+      <div class="empty-state">
+        <div class="empty-hint">${esc(wb.shellEmpty || "Start a persistent shell")}</div>
+        <button type="button" class="btn btn-gold" style="margin-top:8px" data-action="shell-new" ${state.shellLoading ? "disabled" : ""}>
+          ${ICONS.terminal}
+          <span>${esc(wb.shellNew || "New Shell")}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="shell-tabs-bar">
+      <div class="shell-tabs-list">${tabsHtml}</div>
+      <div class="wb-toolbar-actions">
+        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-new" title="${esc(wb.shellNew || "New Shell")}">${ICONS.plus}</button>
+        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-interrupt" title="${esc(wb.shellInterrupt || "Ctrl+C")}">^C</button>
+        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-clear" title="${esc(wb.shellClear || "Clear")}">${esc(wb.shellClear || "Clear")}</button>
+        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-copy" title="${esc(wb.shellCopy || "Copy")}">${ICONS.copy}</button>
+        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-close" title="${esc(wb.shellClose || "Close")}">${ICONS.trash}</button>
+      </div>
+    </div>
+    <div class="wb-toolbar" style="padding:4px 10px;">
+      <span class="wb-path-crumb" title="${esc(active.cwd)}">${esc(active.shellName)} · ${esc(shortPath(active.cwd))}</span>
+      <span class="wb-file-meta" style="color:${active.status === "running" ? "var(--ok)" : "var(--muted)"}">${esc(active.status === "running" ? wb.shellRunning || "Alive" : wb.shellExited || "Exited")}</span>
+    </div>
+    <div class="shell-viewport" id="shell-output-view">${renderShellOutputMarkup(active.id)}</div>
+    <form id="shell-input-form" class="shell-input-form">
+      <span class="shell-prompt-glyph">$</span>
+      <input
+        type="text"
+        id="shell-cmd-input"
+        class="shell-cmd-input"
+        value="${esc(state.shellCmdDraft)}"
+        placeholder="${esc(wb.shellPlaceholder || "Type command...")}"
+        autocomplete="off"
+        ${active.status !== "running" ? "disabled" : ""}
+      />
+      <button type="submit" class="btn btn-gold btn-compact" ${active.status !== "running" ? "disabled" : ""}>${esc(wb.shellSend || "Run")}</button>
+    </form>
+  `;
+}
+
+function renderRightPaneMarkup() {
+  const wb = wbCopy();
+  const bodyHtml =
+    state.rightTab === "diff"
+      ? renderRightDiffMarkup()
+      : state.rightTab === "shell"
+      ? renderRightShellMarkup()
+      : renderRightFilesMarkup();
+  return `
+    <div class="right-pane-head hg-hatch">
+      <div class="right-tabs" role="tablist">
+        <button type="button" class="right-tab-btn${state.rightTab === "files" ? " is-active" : ""}" data-action="set-right-tab" data-tab="files">
+          ${ICONS.folder}
+          <span>${esc(wb.tabFiles || "Files")}</span>
+        </button>
+        <button type="button" class="right-tab-btn${state.rightTab === "diff" ? " is-active" : ""}" data-action="set-right-tab" data-tab="diff">
+          ${ICONS.gitBranch}
+          <span>${esc(wb.tabDiff || "Diff")}</span>
+        </button>
+        <button type="button" class="right-tab-btn${state.rightTab === "shell" ? " is-active" : ""}" data-action="set-right-tab" data-tab="shell">
+          ${ICONS.terminal}
+          <span>${esc(wb.tabShell || "Shell")}</span>
+        </button>
+      </div>
+      <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
+    </div>
+    <div class="right-pane-body">${bodyHtml}</div>
+  `;
+}
+
+function patchRightPane() {
+  const pane = document.getElementById("right-pane-region");
+  if (!pane) return;
+  pane.innerHTML = renderRightPaneMarkup();
+  const vp = document.getElementById("shell-output-view");
+  if (vp) vp.scrollTop = vp.scrollHeight;
+}
+
+function patchShellViewportOnly() {
+  const vp = document.getElementById("shell-output-view");
+  if (!vp || !state.activeShellId) {
+    patchRightPane();
+    return;
+  }
+  const nearBottom = vp.scrollHeight - vp.scrollTop - vp.clientHeight < 60;
+  vp.innerHTML = renderShellOutputMarkup(state.activeShellId);
+  if (nearBottom) vp.scrollTop = vp.scrollHeight;
+}
+
 function autoResizeComposer(el) {
   if (!el) return;
   el.style.height = "auto";
-  el.style.height = `${Math.min(el.scrollHeight, 148)}px`;
+  el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
 }
 
 function scrollTimelineToBottom() {
@@ -1032,13 +2030,146 @@ function bindTimelineScrollTracker() {
   );
 }
 
+function bindPaneResizers() {
+  const bodyEl = document.querySelector(".cockpit-body");
+  if (!bodyEl) return;
+  bodyEl.style.setProperty("--left-w", `${state.leftWidth}px`);
+  bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
+
+  for (const handle of bodyEl.querySelectorAll(".pane-resizer")) {
+    if (handle.dataset.bound === "1") continue;
+    handle.dataset.bound = "1";
+    const side = handle.dataset.resizer;
+
+    handle.addEventListener("dblclick", () => {
+      if (side === "left") {
+        state.leftWidth = DEFAULT_LEFT_W;
+        localStorage.setItem("lmcp_ui_left_w", String(state.leftWidth));
+        bodyEl.style.setProperty("--left-w", `${state.leftWidth}px`);
+      } else {
+        state.rightWidth = DEFAULT_RIGHT_W;
+        localStorage.setItem("lmcp_ui_right_w", String(state.rightWidth));
+        bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
+      }
+    });
+
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture?.(e.pointerId);
+      handle.classList.add("is-dragging");
+      const startX = e.clientX;
+      const startW = side === "left" ? state.leftWidth : state.rightWidth;
+
+      const onMove = (ev) => {
+        const delta = ev.clientX - startX;
+        if (side === "left") {
+          state.leftWidth = Math.max(220, Math.min(460, Math.round(startW + delta)));
+          bodyEl.style.setProperty("--left-w", `${state.leftWidth}px`);
+        } else {
+          state.rightWidth = Math.max(300, Math.min(680, Math.round(startW - delta)));
+          bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
+        }
+      };
+
+      const cleanup = (ev) => {
+        handle.classList.remove("is-dragging");
+        try {
+          if (ev?.pointerId != null) handle.releasePointerCapture?.(ev.pointerId);
+        } catch {}
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", cleanup);
+        window.removeEventListener("pointercancel", cleanup);
+        window.removeEventListener("blur", cleanup);
+        localStorage.setItem("lmcp_ui_left_w", String(state.leftWidth));
+        localStorage.setItem("lmcp_ui_right_w", String(state.rightWidth));
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", cleanup);
+      window.addEventListener("pointercancel", cleanup);
+      window.addEventListener("blur", cleanup);
+    });
+  }
+}
+
+function hideQuotePill() {
+  state.quoteText = "";
+  const pill = document.getElementById("quote-float-btn");
+  if (pill) pill.hidden = true;
+}
+
+function updateQuotePillFromSelection() {
+  const pill = document.getElementById("quote-float-btn");
+  const tl = document.getElementById("timeline-region");
+  if (!pill || !tl || !state.activeDetail?.canReply || !state.capabilities?.agents) {
+    hideQuotePill();
+    return;
+  }
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+    hideQuotePill();
+    return;
+  }
+  const text = String(sel.toString() || "").trim();
+  if (text.length < 2) {
+    hideQuotePill();
+    return;
+  }
+  const range = sel.getRangeAt(0);
+  const common = range.commonAncestorContainer;
+  const hostEl = common.nodeType === 1 ? common : common.parentElement;
+  if (!hostEl || !tl.contains(hostEl) || hostEl.closest("button, input, textarea")) {
+    hideQuotePill();
+    return;
+  }
+  const rect = range.getBoundingClientRect();
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    hideQuotePill();
+    return;
+  }
+  state.quoteText = text.slice(0, 1200);
+  const left = Math.max(76, Math.min(window.innerWidth - 76, rect.left + rect.width / 2));
+  const top = Math.max(46, rect.top - 8);
+  pill.style.left = `${Math.round(left)}px`;
+  pill.style.top = `${Math.round(top)}px`;
+  pill.hidden = false;
+}
+
+function bindSelectionQuoteEngine() {
+  const schedule = () => {
+    clearTimeout(quoteDebounceTimer);
+    quoteDebounceTimer = setTimeout(updateQuotePillFromSelection, 90);
+  };
+  document.addEventListener("mouseup", schedule);
+  document.addEventListener("selectionchange", schedule);
+}
+
+function appendToComposerDraft(snippet) {
+  if (!state.activeDetail) return;
+  const sid = state.activeDetail.id;
+  const prev = state.draftBySession.get(sid) || "";
+  const sep = prev && !prev.endsWith("\n") ? "\n\n" : "";
+  const next = `${prev}${sep}${snippet}`;
+  state.draftBySession.set(sid, next);
+  const input = document.getElementById("composer-input");
+  if (input) {
+    input.value = next;
+    autoResizeComposer(input);
+    input.focus();
+    input.selectionStart = input.selectionEnd = next.length;
+  }
+}
+
 function patchLiveRegions() {
   const listEl = document.getElementById("session-list-region");
   const countEl = document.getElementById("session-count-region");
-  const tabsEl = document.getElementById("engine-tabs-region");
   if (listEl) listEl.innerHTML = renderSessionListMarkup();
   if (countEl) countEl.textContent = `${getFilteredSessions().length}/${state.sessions.length}`;
-  if (tabsEl) tabsEl.innerHTML = renderEngineTabsMarkup();
+  if (!state.openCombo || state.openCombo === "skills") {
+    const comboEl = document.getElementById("filter-combos-region");
+    if (comboEl) comboEl.innerHTML = renderFilterCombosMarkup();
+  }
 
   const timelineEl = document.getElementById("timeline-region");
   const headerEl = document.getElementById("detail-header-region");
@@ -1361,6 +2492,7 @@ function render() {
     state.mobileDetailOpen ? "mobile-detail-open" : "",
     state.tabletDrawerOpen ? "tablet-drawer-open" : "",
     state.pcSidebarCollapsed ? "pc-sidebar-collapsed" : "",
+    state.rightPanelOpen ? "right-panel-open" : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -1409,8 +2541,8 @@ function render() {
         </div>
       </header>
 
-      <div class="${bodyClasses}">
-        <div class="drawer-backdrop" data-action="close-tablet-drawer"></div>
+      <div class="${bodyClasses}" style="--left-w:${state.leftWidth}px;--right-w:${state.rightWidth}px;">
+        <div class="drawer-backdrop" data-action="close-drawers"></div>
         <aside class="session-pane">
           <div class="pane-kicker hg-hatch">
             <span>[ ${esc(UI_COPY.nav.sessionsTag)} ]</span>
@@ -1436,38 +2568,14 @@ function render() {
                 ${state.searchQuery ? "" : "hidden"}
               >${ICONS.close}</button>
             </div>
-            <div class="engine-tabs" id="engine-tabs-region" role="tablist">
-              ${renderEngineTabsMarkup()}
+            <div id="filter-combos-region">
+              ${renderFilterCombosMarkup()}
             </div>
             <div class="filter-subrow">
               <label class="toggle-filter">
                 <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
                 <span>${esc(UI_COPY.nav.runningOnly)}</span>
               </label>
-              <div class="project-filter-group">
-                ${
-                  (state.projects || []).length > 0
-                    ? `<select id="project-filter-select" class="project-filter-select" aria-label="${esc(UI_COPY.session.projectFilterLabel || "Project")}">
-                        <option value="all">${esc(UI_COPY.session.allProjects || "All Projects")}</option>
-                        ${(state.projects || [])
-                          .map(
-                            (p) =>
-                              `<option value="${esc(p.path)}" ${
-                                state.projectFilter === p.path ? "selected" : ""
-                              }>${esc(p.name)}${p.sessionCount ? ` (${p.sessionCount})` : ""}</option>`
-                          )
-                          .join("")}
-                      </select>`
-                    : ""
-                }
-                ${
-                  state.capabilities?.agents
-                    ? `<button type="button" class="btn btn-ghost btn-icon project-add-btn" data-action="open-project-modal" title="${esc(
-                        UI_COPY.projectModal?.title || "Create Project"
-                      )}" aria-label="${esc(UI_COPY.projectModal?.button || "New Project")}">${ICONS.plus}</button>`
-                    : ""
-                }
-              </div>
             </div>
           </div>
           <div class="session-list" id="session-list-region">
@@ -1475,22 +2583,69 @@ function render() {
           </div>
         </aside>
 
+        <div class="pane-resizer pane-resizer-left" data-resizer="left" role="separator" aria-orientation="vertical"></div>
+
         <main class="detail-pane hg-stage" id="detail-pane-region">
           ${renderDetailPaneMarkup()}
         </main>
+
+        <div class="pane-resizer pane-resizer-right" data-resizer="right" role="separator" aria-orientation="vertical"></div>
+
+        <aside class="right-pane" id="right-pane-region">
+          ${state.rightPanelOpen ? renderRightPaneMarkup() : ""}
+        </aside>
       </div>
     </div>
+    <button type="button" id="quote-float-btn" class="quote-float-btn" data-action="quote-selection" hidden>
+      ${ICONS.quote}
+      <span>${esc(wbCopy().quoteAppend || "Quote")}</span>
+    </button>
     ${renderModalsMarkup()}
   `;
 
   bindTimelineScrollTracker();
+  bindPaneResizers();
   if (state.stickyBottom) {
     scrollTimelineToBottom();
   }
   const composerEl = document.getElementById("composer-input");
   if (composerEl) autoResizeComposer(composerEl);
+  const shellVp = document.getElementById("shell-output-view");
+  if (shellVp) shellVp.scrollTop = shellVp.scrollHeight;
+  if (state.openCombo) {
+    document.getElementById("combo-search-input")?.focus();
+  }
   renderToasts();
 }
+
+// Close open combobox / skill popovers when clicking outside
+document.addEventListener("pointerdown", (e) => {
+  if (!state.openCombo) return;
+  const target = e.target instanceof Element ? e.target : null;
+  if (target?.closest("[data-combo-popover]") || target?.closest('[data-action="toggle-combo"]')) return;
+  state.openCombo = "";
+  state.comboQuery = "";
+  render();
+});
+
+// Prevent collapsing text selection before quote pill click fires
+document.addEventListener("mousedown", (e) => {
+  const target = e.target instanceof Element ? e.target : null;
+  if (target?.closest("#quote-float-btn")) {
+    e.preventDefault();
+    return;
+  }
+  if (
+    isPhoneViewport() &&
+    e.button === 0 &&
+    e.target instanceof HTMLTextAreaElement &&
+    e.target.id === "composer-input" &&
+    document.activeElement !== e.target
+  ) {
+    e.preventDefault();
+    e.target.focus({ preventScroll: true });
+  }
+});
 
 // Event delegation
 document.addEventListener("click", async (e) => {
@@ -1531,13 +2686,249 @@ document.addEventListener("click", async (e) => {
 
   if (action === "toggle-tablet-drawer") {
     state.tabletDrawerOpen = !state.tabletDrawerOpen;
+    if (state.tabletDrawerOpen && isTabletViewport()) state.rightPanelOpen = false;
     render();
     return;
   }
 
-  if (action === "close-tablet-drawer") {
+  if (action === "close-drawers") {
     state.tabletDrawerOpen = false;
+    if (isTabletViewport() || isPhoneViewport()) state.rightPanelOpen = false;
     render();
+    return;
+  }
+
+  if (action === "toggle-right-panel") {
+    state.rightPanelOpen = !state.rightPanelOpen;
+    localStorage.setItem("lmcp_ui_right_open", state.rightPanelOpen ? "1" : "0");
+    if (state.rightPanelOpen && isTabletViewport()) state.tabletDrawerOpen = false;
+    render();
+    if (state.rightPanelOpen) {
+      await syncRightPanelForSession({ force: true });
+    }
+    return;
+  }
+
+  if (action === "set-right-tab") {
+    const tab = actionEl.dataset.tab || "files";
+    state.rightTab = tab;
+    localStorage.setItem("lmcp_ui_right_tab", tab);
+    patchRightPane();
+    await syncRightPanelForSession({ force: true });
+    return;
+  }
+
+  if (action === "toggle-combo") {
+    const combo = actionEl.dataset.combo || "";
+    if (state.openCombo === combo) {
+      state.openCombo = "";
+      state.comboQuery = "";
+      render();
+      return;
+    }
+    state.openCombo = combo;
+    state.comboQuery = "";
+    if (combo === "skills" && !state.skillsLoaded) {
+      await ensureSkillsLoaded();
+    }
+    render();
+    return;
+  }
+
+  if (action === "filter-engine") {
+    state.engineFilter = actionEl.dataset.engine || "all";
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "filter-project") {
+    state.projectFilter = actionEl.dataset.project || "all";
+    state.openCombo = "";
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "toggle-skill-item") {
+    const sk = actionEl.dataset.skill || "";
+    const sid = state.activeDetail?.id || "";
+    if (!sk || !sid) return;
+    const prev = state.selectedSkillsBySession.get(sid) || [];
+    const next = prev.includes(sk) ? prev.filter((x) => x !== sk) : [...prev, sk];
+    state.selectedSkillsBySession.set(sid, next);
+    if (String(state.draftBySession.get(sid) || "").trim() === "/") {
+      state.draftBySession.set(sid, "");
+    }
+    render();
+    return;
+  }
+
+  if (action === "remove-skill-chip") {
+    const sk = actionEl.dataset.skill || "";
+    const sid = state.activeDetail?.id || "";
+    if (!sk || !sid) return;
+    const prev = state.selectedSkillsBySession.get(sid) || [];
+    state.selectedSkillsBySession.set(sid, prev.filter((x) => x !== sk));
+    render();
+    return;
+  }
+
+  if (action === "toggle-goal-mode") {
+    const sid = state.activeDetail?.id || "";
+    if (!sid) return;
+    state.goalModeBySession.set(sid, !state.goalModeBySession.get(sid));
+    render();
+    return;
+  }
+
+  if (action === "quote-selection") {
+    const quoted = state.quoteText;
+    hideQuotePill();
+    try { window.getSelection()?.removeAllRanges?.(); } catch {}
+    if (!quoted) return;
+    const block = quoted
+      .split(/\r?\n/)
+      .map((line) => `> ${line}`)
+      .join("\n");
+    appendToComposerDraft(`${block}\n\n`);
+    pushToast(wbCopy().quotedToast || "Quoted");
+    return;
+  }
+
+  if (action === "files-open-dir") {
+    const rel = actionEl.dataset.rel || "";
+    await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), rel);
+    return;
+  }
+
+  if (action === "files-go-up") {
+    const parts = String(state.filesSub || "").split("/").filter(Boolean);
+    parts.pop();
+    await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), parts.join("/"));
+    return;
+  }
+
+  if (action === "files-refresh") {
+    await loadWorkspaceFiles(state.filesCwd || getActiveWorkspaceCwd(), state.filesSub);
+    return;
+  }
+
+  if (action === "files-open-file") {
+    const filePath = actionEl.dataset.path || "";
+    const rel = actionEl.dataset.rel || "";
+    if (filePath) await openWorkspaceFile(filePath, rel);
+    return;
+  }
+
+  if (action === "files-back-list") {
+    state.openFile = null;
+    state.fileEditing = false;
+    patchRightPane();
+    return;
+  }
+
+  if (action === "file-start-edit") {
+    if (state.openFile?.kind === "text" && state.openFile.editable) {
+      state.fileEditing = true;
+      state.fileDraft = String(state.openFile.content || "");
+      patchRightPane();
+      document.getElementById("file-editor-input")?.focus();
+    }
+    return;
+  }
+
+  if (action === "file-cancel-edit") {
+    state.fileEditing = false;
+    state.fileDraft = String(state.openFile?.content || "");
+    patchRightPane();
+    return;
+  }
+
+  if (action === "file-save") {
+    await saveOpenWorkspaceFile();
+    return;
+  }
+
+  if (action === "insert-file-ref") {
+    const ref = actionEl.dataset.ref || "";
+    if (ref) {
+      appendToComposerDraft(`\`@${ref}\` `);
+      pushToast(wbCopy().quotedToast || "Inserted");
+    }
+    return;
+  }
+
+  if (action === "diff-refresh") {
+    await loadWorkspaceDiff(getActiveWorkspaceCwd());
+    return;
+  }
+
+  if (action === "diff-open-file") {
+    const rel = actionEl.dataset.rel || "";
+    const baseCwd = state.diffCwd || getActiveWorkspaceCwd();
+    if (!rel || !baseCwd) return;
+    const sep = baseCwd.includes("\\") ? "\\" : "/";
+    const fullPath = `${baseCwd.replace(/[\\/]+$/, "")}${sep}${rel.replace(/\//g, sep)}`;
+    state.rightTab = "files";
+    localStorage.setItem("lmcp_ui_right_tab", "files");
+    await openWorkspaceFile(fullPath, rel);
+    return;
+  }
+
+  if (action === "shell-new") {
+    await openNewShell();
+    return;
+  }
+
+  if (action === "shell-select") {
+    const sid = actionEl.dataset.shellId || "";
+    if (!sid) return;
+    state.activeShellId = sid;
+    await fetchShellOutput(sid, { full: !state.shellChunksById.has(sid) });
+    patchRightPane();
+    return;
+  }
+
+  if (action === "shell-interrupt" && state.activeShellId) {
+    await apiFetch("/api/ui/shell/interrupt", {
+      method: "POST",
+      body: JSON.stringify({ id: state.activeShellId }),
+    });
+    await fetchShellOutput(state.activeShellId);
+    return;
+  }
+
+  if (action === "shell-clear" && state.activeShellId) {
+    await apiFetch("/api/ui/shell/clear", {
+      method: "POST",
+      body: JSON.stringify({ id: state.activeShellId }),
+    });
+    state.shellChunksById.set(state.activeShellId, []);
+    patchShellViewportOnly();
+    return;
+  }
+
+  if (action === "shell-copy" && state.activeShellId) {
+    const chunks = state.shellChunksById.get(state.activeShellId) || [];
+    const plain = chunks.map((c) => c.data).join("");
+    const ok = await copyPlainText(plain);
+    if (ok) pushToast(wbCopy().shellCopied || "Copied");
+    return;
+  }
+
+  if (action === "shell-close" && state.activeShellId) {
+    const closingId = state.activeShellId;
+    await apiFetch("/api/ui/shell/close", {
+      method: "POST",
+      body: JSON.stringify({ id: closingId }),
+    });
+    state.shellChunksById.delete(closingId);
+    state.shellSeqById.delete(closingId);
+    state.shells = state.shells.filter((s) => s.id !== closingId);
+    state.activeShellId = state.shells[0]?.id || "";
+    patchRightPane();
     return;
   }
 
@@ -1568,34 +2959,28 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "filter-engine") {
-    state.engineFilter = actionEl.dataset.engine || "all";
-    patchLiveRegions();
-    render();
-    return;
-  }
-
   if (action === "select-session") {
     const id = actionEl.dataset.id || "";
     if (!id) return;
     state.selectedId = id;
     state.stickyBottom = true;
     state.tabletDrawerOpen = false;
-    if (isPhoneViewport() && !state.mobileDetailOpen) {
-      state.mobileDetailOpen = true;
-      try {
-        window.history.pushState({ lmcpDetail: id }, "");
-      } catch {}
-    } else {
-      state.mobileDetailOpen = true;
-    }
+    state.openCombo = "";
+    state.mobileDetailOpen = true;
     const summaryMatch = state.sessions.find((s) => s.id === id);
-    if (summaryMatch && (!state.activeDetail || state.activeDetail.id !== id)) {
-      state.activeDetail = { ...summaryMatch, timeline: [] };
-      render();
+    if (summaryMatch) {
+      syncSessionUrl(summaryMatch);
+      if (!state.activeDetail || state.activeDetail.id !== id) {
+        state.activeDetail = { ...summaryMatch, timeline: [] };
+        render();
+      }
     }
     await fetchSessionDetail(id);
+    if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
     render();
+    if (state.rightPanelOpen) {
+      void syncRightPanelForSession();
+    }
     return;
   }
 
@@ -1657,11 +3042,11 @@ document.addEventListener("click", async (e) => {
     const res = await apiFetch("/api/ui/sessions/permission", {
       method: "POST",
       body: JSON.stringify({
-        id: btn.dataset.sessionId || state.activeDetail?.id || "",
-        taskId: btn.dataset.taskId || "",
-        requestId: btn.dataset.requestId || "",
-        optionId: btn.dataset.optionId || "",
-        cancelled: btn.dataset.cancelled === "1",
+        id: actionEl.dataset.sessionId || state.activeDetail?.id || "",
+        taskId: actionEl.dataset.taskId || "",
+        requestId: actionEl.dataset.requestId || "",
+        optionId: actionEl.dataset.optionId || "",
+        cancelled: actionEl.dataset.cancelled === "1",
       }),
     });
     if (!res.ok) {
@@ -1711,9 +3096,6 @@ document.addEventListener("change", async (e) => {
     state.runningOnly = Boolean(e.target.checked);
     await loadCockpitData();
     render();
-  } else if (e.target.id === "project-filter-select") {
-    state.projectFilter = e.target.value || "all";
-    render();
   } else if (e.target.id === "create-engine") {
     state.createEngine = e.target.value;
   } else if (e.target.id === "create-cwd") {
@@ -1725,10 +3107,26 @@ document.addEventListener("change", async (e) => {
   }
 });
 
-document.addEventListener("input", (e) => {
+document.addEventListener("input", async (e) => {
   if (e.target.id === "composer-input" && state.activeDetail) {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
     autoResizeComposer(e.target);
+    if (e.target.value === "/" && state.openCombo !== "skills") {
+      state.openCombo = "skills";
+      state.comboQuery = "";
+      if (!state.skillsLoaded) await ensureSkillsLoaded();
+      render();
+    }
+  } else if (e.target.id === "combo-search-input") {
+    state.comboQuery = e.target.value;
+    const listEl = document.getElementById("combo-list-region");
+    if (listEl && state.openCombo) {
+      listEl.innerHTML = renderComboListMarkup(state.openCombo);
+    }
+  } else if (e.target.id === "file-editor-input") {
+    state.fileDraft = e.target.value;
+  } else if (e.target.id === "shell-cmd-input") {
+    state.shellCmdDraft = e.target.value;
   } else if (e.target.id === "create-prompt") {
     state.createPrompt = e.target.value;
   } else if (e.target.id === "project-name-input") {
@@ -1744,22 +3142,37 @@ document.addEventListener("input", (e) => {
   }
 });
 
-// Prevent Safari full-page jump when tapping composer on Phone
-document.addEventListener("mousedown", (e) => {
-  if (
-    isPhoneViewport() &&
-    e.button === 0 &&
-    e.target instanceof HTMLTextAreaElement &&
-    e.target.id === "composer-input" &&
-    document.activeElement !== e.target
-  ) {
-    e.preventDefault();
-    e.target.focus({ preventScroll: true });
-  }
-});
-
 document.addEventListener("keydown", (e) => {
   if (e.isComposing) return;
+  if (e.target.id === "file-editor-input" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    void saveOpenWorkspaceFile();
+    return;
+  }
+  if (e.target.id === "shell-cmd-input") {
+    if (e.key === "ArrowUp" && state.shellHistory.length > 0) {
+      e.preventDefault();
+      state.shellHistoryIdx = Math.min(state.shellHistory.length - 1, state.shellHistoryIdx + 1);
+      const val = state.shellHistory[state.shellHistory.length - 1 - state.shellHistoryIdx] || "";
+      state.shellCmdDraft = val;
+      e.target.value = val;
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (state.shellHistoryIdx <= 0) {
+        state.shellHistoryIdx = -1;
+        state.shellCmdDraft = "";
+        e.target.value = "";
+      } else {
+        state.shellHistoryIdx -= 1;
+        const val = state.shellHistory[state.shellHistory.length - 1 - state.shellHistoryIdx] || "";
+        state.shellCmdDraft = val;
+        e.target.value = val;
+      }
+      return;
+    }
+  }
   if (
     e.target.id === "composer-input" &&
     e.key === "Enter" &&
@@ -1771,7 +3184,11 @@ document.addEventListener("keydown", (e) => {
     const form = document.getElementById("composer-form");
     form?.requestSubmit();
   } else if (e.key === "Escape") {
-    if (state.showCreateModal || state.showProjectModal || state.showPermsModal) {
+    if (state.openCombo) {
+      state.openCombo = "";
+      state.comboQuery = "";
+      render();
+    } else if (state.showCreateModal || state.showProjectModal || state.showPermsModal) {
       state.showCreateModal = false;
       state.showProjectModal = false;
       state.showPermsModal = false;
@@ -1805,7 +3222,29 @@ document.addEventListener("submit", async (e) => {
     state.authenticated = true;
     await loadCockpitData({ initial: true });
     render();
+    if (state.rightPanelOpen) void syncRightPanelForSession({ force: true });
     startSse();
+    return;
+  }
+
+  if (e.target.id === "shell-input-form" && state.activeShellId) {
+    e.preventDefault();
+    const cmd = String(state.shellCmdDraft || "").trim();
+    if (!cmd) return;
+    state.shellHistory.push(cmd);
+    if (state.shellHistory.length > 80) state.shellHistory.shift();
+    state.shellHistoryIdx = -1;
+    state.shellCmdDraft = "";
+    const inp = document.getElementById("shell-cmd-input");
+    if (inp) inp.value = "";
+    const res = await apiFetch("/api/ui/shell/input", {
+      method: "POST",
+      body: JSON.stringify({ id: state.activeShellId, data: cmd }),
+    });
+    if (!res.ok) {
+      pushToast(res.data?.error || "Shell error", true);
+    }
+    await fetchShellOutput(state.activeShellId);
     return;
   }
 
@@ -1814,16 +3253,20 @@ document.addEventListener("submit", async (e) => {
     const sid = state.activeDetail.id;
     const prompt = String(state.draftBySession.get(sid) || "").trim();
     if (!prompt || state.sending) return;
+    const skills = state.selectedSkillsBySession.get(sid) || [];
+    const goalMode = Boolean(state.goalModeBySession.get(sid));
     state.sending = true;
     state.stickyBottom = true;
+    state.openCombo = "";
     render();
     const res = await apiFetch("/api/ui/sessions/send", {
       method: "POST",
-      body: JSON.stringify({ id: sid, prompt }),
+      body: JSON.stringify({ id: sid, prompt, skills, goalMode }),
     });
     state.sending = false;
     if (res.ok) {
       state.draftBySession.set(sid, "");
+      state.selectedSkillsBySession.set(sid, []);
       await loadCockpitData({ targetId: sid });
     } else {
       pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
@@ -1896,6 +3339,7 @@ document.addEventListener("submit", async (e) => {
         state.tabletDrawerOpen = false;
       }
       await loadCockpitData({ targetId: state.selectedId });
+      if (state.activeDetail) syncSessionUrl(state.activeDetail);
     } else {
       pushToast(res.data?.error || UI_COPY.session.createFailed, true);
     }

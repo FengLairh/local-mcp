@@ -10967,6 +10967,281 @@ test("Tunnel Watchdog: tiered policy, metrics parser, 3-strike recovery vs self-
   }
 });
 
+test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation, SPA deep-links, skills/goal, file preview/edit/download, diff, and keep-alive shell", async (t) => {
+  const http = await import("node:http");
+  const { createUiRouter } = await import("../src/ui/api.js");
+  const { getUiCopy } = await import("../src/ui/copy.js");
+
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const workspaceRaw = path.join(dir, "workspace");
+  const outsideDir = path.join(dir, "outside");
+  await mkdir(home, { recursive: true });
+  await mkdir(workspaceRaw, { recursive: true });
+  await mkdir(outsideDir, { recursive: true });
+  const allowedRoot = await realpath(workspaceRaw);
+
+  // Seed a local skill
+  const skillDir = path.join(home, ".agents", "skills", "demo-review");
+  await mkdir(skillDir, { recursive: true });
+  await writeFile(
+    path.join(skillDir, "SKILL.md"),
+    "---\nname: demo-review\ndescription: Review code carefully\n---\n# Demo Review\n",
+    "utf8"
+  );
+
+  // Seed sample text, large (>512KB), binary, and image files inside allowedRoot + one outside file
+  const sampleTxt = path.join(allowedRoot, "hello.txt");
+  const largeTxt = path.join(allowedRoot, "huge.log");
+  const binFile = path.join(allowedRoot, "blob.bin");
+  const outsideFile = path.join(outsideDir, "secret.txt");
+  await writeFile(sampleTxt, "line 1\nline 2\n", "utf8");
+  await writeFile(largeTxt, "A".repeat(540 * 1024), "utf8");
+  await writeFile(binFile, Buffer.from([0x89, 0x50, 0x4e, 0x00, 0x01, 0x02]));
+  await writeFile(outsideFile, "do not leak", "utf8");
+
+  const envVars = {
+    SECRET_KEY: "wb-persist-secret-alpha-1",
+    CONNECTION_MODE: "tunnel",
+    LOCAL_CONTROL_ROOTS: allowedRoot,
+    ALLOW_WRITES: "1",
+    ALLOW_SHELL: "1",
+    ALLOW_AGENTS: "1",
+  };
+  const config = createRuntimeConfig({ cwd: allowedRoot, env: envVars });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const dispatched = [];
+  const providers = new Map([
+    [
+      "codex",
+      {
+        probe: () => ({ engine: "codex", available: true, supportsPush: true }),
+        async dispatch(opts) {
+          dispatched.push(opts);
+          return { sessionId: "wb-sess-001", status: "working", transport: "codex_exec" };
+        },
+        async pushMessage() {
+          return { delivered: true };
+        },
+      },
+    ],
+  ]);
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: allowedRoot,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c, opts = {}) =>
+      config.resolveAllowedPath(c || allowedRoot, { mustExist: opts.mustExist !== false }),
+    audit: (entry) => audit.record(entry),
+    providers,
+  });
+
+  const uiRouter1 = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home });
+  t.after(() => uiRouter1.close());
+
+  const srv1 = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const handled = await uiRouter1.handle(req, res, url);
+    if (!handled) res.writeHead(404).end("nope");
+  });
+  await new Promise((resolve) => srv1.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv1.closeAllConnections?.();
+    return new Promise((resolve) => srv1.close(resolve));
+  });
+  const origin1 = `http://127.0.0.1:${srv1.address().port}`;
+
+  // 1. SPA deep-link routes serve index.html while static assets still serve JS
+  for (const deepPath of ["/ui/codex/session/abc-123", "/ui/codex/sessionabc-123"]) {
+    const deepRes = await fetch(`${origin1}${deepPath}`);
+    assert.equal(deepRes.status, 200);
+    const html = await deepRes.text();
+    assert.match(html, /<!doctype html>/i);
+    assert.match(html, /\/ui\/app\.js/);
+  }
+  const appJsRes = await fetch(`${origin1}/ui/app.js`);
+  assert.equal(appJsRes.status, 200);
+  assert.match(appJsRes.headers.get("content-type") || "", /javascript/);
+
+  // 2. Full connector URL pasted directly into /api/ui/login succeeds and returns persistent cookie
+  const loginRes = await fetch(`${origin1}/api/ui/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "https://mcp-win.quietphoenix.top/mcp?secret-key=wb-persist-secret-alpha-1" }),
+  });
+  assert.equal(loginRes.status, 200);
+  const setCookie = loginRes.headers.get("set-cookie") || "";
+  assert.match(setCookie, /lmcp_ui_sess=/);
+  assert.match(setCookie, /Max-Age=2592000/);
+  const cookieHeader = setCookie.split(";")[0];
+
+  // Cookie survives a fresh router restart with the same SECRET_KEY
+  const uiRouter2 = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home });
+  t.after(() => uiRouter2.close());
+  const srv2 = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    await uiRouter2.handle(req, res, url);
+  });
+  await new Promise((resolve) => srv2.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv2.closeAllConnections?.();
+    return new Promise((resolve) => srv2.close(resolve));
+  });
+  const origin2 = `http://127.0.0.1:${srv2.address().port}`;
+  const checkRestart = await fetch(`${origin2}/api/ui/session-check`, { headers: { Cookie: cookieHeader } });
+  const checkRestartJson = await checkRestart.json();
+  assert.equal(checkRestartJson.authenticated, true);
+
+  // 3. Skills discovery + Skills/GOAL prompt enhancement on create
+  const skillsRes = await fetch(`${origin1}/api/ui/skills`, { headers: { Cookie: cookieHeader } });
+  const skillsJson = await skillsRes.json();
+  assert.equal(skillsJson.ok, true);
+  assert.ok(skillsJson.skills.some((s) => s.name === "demo-review"));
+
+  const createSessRes = await fetch(`${origin1}/api/ui/sessions/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({
+      engine: "codex",
+      cwd: allowedRoot,
+      prompt: "Check build",
+      skills: ["demo-review"],
+      goalMode: true,
+    }),
+  });
+  assert.equal(createSessRes.status, 200);
+  assert.equal(dispatched.length, 1);
+  assert.match(dispatched[0].prompt, /\[GOAL MODE\]/);
+  assert.match(dispatched[0].prompt, /\[SKILL REFERENCES\]/);
+  assert.match(dispatched[0].prompt, /demo-review/);
+
+  // 4. Workspace files list, text preview, edit save, large/binary download, and outside-root block
+  const filesRes = await fetch(`${origin1}/api/ui/workspace/files?cwd=${encodeURIComponent(allowedRoot)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const filesJson = await filesRes.json();
+  assert.equal(filesJson.ok, true);
+  assert.ok(filesJson.entries.some((e) => e.name === "hello.txt"));
+
+  const txtRes = await fetch(`${origin1}/api/ui/workspace/file?path=${encodeURIComponent(sampleTxt)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const txtJson = await txtRes.json();
+  assert.equal(txtJson.kind, "text");
+  assert.equal(txtJson.editable, true);
+  assert.equal(txtJson.content, "line 1\nline 2\n");
+
+  const saveRes = await fetch(`${origin1}/api/ui/workspace/file`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ path: sampleTxt, content: "line 1\nupdated!\n" }),
+  });
+  assert.equal(saveRes.status, 200);
+  assert.equal(await readFile(sampleTxt, "utf8"), "line 1\nupdated!\n");
+
+  const largeRes = await fetch(`${origin1}/api/ui/workspace/file?path=${encodeURIComponent(largeTxt)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const largeJson = await largeRes.json();
+  assert.equal(largeJson.kind, "download");
+  assert.equal(largeJson.reason, "too_large");
+
+  const binRes = await fetch(`${origin1}/api/ui/workspace/file?path=${encodeURIComponent(binFile)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  const binJson = await binRes.json();
+  assert.equal(binJson.kind, "download");
+  assert.equal(binJson.reason, "binary");
+
+  const dlRes = await fetch(`${origin1}${largeJson.downloadUrl}`, { headers: { Cookie: cookieHeader } });
+  assert.equal(dlRes.status, 200);
+  assert.match(dlRes.headers.get("content-disposition") || "", /attachment/);
+
+  const outsideRes = await fetch(`${origin1}/api/ui/workspace/file?path=${encodeURIComponent(outsideFile)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(outsideRes.status, 403);
+
+  // 5. Persistent keep-alive Shell: open, execute, verify output, reconnect replay from since=0, close
+  const openShellRes = await fetch(`${origin1}/api/ui/shell/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ cwd: allowedRoot }),
+  });
+  const openShellJson = await openShellRes.json();
+  assert.equal(openShellRes.status, 200);
+  const shellId = openShellJson.shell.id;
+  assert.ok(shellId);
+
+  const sendShellRes = await fetch(`${origin1}/api/ui/shell/input`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ id: shellId, data: "echo LMCP_SHELL_ALIVE_99" }),
+  });
+  assert.equal(sendShellRes.status, 200);
+
+  let combinedOut = "";
+  for (let i = 0; i < 30; i++) {
+    await new Promise((r) => setTimeout(r, 120));
+    const outRes = await fetch(`${origin1}/api/ui/shell/output?id=${encodeURIComponent(shellId)}&since=0`, {
+      headers: { Cookie: cookieHeader },
+    });
+    const outJson = await outRes.json();
+    combinedOut = (outJson.chunks || []).map((c) => c.data).join("");
+    if (combinedOut.includes("LMCP_SHELL_ALIVE_99")) break;
+  }
+  assert.match(combinedOut, /LMCP_SHELL_ALIVE_99/);
+
+  const closeShellRes = await fetch(`${origin1}/api/ui/shell/close`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookieHeader },
+    body: JSON.stringify({ id: shellId }),
+  });
+  assert.equal(closeShellRes.status, 200);
+
+  // 6. IP rate-limit lockout after 8 failures -> rotating SECRET_KEY immediately unlocks & revokes old cookie
+  for (let i = 0; i < 8; i++) {
+    const bad = await fetch(`${origin1}/api/ui/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: "wrong-key" }),
+    });
+    assert.equal(bad.status, 401);
+  }
+  const lockedRes = await fetch(`${origin1}/api/ui/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "wb-persist-secret-alpha-1" }),
+  });
+  assert.equal(lockedRes.status, 429);
+
+  config.state.secretKey = "wb-persist-secret-beta-2";
+  const oldCookieCheck = await fetch(`${origin1}/api/ui/session-check`, { headers: { Cookie: cookieHeader } });
+  assert.equal((await oldCookieCheck.json()).authenticated, false);
+
+  const unlockedRes = await fetch(`${origin1}/api/ui/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "wb-persist-secret-beta-2" }),
+  });
+  assert.equal(unlockedRes.status, 200);
+
+  // 7. Trilingual copy & Desktop UI assertions (rename to Workbench, secret auto-hide scope)
+  for (const lang of ["zh", "en", "ja"]) {
+    const c = getUiCopy(lang);
+    assert.ok(c.remoteModal.button && !/手机遥控|Mobile QR|スマホ操作/.test(c.remoteModal.button));
+    assert.ok(c.workbench?.tabFiles && c.workbench?.tabDiff && c.workbench?.tabShell);
+    assert.ok(c.workbench?.quoteAppend && c.workbench?.goalBtn && c.workbench?.filesDownload);
+  }
+  const appJsxSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
+  assert.match(appJsxSrc, /data-secret-scope="url"/);
+  assert.match(appJsxSrc, /data-secret-scope="key"/);
+  assert.match(appJsxSrc, /data-secret-scope="frp"/);
+});
+
+
 
 
 

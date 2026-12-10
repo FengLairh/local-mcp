@@ -888,6 +888,11 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
 
       let lastMeaningfulType = "";
       let preview = "";
+      let model = "";
+      let contextTokens = 0;
+      let contextWindow = 0;
+      let quotaPct = null;
+      let quotaLabel = "";
       const rawItems = [];
       const callMap = new Map();
 
@@ -896,7 +901,29 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
         try {
           const obj = JSON.parse(line);
           const time = obj.timestamp || "";
-          if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
+          if (obj.type === "turn_context" && obj.payload) {
+            const m = obj.payload.model || obj.payload.collaboration_mode?.settings?.model;
+            if (m) model = String(m);
+          } else if (obj.type === "event_msg" && obj.payload?.type === "token_count") {
+            const info = obj.payload.info;
+            const lastU = info?.last_token_usage || info?.total_token_usage;
+            if (lastU && Number.isFinite(Number(lastU.total_tokens))) {
+              contextTokens = Number(lastU.total_tokens);
+            } else if (lastU && Number.isFinite(Number(lastU.input_tokens))) {
+              contextTokens = Number(lastU.input_tokens) + Number(lastU.cached_input_tokens || 0);
+            }
+            if (Number.isFinite(Number(info?.model_context_window)) && Number(info.model_context_window) > 0) {
+              contextWindow = Number(info.model_context_window);
+            }
+            const rl = obj.payload.rate_limits;
+            if (rl?.primary && Number.isFinite(Number(rl.primary.used_percent))) {
+              quotaPct = Math.round(Number(rl.primary.used_percent));
+              const sec = rl.secondary && Number.isFinite(Number(rl.secondary.used_percent))
+                ? ` / 7d ${Math.round(Number(rl.secondary.used_percent))}%`
+                : "";
+              quotaLabel = `5h ${quotaPct}%${sec}`;
+            }
+          } else if (obj.type === "event_msg" && obj.payload?.type === "task_complete") {
             lastMeaningfulType = "task_complete";
             if (obj.payload.last_agent_message) {
               preview = stripInjectedXml(obj.payload.last_agent_message).replace(/\s+/g, " ").slice(0, 140);
@@ -982,6 +1009,16 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
         title = cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Codex ${sessionId.slice(0, 8)}`;
       }
 
+      const usage =
+        model || contextTokens > 0 || contextWindow > 0 || quotaPct !== null
+          ? {
+              ...(model ? { model } : {}),
+              ...(contextTokens > 0 ? { contextTokens } : {}),
+              ...(contextWindow > 0 ? { contextWindow } : {}),
+              ...(quotaPct !== null ? { quotaPct, quotaLabel } : {}),
+            }
+          : undefined;
+
       return {
         id: fullId,
         sessionId,
@@ -993,6 +1030,7 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
         updatedAt: new Date(f.mtimeMs).toISOString(),
         mtimeMs: f.mtimeMs,
         preview,
+        ...(usage ? { usage } : {}),
         canReply: true,
         canStop: false,
         timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
@@ -1057,6 +1095,8 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
 
       let preview = "";
       let lastTurnRole = "";
+      let model = "";
+      let contextTokens = 0;
       const rawItems = [];
       const toolMap = new Map();
 
@@ -1091,6 +1131,15 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
               }
             }
           } else if (obj.type === "assistant" && obj.message) {
+            if (obj.message.model) model = String(obj.message.model);
+            const u = obj.message.usage;
+            if (u && typeof u === "object") {
+              const inTok =
+                Number(u.input_tokens || 0) +
+                Number(u.cache_read_input_tokens || 0) +
+                Number(u.cache_creation_input_tokens || 0);
+              if (inTok > 0) contextTokens = inTok;
+            }
             const content = obj.message.content;
             if (Array.isArray(content)) {
               const hasToolUse = content.some((b) => b?.type === "tool_use");
@@ -1151,6 +1200,15 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
         firstPrompt ||
         (cwd ? `${path.basename(cwd)} · ${sessionId.slice(0, 8)}` : `Claude ${sessionId.slice(0, 8)}`);
 
+      const usage =
+        model || contextTokens > 0
+          ? {
+              ...(model ? { model } : {}),
+              ...(contextTokens > 0 ? { contextTokens } : {}),
+              ...(contextTokens > 0 ? { contextWindow: 200000 } : {}),
+            }
+          : undefined;
+
       return {
         id: fullId,
         sessionId,
@@ -1162,6 +1220,7 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
         updatedAt: new Date(f.mtimeMs).toISOString(),
         mtimeMs: f.mtimeMs,
         preview,
+        ...(usage ? { usage } : {}),
         canReply: true,
         canStop: false,
         timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,
@@ -1237,6 +1296,9 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
       }
 
       let preview = "";
+      let model = "";
+      let contextTokens = 0;
+      let contextWindow = 0;
       const rawItems = [];
       const toolMap = new Map();
       let currentTurnStartMs = 0;
@@ -1263,6 +1325,14 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
                 currentTurnStartMs = Number(obj.time) || 0;
               } else if (obj.type === "turn/end") {
                 openTurn = false;
+                if (obj.data?.model) model = String(obj.data.model);
+                const tu = obj.data?.usage;
+                if (tu && typeof tu === "object") {
+                  const tok = Number(tu.inputTokens || tu.input_tokens || tu.totalTokens || tu.total_tokens || 0);
+                  if (tok > 0) contextTokens = tok;
+                  const cw = Number(tu.contextWindow || tu.context_window || 0);
+                  if (cw > 0) contextWindow = cw;
+                }
                 if (needFull && currentTurnStartMs > 0 && Number(obj.time) > currentTurnStartMs) {
                   rawItems.push({
                     kind: "turn_duration",
@@ -1282,6 +1352,12 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
                   if (needFull) rawItems.push({ kind: "user", text: clean, time: t });
                 }
               } else if (obj.type === "assistant/message" && obj.data?.message) {
+                if (obj.data.message.model) model = String(obj.data.message.model);
+                const mu = obj.data.message.usage || obj.data.message?.source?.replayState?.response?.usage;
+                if (mu && typeof mu === "object") {
+                  const tok = Number(mu.inputTokens || mu.input_tokens || mu.prompt_tokens || mu.totalTokens || 0);
+                  if (tok > 0) contextTokens = tok;
+                }
                 const content = obj.data.message.content ?? obj.data.message;
                 if (Array.isArray(content)) {
                   const hasToolCalls =
@@ -1365,6 +1441,15 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
         title = cwd ? `${path.basename(cwd)} · ${shortId}` : `DSH ${shortId}`;
       }
 
+      const usage =
+        model || contextTokens > 0 || contextWindow > 0
+          ? {
+              ...(model ? { model } : {}),
+              ...(contextTokens > 0 ? { contextTokens } : {}),
+              ...(contextWindow > 0 ? { contextWindow } : {}),
+            }
+          : undefined;
+
       return {
         id: fullId,
         sessionId: c.sessionId,
@@ -1376,6 +1461,7 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
         updatedAt: new Date(c.mtimeMs).toISOString(),
         mtimeMs: c.mtimeMs,
         preview,
+        ...(usage ? { usage } : {}),
         canReply: false,
         canStop: false,
         timeline: needFull ? foldTimelineItems(rawItems, { sessionStatus: status, cwd }) : undefined,

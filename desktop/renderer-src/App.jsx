@@ -1408,6 +1408,44 @@ export default function App() {
   const [copiedInfoFlag, setCopiedInfoFlag] = useState(false);
   const [showUrlSecret, setShowUrlSecret] = useState(false);
   const [showKeyInput, setShowKeyInput] = useState(false);
+
+  useEffect(() => {
+    setShowUrlSecret(false);
+    setShowKeyInput(false);
+    setShowFrpToken(false);
+  }, [view]);
+
+  useEffect(() => {
+    if (!showUrlSecret && !showKeyInput && !showFrpToken) return;
+    const hideAll = () => {
+      setShowUrlSecret(false);
+      setShowKeyInput(false);
+      setShowFrpToken(false);
+    };
+    const onPointerDown = (e) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (showUrlSecret && !target?.closest('[data-secret-scope="url"]')) {
+        setShowUrlSecret(false);
+      }
+      if (showKeyInput && !target?.closest('[data-secret-scope="key"]')) {
+        setShowKeyInput(false);
+      }
+      if (showFrpToken && !target?.closest('[data-secret-scope="frp"]')) {
+        setShowFrpToken(false);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") hideAll();
+    };
+    window.addEventListener("blur", hideAll);
+    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("blur", hideAll);
+      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [showUrlSecret, showKeyInput, showFrpToken]);
   const [providerOpen, setProviderOpen] = useState(false);
   const [manualCommunityOpen, setManualCommunityOpen] = useState(false);
   const [manualGuideOpen, setManualGuideOpen] = useState(false);
@@ -2703,9 +2741,18 @@ export default function App() {
                           </Button>
                         ))}
                       </div>
-                      {state.phase === "connected" ? (
-                        <div className="flex flex-col gap-2">
-                          <div className="flex items-start gap-1.5 rounded-[3px] border border-border bg-muted/60 px-2.5 py-2">
+                      <div className="flex flex-col gap-2">
+                        {state.phase === "connected" ? (
+                          <div
+                            data-secret-scope="url"
+                            tabIndex={-1}
+                            onBlur={(e) => {
+                              if (showUrlSecret && !e.currentTarget.contains(e.relatedTarget)) {
+                                setShowUrlSecret(false);
+                              }
+                            }}
+                            className="flex min-h-[40px] items-start gap-1.5 rounded-[3px] border border-border bg-muted/60 px-2.5 py-2 outline-none"
+                          >
                             <div className="min-w-0 flex-1 break-all font-mono text-[13px] leading-[1.45] font-medium text-foreground select-text">
                               {local || showUrlSecret
                                 ? state.connectorUrl || state.publicOrigin
@@ -2727,38 +2774,15 @@ export default function App() {
                               </button>
                             )}
                           </div>
-                          <div className="flex items-center gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              className="hg-accent-chip flex-1 border border-foreground/15 font-semibold hover:opacity-90"
-                              onClick={async () => {
-                                if (!local && !state.settings.copySecurityAcked && !sessionCopyAcked) {
-                                  setCopySecurityOpen(true);
-                                  return;
-                                }
-                                await api.invoke("copyConnectorUrl");
-                                setCopiedFlag(true);
-                                pushToast(local ? dCopy.connect.copiedLocalToast : dCopy.connect.copiedTunnelToast);
-                                setTimeout(() => setCopiedFlag(false), 1600);
-                              }}
-                            >
-                              {copiedFlag ? dCopy.connect.copiedUrl : dCopy.connect.copyUrl}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="shrink-0 gap-1.5 font-medium"
-                              onClick={() => setRemoteQrOpen(true)}
-                            >
-                              <QrCode size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                              <span>{UI_COPY.remoteModal.button}</span>
-                            </Button>
+                        ) : local ? (
+                          <div className="flex min-h-[40px] items-center rounded-[3px] border border-dashed border-border/80 bg-muted/25 px-2.5 py-2">
+                            <div className="min-w-0 flex-1 truncate font-mono text-[13px] leading-[1.45] text-muted-foreground">
+                              {state.settings.port
+                                ? `http://127.0.0.1:${state.settings.port}/mcp`
+                                : dCopy.connect.urlPlaceholderLocal}
+                            </div>
                           </div>
-                        </div>
-                      ) : (
-                        !local && (
+                        ) : (
                           <Popover open={providerOpen} onOpenChange={setProviderOpen}>
                             <PopoverTrigger asChild>
                               <Button
@@ -2768,7 +2792,7 @@ export default function App() {
                                 disabled={
                                   state.phase === "connecting" || state.phase === "disconnecting"
                                 }
-                                className="h-9 w-full justify-between px-3 text-[14px] font-medium"
+                                className="h-[40px] w-full justify-between px-3 text-[14px] font-medium"
                               >
                                 <span className="flex min-w-0 items-baseline gap-2 truncate">
                                   <span className="truncate font-semibold text-foreground">
@@ -2841,8 +2865,53 @@ export default function App() {
                               </div>
                             </PopoverContent>
                           </Popover>
-                        )
-                      )}
+                        )}
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={state.phase !== "connected"}
+                            className={`flex-1 font-semibold ${
+                              state.phase === "connected"
+                                ? "hg-accent-chip border border-foreground/15 hover:opacity-90"
+                                : "border border-border bg-muted/40 text-muted-foreground"
+                            }`}
+                            onClick={async () => {
+                              if (!local && !state.settings.copySecurityAcked && !sessionCopyAcked) {
+                                setCopySecurityOpen(true);
+                                return;
+                              }
+                              await api.invoke("copyConnectorUrl");
+                              setCopiedFlag(true);
+                              pushToast(local ? dCopy.connect.copiedLocalToast : dCopy.connect.copiedTunnelToast);
+                              setTimeout(() => setCopiedFlag(false), 1600);
+                            }}
+                          >
+                            {copiedFlag ? dCopy.connect.copiedUrl : dCopy.connect.copyUrl}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={state.phase !== "connected"}
+                            className="shrink-0 gap-1.5 font-medium"
+                            onClick={() => {
+                              if (local && state.webUiUrl) {
+                                void api.invoke("openExternalUrl", { url: state.webUiUrl });
+                              } else {
+                                setRemoteQrOpen(true);
+                              }
+                            }}
+                          >
+                            {local ? (
+                              <ArrowUpRight size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                            ) : (
+                              <QrCode size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                            )}
+                            <span>{UI_COPY.remoteModal.button}</span>
+                          </Button>
+                        </div>
+                      </div>
 
                       {!local &&
                         state.phase !== "connected" &&
@@ -3018,7 +3087,16 @@ export default function App() {
                         </div>
                       )}
                       {!local && !state.settings.rotateKeyEachSession && (
-                        <div className="flex shrink-0 items-center gap-1.5 pb-2">
+                        <div
+                          data-secret-scope="key"
+                          tabIndex={-1}
+                          onBlur={(e) => {
+                            if (showKeyInput && !e.currentTarget.contains(e.relatedTarget)) {
+                              setShowKeyInput(false);
+                            }
+                          }}
+                          className="flex shrink-0 items-center gap-1.5 pb-2 outline-none"
+                        >
                           <div className="relative flex-1">
                             <Input
                               type={showKeyInput ? "text" : "password"}
@@ -4097,7 +4175,16 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.fixedKeyLabel}</span>
-                        <div className="flex items-center gap-1.5">
+                        <div
+                          data-secret-scope="key"
+                          tabIndex={-1}
+                          onBlur={(e) => {
+                            if (showKeyInput && !e.currentTarget.contains(e.relatedTarget)) {
+                              setShowKeyInput(false);
+                            }
+                          }}
+                          className="flex items-center gap-1.5 outline-none"
+                        >
                           <div className="relative">
                             <Input
                               type={showKeyInput ? "text" : "password"}
@@ -4398,7 +4485,16 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpTokenLabel}</span>
-                        <div className="relative flex w-[262px] items-center">
+                        <div
+                          data-secret-scope="frp"
+                          tabIndex={-1}
+                          onBlur={(e) => {
+                            if (showFrpToken && !e.currentTarget.contains(e.relatedTarget)) {
+                              setShowFrpToken(false);
+                            }
+                          }}
+                          className="relative flex w-[262px] items-center outline-none"
+                        >
                           <Input
                             type={showFrpToken ? "text" : "password"}
                             className={`h-8 w-full pr-8 text-[13.5px] ${
