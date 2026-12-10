@@ -8961,10 +8961,13 @@ test("all 10 engines bind project directory for new sessions and CUA isolates ID
   assert.equal(agRes.transport, "agentapi_connectrpc");
   const startCall = agyRpcCalls.find((c) => c.url.endsWith("/StartCascade"));
   assert.ok(startCall);
+  assert.equal(startCall.body.source, "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE");
+  assert.equal(startCall.body.metadata?.ideName, "antigravity");
   assert.deepEqual(startCall.body.workspaceUris, [toAntigravityWorkspaceUri(projA)]);
   const sendCall = agyRpcCalls.find((c) => c.url.endsWith("/SendUserCascadeMessage"));
   assert.equal(sendCall?.body?.cascadeId, agyCascadeId);
   assert.equal(sendCall?.body?.items?.[0]?.text, "Init project task");
+  assert.equal(sendCall?.body?.metadata?.ideName, "antigravity");
   await agAdapter.dispatch({ prompt: "Headless agy", cwd: projA, headless: true, taskId: "t2", store: noopStore });
   assert.ok(spawnedRuns.at(-1).args.includes("--add-dir") && spawnedRuns.at(-1).args.includes(projA));
 

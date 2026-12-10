@@ -1039,8 +1039,10 @@ export function createAntigravityAdapter({
               callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri }).catch(() => null)
             );
             const startPayload = {
+              source: "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE",
               workspaceUris: [agyUri],
               overrideWorkspaceUris: [agyUri],
+              metadata: { ideName: "antigravity" },
               ...(model ? { requestedModel: { model } } : {}),
             };
             const startRes = await callConnectRpc(activeHub, "StartCascade", startPayload, 15_000);
@@ -1050,7 +1052,7 @@ export function createAntigravityAdapter({
                 await callConnectRpc(
                   activeHub,
                   "SendUserCascadeMessage",
-                  { cascadeId, items: [{ text: prompt }] },
+                  { cascadeId, items: [{ text: prompt }], metadata: { ideName: "antigravity" } },
                   20_000
                 );
               } catch {
