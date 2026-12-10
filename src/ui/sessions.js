@@ -23,10 +23,16 @@ import { listArmedEngineSessions, readArmedEngineSession, readArmedZCodeSession 
 import {
   cleanToolOutput as cleanToolOutputBase,
   convertDshExtraEvent,
+  enrichToolStepWithOutput,
+  extractCollabHintFromCall,
   extractExitCode,
   normalizeToolStep as normalizeToolStepBase,
+  parseInboundCollabHeader,
   unwrapStructuredToolOutput,
 } from "./tool-normalizer.js";
+import { buildSessionCollaborationContext } from "./collab-nodes.js";
+import { foldTimelineItems as foldTimelineItemsBase } from "./turn-folding.js";
+import { createStepDetailStore, stripTimelineStepPayloads } from "./step-details.js";
 import {
   annotateSessionsWithProjects,
   buildFastDshIndexEntries,
@@ -42,7 +48,7 @@ import { openUiDb } from "./ui-db.js";
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
 const MAX_SESSIONS_PER_ENGINE = 500;
 const DAY_MS = 86_400_000;
-const TURNS_PARSER_VERSION = 2;
+const TURNS_PARSER_VERSION = 3;
 
 function cleanToolOutput(rawOutput) {
   return cleanToolOutputBase(rawOutput, sanitizeSensitiveText);
@@ -246,156 +252,13 @@ function extractContentText(content) {
   return parts.join("\n");
 }
 
-function summarizeThinkingPreview(text) {
-  const clean = stripInjectedXml(text).replace(/\*\*/g, "").trim();
-  if (!clean) return "";
-  const firstLine = clean.split(/\r?\n/).find((l) => l.trim()) || clean;
-  return firstLine.trim().slice(0, 120);
-}
-
-function foldTimelineItems(rawItems, opts = {}) {
-  const maxItems =
-    typeof opts === "number"
-      ? opts
-      : opts?.maxItems !== undefined
-      ? Number(opts.maxItems) || 0
-      : 48;
-  const sessionStatus = typeof opts === "object" && opts ? opts.sessionStatus || "ready" : "ready";
-  const cwd = typeof opts === "object" && opts ? opts.cwd || "" : "";
-
-  const folded = [];
-  let pendingSteps = [];
-  let groupStartTime = "";
-  let groupEndTime = "";
-  let explicitDurationMs = 0;
-
-  const flushProcessGroup = (hasSubsequentRecoveryOrAnswer = false) => {
-    if (!pendingSteps.length) return;
-    const tools = pendingSteps.filter((s) => s.stepKind === "tool");
-    const thinkingSteps = pendingSteps.filter((s) => s.stepKind === "thinking");
-
-    // Silent recovered-error denoising (DSH / Codex rule):
-    // If an earlier tool failed, and a later tool succeeded or an assistant reply followed cleanly, mark intermediate errors as recovered.
-    for (let i = 0; i < tools.length; i += 1) {
-      if (tools[i].status === "error") {
-        const laterToolOk = tools.slice(i + 1).some((t) => t.status === "ok");
-        if (laterToolOk || (hasSubsequentRecoveryOrAnswer && sessionStatus !== "error")) {
-          tools[i].recovered = true;
-        }
-      }
-    }
-
-    const catMap = new Map();
-    for (const t of tools) {
-      catMap.set(t.variant, (catMap.get(t.variant) || 0) + 1);
-    }
-    const categories = Array.from(catMap.entries())
-      .map(([category, count]) => ({ category, count }))
-      .sort((a, b) => b.count - a.count);
-
-    let durationMs = explicitDurationMs;
-    if (!durationMs && groupStartTime && groupEndTime) {
-      const delta = Date.parse(groupEndTime) - Date.parse(groupStartTime);
-      if (Number.isFinite(delta) && delta >= 1000 && delta < 7_200_000) {
-        durationMs = delta;
-      }
-    }
-    if (!durationMs) {
-      durationMs = tools.reduce((acc, t) => acc + (t.durationMs || 0), 0);
-    }
-
-    const lastStep = pendingSteps[pendingSteps.length - 1];
-    const latestSummary =
-      lastStep.stepKind === "tool"
-        ? { variant: lastStep.variant, text: lastStep.summary }
-        : { variant: "thinking", text: lastStep.preview || "" };
-
-    const unrecoveredError = tools.some((t) => t.status === "error" && !t.recovered);
-
-    folded.push({
-      kind: "process_group",
-      count: tools.length,
-      stepCount: pendingSteps.length,
-      thinkingCount: thinkingSteps.length,
-      categories,
-      durationMs,
-      active: false,
-      unrecoveredError,
-      latestSummary,
-      steps: pendingSteps.slice(-36),
-      tools: tools.slice(-36),
-      time: groupEndTime || groupStartTime || "",
-    });
-
-    pendingSteps = [];
-    groupStartTime = "";
-    groupEndTime = "";
-    explicitDurationMs = 0;
-  };
-
-  for (const item of rawItems) {
-    if (!item) continue;
-    if (item.kind === "turn_duration" && Number.isFinite(item.durationMs) && item.durationMs > 0) {
-      explicitDurationMs = Math.max(explicitDurationMs, Math.round(item.durationMs));
-      continue;
-    }
-    if (item.kind === "thinking" || item.kind === "thought") {
-      const cleanThink = stripInjectedXml(item.text || "");
-      if (!cleanThink) continue;
-      const itemTime = item.time || item.timestamp || "";
-      if (!groupStartTime && itemTime) groupStartTime = itemTime;
-      if (itemTime) groupEndTime = itemTime;
-      const prevStep = pendingSteps[pendingSteps.length - 1];
-      if (prevStep && prevStep.stepKind === "thinking") {
-        prevStep.text = `${prevStep.text}\n\n${cleanThink}`.slice(0, 2400);
-        prevStep.preview = summarizeThinkingPreview(prevStep.text);
-      } else {
-        pendingSteps.push({
-          stepKind: "thinking",
-          text: cleanThink.slice(0, 2400),
-          preview: summarizeThinkingPreview(cleanThink),
-          time: itemTime,
-        });
-      }
-      continue;
-    }
-    if (item.kind === "tool") {
-      const itemTime = item.time || item.timestamp || "";
-      if (!groupStartTime && itemTime) groupStartTime = itemTime;
-      if (itemTime) groupEndTime = itemTime;
-      pendingSteps.push(item.stepKind === "tool" ? item : normalizeToolStep(item, cwd));
-      continue;
-    }
-
-    const cleanText = stripInjectedXml(item.text || "");
-    if (!cleanText) continue;
-
-    // Assistant reply or new User input closes the current process group
-    flushProcessGroup(item.kind === "assistant");
-
-    const prev = folded[folded.length - 1];
-    if (prev && prev.kind === item.kind && prev.text === cleanText) continue;
-    folded.push({
-      kind: item.kind,
-      text: cleanText.slice(0, 8000),
-      isStageReply: Boolean(item.isStageReply),
-      time: item.time || "",
-    });
-  }
-
-  flushProcessGroup(false);
-
-  // If the session is currently running/waiting and the tail item is a process_group, mark it live/active!
-  const tail = folded[folded.length - 1];
-  if (tail && tail.kind === "process_group" && (sessionStatus === "running" || sessionStatus === "waiting")) {
-    tail.active = true;
-    const lastStep = tail.steps[tail.steps.length - 1];
-    if (lastStep && lastStep.stepKind === "tool" && !lastStep.outputPreview && lastStep.status === "ok") {
-      lastStep.status = "running";
-    }
-  }
-
-  return maxItems > 0 ? folded.slice(-maxItems) : folded;
+export function foldTimelineItems(rawItems, opts = {}) {
+  const optObj = typeof opts === "number" ? { maxItems: opts } : opts || {};
+  return foldTimelineItemsBase(rawItems, {
+    ...optObj,
+    stripInjectedXml,
+    sanitize: sanitizeSensitiveText,
+  });
 }
 
 // Per-file summary memoization keyed by filePath -> { mtimeMs, summary }
@@ -425,8 +288,9 @@ function withSummaryCache(cacheKey, mtimeMs, needFull, compute) {
   return result;
 }
 
-function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false } = {}) {
+function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false, collabCtx = null } = {}) {
   let title = "";
+  let inboundCollabHint = null;
   let last = null;
   let preview = "";
   let model = "";
@@ -443,6 +307,7 @@ function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, 
     last = e;
     const time = e.created_at || "";
     if (!title && (e.source === "USER" || e.type === "USER_INPUT" || (e.type === "GENERIC" && e.source === "USER"))) {
+      if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(e.content);
       title = summarizeTitle(e.content);
     }
     if (e.model) model = String(e.model);
@@ -482,20 +347,17 @@ function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, 
           },
           wsInfo?.cwd || ""
         );
-        rawItems.push({ kind: "tool", ...step });
-        if (step.id) toolMap.set(step.id, step);
+        const toolItem = { kind: "tool", ...step };
+        rawItems.push(toolItem);
+        if (toolItem.id) toolMap.set(toolItem.id, toolItem);
       }
     } else if ((e.type === "TOOL_RESPONSE" || e.source === "TOOL") && e.tool_call_id) {
       const target = toolMap.get(String(e.tool_call_id));
       if (target) {
-        const unwrapped = unwrapStructuredToolOutput(e.content || e.output || "");
-        target.outputPreview = cleanToolOutput(unwrapped.text);
-        const code = unwrapped.exitCode !== null ? unwrapped.exitCode : extractExitCode(unwrapped.text);
-        if (code !== null) {
-          target.exitCode = code;
-          if (code !== 0) target.status = "error";
-        }
-        if (e.is_error || e.status === "ERROR") target.status = "error";
+        enrichToolStepWithOutput(target, e.content || e.output || "", {
+          isError: Boolean(e.is_error || e.status === "ERROR"),
+          sanitize: sanitizeSensitiveText,
+        });
       }
     }
   };
@@ -511,6 +373,7 @@ function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, 
       try {
         const obj = JSON.parse(line);
         if (!title && (obj.source === "USER" || obj.type === "USER_INPUT" || (obj.type === "GENERIC" && obj.source === "USER"))) {
+          if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(obj.content);
           title = summarizeTitle(obj.content);
           if (title) break;
         }
@@ -566,14 +429,23 @@ function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, 
     sourceMtimeMs: resolvedMtime,
     sourceSize: resolvedSize,
     preview,
+    ...(inboundCollabHint?.fromRef ? { inboundCollabHint } : {}),
     ...(usage ? { usage } : {}),
     canReply: true,
     canStop: false,
-    timeline: needFull ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd: resolvedCwd }) : undefined,
+    timeline: needFull
+      ? foldTimelineItems(rawItems, {
+          maxItems: 0,
+          sessionStatus: status,
+          cwd: resolvedCwd,
+          collabCtx,
+          currentSessionId: `antigravity:${id}`,
+        })
+      : undefined,
   };
 }
 
-function parseSingleAntigravityDir(d, wsInfo, needFull = false) {
+function parseSingleAntigravityDir(d, wsInfo, needFull = false, { collabCtx = null } = {}) {
   return withSummaryCache(`ag:${d.logFile}`, d.mtimeMs, needFull, () => {
     if (needFull) {
       return parseAntigravityEntries((onLine) => streamJsonLines(d.logFile, onLine), {
@@ -583,6 +455,7 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false) {
         mtimeMs: d.mtimeMs,
         size: d.size || 0,
         needFull: true,
+        collabCtx,
       });
     }
     const win = readJsonLinesWindow(d.logFile, {
@@ -596,11 +469,12 @@ function parseSingleAntigravityDir(d, wsInfo, needFull = false) {
       mtimeMs: win.mtimeMs || d.mtimeMs,
       size: win.size || d.size || 0,
       needFull: false,
+      collabCtx,
     });
   });
 }
 
-function loadAntigravitySessionDetail(homeDir, sessionId, existingMeta = null) {
+function loadAntigravitySessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
   const full = path.join(homeDir, ".gemini", "antigravity", "brain", sessionId);
   const logCompact = path.join(full, ".system_generated", "logs", "transcript.jsonl");
   const logFull = path.join(full, ".system_generated", "logs", "transcript_full.jsonl");
@@ -616,7 +490,12 @@ function loadAntigravitySessionDetail(homeDir, sessionId, existingMeta = null) {
   try {
     const st = statSync(logFile);
     const wsMap = readAntigravityWorkspaceMap(homeDir);
-    return parseSingleAntigravityDir({ id: sessionId, full, logFile, mtimeMs: st.mtimeMs, size: st.size }, wsMap.get(sessionId), true);
+    return parseSingleAntigravityDir(
+      { id: sessionId, full, logFile, mtimeMs: st.mtimeMs, size: st.size },
+      wsMap.get(sessionId),
+      true,
+      { collabCtx }
+    );
   } catch {
     return null;
   }
@@ -695,10 +574,11 @@ function extractCodexHeadMeta(filePath, fileName) {
   return { sessionId, cwd };
 }
 
-function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = {}) {
+function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false, collabCtx = null } = {}) {
   const fullId = `codex:${sessionId}`;
   return withSummaryCache(`codex:${fileInfo.full}`, fileInfo.mtimeMs, needFull, () => {
     let title = "";
+    let inboundCollabHint = null;
     let lastMeaningfulType = "";
     let preview = "";
     let model = "";
@@ -709,6 +589,8 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
     let rateLimits = undefined;
     const rawItems = [];
     const callMap = new Map();
+    const outboundCollabHints = [];
+    const seenOutRefs = new Set();
     let resolvedSize = Number(fileInfo.size) || 0;
     let resolvedMtime = Number(fileInfo.mtimeMs) || 0;
 
@@ -718,6 +600,7 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
       try { obj = JSON.parse(line); } catch { return; }
       const time = obj.timestamp || "";
       if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
+        if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
         const cand = summarizeTitle(obj.payload.message);
         if (cand && !title) title = cand;
       } else if (obj.type === "turn_context" && obj.payload) {
@@ -753,6 +636,7 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
           if (clean) {
             lastMeaningfulType = p.role === "assistant" ? "assistant_message" : "user_message";
             preview = clean.replace(/\s+/g, " ").slice(0, 140);
+            if (p.role === "user" && !inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(clean);
             if (!title && p.role === "user") title = summarizeTitle(clean);
             if (needFull) {
               rawItems.push({
@@ -779,11 +663,18 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
           p.type === "web_search_call"
         ) {
           lastMeaningfulType = "tool_call";
+          const argsVal =
+            p.arguments ??
+            p.input ??
+            (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
+          if (outboundCollabHints.length < 6) {
+            const cHint = extractCollabHintFromCall(p.name, argsVal);
+            if (cHint && !seenOutRefs.has(cHint.targetRef)) {
+              seenOutRefs.add(cHint.targetRef);
+              outboundCollabHints.push(cHint);
+            }
+          }
           if (needFull) {
-            const argsVal =
-              p.arguments ??
-              p.input ??
-              (p.action?.command ? { command: p.action.command, workdir: p.action.working_directory } : p.action || "");
             const step = normalizeToolStep(
               {
                 id: p.call_id || p.id || "",
@@ -793,8 +684,9 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
               },
               cwd
             );
-            rawItems.push({ kind: "tool", ...step });
-            if (step.id) callMap.set(step.id, step);
+            const toolItem = { kind: "tool", ...step };
+            rawItems.push(toolItem);
+            if (toolItem.id) callMap.set(toolItem.id, toolItem);
           }
         } else if (
           needFull &&
@@ -804,16 +696,9 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
         ) {
           const target = callMap.get(String(p.call_id || ""));
           if (target) {
-            const unwrapped = unwrapStructuredToolOutput(p.output);
-            target.outputPreview = cleanToolOutput(unwrapped.text);
-            const code = unwrapped.exitCode !== null ? unwrapped.exitCode : extractExitCode(unwrapped.text);
-            if (code !== null) {
-              target.exitCode = code;
-              if (code !== 0) target.status = "error";
-            }
-            if (unwrapped.durationMs > 0 && !target.durationMs) {
-              target.durationMs = unwrapped.durationMs;
-            }
+            enrichToolStepWithOutput(target, p.output, {
+              sanitize: sanitizeSensitiveText,
+            });
           }
         }
       }
@@ -839,11 +724,14 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
         try {
           const obj = JSON.parse(line);
           if (obj.type === "event_msg" && obj.payload?.type === "user_message" && obj.payload?.message) {
+            if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(obj.payload.message);
             const cand = summarizeTitle(obj.payload.message);
             if (cand) { title = cand; break; }
           }
           if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload?.role === "user") {
-            const cand = summarizeTitle(extractContentText(obj.payload.content));
+            const msgTxt = extractContentText(obj.payload.content);
+            if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(msgTxt);
+            const cand = summarizeTitle(msgTxt);
             if (cand) { title = cand; break; }
           }
         } catch {}
@@ -891,15 +779,25 @@ function parseCodexRolloutFile(fileInfo, { sessionId, cwd, needFull = false } = 
       updatedAt: new Date(resolvedMtime).toISOString(),
       mtimeMs: resolvedMtime,
       preview,
+      ...(inboundCollabHint?.fromRef ? { inboundCollabHint } : {}),
+      ...(outboundCollabHints.length > 0 ? { outboundCollabHints } : {}),
       ...(usage ? { usage } : {}),
       canReply: true,
       canStop: false,
-      timeline: needFull ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd }) : undefined,
+      timeline: needFull
+        ? foldTimelineItems(rawItems, {
+            maxItems: 0,
+            sessionStatus: status,
+            cwd,
+            collabCtx,
+            currentSessionId: fullId,
+          })
+        : undefined,
     };
   });
 }
 
-function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null) {
+function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
   let rolloutPath = existingMeta?.rolloutPath || existingMeta?.sourcePath || "";
   if (rolloutPath && !existsSync(rolloutPath)) rolloutPath = "";
   if (!rolloutPath) {
@@ -915,7 +813,7 @@ function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null) {
       const headMeta = extractCodexHeadMeta(rolloutPath, path.basename(rolloutPath));
       const parsed = parseCodexRolloutFile(
         { full: rolloutPath, name: path.basename(rolloutPath), mtimeMs: st.mtimeMs, size: st.size },
-        { sessionId: headMeta.sessionId || sessionId, cwd: headMeta.cwd || existingMeta?.cwd || "", needFull: true }
+        { sessionId: headMeta.sessionId || sessionId, cwd: headMeta.cwd || existingMeta?.cwd || "", needFull: true, collabCtx }
       );
       if (parsed) {
         return {
@@ -936,7 +834,15 @@ function loadCodexSessionDetail(homeDir, sessionId, existingMeta = null) {
   });
   return {
     ...base,
-    timeline: Array.isArray(rawItems) ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: base.status || "ready", cwd: base.cwd || "" }) : [],
+    timeline: Array.isArray(rawItems)
+      ? foldTimelineItems(rawItems, {
+          maxItems: 0,
+          sessionStatus: base.status || "ready",
+          cwd: base.cwd || "",
+          collabCtx,
+          currentSessionId: `codex:${sessionId}`,
+        })
+      : [],
   };
 }
 
@@ -1002,12 +908,13 @@ export function scanCodexSessions(homeDir, detailTargetId = "") {
 
 // 3. Claude Code scanner
 // 3. Claude Code scanner & full streaming loader
-function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
+function parseSingleClaudeJsonl(f, { sessionId, needFull = false, collabCtx = null } = {}) {
   const fullId = `claude:${sessionId}`;
   return withSummaryCache(`claude:${f.full}`, f.mtimeMs, needFull, () => {
     let cwd = "";
     let customTitle = "";
     let firstPrompt = "";
+    let inboundCollabHint = null;
     let preview = "";
     let lastTurnRole = "";
     let model = "";
@@ -1015,6 +922,8 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
     let outputTokens = 0;
     const rawItems = [];
     const toolMap = new Map();
+    const outboundCollabHints = [];
+    const seenOutRefs = new Set();
     let resolvedMtime = Number(f.mtimeMs) || 0;
     let resolvedSize = Number(f.size) || 0;
 
@@ -1026,6 +935,7 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
       if (obj.type === "custom-title" && obj.customTitle) customTitle = String(obj.customTitle);
       if (!firstPrompt && obj.type === "user" && obj.message?.content) {
         const txt = extractContentText(obj.message.content);
+        if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(txt);
         const clean = summarizeTitle(txt);
         if (clean) firstPrompt = clean;
       }
@@ -1040,8 +950,10 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
               const target = toolMap.get(String(c.tool_use_id));
               if (target) {
                 const outStr = extractContentText(c.content) || String(c.content || "");
-                target.outputPreview = cleanToolOutput(outStr);
-                if (c.is_error) target.status = "error";
+                enrichToolStepWithOutput(target, outStr, {
+                  isError: Boolean(c.is_error),
+                  sanitize: sanitizeSensitiveText,
+                });
               }
             }
           }
@@ -1053,6 +965,7 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
           if (txt) {
             lastTurnRole = "user";
             preview = txt.replace(/\s+/g, " ").slice(0, 140);
+            if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(txt);
             if (needFull) rawItems.push({ kind: "user", text: txt, time });
           }
         }
@@ -1075,6 +988,13 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
               rawItems.push({ kind: "thinking", text: block.thinking, time });
             } else if (block?.type === "tool_use") {
               lastTurnRole = "tool_use";
+              if (outboundCollabHints.length < 6) {
+                const cHint = extractCollabHintFromCall(block.name, block.input);
+                if (cHint && !seenOutRefs.has(cHint.targetRef)) {
+                  seenOutRefs.add(cHint.targetRef);
+                  outboundCollabHints.push(cHint);
+                }
+              }
               if (needFull) {
                 const step = normalizeToolStep(
                   {
@@ -1085,8 +1005,9 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
                   },
                   cwd
                 );
-                rawItems.push({ kind: "tool", ...step });
-                if (step.id) toolMap.set(step.id, step);
+                const toolItem = { kind: "tool", ...step };
+                rawItems.push(toolItem);
+                if (toolItem.id) toolMap.set(toolItem.id, toolItem);
               }
             } else if (block?.type === "text" && block.text) {
               const clean = stripInjectedXml(block.text);
@@ -1167,15 +1088,25 @@ function parseSingleClaudeJsonl(f, { sessionId, needFull = false } = {}) {
       sourceMtimeMs: resolvedMtime,
       sourceSize: resolvedSize,
       preview,
+      ...(inboundCollabHint?.fromRef ? { inboundCollabHint } : {}),
+      ...(outboundCollabHints.length > 0 ? { outboundCollabHints } : {}),
       ...(usage ? { usage } : {}),
       canReply: true,
       canStop: false,
-      timeline: needFull ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd }) : undefined,
+      timeline: needFull
+        ? foldTimelineItems(rawItems, {
+            maxItems: 0,
+            sessionStatus: status,
+            cwd,
+            collabCtx,
+            currentSessionId: fullId,
+          })
+        : undefined,
     };
   });
 }
 
-function loadClaudeSessionDetail(homeDir, sessionId, existingMeta = null) {
+function loadClaudeSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
   let filePath = existingMeta?.sourcePath || "";
   if (filePath && !existsSync(filePath)) filePath = "";
   if (!filePath) {
@@ -1195,7 +1126,7 @@ function loadClaudeSessionDetail(homeDir, sessionId, existingMeta = null) {
   if (!filePath) return null;
   try {
     const st = statSync(filePath);
-    const base = parseSingleClaudeJsonl({ full: filePath, name: path.basename(filePath), mtimeMs: st.mtimeMs, size: st.size }, { sessionId, needFull: true });
+    const base = parseSingleClaudeJsonl({ full: filePath, name: path.basename(filePath), mtimeMs: st.mtimeMs, size: st.size }, { sessionId, needFull: true, collabCtx });
     const claudeInboxRoot = path.join(homeDir, ".local-mcp", "mesh-inbox", "claude");
     const armed = readArmedEngineSession("claude", sessionId, { inboxRoot: claudeInboxRoot });
     return {
@@ -1208,7 +1139,7 @@ function loadClaudeSessionDetail(homeDir, sessionId, existingMeta = null) {
   }
 }
 
-export function scanClaudeSessions(homeDir, detailTargetId = "") {
+export function scanClaudeSessions(homeDir, detailTargetId = "", { collabCtx = null } = {}) {
   const projectsRoot = path.join(homeDir, ".claude", "projects");
   if (!existsSync(projectsRoot)) return [];
   const candidates = [];
@@ -1238,7 +1169,7 @@ export function scanClaudeSessions(homeDir, detailTargetId = "") {
     const fullId = `claude:${sessionId}`;
     const needFull = detailTargetId === fullId;
     const armed = readArmedEngineSession("claude", sessionId, { inboxRoot: claudeInboxRoot });
-    const base = parseSingleClaudeJsonl(f, { sessionId, needFull });
+    const base = parseSingleClaudeJsonl(f, { sessionId, needFull, collabCtx: needFull ? collabCtx : null });
     return {
       ...base,
       inboxArmed: Boolean(armed),
@@ -1257,7 +1188,7 @@ const DSH_IGNORED_USER_SOURCES = new Set([
   "user-approval",
 ]);
 
-function parseSingleDshZstd(homeDir, candidate, { needFull = false } = {}) {
+function parseSingleDshZstd(homeDir, candidate, { needFull = false, collabCtx = null } = {}) {
   const cacheRoot = path.join(homeDir, ".dsh", "storages", "session_projcache", "sessions");
   const fullId = `dsh:${candidate.sessionId}`;
   const canDecompress = typeof zlib.zstdDecompressSync === "function";
@@ -1398,18 +1329,22 @@ function parseSingleDshZstd(homeDir, candidate, { needFull = false } = {}) {
                 },
                 cwd
               );
-              rawItems.push({ kind: "tool", ...step });
-              if (callId) toolMap.set(callId, step);
+              const toolItem = { kind: "tool", ...step };
+              rawItems.push(toolItem);
+              if (callId) toolMap.set(callId, toolItem);
             } else if (obj.type === "job/settled" && needFull) {
               const callId = String(obj.data?.toolCall?.callId || obj.data?.toolCall?.rootCallId || "");
               const target = callId ? toolMap.get(callId) : null;
               if (target) {
-                if (Number(obj.data?.finishedAt) > Number(obj.data?.startedAt)) {
-                  target.durationMs = Math.round(Number(obj.data.finishedAt) - Number(obj.data.startedAt));
-                }
+                const dur =
+                  Number(obj.data?.finishedAt) > Number(obj.data?.startedAt)
+                    ? Math.round(Number(obj.data.finishedAt) - Number(obj.data.startedAt))
+                    : 0;
                 const code = extractExitCode("", String(obj.data?.detail || ""));
+                if (dur > 0) target.durationMs = dur;
                 if (code !== null) {
                   target.exitCode = code;
+                  target.stats = { ...(target.stats || {}), exitCode: code };
                   if (code !== 0) target.status = "error";
                 }
               }
@@ -1418,12 +1353,10 @@ function parseSingleDshZstd(homeDir, candidate, { needFull = false } = {}) {
               const target = callId ? toolMap.get(callId) : null;
               if (target) {
                 const outTxt = extractContentText(obj.data?.message?.content);
-                target.outputPreview = cleanToolOutput(outTxt);
-                const code = extractExitCode(outTxt);
-                if (code !== null) target.exitCode = code;
-                if (obj.data?.message?.isError || (target.exitCode !== null && target.exitCode !== 0)) {
-                  target.status = "error";
-                }
+                enrichToolStepWithOutput(target, outTxt, {
+                  isError: Boolean(obj.data?.message?.isError),
+                  sanitize: sanitizeSensitiveText,
+                });
               }
             }
           } catch {}
@@ -1471,12 +1404,14 @@ function parseSingleDshZstd(homeDir, candidate, { needFull = false } = {}) {
       ...(usage ? { usage } : {}),
       canReply: false,
       canStop: false,
-      timeline: needFull ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd }) : undefined,
+      timeline: needFull
+        ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd, collabCtx, currentSessionId: fullId })
+        : undefined,
     };
   });
 }
 
-function loadDshSessionDetail(homeDir, sessionId, existingMeta = null) {
+function loadDshSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
   let zstdFile = existingMeta?._dshMeta?.zstdFile || existingMeta?.sourcePath || "";
   let size = existingMeta?._dshMeta?.size || existingMeta?.sourceSize || 0;
   let mtimeMs = existingMeta?.mtimeMs || 0;
@@ -1493,7 +1428,7 @@ function loadDshSessionDetail(homeDir, sessionId, existingMeta = null) {
       mtimeMs = st.mtimeMs;
     } catch {}
   }
-  return parseSingleDshZstd(homeDir, { sessionId, dirName: sessionId, zstdFile, size, mtimeMs }, { needFull: true });
+  return parseSingleDshZstd(homeDir, { sessionId, dirName: sessionId, zstdFile, size, mtimeMs }, { needFull: true, collabCtx });
 }
 
 export function scanDshSessions(homeDir, detailTargetId = "") {
@@ -1522,7 +1457,7 @@ export function scanDshSessions(homeDir, detailTargetId = "") {
 }
 
 // 5. OpenCode scanner & direct loader
-function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = null) {
+function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = null, { collabCtx = null } = {}) {
   const storageRoot = path.join(homeDir, ".local", "share", "opencode", "storage");
   const msgDir = path.join(storageRoot, "message", sessionId);
   let cwd = existingMeta?.cwd || "";
@@ -1601,11 +1536,17 @@ function loadOpenCodeSessionDetail(homeDir, sessionId, existingMeta = null) {
     ...(usage ? { usage } : {}),
     canReply: false,
     canStop: false,
-    timeline: foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: "ready", cwd }),
+    timeline: foldTimelineItems(rawItems, {
+      maxItems: 0,
+      sessionStatus: "ready",
+      cwd,
+      collabCtx,
+      currentSessionId: `opencode:${sessionId}`,
+    }),
   };
 }
 
-export function scanOpenCodeSessions(homeDir, detailTargetId = "") {
+export function scanOpenCodeSessions(homeDir, detailTargetId = "", { collabCtx = null } = {}) {
   const storageRoot = path.join(homeDir, ".local", "share", "opencode", "storage");
   const sessionRoot = path.join(storageRoot, "session");
   if (!existsSync(sessionRoot)) return [];
@@ -1659,7 +1600,7 @@ export function scanOpenCodeSessions(homeDir, detailTargetId = "") {
         canStop: false,
       };
       if (detailTargetId === fullId) {
-        return loadOpenCodeSessionDetail(homeDir, item.sid, base);
+        return loadOpenCodeSessionDetail(homeDir, item.sid, base, { collabCtx });
       }
       return base;
     });
@@ -1835,7 +1776,7 @@ function getSqliteSync() {
 }
 
 // 6. ZCode scanner (reads ~/.zcode/cli/db/db.sqlite read-only)
-export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = {}) {
+export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot, collabCtx = null } = {}) {
   const dbPath = path.join(homeDir, ".zcode", "cli", "db", "db.sqlite");
   if (!existsSync(dbPath)) return [];
   const sqlite = getSqliteSync();
@@ -1960,7 +1901,13 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
               }
             }
           }
-          timeline = foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd });
+          timeline = foldTimelineItems(rawItems, {
+            maxItems: 0,
+            sessionStatus: status,
+            cwd,
+            collabCtx,
+            currentSessionId: fullId,
+          });
         }
 
         if (!title) {
@@ -2009,8 +1956,8 @@ export function scanZCodeSessions(homeDir, detailTargetId = "", { inboxRoot } = 
   }
 }
 
-function loadZCodeSessionDetail(homeDir, sessionId, existingMeta = null, { inboxRoot } = {}) {
-  const found = scanZCodeSessions(homeDir, `zcode:${sessionId}`, { inboxRoot }).find((s) => s.sessionId === sessionId);
+function loadZCodeSessionDetail(homeDir, sessionId, existingMeta = null, { inboxRoot, collabCtx = null } = {}) {
+  const found = scanZCodeSessions(homeDir, `zcode:${sessionId}`, { inboxRoot, collabCtx }).find((s) => s.sessionId === sessionId);
   return found || existingMeta || null;
 }
 
@@ -2308,9 +2255,11 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       ? process.env.LOCALMCP_UI_DB_PATH
       : path.join(homeDir, ".local-mcp", "ui-cache.sqlite");
   const uiDb = resolvedDbPath ? openUiDb(resolvedDbPath) : null;
+  const stepDetailStore = createStepDetailStore({ dbPath: resolvedDbPath });
 
   // Map<sessionFullId, Array<{ id, prompt, model, effort, mode, createdAt }>>
   const followUpQueues = new Map();
+  const discoveredCollabHints = new Map();
   let draining = false;
   let snapshotCache = null;
   let projectsCache = null;
@@ -2535,6 +2484,74 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     if (!s) return s;
     const { mtimeMs, _dshMeta, _logTerminalDone, rolloutPath, source, sourcePath, sourceMtimeMs, sourceSize, ...rest } = s;
     return rest;
+  }
+
+  function mergeCollabSummaries(hubSum, hintSum) {
+    if (!hubSum && !hintSum) return undefined;
+    if (!hubSum) return hintSum;
+    if (!hintSum) return hubSum;
+    const peers = [];
+    const seen = new Set();
+    for (const p of [...(hubSum.peers || []), ...(hintSum.peers || [])]) {
+      const k = p?.id || `${p?.engine || ""}:${p?.title || ""}`;
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      peers.push(p);
+      if (peers.length >= 4) break;
+    }
+    return {
+      dispatchedCount: Math.max(Number(hubSum.dispatchedCount || 0), Number(hintSum.dispatchedCount || 0)),
+      runningCount: Math.max(Number(hubSum.runningCount || 0), Number(hintSum.runningCount || 0)),
+      receivedCount: Math.max(Number(hubSum.receivedCount || 0), Number(hintSum.receivedCount || 0)),
+      peers,
+    };
+  }
+
+  function extractCollabSummaryFromTimeline(timeline) {
+    let dispatchedCount = 0;
+    let runningCount = 0;
+    let receivedCount = 0;
+    const peers = [];
+    const seen = new Set();
+    for (const item of Array.isArray(timeline) ? timeline : []) {
+      if (item?.kind === "user" && item.inboundCollab) {
+        receivedCount += 1;
+        const ic = item.inboundCollab;
+        const k = ic.fromId || ic.fromRef || ic.fromTitle;
+        if (k && !seen.has(k) && peers.length < 4) {
+          seen.add(k);
+          peers.push({
+            id: ic.fromId || "",
+            title: ic.fromTitle || ic.fromRef || "Agent",
+            engine: ic.fromEngine || "",
+            direction: "inbound",
+            status: "ok",
+          });
+        }
+      } else if (item?.kind === "process_group" && Array.isArray(item.steps)) {
+        for (const st of item.steps) {
+          if (st?.stepKind === "collab" && st.collab) {
+            const c = st.collab;
+            if (c.direction === "inbound") receivedCount += 1;
+            else dispatchedCount += 1;
+            if (c.status === "running" || c.status === "waiting") runningCount += 1;
+            const k = c.peerId || c.peerTitle || c.peerAgentLabel;
+            if (k && !seen.has(k) && peers.length < 4) {
+              seen.add(k);
+              peers.push({
+                id: c.peerId || "",
+                title: c.peerTitle || c.peerAgentLabel || "Agent",
+                engine: c.peerEngine || "",
+                direction: c.direction || "outbound",
+                status: c.status || "ok",
+              });
+            }
+          }
+        }
+      }
+    }
+    if (dispatchedCount === 0 && receivedCount === 0) return null;
+    return { dispatchedCount, runningCount, receivedCount, peers };
   }
 
   function getCachedProjects(sessionsList, { force = false } = {}) {
@@ -2816,6 +2833,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         return (b.mtimeMs || 0) - (a.mtimeMs || 0);
       });
 
+    const collabCtx = applyCollabSummariesToList(sortedList, registered);
     const projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
     if (uiDb) {
       const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
@@ -2854,6 +2872,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         registered,
         byKey,
         sortedList,
+        collabCtx,
         changedDuringSync: changed,
       };
       return snapshotCache;
@@ -2868,9 +2887,26 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       registered,
       byKey,
       sortedList,
+      collabCtx,
       changedDuringSync: true,
     };
     return snapshotCache;
+  }
+
+  function applyCollabSummariesToList(sortedList, registered) {
+    const tasks = agentHub.store.listTasks({ limit: 120 }).reverse();
+    const collabCtx = buildSessionCollaborationContext({
+      sessions: sortedList,
+      tasks,
+      registered,
+    });
+    for (const s of sortedList) {
+      const hubCollab = collabCtx.collabSummaryBySession.get(s.id) || null;
+      const hintCollab = discoveredCollabHints.get(s.id) || null;
+      const mergedCollab = mergeCollabSummaries(hubCollab, hintCollab);
+      if (mergedCollab) s.collabSummary = mergedCollab;
+    }
+    return collabCtx;
   }
 
   function scheduleBackgroundSync() {
@@ -2921,15 +2957,16 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
       }
       const touchedTasks = applyTasksOverlay(byKey, probeMap);
-      if (touchedTasks.length > 0) {
-        const projectsForTouched = getCachedProjects(cachedRows);
-        uiDb.upsertSessions(annotateSessionsWithProjects(touchedTasks, projectsForTouched), { pruneIds: false });
-      }
       const sortedList = Array.from(byKey.values()).sort((a, b) => {
         if (a.status === "running" && b.status !== "running") return -1;
         if (b.status === "running" && a.status !== "running") return 1;
         return (b.mtimeMs || 0) - (a.mtimeMs || 0);
       });
+      const collabCtx = applyCollabSummariesToList(sortedList, registered);
+      if (touchedTasks.length > 0) {
+        const projectsForTouched = getCachedProjects(cachedRows);
+        uiDb.upsertSessions(annotateSessionsWithProjects(touchedTasks, projectsForTouched), { pruneIds: false });
+      }
       snapshotCache = {
         at: now,
         disabledSig,
@@ -2939,6 +2976,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         registered,
         byKey,
         sortedList,
+        collabCtx,
         fromColdCache: true,
       };
       scheduleBackgroundSync();
@@ -3002,24 +3040,29 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return `${mt}:${sz}:${Number(totalTurns || 0)}:${status}:${qLen}:${canStopBit}:${permKey}`;
   }
 
-  function loadFullParsedDetailByEngine(engine, sid, existing) {
-    if (engine === "codex") return loadCodexSessionDetail(homeDir, sid, existing);
-    if (engine === "dsh") return loadDshSessionDetail(homeDir, sid, existing);
-    if (engine === "antigravity") return loadAntigravitySessionDetail(homeDir, sid, existing);
-    if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing);
-    if (engine === "opencode") return loadOpenCodeSessionDetail(homeDir, sid, existing);
-    if (engine === "zcode") return loadZCodeSessionDetail(homeDir, sid, existing);
+  function loadFullParsedDetailByEngine(engine, sid, existing, { collabCtx = null } = {}) {
+    if (engine === "codex") return loadCodexSessionDetail(homeDir, sid, existing, { collabCtx });
+    if (engine === "dsh") return loadDshSessionDetail(homeDir, sid, existing, { collabCtx });
+    if (engine === "antigravity") return loadAntigravitySessionDetail(homeDir, sid, existing, { collabCtx });
+    if (engine === "claude") return loadClaudeSessionDetail(homeDir, sid, existing, { collabCtx });
+    if (engine === "opencode") return loadOpenCodeSessionDetail(homeDir, sid, existing, { collabCtx });
+    if (engine === "zcode") return loadZCodeSessionDetail(homeDir, sid, existing, { collabCtx });
     if (engine === "gemini") return loadGeminiSessionDetail(homeDir, sid, existing);
     return existing ? { ...existing } : null;
   }
 
-  function loadSingleSessionDetail(id, snap, { before = 0, limit = 30, version = "" } = {}) {
+  function loadSingleSessionDetail(
+    id,
+    snap,
+    { before = 0, limit = 30, version = "", includeStepDetails = false, bypassTurnCache = false } = {}
+  ) {
     const cleanId = String(id || "").trim();
     if (!cleanId) return { session: null, unchanged: false };
     const existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
     const colonIdx = cleanId.indexOf(":");
     const engine = existing?.engine || (colonIdx > 0 ? cleanId.slice(0, colonIdx) : "");
     const sid = existing?.sessionId || (colonIdx > 0 ? cleanId.slice(colonIdx + 1) : cleanId);
+    const collabCtx = snap.collabCtx || null;
 
     const q = followUpQueues.get(cleanId) || [];
 
@@ -3055,6 +3098,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
               maxItems: 0,
               sessionStatus: mergedLive.status,
               cwd: task.cwd || mergedLive.cwd || "",
+              collabCtx,
+              currentSessionId: cleanId,
             });
           }
         }
@@ -3071,14 +3116,23 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
             maxItems: 0,
             sessionStatus: mergedLive.status,
             cwd: task.cwd || mergedLive.cwd || "",
+            collabCtx,
+            currentSessionId: cleanId,
           });
         }
         if (Array.isArray(liveTimeline) && liveTimeline.length > 0) {
-          const page = sliceTurnsPageInMemory(liveTimeline, { before, limit });
-          const liveVer = buildDetailVersion(mergedLive, page.totalTurns, Date.parse(task.lastUpdatedAt || "") || mergedLive.mtimeMs, liveTimeline.length);
-          if (version && !before && version === liveVer) {
+          const { timeline: slimLive, detailsByStepId } = stripTimelineStepPayloads(liveTimeline);
+          const liveVer = buildDetailVersion(
+            mergedLive,
+            liveTimeline.length,
+            Date.parse(task.lastUpdatedAt || "") || mergedLive.mtimeMs,
+            liveTimeline.length
+          );
+          stepDetailStore.saveSessionSteps(cleanId, liveVer, detailsByStepId);
+          if (!includeStepDetails && version && !before && version === liveVer) {
             return { unchanged: true, version: liveVer, id: cleanId, session: null };
           }
+          const page = sliceTurnsPageInMemory(includeStepDetails ? liveTimeline : slimLive, { before, limit });
           return {
             unchanged: false,
             session: {
@@ -3093,7 +3147,13 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
     // 2. Fast SQLite turn cache check by (source_mtime_ms, source_size)
     const fp = resolveSourceFingerprint(engine, sid, existing);
-    if (uiDb && existing && uiDb.hasValidTurns(cleanId, fp.mtimeMs, fp.size, TURNS_PARSER_VERSION)) {
+    if (
+      !includeStepDetails &&
+      !bypassTurnCache &&
+      uiDb &&
+      existing &&
+      uiDb.hasValidTurns(cleanId, fp.mtimeMs, fp.size, TURNS_PARSER_VERSION)
+    ) {
       const dbRow = uiDb.getSession(cleanId) || existing;
       const merged = {
         ...existing,
@@ -3121,8 +3181,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       };
     }
 
-    // 3. Cache miss or source updated -> full streaming parse & persist to SQLite
-    const detailed = loadFullParsedDetailByEngine(engine, sid, existing);
+    // 3. Cache miss or source updated -> full streaming parse & persist slim turns + lazy step details
+    const detailed = loadFullParsedDetailByEngine(engine, sid, existing, { collabCtx });
     let merged = detailed && existing
       ? {
           ...existing,
@@ -3154,15 +3214,25 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     merged.queuedItems = q;
 
     const fullTimeline = Array.isArray(merged.timeline) ? merged.timeline : [];
+    const { timeline: slimTimeline, detailsByStepId } = stripTimelineStepPayloads(fullTimeline);
     const effMtime = Number(merged.sourceMtimeMs || fp.mtimeMs || merged.mtimeMs) || 0;
     const effSize = Number(merged.sourceSize ?? fp.size) || 0;
+    const curVer = buildDetailVersion(merged, fullTimeline.length, effMtime, effSize);
+    stepDetailStore.saveSessionSteps(cleanId, curVer, detailsByStepId);
+
+    const hintCollab = extractCollabSummaryFromTimeline(slimTimeline);
+    if (hintCollab) {
+      discoveredCollabHints.set(cleanId, hintCollab);
+      merged.collabSummary = mergeCollabSummaries(merged.collabSummary, hintCollab);
+      if (existing) existing.collabSummary = merged.collabSummary;
+    }
 
     if (uiDb) {
       const projectsRaw = getCachedProjects(snap.sortedList);
       const [annotated] = annotateSessionsWithProjects([merged], projectsRaw);
       uiDb.saveSessionTurns(cleanId, {
         sessionObj: annotated || merged,
-        turns: fullTimeline,
+        turns: slimTimeline,
         sourceMtimeMs: effMtime,
         sourceSize: effSize,
         parserVer: TURNS_PARSER_VERSION,
@@ -3171,11 +3241,12 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         preview: merged.preview,
         status: merged.status,
       });
-      const curVer = buildDetailVersion(merged, fullTimeline.length, effMtime, effSize);
-      if (version && !before && version === curVer) {
+      if (!includeStepDetails && version && !before && version === curVer) {
         return { unchanged: true, version: curVer, id: cleanId, session: null };
       }
-      const page = uiDb.getSessionTurnsPage(cleanId, { before, limit });
+      const page = includeStepDetails
+        ? sliceTurnsPageInMemory(fullTimeline, { before, limit })
+        : uiDb.getSessionTurnsPage(cleanId, { before, limit });
       return {
         unchanged: false,
         session: {
@@ -3186,8 +3257,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       };
     }
 
-    const page = sliceTurnsPageInMemory(fullTimeline, { before, limit });
-    const curVer = buildDetailVersion(merged, page.totalTurns, effMtime, effSize);
+    const page = sliceTurnsPageInMemory(includeStepDetails ? fullTimeline : slimTimeline, { before, limit });
     return {
       unchanged: false,
       session: {
@@ -3196,6 +3266,36 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         version: curVer,
       },
     };
+  }
+
+  function getSessionStepDetail(id, stepId) {
+    const cleanId = String(id || "").trim();
+    const cleanStepId = String(stepId || "").trim();
+    if (!cleanId || !cleanStepId) return null;
+    const snap = getSnapshot();
+    const existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
+    const colonIdx = cleanId.indexOf(":");
+    const engine = existing?.engine || (colonIdx > 0 ? cleanId.slice(0, colonIdx) : "");
+    const sid = existing?.sessionId || (colonIdx > 0 ? cleanId.slice(colonIdx + 1) : cleanId);
+    const canTrustCached = Boolean(existing && existing.status !== "running" && existing.status !== "waiting");
+    if (canTrustCached) {
+      const fp = resolveSourceFingerprint(engine, sid, existing);
+      const effMtime = Math.round(Number(fp.mtimeMs || existing.sourceMtimeMs || existing.mtimeMs || 0));
+      const effSize = Number(fp.size ?? existing.sourceSize ?? 0);
+      const expectedPrefix = `${effMtime}:${effSize}:`;
+      const cachedVer = stepDetailStore.getSessionVersion(cleanId);
+      if (cachedVer && cachedVer.startsWith(expectedPrefix)) {
+        const hit = stepDetailStore.getStepDetail(cleanId, cleanStepId, cachedVer);
+        if (hit) {
+          return { sessionId: cleanId, step: hit };
+        }
+      }
+    }
+    const loaded = loadSingleSessionDetail(cleanId, snap, { bypassTurnCache: true });
+    const ver = loaded?.session?.version || loaded?.version || "";
+    if (!ver) return null;
+    const after = stepDetailStore.getStepDetail(cleanId, cleanStepId, ver);
+    return after ? { sessionId: cleanId, step: after } : null;
   }
 
   function collectAll({
@@ -3903,6 +4003,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       clearTimeout(bgSyncTimer);
       bgSyncTimer = null;
     }
+    stepDetailStore.close();
     agentHub?.events?.off?.("change", onHubChange);
     uiDb?.close?.();
   }
@@ -3930,6 +4031,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       }
       return { unchanged: false, session: res.session, engines: formatEngineViews(snap.probes) };
     },
+    getSessionStepDetail,
     getQuotaOverview,
     getModelsCatalog,
     getModelsCatalogSync,

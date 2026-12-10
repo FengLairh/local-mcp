@@ -305,6 +305,11 @@ export function openUiDb(dbPath) {
       ...(s.rolloutPath ? { rolloutPath: s.rolloutPath } : {}),
       ...(s._logTerminalDone ? { _logTerminalDone: true } : {}),
       ...(s._dshMeta ? { _dshMeta: s._dshMeta } : {}),
+      ...(s.collabSummary ? { collabSummary: s.collabSummary } : {}),
+      ...(s.inboundCollabHint ? { inboundCollabHint: s.inboundCollabHint } : {}),
+      ...(Array.isArray(s.outboundCollabHints) && s.outboundCollabHints.length > 0
+        ? { outboundCollabHints: s.outboundCollabHints }
+        : {}),
     };
     return JSON.stringify(clean);
   }

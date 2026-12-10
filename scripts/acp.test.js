@@ -796,15 +796,21 @@ test("AgentHub preserves Antigravity foreground priority, routes ACP turns & per
   assert.match(completed.result?.summary || "", /approved=true/);
   assert.equal(await readFile(path.join(workDir, "sample.txt"), "utf8"), "updated line\n");
 
-  // Verify /api/ui/sessions timeline renders thought + diff + assistant cleanly
+  // Verify /api/ui/sessions timeline renders thought + diff + assistant cleanly (slim payload + lazy step fetch)
   const detailRes2 = await (await fetch(`${uiOrigin}/api/ui/sessions?detail=${detailKey}`)).json();
   const sessAfter = detailRes2.session;
   assert.ok(sessAfter);
   const processGroup = sessAfter.timeline.find((item) => item.kind === "process_group");
   assert.ok(processGroup, "Timeline should fold ACP thoughts & tool calls into process_group");
   const editStep = processGroup.steps.find((st) => st.stepKind === "tool" && st.isDiff);
-  assert.ok(editStep, "Timeline should include ACP Diff preview");
-  assert.match(editStep.inputPreview, /\+updated line/);
+  assert.ok(editStep, "Timeline should include ACP edit step metadata");
+  assert.equal(editStep.hasDetail, true);
+  assert.equal(editStep.inputPreview, undefined, "Initial timeline should omit heavy inputPreview");
+  const lazyStepRes = await (
+    await fetch(`${uiOrigin}/api/ui/sessions?detail=${detailKey}&step=${encodeURIComponent(editStep.stepId)}`)
+  ).json();
+  assert.equal(lazyStepRes.ok, true);
+  assert.match(lazyStepRes.step.inputPreview, /\+updated line/);
   const assistantMsg = sessAfter.timeline.find((item) => item.kind === "assistant");
   assert.ok(assistantMsg && /Turn1 complete/.test(assistantMsg.text));
 

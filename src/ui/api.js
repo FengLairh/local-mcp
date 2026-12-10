@@ -381,6 +381,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
         serveStaticAsset(res, "syntax-highlight.js", "application/javascript; charset=utf-8");
         return true;
       }
+      if (pathname === "/ui/turn-timeline.js") {
+        serveStaticAsset(res, "turn-timeline.js", "application/javascript; charset=utf-8");
+        return true;
+      }
       if (pathname === "/ui/copy.js") {
         res.writeHead(200, {
           ...SECURITY_HEADERS,
@@ -553,11 +557,22 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
     if (req.method === "GET" && pathname === "/api/ui/sessions") {
       const detailId = String(url.searchParams.get("detail") || "").trim();
       if (detailId) {
+        const stepId = String(url.searchParams.get("step") || "").trim();
+        if (stepId) {
+          const stepDetail = sessionCtl.getSessionStepDetail(detailId, stepId);
+          if (!stepDetail) {
+            sendJson(res, 404, { ok: false, error: "Step detail not found" }, SECURITY_HEADERS);
+            return true;
+          }
+          sendJson(res, 200, { ok: true, ...stepDetail }, SECURITY_HEADERS);
+          return true;
+        }
         const before = Number(url.searchParams.get("before") || 0) || 0;
         const rawLimit = Number(url.searchParams.get("limit") || 0);
         const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 30;
         const version = String(url.searchParams.get("version") || "");
-        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version });
+        const includeStepDetails = url.searchParams.get("includeStepDetails") === "1";
+        const detail = sessionCtl.getSessionDetail(detailId, { before, limit, version, includeStepDetails });
         sendJson(res, 200, { ok: true, ...detail }, SECURITY_HEADERS);
         return true;
       }

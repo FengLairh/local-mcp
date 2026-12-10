@@ -1,6 +1,11 @@
 import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
 import { escHtml as esc, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
 import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
+import {
+  renderInboundCollabMarkup,
+  renderProcessGroupMarkup as renderProcessGroupTurnMarkup,
+  renderSessionCollabBadge,
+} from "/ui/turn-timeline.js";
 
 let UI_COPY = getUiCopy(localStorage.getItem("lmcp_ui_lang") || "auto");
 
@@ -24,6 +29,7 @@ const ICONS = {
   think: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>`,
   layers: `<svg width="14" height="14" ${ICON_ATTR}><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>`,
   fileRead: `<svg width="14" height="14" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>`,
+  image: `<svg width="14" height="14" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   fileEdit: `<svg width="14" height="14" ${ICON_ATTR}><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>`,
   globe: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>`,
   agent: `<svg width="14" height="14" ${ICON_ATTR}><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect></svg>`,
@@ -248,8 +254,10 @@ const state = {
   effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
   activeDetail: null,
   stickyBottom: true,
-  userToggledGroups: new Map(), // gKey -> boolean
+  userToggledGroups: new Map(), // gKey -> { open, forActive }
   expandedStepDetails: new Set(), // stepKey
+  stepDetailCache: new Map(), // `${sessionId}::${stepId}` -> { loading, error, data }
+  expandedCodeBlocks: new Set(), // blockKey
   draftBySession: new Map(),
   sending: false,
   stopping: false,
@@ -567,6 +575,8 @@ function toolVariantIcon(variant) {
   switch (variant) {
     case "read":
       return ICONS.fileRead;
+    case "image":
+      return ICONS.image;
     case "edit":
     case "write":
       return ICONS.fileEdit;
@@ -1410,6 +1420,89 @@ async function loadOlderTurns(sessionId, { manual = false } = {}) {
   }
 }
 
+async function fetchStepDetail(sessionId, stepId, { force = false } = {}) {
+  if (!sessionId || !stepId) return;
+  const cacheKey = `${sessionId}::${stepId}`;
+  const cur = state.stepDetailCache.get(cacheKey);
+  if (!force && (cur?.loading || cur?.data)) return;
+  state.stepDetailCache.set(cacheKey, { loading: true, error: "", data: null });
+  patchLiveRegions({ forceTimeline: true });
+  const res = await apiFetch(
+    `/api/ui/sessions?detail=${encodeURIComponent(sessionId)}&step=${encodeURIComponent(stepId)}`
+  );
+  if (res.ok && res.data?.step) {
+    state.stepDetailCache.set(cacheKey, { loading: false, error: "", data: res.data.step });
+  } else {
+    state.stepDetailCache.set(cacheKey, {
+      loading: false,
+      error: res.data?.error || UI_COPY.session.detailLoadFailed || "Failed to load",
+      data: null,
+    });
+  }
+  patchLiveRegions({ forceTimeline: true });
+}
+
+async function selectSessionById(id) {
+  if (!id) return;
+  const prevTl = document.getElementById("timeline-region");
+  if (prevTl && state.selectedId) {
+    putDetailCache(state.selectedId, { scrollTop: prevTl.scrollTop, stickyBottom: state.stickyBottom });
+  }
+  abortOlderLoad();
+  clearTimeout(detailSkeletonTimer);
+  state.loadingDetailFor = "";
+  state.showDetailSkeleton = "";
+
+  state.selectedId = id;
+  state.tabletDrawerOpen = false;
+  state.openCombo = "";
+  state.mobileDetailOpen = true;
+
+  const cached = getDetailCache(id);
+  if (cached?.session) {
+    state.activeDetail = cached.session;
+    state.stickyBottom = cached.stickyBottom !== false;
+    syncSessionUrl(cached.session);
+    render();
+    if (state.rightPanelOpen) void syncRightPanelForSession();
+    const res = await fetchSessionDetail(id, { silent: true });
+    if (!res?.unchanged && !res?.aborted && state.selectedId === id) {
+      patchLiveRegions({ timelineChanged: true });
+      if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
+    }
+    return;
+  }
+
+  state.stickyBottom = true;
+  const summaryMatch = state.sessions.find((s) => s.id === id);
+  if (summaryMatch) {
+    syncSessionUrl(summaryMatch);
+    if (!state.activeDetail || state.activeDetail.id !== id) {
+      state.activeDetail = { ...summaryMatch, timeline: [] };
+      render();
+    }
+  }
+  const res = await fetchSessionDetail(id);
+  if (res?.aborted || state.selectedId !== id) return;
+  if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
+  render();
+  if (state.rightPanelOpen) {
+    void syncRightPanelForSession();
+  }
+}
+
+async function openToolFileInRightPanel(filePath) {
+  if (!filePath) return;
+  state.rightPanelOpen = true;
+  localStorage.setItem("lmcp_ui_right_open", "1");
+  state.rightTab = "files";
+  localStorage.setItem("lmcp_ui_right_tab", "files");
+  if (isTabletViewport()) state.tabletDrawerOpen = false;
+  if (!state.filesCwd) state.filesCwd = getActiveWorkspaceCwd();
+  render();
+  await openWorkspaceFile(filePath);
+}
+
 async function ensureSkillsLoaded() {
   if (state.skillsLoaded) return;
   const res = await apiFetch("/api/ui/skills");
@@ -2201,7 +2294,10 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
       <div class="session-title">${esc(s.title || UI_COPY.session.untitled)}</div>
       ${s.preview ? `<div class="session-preview">${esc(s.preview)}</div>` : ""}
       <div class="session-meta-row">
-        <span class="session-cwd">${esc(metaLeft)}</span>
+        <span class="session-meta-left">
+          ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
+          ${renderSessionCollabBadge(s, { UI_COPY })}
+        </span>
         <span>${esc(formatRelativeTime(s.updatedAt))}</span>
       </div>
     </button>
@@ -2363,176 +2459,20 @@ function renderSessionListMarkup() {
   return filtered.map((s) => renderSessionItemMarkup(s, { inProjectGroup: false })).join("") + moreBtn;
 }
 
-function isProcessGroupOpen(gKey, group) {
-  if (state.userToggledGroups.has(gKey)) {
-    return Boolean(state.userToggledGroups.get(gKey));
-  }
-  // DSH default rule: active live process or unrecovered error stays open; settled turns fold cleanly.
-  return Boolean(group.active || group.unrecoveredError);
-}
-
-function buildProcessSummaryHtml(group) {
-  if (group.active) {
-    const live = group.latestSummary;
-    const verb = live?.variant === "thinking" ? UI_COPY.session.thinkingRunning : toolVerbLabel(live?.variant);
-    const tail = live?.text && live?.variant !== "thinking" ? ` · ${esc(live.text)}` : "";
-    return `<span class="process-live-verb">${esc(UI_COPY.session.processRunning)}</span><span> · ${esc(verb)}${tail}</span>`;
-  }
-
-  const totalTools = Number(group.count || 0);
-  const cats = Array.isArray(group.categories) ? group.categories : [];
-  const catSummary = cats
-    .slice(0, 3)
-    .map((c) => `${toolCategoryLabel(c.category)} ${c.count}`)
-    .join(" · ");
-
-  if (totalTools === 0 && group.thinkingCount > 0) {
-    return `<span>${esc(UI_COPY.session.thinkingTitle)}</span>`;
-  }
-
-  const statusPrefix = group.unrecoveredError
-    ? UI_COPY.session.processFailed
-    : `${UI_COPY.session.processCompleted} ${totalTools} ${UI_COPY.session.processStepUnit}`;
-
-  return `<span>${esc(statusPrefix)}${catSummary ? ` · ${esc(catSummary)}` : ""}</span>`;
-}
-
-function renderToolStepMarkup(step, stepKey) {
-  const hasDetail = Boolean(step.inputPreview || step.outputPreview);
-  const open = hasDetail && state.expandedStepDetails.has(stepKey);
-  const stateCls =
-    step.status === "running"
-      ? " state-running"
-      : step.status === "error"
-      ? ` state-error${step.recovered ? " is-recovered" : ""}`
-      : "";
-  const dur = formatDurationMs(step.durationMs);
-
-  const badges = [];
-  if (step.suffix) {
-    badges.push(`<span class="tool-suffix">${esc(step.suffix)}</span>`);
-  }
-  if (step.diffAdded > 0 || step.diffRemoved > 0) {
-    badges.push(
-      `<span>${step.diffAdded > 0 ? `<span class="diff-stat-add">+${step.diffAdded}</span>` : ""}${
-        step.diffAdded > 0 && step.diffRemoved > 0 ? " " : ""
-      }${step.diffRemoved > 0 ? `<span class="diff-stat-del">-${step.diffRemoved}</span>` : ""}</span>`
-    );
-  }
-  if (step.exitCode !== null && step.exitCode !== undefined && step.exitCode !== 0) {
-    badges.push(`<span class="exit-badge">${esc(UI_COPY.session.toolExitPrefix)}${step.exitCode}</span>`);
-  } else if (dur) {
-    badges.push(`<span class="tool-suffix">${esc(dur)}</span>`);
-  }
-  if (hasDetail) {
-    badges.push(`<span class="chevron-glyph">${ICONS.chevronRight}</span>`);
-  }
-
-  let detailsHtml = "";
-  if (open) {
-    const sections = [];
-    if (step.inputPreview) {
-      const body = step.isDiff ? renderDiffLines(step.inputPreview) : esc(step.inputPreview);
-      sections.push(`
-        <div class="tool-detail-section">
-          <div class="tool-detail-head">
-            <span>${esc(step.variant === "bash" ? "SHELL" : step.isDiff ? "DIFF" : UI_COPY.session.toolInputLabel)} · ${esc(step.name)}</span>
-            <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(step.inputPreview)}">${esc(UI_COPY.session.copyText)}</button>
-          </div>
-          <pre class="tool-detail-pre${step.isDiff ? " is-diff" : ""}"><code>${body}</code></pre>
-        </div>
-      `);
-    }
-    if (step.outputPreview) {
-      sections.push(`
-        <div class="tool-detail-section">
-          <div class="tool-detail-head">
-            <span>${esc(UI_COPY.session.toolOutputLabel)}</span>
-            <button type="button" class="md-copy-btn" data-action="copy-raw" data-copy="${esc(step.outputPreview)}">${esc(UI_COPY.session.copyText)}</button>
-          </div>
-          <pre class="tool-detail-pre"><code>${esc(step.outputPreview)}</code></pre>
-        </div>
-      `);
-    }
-    detailsHtml = `<div class="tool-details">${sections.join("")}</div>`;
-  }
-
-  return `
-    <div class="tool-row-wrap${open ? " is-open" : ""}">
-      <button
-        type="button"
-        class="tool-row${hasDetail ? " is-expandable" : ""}${stateCls}"
-        ${hasDetail ? `data-action="toggle-step" data-key="${esc(stepKey)}"` : "disabled"}
-      >
-        <span class="tool-icon">${toolVariantIcon(step.variant)}</span>
-        <span class="tool-verb">${esc(toolVerbLabel(step.variant))}</span>
-        <span class="tool-sep" aria-hidden="true"></span>
-        <span class="tool-target">${esc(step.summary || step.name)}</span>
-        <span class="tool-badges">${badges.join("")}</span>
-      </button>
-      ${detailsHtml}
-    </div>
-  `;
-}
-
 function renderProcessGroupMarkup(detailId, group, idx) {
-  const keyToken = group.seq !== undefined && group.seq !== null ? `s${group.seq}` : `i${idx}`;
-  const gKey = `${detailId}:pg:${keyToken}`;
-  // Backward compatibility if legacy tool_group item appears
-  const steps = Array.isArray(group.steps)
-    ? group.steps
-    : (group.tools || []).map((t) => ({
-        stepKind: "tool",
-        name: t.name || "tool",
-        variant: "others",
-        summary: t.detail || t.name || "tool",
-        status: "ok",
-      }));
-
-  const open = isProcessGroupOpen(gKey, group);
-  const dur = !group.active ? formatDurationMs(group.durationMs) : "";
-  const durLabel = dur ? `${UI_COPY.session.processTookPrefix}${dur}` : "";
-
-  return `
-    <section class="process-group${open ? " is-open" : ""}${group.active ? " is-active" : ""}${group.unrecoveredError ? " has-error" : ""}" data-turn-seq="${esc(group.seq ?? "")}">
-      <button type="button" class="process-header" data-action="toggle-process" data-key="${esc(gKey)}">
-        <div class="process-header-left">
-          <span class="process-icon">${group.active ? `<span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span>` : ICONS.layers}</span>
-          <span class="process-summary-text">${buildProcessSummaryHtml(group)}</span>
-        </div>
-        <div class="process-header-right">
-          ${durLabel ? `<span>${esc(durLabel)}</span>` : ""}
-          <span class="chevron-glyph">${ICONS.chevronRight}</span>
-        </div>
-      </button>
-      ${
-        open
-          ? `<div class="process-steps">
-              ${steps
-                .map((st, sIdx) => {
-                  const stepKey = `${gKey}:s:${sIdx}`;
-                  if (st.stepKind === "thinking") {
-                    const tOpen = state.expandedStepDetails.has(stepKey);
-                    return `
-                      <div class="thinking-wrap${tOpen ? " is-open" : ""}">
-                        <button type="button" class="thinking-row" data-action="toggle-step" data-key="${esc(stepKey)}">
-                          <span class="tool-icon">${ICONS.think}</span>
-                          <span class="tool-verb">${esc(UI_COPY.session.thinkingTitle)}</span>
-                          ${st.preview ? `<span class="tool-sep"></span><span class="thinking-preview">${esc(st.preview)}</span>` : ""}
-                          <span class="chevron-glyph">${ICONS.chevronRight}</span>
-                        </button>
-                        ${tOpen ? `<div class="thinking-body">${esc(st.text)}</div>` : ""}
-                      </div>
-                    `;
-                  }
-                  return renderToolStepMarkup(st, stepKey);
-                })
-                .join("")}
-            </div>`
-          : ""
-      }
-    </section>
-  `;
+  return renderProcessGroupTurnMarkup(detailId, group, idx, {
+    UI_COPY,
+    ICONS,
+    toolVariantIcon,
+    toolVerbLabel,
+    formatDurationMs,
+    engineLabel,
+    userToggledGroups: state.userToggledGroups,
+    expandedStepDetails: state.expandedStepDetails,
+    stepDetailCache: state.stepDetailCache,
+    expandedCodeBlocks: state.expandedCodeBlocks,
+    renderAnsiHtml,
+  });
 }
 
 function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
@@ -2542,8 +2482,10 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   }
   if (item.kind === "user") {
     const rel = formatRelativeTime(item.time);
+    const inboundHtml = renderInboundCollabMarkup(item.inboundCollab, { UI_COPY, ICONS, engineLabel });
     return `
-      <article class="turn-user" data-turn-seq="${esc(item.seq ?? "")}">
+      <article class="turn-user${item.inboundCollab ? " has-inbound-collab" : ""}" data-turn-seq="${esc(item.seq ?? "")}">
+        ${inboundHtml}
         <div class="turn-user-bubble">${esc(item.text)}</div>
         <div class="turn-foot">
           ${rel ? `<span>${esc(rel)}</span>` : ""}
@@ -2645,7 +2587,7 @@ function computeTurnsSignature(detail) {
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const tailItem = items[items.length - 1];
   const tailHash = tailItem
-    ? `${tailItem.seq ?? ""}:${tailItem.kind || ""}:${(tailItem.text || "").length}:${tailItem.steps?.length || 0}:${tailItem.active ? 1 : 0}`
+    ? `${tailItem.seq ?? ""}:${tailItem.kind || ""}:${(tailItem.text || "").length}:${tailItem.steps?.length || 0}:${tailItem.count || 0}:${tailItem.active ? 1 : 0}:${tailItem.latestSummary?.text || ""}`
     : "";
   return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${tailHash}`;
 }
@@ -5216,51 +5158,19 @@ document.addEventListener("click", async (e) => {
       return;
     }
 
-    const prevTl = document.getElementById("timeline-region");
-    if (prevTl && state.selectedId) {
-      putDetailCache(state.selectedId, { scrollTop: prevTl.scrollTop, stickyBottom: state.stickyBottom });
-    }
-    abortOlderLoad();
-    clearTimeout(detailSkeletonTimer);
-    state.loadingDetailFor = "";
-    state.showDetailSkeleton = "";
+    await selectSessionById(id);
+    return;
+  }
 
-    state.selectedId = id;
-    state.tabletDrawerOpen = false;
-    state.openCombo = "";
-    state.mobileDetailOpen = true;
+  if (action === "jump-session") {
+    const targetId = actionEl.dataset.sessionId || "";
+    if (targetId) await selectSessionById(targetId);
+    return;
+  }
 
-    const cached = getDetailCache(id);
-    if (cached?.session) {
-      state.activeDetail = cached.session;
-      state.stickyBottom = cached.stickyBottom !== false;
-      syncSessionUrl(cached.session);
-      render();
-      if (state.rightPanelOpen) void syncRightPanelForSession();
-      const res = await fetchSessionDetail(id, { silent: true });
-      if (!res?.unchanged && !res?.aborted && state.selectedId === id) {
-        patchLiveRegions({ timelineChanged: true });
-        if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
-      }
-      return;
-    }
-
-    state.stickyBottom = true;
-    const summaryMatch = state.sessions.find((s) => s.id === id);
-    if (summaryMatch) {
-      syncSessionUrl(summaryMatch);
-      if (!state.activeDetail || state.activeDetail.id !== id) {
-        state.activeDetail = { ...summaryMatch, timeline: [] };
-        render();
-      }
-    }
-    const res = await fetchSessionDetail(id);
-    if (res?.aborted || state.selectedId !== id) return;
-    if (state.activeDetail) syncSessionUrl(state.activeDetail, { replace: true });
-    render();
-    if (state.rightPanelOpen) {
-      void syncRightPanelForSession();
-    }
+  if (action === "open-tool-file") {
+    const filePath = actionEl.dataset.path || "";
+    if (filePath) await openToolFileInRightPanel(filePath);
     return;
   }
 
@@ -5279,15 +5189,43 @@ document.addEventListener("click", async (e) => {
     const key = actionEl.dataset.key || "";
     const wrap = actionEl.closest(".process-group");
     const currentlyOpen = wrap ? wrap.classList.contains("is-open") : false;
-    state.userToggledGroups.set(key, !currentlyOpen);
+    state.userToggledGroups.set(key, {
+      open: !currentlyOpen,
+      forActive: actionEl.dataset.active === "1",
+    });
     patchLiveRegions({ forceTimeline: true });
     return;
   }
 
   if (action === "toggle-step") {
     const key = actionEl.dataset.key || "";
-    if (state.expandedStepDetails.has(key)) state.expandedStepDetails.delete(key);
-    else state.expandedStepDetails.add(key);
+    const sessionId = actionEl.dataset.sessionId || state.activeDetail?.id || "";
+    const stepId = actionEl.dataset.stepId || "";
+    const needsFetch = actionEl.dataset.needsFetch !== "0";
+    const willOpen = !state.expandedStepDetails.has(key);
+    if (willOpen) state.expandedStepDetails.add(key);
+    else state.expandedStepDetails.delete(key);
+    patchLiveRegions({ forceTimeline: true });
+    if (willOpen && needsFetch && sessionId && stepId) {
+      void fetchStepDetail(sessionId, stepId);
+    }
+    return;
+  }
+
+  if (action === "retry-step-detail") {
+    const sessionId = actionEl.dataset.sessionId || state.activeDetail?.id || "";
+    const stepId = actionEl.dataset.stepId || "";
+    if (sessionId && stepId) {
+      void fetchStepDetail(sessionId, stepId, { force: true });
+    }
+    return;
+  }
+
+  if (action === "toggle-code-fold") {
+    const codeKey = actionEl.dataset.codeKey || "";
+    if (!codeKey) return;
+    if (state.expandedCodeBlocks.has(codeKey)) state.expandedCodeBlocks.delete(codeKey);
+    else state.expandedCodeBlocks.add(codeKey);
     patchLiveRegions({ forceTimeline: true });
     return;
   }

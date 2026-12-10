@@ -15,6 +15,8 @@ const DETAIL_PRIORITY_KEYS = [
   "target",
   "agent_id",
   "to_agent",
+  "Recipient",
+  "recipient",
   "name",
   "title",
   "description",
@@ -24,8 +26,58 @@ const DETAIL_PRIORITY_KEYS = [
   "message",
 ];
 
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|bmp|ico|avif|tiff?)$/i;
+const DETAIL_TRUNCATE_LIMIT = 4800;
+
 function defaultSanitize(s) {
   return String(s || "");
+}
+
+function getBaseName(rawPath) {
+  const clean = String(rawPath || "").trim().replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!clean) return "";
+  const idx = clean.lastIndexOf("/");
+  return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+function isDirectoryToolShort(c) {
+  return (
+    c === "listdirectory" ||
+    c === "listdir" ||
+    c === "listprojects" ||
+    c === "listsessions" ||
+    c === "listfiles" ||
+    c === "ls"
+  );
+}
+
+function isImagePath(rawPath) {
+  const clean = String(rawPath || "").trim().split(/[?#]/)[0];
+  return IMAGE_EXT_RE.test(clean);
+}
+
+export function resolveOpenFilePath(rawPath, cwd = "") {
+  let trimmed = String(rawPath || "").trim().replace(/^\\\\\?\\/, "");
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) return "";
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      trimmed = decodeURIComponent(trimmed.replace(/^file:\/+/i, ""));
+      if (/^[a-zA-Z]:/.test(trimmed)) {
+        trimmed = trimmed.replace(/\//g, "\\");
+      } else if (!trimmed.startsWith("/")) {
+        trimmed = `/${trimmed}`;
+      }
+    } catch {
+      return "";
+    }
+  }
+  if (/[*?]/.test(trimmed) || /[\r\n]/.test(trimmed)) return "";
+  const isAbs = /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("/") || trimmed.startsWith("\\\\");
+  if (!isAbs && cwd) {
+    const useWin = /^[a-zA-Z]:/.test(cwd) || cwd.includes("\\");
+    return useWin ? path.win32.resolve(cwd, trimmed) : path.posix.resolve(cwd, trimmed);
+  }
+  return trimmed;
 }
 
 export function extractShortToolName(rawName) {
@@ -39,16 +91,34 @@ export function extractShortToolName(rawName) {
   return raw;
 }
 
-export function classifyToolVariant(rawName) {
+/**
+ * Classify a tool name (and optional arguments) into a canonical UI category.
+ */
+export function classifyToolVariant(rawName, rawArgs = null) {
   const short = extractShortToolName(rawName);
   const n = short.toLowerCase();
   const c = n.replace(/[-_\s/]/g, "");
 
   if (
-    c === "read" ||
-    c === "readfile" ||
     c === "readimage" ||
     c === "imageview" ||
+    c === "viewimage" ||
+    c === "inspectimage" ||
+    c === "ocrimage" ||
+    c === "takescreenshot" ||
+    c === "screenshot"
+  ) {
+    return "image";
+  }
+
+  if (
+    c === "read" ||
+    c === "readfile" ||
+    c === "readfilecontent" ||
+    c === "readworkspacefile" ||
+    c === "cat" ||
+    c === "head" ||
+    c === "tail" ||
     c === "viewfile" ||
     c === "viewfileoutline" ||
     c === "viewcodeitem" ||
@@ -74,6 +144,13 @@ export function classifyToolVariant(rawName) {
     c.endsWith("inspectlist") ||
     c.endsWith("inspectquery")
   ) {
+    if (rawArgs && (c === "read" || c === "readfile" || c === "readfilecontent" || c === "readworkspacefile" || c === "viewfile")) {
+      const { obj } = parseArgsSafe(rawArgs);
+      const candPath = obj?.file_path || obj?.path || obj?.TargetFile || obj?.AbsolutePath || obj?.Path || obj?.file || "";
+      if (candPath && isImagePath(candPath)) {
+        return "image";
+      }
+    }
     return "read";
   }
 
@@ -84,6 +161,8 @@ export function classifyToolVariant(rawName) {
     c === "filechange" ||
     c === "replacefilecontent" ||
     c === "multireplacefilecontent" ||
+    c === "replaceinfile" ||
+    c === "patchfile" ||
     c === "multiedit" ||
     c === "notebookedit" ||
     c === "deletefile" ||
@@ -94,7 +173,7 @@ export function classifyToolVariant(rawName) {
     return "edit";
   }
 
-  if (c === "write" || c === "writefile" || c === "writetofile" || c === "transferfile") {
+  if (c === "write" || c === "writefile" || c === "writetofile" || c === "createfile" || c === "transferfile") {
     return "write";
   }
 
@@ -109,7 +188,9 @@ export function classifyToolVariant(rawName) {
     c === "shellcommand" ||
     c === "runshell" ||
     c === "runpowershell" ||
+    c === "runapplescript" ||
     c === "runcommand" ||
+    c === "executebash" ||
     c === "exec" ||
     c === "execcommand" ||
     c === "executecommand" ||
@@ -139,7 +220,12 @@ export function classifyToolVariant(rawName) {
     c === "glob" ||
     c === "searchfiles" ||
     c === "findbyname" ||
+    c === "findfiles" ||
+    c === "listfiles" ||
     c === "grepsearch" ||
+    c === "ripgrep" ||
+    c === "rg" ||
+    c === "find" ||
     c === "batchsearch" ||
     c === "fastbatchsearch" ||
     c === "cachesearch"
@@ -161,34 +247,18 @@ export function classifyToolVariant(rawName) {
     c === "research" ||
     c === "weather" ||
     c === "search" ||
-    c === "browse"
+    c === "browse" ||
+    n.startsWith("browser_")
   ) {
     return "web";
-  }
-
-  if (
-    c === "subagent" ||
-    c === "subagentfork" ||
-    c === "subagentactivity" ||
-    c === "collabagenttoolcall" ||
-    n.startsWith("agent_") ||
-    c === "sendmessage" ||
-    c === "listagents" ||
-    c === "waitagent" ||
-    c === "spawnteammate" ||
-    c === "workflow" ||
-    c === "invokesubagent" ||
-    c === "task" ||
-    c === "swarm" ||
-    c === "sleep"
-  ) {
-    return "agent";
   }
 
   if (
     c === "todowrite" ||
     c === "updateplan" ||
     c === "updatesteps" ||
+    c === "taskcreate" ||
+    c === "taskupdate" ||
     c === "creategoal" ||
     c === "updategoal" ||
     c === "plan"
@@ -211,7 +281,79 @@ export function classifyToolVariant(rawName) {
     return "ask";
   }
 
+  if (
+    c === "subagent" ||
+    c === "subagentfork" ||
+    c === "subagentactivity" ||
+    c === "collabagenttoolcall" ||
+    n.startsWith("agent_") ||
+    c === "sendmessage" ||
+    c === "listagents" ||
+    c === "waitagent" ||
+    c === "spawnteammate" ||
+    c === "spawnagent" ||
+    c === "sendinput" ||
+    c === "closeagent" ||
+    c === "managesubagents" ||
+    c === "workflow" ||
+    c === "invokesubagent" ||
+    c === "task" ||
+    c === "agent" ||
+    c === "swarm" ||
+    c === "sleep"
+  ) {
+    return "agent";
+  }
+
   return "others";
+}
+
+/**
+ * Resolve a stable canonical tool identifier across platforms.
+ */
+export function resolveCanonicalToolName(shortName, variant = "others") {
+  const c = String(shortName || "").toLowerCase().replace(/[-_\s/]/g, "");
+  if (variant === "image") {
+    return c === "takescreenshot" || c === "screenshot" ? "take_screenshot" : "view_image";
+  }
+  if (variant === "read") {
+    if (isDirectoryToolShort(c)) return "list_directory";
+    if (c === "viewfileoutline" || c === "quickoutline" || c === "fastquickoutline") return "view_outline";
+    if (c === "viewcodeitem") return "view_code_item";
+    return "read_file";
+  }
+  if (variant === "edit") {
+    if (c === "applypatch" || c === "filechange") return "apply_patch";
+    if (c === "deletefile") return "delete_file";
+    if (c === "movefile") return "move_file";
+    return "edit_file";
+  }
+  if (variant === "write") return "write_file";
+  if (variant === "bash") {
+    if (c === "runcode" || c === "cuaruncode") return "run_code";
+    if (c === "codediagnostics") return "code_diagnostics";
+    if (c === "writestdin" || c === "sendcommandinput") return "write_stdin";
+    return "run_shell";
+  }
+  if (variant === "search") {
+    if (c === "glob" || c === "findbyname" || c === "findfiles" || c === "listfiles") return "find_files";
+    return "search_code";
+  }
+  if (variant === "web") {
+    if (c === "webfetch" || c === "readurlcontent") return "web_fetch";
+    if (String(shortName || "").toLowerCase().startsWith("browser_")) return String(shortName).toLowerCase();
+    return "web_search";
+  }
+  if (variant === "todo") return "update_plan";
+  if (variant === "ask") return c.includes("approval") ? "approval_request" : "ask_user";
+  if (variant === "agent") {
+    if (c === "agentdispatch") return "agent_dispatch";
+    if (c === "agentnotify" || c === "sendmessage") return "agent_notify";
+    if (c === "agentresult") return "agent_result";
+    if (c === "sleep") return "sleep";
+    return "agent_collab";
+  }
+  return String(shortName || "tool").toLowerCase().replace(/[^a-z0-9_]+/g, "_");
 }
 
 export function parseArgsSafe(rawArgs) {
@@ -273,24 +415,57 @@ export function extractPatchMeta(patchText, cwd = "") {
     files,
     added,
     removed,
-    preview: lines.slice(0, 48).join("\n").slice(0, 1600),
+    preview: lines.slice(0, 140).join("\n").slice(0, DETAIL_TRUNCATE_LIMIT),
   };
 }
 
-export function buildEditDiffPreview(oldStr, newStr) {
-  const oldLines = String(oldStr || "").replace(/\r\n/g, "\n").split("\n");
-  const newLines = String(newStr || "").replace(/\r\n/g, "\n").split("\n");
-  const removed = oldStr ? oldLines.length : 0;
-  const added = newStr ? newLines.length : 0;
+/**
+ * Compute concise line-level diff preview while trimming unchanged prefix/suffix lines.
+ */
+export function buildEditDiffPreview(oldStr, newStr, { startLine = null } = {}) {
+  const rawOld = String(oldStr ?? "").replace(/\r\n/g, "\n");
+  const rawNew = String(newStr ?? "").replace(/\r\n/g, "\n");
+  const oldLines = rawOld ? rawOld.split("\n") : [];
+  const newLines = rawNew ? rawNew.split("\n") : [];
+
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const trimmedOld = oldLines.slice(prefix, oldLines.length - suffix);
+  const trimmedNew = newLines.slice(prefix, newLines.length - suffix);
+  const removed = trimmedOld.length;
+  const added = trimmedNew.length;
+
   const previewLines = [];
-  for (const l of oldLines.slice(0, 18)) previewLines.push(`-${l}`);
-  if (oldLines.length > 18) previewLines.push(`... (-${oldLines.length - 18} lines)`);
-  for (const l of newLines.slice(0, 22)) previewLines.push(`+${l}`);
-  if (newLines.length > 22) previewLines.push(`... (+${newLines.length - 22} lines)`);
+  if (Number.isFinite(Number(startLine)) && Number(startLine) > 0) {
+    const hunkStart = Number(startLine) + prefix;
+    previewLines.push(`@@ -${hunkStart},${Math.max(1, removed)} +${hunkStart},${Math.max(1, added)} @@`);
+  }
+  for (const l of oldLines.slice(Math.max(0, prefix - 2), prefix)) {
+    previewLines.push(` ${l}`);
+  }
+  for (const l of trimmedOld.slice(0, 40)) previewLines.push(`-${l}`);
+  if (trimmedOld.length > 40) previewLines.push(`... (-${trimmedOld.length - 40} lines)`);
+  for (const l of trimmedNew.slice(0, 48)) previewLines.push(`+${l}`);
+  if (trimmedNew.length > 48) previewLines.push(`... (+${trimmedNew.length - 48} lines)`);
+  for (const l of newLines.slice(newLines.length - suffix, newLines.length - suffix + 2)) {
+    previewLines.push(` ${l}`);
+  }
+
   return {
     added,
     removed,
-    preview: previewLines.join("\n").slice(0, 1600),
+    preview: previewLines.join("\n").slice(0, DETAIL_TRUNCATE_LIMIT),
   };
 }
 
@@ -308,7 +483,7 @@ export function extractExitCode(outputText, metaDetail = "") {
 
 export function unwrapStructuredToolOutput(rawOutput) {
   if (rawOutput === null || rawOutput === undefined) {
-    return { text: "", exitCode: null, durationMs: 0 };
+    return { text: "", exitCode: null, durationMs: 0, rawObj: null };
   }
   if (typeof rawOutput === "object" && !Array.isArray(rawOutput)) {
     const outText =
@@ -322,8 +497,13 @@ export function unwrapStructuredToolOutput(rawOutput) {
     const exitCode = rawCode !== undefined && rawCode !== null && Number.isFinite(Number(rawCode)) ? Number(rawCode) : null;
     const durSec = Number(meta.duration_seconds ?? meta.durationSeconds);
     const durMs = Number(meta.duration_ms ?? meta.durationMs);
-    const durationMs = Number.isFinite(durMs) && durMs > 0 ? Math.round(durMs) : Number.isFinite(durSec) && durSec > 0 ? Math.round(durSec * 1000) : 0;
-    return { text: outText, exitCode, durationMs };
+    const durationMs =
+      Number.isFinite(durMs) && durMs > 0
+        ? Math.round(durMs)
+        : Number.isFinite(durSec) && durSec > 0
+        ? Math.round(durSec * 1000)
+        : 0;
+    return { text: outText, exitCode, durationMs, rawObj: rawOutput };
   }
 
   const str = String(rawOutput);
@@ -331,13 +511,16 @@ export function unwrapStructuredToolOutput(rawOutput) {
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
     try {
       const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === "object" && ("output" in parsed || "stdout" in parsed || "metadata" in parsed)) {
-        return unwrapStructuredToolOutput(parsed);
+      if (parsed && typeof parsed === "object") {
+        if ("output" in parsed || "stdout" in parsed || "metadata" in parsed) {
+          return unwrapStructuredToolOutput(parsed);
+        }
+        return { text: str, exitCode: null, durationMs: 0, rawObj: parsed };
       }
     } catch {}
   }
 
-  return { text: str, exitCode: null, durationMs: 0 };
+  return { text: str, exitCode: null, durationMs: 0, rawObj: null };
 }
 
 export function cleanToolOutput(rawOutput, sanitize = defaultSanitize) {
@@ -347,8 +530,32 @@ export function cleanToolOutput(rawOutput, sanitize = defaultSanitize) {
   const contentMatch = txt.match(/<content>\n?([\s\S]*?)(?:\n?\(End of file[^\n]*\))?\s*<\/content>/i);
   if (contentMatch) txt = contentMatch[1];
   txt = sanitize(txt).trim();
-  if (txt.length <= 1600) return txt;
-  return `${txt.slice(0, 900)}\n...\n${txt.slice(-600)}`;
+  if (txt.length <= DETAIL_TRUNCATE_LIMIT) return txt;
+  return `${txt.slice(0, 2600)}\n...\n${txt.slice(-1800)}`;
+}
+
+export function unwrapShellCommand(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  const bashMatch = /^(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+-(?:lc|c)\s+([\s\S]+)$/.exec(s);
+  if (bashMatch) s = bashMatch[1].trim();
+  const psMatch = /^(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[^\s]+\s+)*-Command\s+([\s\S]+)$/i.exec(s);
+  if (psMatch) s = psMatch[1].trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function summarizeShellFirstLine(cmdStr) {
+  const clean = unwrapShellCommand(cmdStr);
+  if (!clean) return "";
+  const firstLine = clean
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith("#"));
+  const chosen = (firstLine || clean).replace(/\s+/g, " ").trim();
+  return chosen.length > 120 ? `${chosen.slice(0, 117)}...` : chosen;
 }
 
 function summarizeInlineExecScript(code) {
@@ -357,7 +564,7 @@ function summarizeInlineExecScript(code) {
   const mcpMatch = text.match(/tools\.([a-zA-Z0-9_.-]+)\s*\(/);
   if (mcpMatch) {
     const fnName = extractShortToolName(mcpMatch[1]);
-    const cmdHint = text.match(/(?:script|command|cmd|action)\s*:\s*['"]([^'"]{2,90})['"]/);
+    const cmdHint = text.match(/(?:script|command|cmd|action|target|to_agent)\s*:\s*['"]([^'"]{2,90})['"]/);
     if (cmdHint) return `${fnName}: ${cmdHint[1]}`;
     return `exec -> ${fnName}()`;
   }
@@ -365,12 +572,13 @@ function summarizeInlineExecScript(code) {
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find((l) => l && !l.startsWith("//") && !l.startsWith("#"));
-  return (firstMeaningful || text).replace(/\s+/g, " ").slice(0, 140);
+  return (firstMeaningful || text).replace(/\s+/g, " ").slice(0, 120);
 }
 
 function formatAskStep(obj, rawText) {
   let summary = "";
   let suffix = "";
+  let optionCount = 0;
   const lines = [];
 
   if (Array.isArray(obj?.questions) && obj.questions.length > 0) {
@@ -378,6 +586,10 @@ function formatAskStep(obj, rawText) {
     const header = first?.header ? `[${first.header}] ` : "";
     summary = `${header}${String(first?.question || first?.prompt || "").trim()}`.slice(0, 130);
     if (obj.questions.length > 1) suffix = `${obj.questions.length} Q`;
+    else if (Array.isArray(first?.options) && first.options.length > 0) {
+      optionCount = first.options.length;
+      suffix = `${optionCount} opts`;
+    }
     for (let i = 0; i < obj.questions.length; i += 1) {
       const q = obj.questions[i];
       if (!q) continue;
@@ -400,6 +612,8 @@ function formatAskStep(obj, rawText) {
     summary = `${label}${main}`.slice(0, 130);
     lines.push(`${label}${main}`);
     if (Array.isArray(obj.options)) {
+      optionCount = obj.options.length;
+      if (optionCount > 0) suffix = `${optionCount} opts`;
       for (const opt of obj.options) {
         if (typeof opt === "string") lines.push(`  - ${opt}`);
         else if (opt?.label) lines.push(`  - ${opt.label}${opt.description ? `: ${opt.description}` : ""}`);
@@ -412,7 +626,8 @@ function formatAskStep(obj, rawText) {
   return {
     summary,
     suffix,
-    inputPreview: lines.join("\n").slice(0, 1400),
+    optionCount,
+    inputPreview: lines.join("\n").slice(0, 2400),
   };
 }
 
@@ -436,43 +651,379 @@ function formatTodoStep(obj) {
       return `[${mark}] ${t.text}`;
     })
     .join("\n")
-    .slice(0, 1200);
-  return { summary, suffix, inputPreview };
+    .slice(0, 2400);
+  return { summary, suffix, done, total: list.length, inputPreview };
+}
+
+function extractSearchHitStats(variant, outputText, rawObj) {
+  const txt = String(outputText || "").trim();
+  if (!txt && !rawObj) return null;
+  if (variant === "search") {
+    if (Array.isArray(rawObj?.results)) return { hits: rawObj.results.length };
+    if (Array.isArray(rawObj?.matches)) return { hits: rawObj.matches.length };
+    if (Array.isArray(rawObj?.files)) return { files: rawObj.files.length };
+    const mHits = txt.match(/\b(\d+)\s+(?:matches?|results?|hits?|处命中|个结果)\b/i);
+    if (mHits) return { hits: Number(mHits[1]) };
+    const mFiles = txt.match(/\b(\d+)\s+(?:files?|个文件)\b/i);
+    if (mFiles) return { files: Number(mFiles[1]) };
+    const lines = txt.split(/\r?\n/).filter((l) => l.trim() && !l.startsWith("## "));
+    if (lines.length > 0 && lines.length <= 200) {
+      return { lines: lines.length };
+    }
+  }
+  if (variant === "web") {
+    if (Array.isArray(rawObj?.results)) return { hits: rawObj.results.length };
+    const urls = txt.match(/https?:\/\/[^\s)>\]]+/g);
+    if (urls && urls.length > 0) return { links: new Set(urls).size };
+  }
+  return null;
+}
+
+function extractCollabToolMeta(shortName, obj, rawText) {
+  const c = String(shortName || "").toLowerCase().replace(/[-_\s/]/g, "");
+  let actionKind = "";
+  let inlineTool = "";
+
+  if (c === "exec" && !obj && rawText) {
+    const m = rawText.match(/tools\.([a-zA-Z0-9_.-]+)\s*\(/);
+    if (m) {
+      inlineTool = extractShortToolName(m[1]).toLowerCase().replace(/[-_\s/]/g, "");
+    }
+  }
+  const key = inlineTool || c;
+  if (key === "agentdispatch" || key === "invokesubagent" || key === "task" || key === "agent" || key === "spawnteammate" || key === "spawnagent" || key === "subagent" || key === "subagentfork") {
+    actionKind = "dispatch";
+  } else if (key === "agentnotify" || key === "sendmessage" || key === "sendinput") {
+    actionKind = obj?.action === "inbox" ? "inbox" : "notify";
+  } else if (key === "agentresult" || key === "waitagent") {
+    actionKind = "result";
+  } else if (key === "subagentactivity" || key === "collabagenttoolcall") {
+    actionKind = "subagent";
+  } else if (key === "swarm" || key === "managesubagents") {
+    actionKind = obj?.action === "add" ? "dispatch" : "subagent";
+  } else {
+    return null;
+  }
+
+  let targetRef = String(
+    obj?.target ||
+      obj?.targetSessionId ||
+      obj?.target_session_id ||
+      obj?.sessionId ||
+      obj?.session_id ||
+      obj?.to_agent ||
+      obj?.Recipient ||
+      obj?.recipient ||
+      obj?.agent_id ||
+      obj?.agentPath ||
+      obj?.Role ||
+      obj?.role ||
+      obj?.subagent_type ||
+      obj?.name ||
+      ""
+  ).trim();
+  let fromRef = String(obj?.from_agent || obj?.from_session || obj?.reply_to || "").trim();
+  let taskId = String(obj?.task_id || obj?.taskId || "").trim();
+  let engine = String(obj?.engine || "").trim().toLowerCase();
+  let title = String(obj?.title || obj?.description || obj?.Role || obj?.subagent_type || "").trim();
+  let promptPreview = String(obj?.prompt || obj?.message || obj?.Message || obj?.Prompt || obj?.content || obj?.brief || "").trim();
+
+  if (inlineTool && rawText) {
+    if (!targetRef) {
+      const m = rawText.match(/(?:target|to_agent|Recipient|recipient)\s*:\s*['"]([^'"]+)['"]/);
+      if (m) targetRef = m[1].trim();
+    }
+    if (!taskId) {
+      const m = rawText.match(/(?:task_id|taskId)\s*:\s*['"]([^'"]+)['"]/);
+      if (m) taskId = m[1].trim();
+    }
+    if (!engine) {
+      const m = rawText.match(/engine\s*:\s*['"]([^'"]+)['"]/);
+      if (m) engine = m[1].trim().toLowerCase();
+    }
+    if (!promptPreview) {
+      const m = rawText.match(/(?:prompt|message)\s*:\s*['"]([^'"]{1,160})['"]/);
+      if (m) promptPreview = m[1].trim();
+    }
+  }
+
+  const direction = actionKind === "inbox" ? "inbound" : "outbound";
+  return {
+    actionKind,
+    direction,
+    targetRef,
+    fromRef,
+    taskId,
+    sessionId: "",
+    engine,
+    title: title.slice(0, 80),
+    promptPreview: promptPreview.replace(/\s+/g, " ").slice(0, 140),
+    subAction: String(obj?.action || obj?.tool || "").trim().toLowerCase(),
+  };
+}
+
+const COLLAB_HINT_TOOL_RE = /\b(agent_dispatch|agent_notify|agent_result|send_message|invoke_subagent|spawn_agent|send_input|wait_agent|task)\b/i;
+
+export function extractCollabHintFromCall(toolName, rawArgs) {
+  const shortName = extractShortToolName(toolName);
+  if (!shortName) return null;
+  const rawStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs || "");
+  const checkShell = shortName.toLowerCase() === "exec" || /^(run_shell|run_command|bash|shell)$/i.test(shortName);
+  if (!COLLAB_HINT_TOOL_RE.test(shortName) && !(checkShell && rawStr.includes("agent_"))) {
+    return null;
+  }
+  const obj = typeof rawArgs === "object" && rawArgs !== null ? rawArgs : parseArgsSafe(rawArgs);
+  const meta = extractCollabToolMeta(shortName, obj, rawStr);
+  const targetRef = meta?.targetRef || meta?.sessionId || "";
+  if (!targetRef) return null;
+  return { targetRef, peerEngine: meta?.engine || "" };
+}
+
+function mergeCollabFromOutput(collab, rawObj, outputText) {
+  if (!collab) return null;
+  let parsed = rawObj;
+  if (!parsed && typeof outputText === "string") {
+    const trimmed = outputText.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {}
+    }
+  }
+  if (!parsed || typeof parsed !== "object") return collab;
+
+  const taskObj = parsed.task && typeof parsed.task === "object" ? parsed.task : parsed;
+  const next = { ...collab };
+  if (!next.taskId && taskObj.taskId) next.taskId = String(taskObj.taskId).trim();
+  if (!next.sessionId && (taskObj.sessionId || parsed.sessionId)) {
+    next.sessionId = String(taskObj.sessionId || parsed.sessionId).trim();
+  }
+  if (!next.sessionId && typeof parsed.conversationId === "string") {
+    next.sessionId = parsed.conversationId.trim();
+  }
+  if (!next.engine && taskObj.engine) next.engine = String(taskObj.engine).trim().toLowerCase();
+  if (!next.targetRef && (taskObj.targetAgent || parsed.toAgent)) {
+    next.targetRef = String(taskObj.targetAgent || parsed.toAgent).trim();
+  }
+  if (!next.title && taskObj.title && !String(taskObj.title).startsWith("Task ")) {
+    next.title = String(taskObj.title).trim().slice(0, 80);
+  }
+  if (taskObj.status) {
+    next.remoteTaskStatus = String(taskObj.status).trim().toLowerCase();
+  }
+  if (parsed.action === "inbox" && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+    const firstMsg = parsed.messages[0];
+    if (firstMsg?.fromAgent && !next.fromRef) next.fromRef = String(firstMsg.fromAgent).trim();
+    if (firstMsg?.taskId && !next.taskId) next.taskId = String(firstMsg.taskId).trim();
+    if (firstMsg?.title && !next.title) next.title = String(firstMsg.title).trim().slice(0, 80);
+    next.messageCount = parsed.messages.length;
+  }
+  return next;
+}
+
+/**
+ * Parse injected cross-session delivery headers such as:
+ * - [Task tsk_123 | from: codex:abc | reply_to: codex:abc]\nPrompt
+ * - [from: antigravity:9dc | reply_to: ...] Message
+ * - [FROM codex:abc] Message
+ */
+export function parseInboundCollabHeader(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return null;
+
+  const taskMatch = text.match(/^\[Task\s+([^\s|\]]+)([^\]]*)\]\s*([\s\S]*)$/i);
+  if (taskMatch) {
+    const taskId = taskMatch[1].trim();
+    const meta = taskMatch[2] || "";
+    const fromMatch = meta.match(/\bfrom:\s*([^|\]]+)/i);
+    const replyMatch = meta.match(/\breply_to:\s*([^|\]]+)/i);
+    const bodyText = (taskMatch[3] || "").trim();
+    return {
+      taskId,
+      fromRef: (fromMatch?.[1] || "").trim(),
+      replyTo: (replyMatch?.[1] || "").trim(),
+      bodyText: bodyText || text,
+      isApprovalNotice: false,
+    };
+  }
+
+  const fromBracketMatch = text.match(/^\[(?:from|FROM)\s*:?\s*([^|\]]+)(?:\|\s*reply_to:\s*([^|\]]+))?\]\s*([\s\S]*)$/);
+  if (fromBracketMatch) {
+    const bodyText = (fromBracketMatch[3] || "").trim();
+    return {
+      taskId: "",
+      fromRef: fromBracketMatch[1].trim(),
+      replyTo: (fromBracketMatch[2] || "").trim(),
+      bodyText: bodyText || text,
+      isApprovalNotice: false,
+    };
+  }
+
+  const replyOnlyMatch = text.match(/^\[reply_to:\s*([^\]]+)\]\s*([\s\S]*)$/i);
+  if (replyOnlyMatch) {
+    const bodyText = (replyOnlyMatch[2] || "").trim();
+    return {
+      taskId: "",
+      fromRef: replyOnlyMatch[1].trim(),
+      replyTo: replyOnlyMatch[1].trim(),
+      bodyText: bodyText || text,
+      isApprovalNotice: false,
+    };
+  }
+
+  const authMatch = text.match(/^\[LocalMCP\]\[等待授权\]\s*任务\s+([^\s]+)\s+\(([^)]+)\)/);
+  if (authMatch) {
+    return {
+      taskId: authMatch[1].trim(),
+      fromRef: `${authMatch[2].trim()}:${authMatch[1].trim()}`,
+      replyTo: "",
+      bodyText: text,
+      isApprovalNotice: true,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Enrich an existing normalized step when its tool result / response arrives later.
+ */
+export function enrichToolStepWithOutput(step, rawOutput, { isError = false, exitCode = null, durationMs = 0, metaDetail = "", sanitize = defaultSanitize } = {}) {
+  if (!step) return step;
+  const unwrapped = unwrapStructuredToolOutput(rawOutput);
+  const cleanedOut = cleanToolOutput(unwrapped.text, sanitize);
+  if (cleanedOut) {
+    step.outputPreview = cleanedOut;
+  }
+
+  const resolvedExitCode =
+    exitCode !== undefined && exitCode !== null
+      ? Number(exitCode)
+      : unwrapped.exitCode !== null
+      ? unwrapped.exitCode
+      : extractExitCode(unwrapped.text, metaDetail);
+  if (resolvedExitCode !== null && Number.isFinite(resolvedExitCode)) {
+    step.exitCode = resolvedExitCode;
+    step.stats = { ...(step.stats || {}), exitCode: resolvedExitCode };
+  }
+
+  if (Number.isFinite(durationMs) && durationMs > 0) {
+    step.durationMs = Math.round(durationMs);
+  } else if (unwrapped.durationMs > 0 && !step.durationMs) {
+    step.durationMs = unwrapped.durationMs;
+  }
+
+  if (isError || (step.exitCode !== null && step.exitCode !== undefined && step.exitCode !== 0)) {
+    step.status = "error";
+  }
+
+  const hitStats = extractSearchHitStats(step.variant, unwrapped.text, unwrapped.rawObj);
+  if (hitStats) {
+    step.stats = { ...(step.stats || {}), ...hitStats };
+    if (!step.suffix) {
+      if (hitStats.hits !== undefined) step.suffix = `${hitStats.hits} hits`;
+      else if (hitStats.files !== undefined) step.suffix = `${hitStats.files} files`;
+      else if (hitStats.links !== undefined) step.suffix = `${hitStats.links} links`;
+    }
+  }
+
+  if (step.collab) {
+    step.collab = mergeCollabFromOutput(step.collab, unwrapped.rawObj, unwrapped.text);
+  }
+
+  const payloadBytes =
+    Buffer.byteLength(String(step.inputPreview || ""), "utf8") +
+    Buffer.byteLength(String(step.outputPreview || ""), "utf8");
+  step.payloadBytes = payloadBytes;
+  step.hasDetail = Boolean(step.inputPreview || step.outputPreview);
+  return step;
 }
 
 export function normalizeToolStep(raw, cwd = "", { sanitize = defaultSanitize } = {}) {
   const rawName = String(raw.name || "tool").trim();
   const shortName = extractShortToolName(rawName);
-  const variant = classifyToolVariant(shortName);
   const { obj, rawText } = parseArgsSafe(raw.arguments ?? raw.detail ?? "");
+  const variant = classifyToolVariant(shortName, obj || rawText);
+  const canonicalName = resolveCanonicalToolName(shortName, variant);
+  const shortLower = shortName.toLowerCase();
+  const compactKey = shortLower.replace(/[-_\s/]/g, "");
 
   let summary = "";
+  let target = "";
   let suffix = "";
   let diffAdded = 0;
   let diffRemoved = 0;
   let inputPreview = "";
   let isDiff = false;
+  let openFilePath = "";
+  const stats = {};
 
-  if (variant === "read") {
-    const p = obj?.file_path || obj?.path || obj?.AbsolutePath || obj?.DirectoryPath || obj?.Path || "";
-    summary = formatCompactPath(p, cwd);
-    const start = obj?.offset ?? obj?.startLine ?? obj?.StartLine;
-    const limit = obj?.limit ?? obj?.maxLines;
-    const end = obj?.endLine ?? obj?.EndLine ?? (start && limit ? Number(start) + Number(limit) - 1 : null);
-    if (start && end) suffix = `L${start}-${end}`;
-    else if (start) suffix = `L${start}+`;
+  if (variant === "image") {
+    const p = obj?.file_path || obj?.path || obj?.TargetFile || obj?.AbsolutePath || obj?.Path || obj?.input || obj?.file || "";
+    const cleanName = getBaseName(p) || formatCompactPath(p, cwd);
+    openFilePath = p ? resolveOpenFilePath(p, cwd) : "";
+    if (openFilePath) stats.compactPath = formatCompactPath(openFilePath, cwd);
+    target = cleanName || (canonicalName === "take_screenshot" ? "screenshot" : shortName);
+    summary = target;
+  } else if (variant === "read") {
+    const p = obj?.file_path || obj?.path || obj?.AbsolutePath || obj?.DirectoryPath || obj?.Path || obj?.file || "";
+    const isDir = isDirectoryToolShort(compactKey);
+    const startRaw = obj?.offset ?? obj?.startLine ?? obj?.StartLine ?? obj?.start_line;
+    const limitRaw = obj?.limit ?? obj?.maxLines;
+    const endRaw = obj?.endLine ?? obj?.EndLine ?? obj?.end_line;
+    const start = Number.isFinite(Number(startRaw)) && Number(startRaw) > 0 ? Number(startRaw) : null;
+    const end =
+      Number.isFinite(Number(endRaw)) && Number(endRaw) > 0
+        ? Number(endRaw)
+        : start && Number.isFinite(Number(limitRaw)) && Number(limitRaw) > 0
+        ? start + Number(limitRaw) - 1
+        : null;
+
+    if (!isDir && p) {
+      openFilePath = resolveOpenFilePath(p, cwd);
+      const base = getBaseName(p) || formatCompactPath(p, cwd);
+      stats.compactPath = formatCompactPath(p, cwd);
+      if (start && end) {
+        stats.lineStart = start;
+        stats.lineEnd = end;
+        target = `${base}:${start}-${end}`;
+      } else if (start) {
+        stats.lineStart = start;
+        target = `${base}:${start}+`;
+      } else {
+        target = base;
+      }
+      if (obj?.NodePaths && Array.isArray(obj.NodePaths) && obj.NodePaths[0]) {
+        suffix = String(obj.NodePaths[0]).slice(0, 60);
+      }
+    } else if (p) {
+      target = formatCompactPath(p, cwd);
+      stats.compactPath = target;
+    } else if (Array.isArray(obj?.paths) && obj.paths.length > 0) {
+      target = obj.paths.map((item) => getBaseName(item) || formatCompactPath(item, cwd)).slice(0, 2).join(", ");
+      if (obj.paths.length > 2) suffix = `+${obj.paths.length - 2}`;
+    } else if (Array.isArray(obj?.outlines) && obj.outlines.length > 0) {
+      target = obj.outlines.map((item) => getBaseName(item)).slice(0, 2).join(", ");
+    }
+    summary = target;
   } else if (variant === "edit") {
     const patchStr = obj?.patch || (!obj && rawText.includes("*** Begin Patch") ? rawText : "");
     if (patchStr) {
       const pm = extractPatchMeta(patchStr, cwd);
-      summary = pm.files.slice(0, 2).join(", ") + (pm.files.length > 2 ? ` +${pm.files.length - 2}` : "");
+      const baseNames = pm.files.map((f) => getBaseName(f) || f);
+      target = baseNames.slice(0, 2).join(", ") + (baseNames.length > 2 ? ` +${baseNames.length - 2}` : "");
+      summary = target;
+      if (pm.files[0]) openFilePath = resolveOpenFilePath(pm.files[0], cwd);
       diffAdded = pm.added;
       diffRemoved = pm.removed;
       inputPreview = pm.preview;
       isDiff = true;
     } else if (Array.isArray(obj?.changes) && obj.changes.length > 0) {
       const files = obj.changes.map((ch) => formatCompactPath(ch?.path || "", cwd)).filter(Boolean);
-      summary = files.slice(0, 2).join(", ") + (files.length > 2 ? ` +${files.length - 2}` : "");
+      const baseNames = files.map((f) => getBaseName(f) || f);
+      target = baseNames.slice(0, 2).join(", ") + (baseNames.length > 2 ? ` +${baseNames.length - 2}` : "");
+      summary = target;
+      if (obj.changes[0]?.path) openFilePath = resolveOpenFilePath(obj.changes[0].path, cwd);
       const combinedDiff = obj.changes
         .map((ch) => {
           const hdr = ch?.path ? `*** Update File: ${formatCompactPath(ch.path, cwd)}\n` : "";
@@ -486,93 +1037,172 @@ export function normalizeToolStep(raw, cwd = "", { sanitize = defaultSanitize } 
         inputPreview = pm.preview;
         isDiff = true;
       }
+    } else if (Array.isArray(obj?.ReplacementChunks) && obj.ReplacementChunks.length > 0) {
+      const p = obj?.TargetFile || obj?.file_path || obj?.path || "";
+      if (p) openFilePath = resolveOpenFilePath(p, cwd);
+      target = getBaseName(p) || formatCompactPath(p, cwd);
+      summary = target;
+      const chunks = [];
+      for (const ch of obj.ReplacementChunks) {
+        if (!ch) continue;
+        const dm = buildEditDiffPreview(ch.TargetContent || "", ch.ReplacementContent || "", { startLine: ch.StartLine });
+        diffAdded += dm.added;
+        diffRemoved += dm.removed;
+        if (dm.preview) chunks.push(dm.preview);
+      }
+      inputPreview = chunks.join("\n").slice(0, DETAIL_TRUNCATE_LIMIT);
+      isDiff = Boolean(inputPreview);
+    } else if (Array.isArray(obj?.edits) && obj.edits.length > 0) {
+      const first = obj.edits[0];
+      const p = obj?.file_path || obj?.path || obj?.TargetFile || obj?.Path || first?.path || "";
+      if (p) openFilePath = resolveOpenFilePath(p, cwd);
+      const fileLabels = [];
+      const previews = [];
+      for (const ed of obj.edits) {
+        if (!ed) continue;
+        const ep = ed.path || p;
+        const bn = getBaseName(ep);
+        if (bn && !fileLabels.includes(bn)) fileLabels.push(bn);
+        if (Array.isArray(ed.hunks)) {
+          for (const h of ed.hunks) {
+            const dm = buildEditDiffPreview(h?.target || "", h?.replacement || "", { startLine: h?.startLine });
+            diffAdded += dm.added;
+            diffRemoved += dm.removed;
+            if (dm.preview) previews.push(dm.preview);
+          }
+        } else if (typeof ed.create === "string") {
+          const lines = ed.create.replace(/\r\n/g, "\n").split("\n");
+          diffAdded += lines.length;
+          previews.push(lines.slice(0, 40).map((l) => `+${l}`).join("\n"));
+        } else {
+          const dm = buildEditDiffPreview(
+            ed.old_string ?? ed.oldText ?? ed.TargetContent ?? ed.Target ?? "",
+            ed.new_string ?? ed.newText ?? ed.ReplacementContent ?? ed.Replacement ?? ""
+          );
+          diffAdded += dm.added;
+          diffRemoved += dm.removed;
+          if (dm.preview) previews.push(dm.preview);
+        }
+      }
+      target = fileLabels.slice(0, 2).join(", ") + (fileLabels.length > 2 ? ` +${fileLabels.length - 2}` : "");
+      summary = target;
+      if (obj.edits.length > 1) suffix = `${obj.edits.length} edits`;
+      inputPreview = previews.join("\n").slice(0, DETAIL_TRUNCATE_LIMIT);
+      isDiff = Boolean(inputPreview);
     } else {
       const p = obj?.file_path || obj?.path || obj?.TargetFile || obj?.Path || "";
-      summary = formatCompactPath(p, cwd);
-      const oldS = obj?.old_string ?? obj?.TargetContent ?? obj?.Target ?? "";
-      const newS = obj?.new_string ?? obj?.ReplacementContent ?? obj?.Replacement ?? obj?.content ?? "";
+      if (p) openFilePath = resolveOpenFilePath(p, cwd);
+      target = getBaseName(p) || formatCompactPath(p, cwd);
+      summary = target;
+      const oldS = obj?.old_string ?? obj?.oldText ?? obj?.TargetContent ?? obj?.Target ?? "";
+      const newS = obj?.new_string ?? obj?.newText ?? obj?.ReplacementContent ?? obj?.Replacement ?? obj?.content ?? "";
       if (oldS || newS) {
-        const dm = buildEditDiffPreview(oldS, newS);
-        diffAdded = dm.added;
-        diffRemoved = dm.removed;
-        inputPreview = dm.preview;
-        isDiff = true;
-      } else if (Array.isArray(obj?.edits) && obj.edits.length > 0) {
-        const first = obj.edits[0];
-        if (!summary && first?.path) summary = formatCompactPath(first.path, cwd);
-        suffix = `${obj.edits.length} edits`;
-        const dm = buildEditDiffPreview(first.old_string || first.Target || "", first.new_string || first.Replacement || "");
+        const dm = buildEditDiffPreview(oldS, newS, { startLine: obj?.StartLine ?? obj?.startLine });
         diffAdded = dm.added;
         diffRemoved = dm.removed;
         inputPreview = dm.preview;
         isDiff = true;
       }
     }
+    if (diffAdded > 0) stats.added = diffAdded;
+    if (diffRemoved > 0) stats.removed = diffRemoved;
   } else if (variant === "write") {
     const p = obj?.file_path || obj?.path || obj?.TargetFile || obj?.Path || "";
-    summary = formatCompactPath(p, cwd);
-    if (typeof obj?.content === "string" || typeof obj?.Content === "string") {
-      const body = obj.content ?? obj.Content;
-      diffAdded = body.split(/\r?\n/).length;
-      inputPreview = body.slice(0, 1200);
+    if (p) openFilePath = resolveOpenFilePath(p, cwd);
+    target = getBaseName(p) || formatCompactPath(p, cwd);
+    summary = target;
+    const body = obj?.CodeContent ?? obj?.content ?? obj?.Content;
+    if (typeof body === "string") {
+      const lines = body.replace(/\r\n/g, "\n").split("\n");
+      diffAdded = lines.length;
+      stats.added = diffAdded;
+      inputPreview = lines.slice(0, 120).map((l) => `+${l}`).join("\n").slice(0, DETAIL_TRUNCATE_LIMIT);
+      isDiff = true;
     }
   } else if (variant === "bash") {
-    const shortLower = shortName.toLowerCase();
     if (shortLower === "write_stdin" || shortLower === "send_command_input") {
       const chars = String(obj?.chars ?? obj?.Input ?? "").trim();
-      summary = chars ? `stdin: ${chars.replace(/\s+/g, " ").slice(0, 110)}` : `stdin #${obj?.session_id ?? ""}`.trim();
-      if (chars) inputPreview = chars.slice(0, 1200);
+      target = chars ? `stdin: ${chars.replace(/\s+/g, " ").slice(0, 110)}` : `stdin #${obj?.session_id ?? ""}`.trim();
+      summary = target;
+      if (chars) inputPreview = chars.slice(0, DETAIL_TRUNCATE_LIMIT);
     } else if (shortLower === "exec" && !obj && rawText) {
-      summary = summarizeInlineExecScript(rawText);
-      inputPreview = rawText.slice(0, 1200);
+      target = summarizeInlineExecScript(rawText);
+      summary = target;
+      inputPreview = rawText.slice(0, DETAIL_TRUNCATE_LIMIT);
     } else if (shortLower === "command_run" || shortLower === "slash_command") {
       const cmdName = String(obj?.name || "").trim();
       const cmdArgs = String(obj?.args || "").trim();
       const joined = `/${cmdName}${cmdArgs ? ` ${cmdArgs}` : ""}`.trim();
-      summary = joined.slice(0, 140);
+      target = joined.slice(0, 120);
+      summary = target;
       inputPreview = joined;
     } else {
       const rawCmd =
         obj?.command ??
         obj?.cmd ??
         obj?.script ??
+        obj?.code ??
         obj?.CommandLine ??
         obj?.input ??
         (Array.isArray(obj?.commands) ? obj.commands.map((c) => c?.command || c).join(" && ") : "") ??
         (!obj ? rawText : "");
       const cmdStr = Array.isArray(rawCmd) ? rawCmd.join(" ") : String(rawCmd || "").trim();
+      const firstCmd = summarizeShellFirstLine(cmdStr);
       const desc = String(obj?.description || obj?.intent || obj?.toolSummary || "").trim();
-      summary = (desc || cmdStr.replace(/\s+/g, " ")).slice(0, 140);
-      if (cmdStr) inputPreview = `$ ${cmdStr.slice(0, 1200)}`;
+      target = (firstCmd || desc).slice(0, 120);
+      summary = target;
+      if (cmdStr) inputPreview = `$ ${unwrapShellCommand(cmdStr).slice(0, DETAIL_TRUNCATE_LIMIT)}`;
     }
   } else if (variant === "search") {
-    const pat = obj?.pattern || obj?.query || obj?.Pattern || obj?.Query || "";
-    const target = formatCompactPath(obj?.path || obj?.SearchPath || obj?.SearchDirectory || "", cwd);
-    summary = String(pat || target || obj?.toolSummary || "").slice(0, 120);
-    if (pat && target) suffix = target;
+    if (Array.isArray(obj?.queries) && obj.queries.length > 0) {
+      const pats = obj.queries.map((q) => q?.pattern || q?.query || "").filter(Boolean);
+      target = pats.slice(0, 2).join(" | ").slice(0, 120);
+      if (pats.length > 2) suffix = `+${pats.length - 2}`;
+    } else {
+      const pat = obj?.pattern || obj?.query || obj?.Pattern || obj?.Query || obj?.QueryName || "";
+      const searchTarget = formatCompactPath(obj?.path || obj?.SearchPath || obj?.SearchDirectory || "", cwd);
+      target = String(pat || searchTarget || obj?.toolSummary || "").slice(0, 120);
+      if (pat && searchTarget) suffix = searchTarget;
+    }
+    summary = target;
   } else if (variant === "web") {
     if (Array.isArray(obj?.queries) && obj.queries.length > 0) {
-      summary = obj.queries.join(", ").slice(0, 130);
+      target = obj.queries.join(", ").slice(0, 130);
     } else if (obj?.query || obj?.question) {
-      summary = String(obj.query || obj.question).slice(0, 130);
+      target = String(obj.query || obj.question).slice(0, 130);
     } else if (obj?.url) {
-      summary = String(obj.url).replace(/^https?:\/\//i, "").slice(0, 120);
+      target = String(obj.url).replace(/^https?:\/\//i, "").slice(0, 120);
     }
+    summary = target;
   } else if (variant === "todo") {
     const formatted = formatTodoStep(obj);
     if (formatted) {
+      target = formatted.summary;
       summary = formatted.summary;
       suffix = formatted.suffix;
+      stats.done = formatted.done;
+      stats.total = formatted.total;
       inputPreview = formatted.inputPreview;
     }
   } else if (variant === "ask") {
     const formatted = formatAskStep(obj, rawText);
+    target = formatted.summary;
     summary = formatted.summary;
     suffix = formatted.suffix;
+    if (formatted.optionCount > 0) stats.optionCount = formatted.optionCount;
     inputPreview = formatted.inputPreview;
-  } else if (variant === "agent" && shortName.toLowerCase() === "sleep") {
+  } else if (variant === "agent" && compactKey === "sleep") {
     const ms = Number(obj?.durationMs ?? obj?.ms ?? 0);
-    summary = ms > 0 ? `wait ${Math.round(ms / 1000)}s` : "wait";
+    target = ms > 0 ? `wait ${Math.round(ms / 1000)}s` : "wait";
+    summary = target;
+  }
+
+  const collab = extractCollabToolMeta(shortName, obj, rawText);
+  if (collab) {
+    if (!target) {
+      target = collab.title || collab.targetRef || collab.fromRef || collab.taskId || collab.promptPreview || shortName;
+      summary = target;
+    }
   }
 
   if (!summary && obj) {
@@ -590,59 +1220,60 @@ export function normalizeToolStep(raw, cwd = "", { sanitize = defaultSanitize } 
   if (!summary) {
     summary = (!obj && rawText ? rawText.replace(/\s+/g, " ").slice(0, 120) : "") || shortName;
   }
+  if (!target) target = summary;
 
   if (!inputPreview && rawText) {
     if (obj) {
       try {
-        inputPreview = sanitize(JSON.stringify(obj, null, 2)).slice(0, 1200);
+        inputPreview = sanitize(JSON.stringify(obj, null, 2)).slice(0, DETAIL_TRUNCATE_LIMIT);
       } catch {
-        inputPreview = sanitize(rawText).slice(0, 1200);
+        inputPreview = sanitize(rawText).slice(0, DETAIL_TRUNCATE_LIMIT);
       }
     } else {
-      inputPreview = sanitize(rawText).slice(0, 1200);
+      inputPreview = sanitize(rawText).slice(0, DETAIL_TRUNCATE_LIMIT);
     }
   } else if (inputPreview) {
     inputPreview = sanitize(inputPreview);
   }
 
-  const unwrapped = unwrapStructuredToolOutput(raw.output || "");
-  const outputPreview = cleanToolOutput(unwrapped.text, sanitize);
-  const exitCode =
-    raw.exitCode !== undefined && raw.exitCode !== null
-      ? Number(raw.exitCode)
-      : unwrapped.exitCode !== null
-      ? unwrapped.exitCode
-      : extractExitCode(unwrapped.text, raw.metaDetail || "");
-
-  const durationMs =
-    Number.isFinite(raw.durationMs) && raw.durationMs > 0
-      ? Math.round(raw.durationMs)
-      : unwrapped.durationMs > 0
-      ? unwrapped.durationMs
-      : 0;
-
-  let status = raw.status || "ok";
-  if (raw.isError || (exitCode !== null && exitCode !== 0)) {
-    status = "error";
-  }
-
-  return {
+  const step = {
     stepKind: "tool",
     id: String(raw.id || ""),
+    stepId: String(raw.id || ""),
     name: shortName,
+    rawName,
+    canonicalName,
+    category: variant,
     variant,
+    title: shortName,
+    target: sanitize(target),
     summary: sanitize(summary),
     suffix: sanitize(suffix),
+    stats,
+    ...(openFilePath ? { openFilePath } : {}),
     diffAdded,
     diffRemoved,
-    exitCode,
-    durationMs,
-    status,
+    exitCode: null,
+    durationMs: Number.isFinite(raw.durationMs) && raw.durationMs > 0 ? Math.round(raw.durationMs) : 0,
+    status: raw.status || "ok",
     isDiff,
     inputPreview,
-    outputPreview,
+    outputPreview: "",
+    hasDetail: Boolean(inputPreview),
+    payloadBytes: Buffer.byteLength(inputPreview || "", "utf8"),
+    ...(collab ? { collab } : {}),
     time: raw.time || "",
   };
+
+  enrichToolStepWithOutput(step, raw.output || "", {
+    isError: Boolean(raw.isError),
+    exitCode: raw.exitCode,
+    durationMs: raw.durationMs,
+    metaDetail: raw.metaDetail || "",
+    sanitize,
+  });
+
+  return step;
 }
 
 function extractTextFromContentParts(content) {
@@ -851,8 +1482,14 @@ export function convertDshExtraEvent(obj, { cwd = "", toolMap = null, sanitize =
     const target = callId ? toolMap.get(callId) : null;
     if (target) {
       const out = obj.data.output || obj.data.message || obj.data.error || "";
-      if (out) target.outputPreview = cleanToolOutput(out, sanitize);
-      if (obj.data.ok === false || obj.data.error) target.status = "error";
+      if (out) {
+        enrichToolStepWithOutput(target, out, {
+          isError: obj.data.ok === false || Boolean(obj.data.error),
+          sanitize,
+        });
+      } else if (obj.data.ok === false || obj.data.error) {
+        target.status = "error";
+      }
     }
     return null;
   }
@@ -881,8 +1518,14 @@ export function convertDshExtraEvent(obj, { cwd = "", toolMap = null, sanitize =
     const target = callId ? toolMap.get(callId) : null;
     if (target) {
       const decision = String(obj.data.decision || obj.data.outcome || obj.data.approved || "").trim();
-      if (decision) target.outputPreview = sanitize(decision);
-      if (/deny|reject|cancel|false/i.test(decision)) target.status = "error";
+      if (decision) {
+        enrichToolStepWithOutput(target, decision, {
+          isError: /deny|reject|cancel|false/i.test(decision),
+          sanitize,
+        });
+      } else if (/deny|reject|cancel|false/i.test(decision)) {
+        target.status = "error";
+      }
     }
     return null;
   }

@@ -1328,3 +1328,301 @@ test("quota overview supports ZCode and OpenCode official quota, mixed/third-par
     assert.equal(oq?.providers?.length, 0);
   }
 });
+
+test("tool-normalizer unifies cross-platform file reads, images, edits, shell commands, search hits, and inbound collab headers", async () => {
+  const { parseInboundCollabHeader } = await import("../src/ui/tool-normalizer.js");
+
+  // 1. Read file across platforms -> clean basename + line range + openFilePath
+  const read1 = normalizeToolStep(
+    { id: "r1", name: "view_file", arguments: { AbsolutePath: "/repo/desktop/runtime-manager.cjs", StartLine: 42, EndLine: 88 } },
+    "/repo"
+  );
+  assert.equal(read1.variant, "read");
+  assert.equal(read1.canonicalName, "read_file");
+  assert.equal(read1.target, "runtime-manager.cjs:42-88");
+  assert.equal(read1.openFilePath, "/repo/desktop/runtime-manager.cjs");
+
+  const readCat = normalizeToolStep(
+    { id: "r2", name: "read_file_content", arguments: { file_path: "src/ui/api.js", offset: 10, limit: 20 } },
+    "/repo"
+  );
+  assert.equal(readCat.variant, "read");
+  assert.equal(readCat.target, "api.js:10-29");
+  assert.equal(readCat.openFilePath, "/repo/src/ui/api.js");
+
+  // 2. Image files via view_file / read_image / inspect_image -> "image" variant
+  assert.equal(classifyToolVariant("read_image"), "image");
+  assert.equal(classifyToolVariant("inspect_image"), "image");
+  assert.equal(classifyToolVariant("view_file", { AbsolutePath: "/repo/screenshots/preview.webp" }), "image");
+  const imgStep = normalizeToolStep(
+    { id: "img1", name: "view_file", arguments: { AbsolutePath: "/repo/screenshots/preview.webp" } },
+    "/repo"
+  );
+  assert.equal(imgStep.variant, "image");
+  assert.equal(imgStep.canonicalName, "view_image");
+  assert.equal(imgStep.target, "preview.webp");
+  assert.equal(imgStep.openFilePath, "/repo/screenshots/preview.webp");
+
+  // 3. Edit & Write across Antigravity / Claude / agy-fast
+  const multiReplace = normalizeToolStep(
+    {
+      id: "e1",
+      name: "multi_replace_file_content",
+      arguments: {
+        TargetFile: "/repo/src/ui/app.js",
+        ReplacementChunks: [
+          { StartLine: 10, TargetContent: "const a = 1;\nconst b = 2;", ReplacementContent: "const a = 1;\nconst b = 3;" },
+          { StartLine: 50, TargetContent: "oldCall();", ReplacementContent: "newCall();\nextraCall();" },
+        ],
+      },
+    },
+    "/repo"
+  );
+  assert.equal(multiReplace.variant, "edit");
+  assert.equal(multiReplace.target, "app.js");
+  assert.equal(multiReplace.diffAdded, 3);
+  assert.equal(multiReplace.diffRemoved, 2);
+  assert.equal(multiReplace.isDiff, true);
+
+  const writeAgy = normalizeToolStep(
+    {
+      id: "w1",
+      name: "write_to_file",
+      arguments: { TargetFile: "/repo/src/ui/new.js", CodeContent: "export const x = 1;\nexport const y = 2;\n" },
+    },
+    "/repo"
+  );
+  assert.equal(writeAgy.variant, "write");
+  assert.equal(writeAgy.target, "new.js");
+  assert.equal(writeAgy.diffAdded, 3);
+
+  // 4. Shell unwrap & concise first line + exit code
+  const shStep = normalizeToolStep(
+    {
+      id: "b1",
+      name: "Bash",
+      arguments: { command: "bash -lc 'npm run check\necho done'" },
+      output: "Syntax OK\n[exit code: 0]",
+    },
+    "/repo"
+  );
+  assert.equal(shStep.variant, "bash");
+  assert.equal(shStep.target, "npm run check");
+  assert.equal(shStep.exitCode, 0);
+
+  // 5. Search hits extraction
+  const srchStep = normalizeToolStep(
+    {
+      id: "s1",
+      name: "grep_search",
+      arguments: { Query: "process_group", SearchPath: "/repo/src/ui" },
+      output: "Found 12 matches in 3 files",
+    },
+    "/repo"
+  );
+  assert.equal(srchStep.variant, "search");
+  assert.equal(srchStep.stats.hits, 12);
+
+  // 6. Inbound cross-session header parsing
+  const parsedTask = parseInboundCollabHeader("[Task tsk_99 | from: codex:019c1234 | reply_to: codex:019c1234]\nRun tests now");
+  assert.equal(parsedTask.taskId, "tsk_99");
+  assert.equal(parsedTask.fromRef, "codex:019c1234");
+  assert.equal(parsedTask.bodyText, "Run tests now");
+
+  const parsedFrom = parseInboundCollabHeader("[FROM antigravity:9dc3b77d] Review diff");
+  assert.equal(parsedFrom.fromRef, "antigravity:9dc3b77d");
+  assert.equal(parsedFrom.bodyText, "Review diff");
+});
+
+test("turn-folding collapses thinking, stage replies, and tools into one process_group per turn and merges cross-session peer polling", async () => {
+  const { buildSessionCollaborationContext } = await import("../src/ui/collab-nodes.js");
+  const { foldTimelineItems } = await import("../src/ui/turn-folding.js");
+
+  const childId = "codex:019c0000-0000-7000-8000-000000000002";
+  const parentId = "antigravity:9dc30000-0000-7000-8000-000000000001";
+  const collabCtx = buildSessionCollaborationContext({
+    sessions: [
+      { id: parentId, sessionId: "9dc30000-0000-7000-8000-000000000001", engine: "antigravity", title: "Parent Planner", status: "ready" },
+      { id: childId, sessionId: "019c0000-0000-7000-8000-000000000002", engine: "codex", title: "Codex Test Runner", status: "ready" },
+    ],
+    tasks: [
+      {
+        taskId: "tsk_sub_1",
+        engine: "codex",
+        sessionId: "019c0000-0000-7000-8000-000000000002",
+        fromAgent: parentId,
+        fromSession: "9dc30000-0000-7000-8000-000000000001",
+        title: "Codex Test Runner",
+        status: "completed",
+      },
+    ],
+  });
+
+  // Verify sidebar collab summary badges
+  assert.equal(collabCtx.collabSummaryBySession.get(parentId).dispatchedCount, 1);
+  assert.equal(collabCtx.collabSummaryBySession.get(childId).receivedCount, 1);
+
+  const rawItems = [
+    { kind: "user", text: "[Task tsk_in_0 | from: codex:019c0000]\nCheck and delegate tests", time: "2026-12-10T10:00:00.000Z" },
+    { kind: "thinking", text: "Let me read the file and delegate the test run.", time: "2026-12-10T10:00:01.000Z" },
+    { kind: "assistant", text: "Reading runtime config first...", isStageReply: true, time: "2026-12-10T10:00:02.000Z" },
+    { kind: "tool", name: "view_file", arguments: { AbsolutePath: "/repo/src/server.js", StartLine: 1, EndLine: 50 }, output: "content...", time: "2026-12-10T10:00:03.000Z" },
+    { kind: "assistant", text: "Now dispatching to Codex...", isStageReply: true, time: "2026-12-10T10:00:04.000Z" },
+    { kind: "tool", id: "c1", name: "agent_dispatch", arguments: { target: childId, prompt: "Run npm test" }, output: JSON.stringify({ ok: true, task: { taskId: "tsk_sub_1", sessionId: "019c0000-0000-7000-8000-000000000002", engine: "codex", status: "working" } }), time: "2026-12-10T10:00:05.000Z" },
+    { kind: "tool", id: "c2", name: "agent_result", arguments: { task_id: "tsk_sub_1", action: "status" }, output: JSON.stringify({ ok: true, task: { taskId: "tsk_sub_1", status: "working" } }), time: "2026-12-10T10:00:06.000Z" },
+    { kind: "tool", id: "c3", name: "agent_notify", arguments: { to_agent: childId, message: "Include perf suite" }, output: JSON.stringify({ ok: true }), time: "2026-12-10T10:00:07.000Z" },
+    { kind: "tool", id: "c4", name: "agent_result", arguments: { task_id: "tsk_sub_1", action: "output" }, output: JSON.stringify({ ok: true, task: { taskId: "tsk_sub_1", status: "completed" } }), time: "2026-12-10T10:00:08.000Z" },
+    { kind: "assistant", text: "All tests passed cleanly.", isStageReply: false, time: "2026-12-10T10:00:09.000Z" },
+  ];
+
+  const folded = foldTimelineItems(rawItems, {
+    sessionStatus: "ready",
+    cwd: "/repo",
+    collabCtx,
+    currentSessionId: parentId,
+  });
+
+  // Clean 3-part turn: [user, ONE process_group, final assistant]
+  assert.equal(folded.length, 3);
+  assert.equal(folded[0].kind, "user");
+  assert.equal(folded[0].text, "Check and delegate tests");
+  assert.equal(folded[0].inboundCollab.fromId, childId);
+  assert.equal(folded[0].inboundCollab.canNavigate, true);
+
+  const pg = folded[1];
+  assert.equal(pg.kind, "process_group");
+  assert.equal(pg.active, false);
+  assert.equal(pg.hasFinalOutput, true);
+  assert.equal(pg.thinkingCount, 1);
+  assert.equal(pg.commentaryCount, 2);
+  // 1 read_file + 1 merged collab node = 2 operations (instead of 4 unmerged collab JSON calls + 2 stage bubbles!)
+  assert.equal(pg.count, 2);
+  const collabNode = pg.steps.find((s) => s.stepKind === "collab");
+  assert.ok(collabNode, "repeated dispatch/poll/notify calls to same peer must merge into one collab node");
+  assert.equal(collabNode.collab.callCount, 4);
+  assert.equal(collabNode.collab.pollCount, 2);
+  assert.equal(collabNode.collab.notifyCount, 1);
+  assert.equal(collabNode.collab.dispatchCount, 1);
+  assert.equal(collabNode.collab.direction, "roundtrip");
+  assert.equal(collabNode.collab.peerId, childId);
+  assert.equal(collabNode.collab.peerTitle, "Codex Test Runner");
+  assert.equal(collabNode.collab.canNavigate, true);
+  assert.equal(collabNode.collab.events.length, 4);
+
+  assert.equal(folded[2].kind, "assistant");
+  assert.equal(folded[2].text, "All tests passed cleanly.");
+
+  // Live running turn before final answer stays active: true
+  const liveFolded = foldTimelineItems(rawItems.slice(0, 6), {
+    sessionStatus: "running",
+    cwd: "/repo",
+    collabCtx,
+    currentSessionId: parentId,
+  });
+  assert.equal(liveFolded.length, 2);
+  assert.equal(liveFolded[1].kind, "process_group");
+  assert.equal(liveFolded[1].active, true);
+});
+
+test("/api/ui/sessions?detail=<id> strips heavy step payloads (>80% size drop) and serves &step=<stepId> from memory & SQLite cache", async (t) => {
+  const { createServer: createHttpServer } = await import("node:http");
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createAuthService } = await import("../src/core/auth.js");
+  const { createAuditLogger } = await import("../src/core/audit.js");
+  const { createAgentHub } = await import("../src/agents/hub.js");
+  const { createUiRouter } = await import("../src/ui/api.js");
+
+  const dir = await realpath(await temporary(t));
+  const home = path.join(dir, "home");
+  const repo = path.join(dir, "repo");
+  const sid = "019f1111-2222-7333-8444-555555555555";
+  await mkdir(path.join(home, ".codex", "sessions", "2026", "12", "10"), { recursive: true });
+  await mkdir(repo, { recursive: true });
+
+  const hugeOutput = Array.from({ length: 240 }, (_, i) => `line-${i}: ${"x".repeat(60)}`).join("\n");
+  const hugeThinking = Array.from({ length: 40 }, (_, i) => `Reasoning step ${i}: analyzing module boundaries.`).join("\n");
+  const rolloutPath = path.join(home, ".codex", "sessions", "2026", "12", "10", `rollout-2026-12-10T10-00-00-${sid}.jsonl`);
+  await writeFile(
+    rolloutPath,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: repo } }),
+      JSON.stringify({ type: "response_item", timestamp: "2026-12-10T10:00:00.000Z", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Run big diagnostics" }] } }),
+      JSON.stringify({ type: "response_item", timestamp: "2026-12-10T10:00:01.000Z", payload: { type: "reasoning", summary: [{ text: hugeThinking }] } }),
+      JSON.stringify({ type: "response_item", timestamp: "2026-12-10T10:00:02.000Z", payload: { type: "function_call", call_id: "call_big_bash", name: "run_shell", arguments: JSON.stringify({ command: "node big-diag.mjs" }) } }),
+      JSON.stringify({ type: "response_item", timestamp: "2026-12-10T10:00:05.000Z", payload: { type: "function_call_output", call_id: "call_big_bash", output: JSON.stringify({ output: hugeOutput, metadata: { exit_code: 0, duration_seconds: 1.2 } }) } }),
+      JSON.stringify({ type: "response_item", timestamp: "2026-12-10T10:00:06.000Z", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Diagnostics finished." }] } }),
+      JSON.stringify({ type: "event_msg", timestamp: "2026-12-10T10:00:06.100Z", payload: { type: "task_complete", last_agent_message: "Diagnostics finished." } }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const startRouter = async () => {
+    const config = createRuntimeConfig({
+      cwd: repo,
+      env: { SECRET_KEY: "step-lazy-secret-1234", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: repo },
+    });
+    const auth = createAuthService({ config });
+    const audit = createAuditLogger({ auditDir: config.state.auditDir });
+    const hub = createAgentHub({
+      baseDir: path.join(home, "hub"),
+      homeDir: home,
+      defaultCwd: repo,
+      getAllowedRoots: () => [repo],
+      resolveAllowedCwd: async (p) => p || repo,
+      audit: async () => {},
+      providers: new Map(),
+    });
+    const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home });
+    const srv = createHttpServer((req, res) => {
+      const u = new URL(req.url, "http://127.0.0.1");
+      void router.handle(req, res, u);
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    return {
+      origin: `http://127.0.0.1:${srv.address().port}`,
+      close: async () => {
+        router.close();
+        await hub.close();
+        srv.closeAllConnections?.();
+        await new Promise((r) => srv.close(() => r()));
+      },
+    };
+  };
+
+  const s1 = await startRouter();
+  t.after(() => s1.close());
+  const detailKey = encodeURIComponent(`codex:${sid}`);
+
+  const fullRes = await (await fetch(`${s1.origin}/api/ui/sessions?detail=${detailKey}&includeStepDetails=1`)).text();
+  const slimResText = await (await fetch(`${s1.origin}/api/ui/sessions?detail=${detailKey}`)).text();
+  assert.ok(slimResText.length < fullRes.length * 0.35, `Expected >65-80% payload reduction, got slim=${slimResText.length} vs full=${fullRes.length}`);
+
+  const slimJson = JSON.parse(slimResText);
+  const pg = slimJson.session.timeline.find((x) => x.kind === "process_group");
+  assert.ok(pg);
+  const bashStep = pg.steps.find((s) => s.stepKind === "tool");
+  assert.equal(bashStep.stepId, "call_big_bash");
+  assert.equal(bashStep.category, "bash");
+  assert.equal(bashStep.canonicalName, "run_shell");
+  assert.equal(bashStep.target, "node big-diag.mjs");
+  assert.equal(bashStep.hasDetail, true);
+  assert.ok(bashStep.payloadBytes > 2000);
+  assert.equal(bashStep.inputPreview, undefined);
+  assert.equal(bashStep.outputPreview, undefined);
+
+  // First step fetch hits memory cache
+  const stepRes1 = await (await fetch(`${s1.origin}/api/ui/sessions?detail=${detailKey}&step=call_big_bash`)).json();
+  assert.equal(stepRes1.ok, true);
+  assert.equal(stepRes1.step.cached, "memory");
+  assert.match(stepRes1.step.inputPreview, /node big-diag\.mjs/);
+  assert.match(stepRes1.step.outputPreview, /line-0:/);
+
+  // Fresh router with same homeDir hits SQLite cache directly
+  await s1.close();
+  const s2 = await startRouter();
+  t.after(() => s2.close());
+  const stepRes2 = await (await fetch(`${s2.origin}/api/ui/sessions?detail=${detailKey}&step=call_big_bash`)).json();
+  assert.equal(stepRes2.ok, true);
+  assert.equal(stepRes2.step.cached, "sqlite");
+  assert.match(stepRes2.step.outputPreview, /line-0:/);
+});

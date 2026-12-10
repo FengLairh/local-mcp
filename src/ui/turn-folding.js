@@ -1,0 +1,329 @@
+import { mergeCollabStepsInTurn } from "./collab-nodes.js";
+import { normalizeToolStep, parseInboundCollabHeader } from "./tool-normalizer.js";
+
+function defaultStripXml(raw) {
+  return String(raw || "").trim();
+}
+
+function defaultSanitize(raw) {
+  return String(raw || "");
+}
+
+function summarizeThinkingPreview(text, stripXml = defaultStripXml) {
+  const clean = stripXml(text).replace(/\*\*/g, "").trim();
+  if (!clean) return "";
+  const firstLine = clean.split(/\r?\n/).find((l) => l.trim()) || clean;
+  return firstLine.trim().slice(0, 120);
+}
+
+function summarizeCommentaryPreview(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  return clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
+}
+
+function cleanStepIdToken(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_.-]/g, "_")
+    .slice(0, 72);
+}
+
+function resolveInboundCollab(parsedHeader, collabCtx) {
+  if (!parsedHeader) return null;
+  const fromRef = parsedHeader.fromRef || parsedHeader.replyTo || "";
+  const resolved = fromRef && collabCtx?.resolveSessionRef ? collabCtx.resolveSessionRef(fromRef) : null;
+  const taskRec = parsedHeader.taskId && collabCtx?.tasksById ? collabCtx.tasksById.get(parsedHeader.taskId) : null;
+  const senderEngine =
+    resolved?.engine ||
+    (fromRef.includes(":") ? fromRef.split(":")[0].toLowerCase() : "") ||
+    (taskRec?.fromAgent?.includes(":") ? taskRec.fromAgent.split(":")[0].toLowerCase() : "");
+  const senderTitle =
+    (resolved?.title && resolved.title !== resolved.sessionId ? resolved.title : "") ||
+    fromRef ||
+    taskRec?.fromAgent ||
+    "Agent";
+
+  return {
+    taskId: parsedHeader.taskId || "",
+    fromRef,
+    replyTo: parsedHeader.replyTo || "",
+    fromId: resolved?.canNavigate ? resolved.id : "",
+    fromEngine: senderEngine === "ag" ? "antigravity" : senderEngine,
+    fromTitle: senderTitle,
+    canNavigate: Boolean(resolved?.canNavigate && resolved?.id),
+    isApprovalNotice: Boolean(parsedHeader.isApprovalNotice),
+  };
+}
+
+/**
+ * Fold raw chronological timeline items into DSH / Codex turn-level process groups
+ * with unified stage replies, merged cross-session collaboration nodes, and stable stepIds.
+ */
+export function foldTimelineItems(rawItems, opts = {}) {
+  const maxItems = typeof opts === "number" ? opts : opts.maxItems !== undefined ? opts.maxItems : 48;
+  const sessionStatus = typeof opts === "object" && opts ? opts.sessionStatus || "ready" : "ready";
+  const cwd = typeof opts === "object" && opts ? opts.cwd || "" : "";
+  const collabCtx = typeof opts === "object" && opts ? opts.collabCtx || null : null;
+  const currentSessionId = typeof opts === "object" && opts ? opts.currentSessionId || "" : "";
+  const stripXml = typeof opts === "object" && typeof opts?.stripInjectedXml === "function" ? opts.stripInjectedXml : defaultStripXml;
+  const sanitize = typeof opts === "object" && typeof opts?.sanitize === "function" ? opts.sanitize : defaultSanitize;
+
+  // Partition raw items into turns bounded by user messages
+  const turns = [];
+  let currentTurn = { user: null, items: [], explicitDurationMs: 0 };
+
+  for (const item of Array.isArray(rawItems) ? rawItems : []) {
+    if (!item) continue;
+    if (item.kind === "turn_duration" && Number.isFinite(item.durationMs) && item.durationMs > 0) {
+      currentTurn.explicitDurationMs = Math.max(currentTurn.explicitDurationMs, Math.round(item.durationMs));
+      continue;
+    }
+    if (item.kind === "user") {
+      if (currentTurn.user || currentTurn.items.length > 0) {
+        turns.push(currentTurn);
+      }
+      currentTurn = { user: item, items: [], explicitDurationMs: 0 };
+      continue;
+    }
+    currentTurn.items.push(item);
+  }
+  if (currentTurn.user || currentTurn.items.length > 0) {
+    turns.push(currentTurn);
+  }
+
+  const folded = [];
+  const usedStepIds = new Set();
+  let groupOrdinal = 0;
+
+  const assignUniqueStepId = (preferred, fallbackPrefix) => {
+    const clean = cleanStepIdToken(preferred);
+    if (clean && !usedStepIds.has(clean)) {
+      usedStepIds.add(clean);
+      return clean;
+    }
+    let candidate = clean ? `${clean}_${fallbackPrefix}` : fallbackPrefix;
+    let salt = 1;
+    while (usedStepIds.has(candidate)) {
+      candidate = `${fallbackPrefix}_${salt++}`;
+    }
+    usedStepIds.add(candidate);
+    return candidate;
+  };
+
+  for (let tIdx = 0; tIdx < turns.length; tIdx += 1) {
+    const turn = turns[tIdx];
+    const isLastTurn = tIdx === turns.length - 1;
+    const isTurnActive = Boolean(isLastTurn && (sessionStatus === "running" || sessionStatus === "waiting"));
+
+    if (turn.user) {
+      const cleanUserText = stripXml(turn.user.text || "");
+      if (cleanUserText) {
+        const parsedInbound = parseInboundCollabHeader(cleanUserText);
+        const displayText = parsedInbound ? stripXml(parsedInbound.bodyText) || cleanUserText : cleanUserText;
+        const inboundCollab = parsedInbound ? resolveInboundCollab(parsedInbound, collabCtx) : null;
+        const prev = folded[folded.length - 1];
+        if (!prev || prev.kind !== "user" || prev.text !== displayText) {
+          folded.push({
+            kind: "user",
+            text: displayText.slice(0, 8000),
+            ...(inboundCollab ? { inboundCollab } : {}),
+            time: turn.user.time || "",
+          });
+        }
+      }
+    }
+
+    // Separate process items vs concluding final assistant reply in this turn
+    const turnItems = turn.items;
+    let lastNonAssistantIdx = -1;
+    for (let i = turnItems.length - 1; i >= 0; i -= 1) {
+      const k = turnItems[i]?.kind;
+      if (k === "tool" || k === "thinking" || k === "thought") {
+        lastNonAssistantIdx = i;
+        break;
+      }
+    }
+
+    const processRaw = [];
+    const finalReplies = [];
+
+    for (let i = 0; i < turnItems.length; i += 1) {
+      const it = turnItems[i];
+      if (!it) continue;
+      if (it.kind === "thinking" || it.kind === "thought") {
+        const cleanThink = stripXml(it.text || "");
+        if (!cleanThink) continue;
+        processRaw.push({ kind: "thinking", text: cleanThink, time: it.time || it.timestamp || "" });
+        continue;
+      }
+      if (it.kind === "tool") {
+        processRaw.push(it);
+        continue;
+      }
+      if (it.kind === "assistant") {
+        const cleanText = stripXml(it.text || "");
+        if (!cleanText) continue;
+        const hasLaterProcess = i < lastNonAssistantIdx;
+        const treatAsStage =
+          hasLaterProcess ||
+          Boolean(it.isStageReply && (isTurnActive || lastNonAssistantIdx > i || turnItems.slice(i + 1).some((x) => x?.kind === "assistant")));
+        if (treatAsStage) {
+          processRaw.push({ kind: "commentary", text: cleanText, time: it.time || "" });
+        } else {
+          finalReplies.push({ kind: "assistant", text: cleanText, isStageReply: false, time: it.time || "" });
+        }
+      }
+    }
+
+    const hasFinalOutput = finalReplies.length > 0;
+    const rawSteps = [];
+    let groupStartTime = "";
+    let groupEndTime = "";
+
+    for (const pItem of processRaw) {
+      const itemTime = pItem.time || pItem.timestamp || "";
+      if (!groupStartTime && itemTime) groupStartTime = itemTime;
+      if (itemTime) groupEndTime = itemTime;
+
+      if (pItem.kind === "thinking") {
+        const prevStep = rawSteps[rawSteps.length - 1];
+        if (prevStep && prevStep.stepKind === "thinking") {
+          prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 6000);
+          prevStep.preview = summarizeThinkingPreview(prevStep.text, stripXml);
+          prevStep.hasDetail = prevStep.text.length > 180;
+          prevStep.payloadBytes = Buffer.byteLength(prevStep.text, "utf8");
+        } else {
+          const textVal = pItem.text.slice(0, 6000);
+          rawSteps.push({
+            stepKind: "thinking",
+            text: textVal,
+            preview: summarizeThinkingPreview(textVal, stripXml),
+            hasDetail: textVal.length > 180,
+            payloadBytes: Buffer.byteLength(textVal, "utf8"),
+            time: itemTime,
+          });
+        }
+      } else if (pItem.kind === "commentary") {
+        const prevStep = rawSteps[rawSteps.length - 1];
+        if (prevStep && prevStep.stepKind === "commentary") {
+          prevStep.text = `${prevStep.text}\n\n${pItem.text}`.slice(0, 4000);
+          prevStep.preview = summarizeCommentaryPreview(prevStep.text);
+        } else {
+          const textVal = pItem.text.slice(0, 4000);
+          rawSteps.push({
+            stepKind: "commentary",
+            text: textVal,
+            preview: summarizeCommentaryPreview(textVal),
+            hasDetail: textVal.length > 220,
+            payloadBytes: Buffer.byteLength(textVal, "utf8"),
+            time: itemTime,
+          });
+        }
+      } else if (pItem.kind === "tool") {
+        rawSteps.push(pItem.stepKind === "tool" ? { ...pItem } : normalizeToolStep(pItem, cwd, { sanitize }));
+      }
+    }
+
+    if (rawSteps.length > 0) {
+      const mergedSteps = mergeCollabStepsInTurn(rawSteps, collabCtx, { currentSessionId });
+      const currentGroupIdx = groupOrdinal++;
+
+      for (let sIdx = 0; sIdx < mergedSteps.length; sIdx += 1) {
+        const st = mergedSteps[sIdx];
+        const prefix =
+          st.stepKind === "thinking"
+            ? `g${currentGroupIdx}_think_${sIdx}`
+            : st.stepKind === "commentary"
+            ? `g${currentGroupIdx}_note_${sIdx}`
+            : st.stepKind === "collab"
+            ? `g${currentGroupIdx}_collab_${sIdx}`
+            : `g${currentGroupIdx}_step_${sIdx}`;
+        st.stepId = assignUniqueStepId(st.stepId || st.id, prefix);
+        if (!st.id && st.stepKind === "tool") st.id = st.stepId;
+      }
+
+      const opSteps = mergedSteps.filter((s) => s.stepKind === "tool" || s.stepKind === "collab");
+      const thinkingSteps = mergedSteps.filter((s) => s.stepKind === "thinking");
+      const commentarySteps = mergedSteps.filter((s) => s.stepKind === "commentary");
+
+      // Silent recovered-error denoising
+      for (let i = 0; i < opSteps.length; i += 1) {
+        if (opSteps[i].status === "error") {
+          const laterOk = opSteps.slice(i + 1).some((t) => t.status === "ok");
+          if (laterOk || (hasFinalOutput && sessionStatus !== "error")) {
+            opSteps[i].recovered = true;
+          }
+        }
+      }
+
+      const catMap = new Map();
+      for (const t of opSteps) {
+        const cat = t.category || t.variant || "others";
+        catMap.set(cat, (catMap.get(cat) || 0) + 1);
+      }
+      const categories = Array.from(catMap.entries())
+        .map(([category, count]) => ({ category, count }))
+        .sort((a, b) => b.count - a.count);
+
+      let durationMs = turn.explicitDurationMs;
+      if (!durationMs && groupStartTime && groupEndTime) {
+        const delta = Date.parse(groupEndTime) - Date.parse(groupStartTime);
+        if (Number.isFinite(delta) && delta >= 1000 && delta < 7_200_000) {
+          durationMs = delta;
+        }
+      }
+      if (!durationMs) {
+        durationMs = opSteps.reduce((acc, t) => acc + (t.durationMs || 0), 0);
+      }
+
+      const lastStep = mergedSteps[mergedSteps.length - 1];
+      const latestSummary =
+        lastStep.stepKind === "tool" || lastStep.stepKind === "collab"
+          ? { variant: lastStep.variant || "others", text: lastStep.summary || lastStep.target || "" }
+          : lastStep.stepKind === "commentary"
+          ? { variant: "commentary", text: lastStep.preview || "" }
+          : { variant: "thinking", text: lastStep.preview || "" };
+
+      const unrecoveredError = opSteps.some((t) => t.status === "error" && !t.recovered);
+      const isLiveGroup = Boolean(isTurnActive && !hasFinalOutput);
+
+      if (isLiveGroup && lastStep && (lastStep.stepKind === "tool" || lastStep.stepKind === "collab") && !lastStep.outputPreview && lastStep.status === "ok") {
+        lastStep.status = "running";
+      }
+
+      const slicedSteps = mergedSteps.slice(-48);
+      const slicedOps = opSteps.slice(-48);
+
+      folded.push({
+        kind: "process_group",
+        count: opSteps.length,
+        stepCount: mergedSteps.length,
+        thinkingCount: thinkingSteps.length,
+        commentaryCount: commentarySteps.length,
+        categories,
+        durationMs,
+        active: isLiveGroup,
+        hasFinalOutput,
+        unrecoveredError,
+        latestSummary,
+        steps: slicedSteps,
+        tools: slicedOps,
+        time: groupEndTime || groupStartTime || "",
+      });
+    }
+
+    for (const ans of finalReplies) {
+      const prev = folded[folded.length - 1];
+      if (prev && prev.kind === "assistant" && prev.text === ans.text) continue;
+      folded.push({
+        kind: "assistant",
+        text: ans.text.slice(0, 8000),
+        isStageReply: false,
+        time: ans.time || "",
+      });
+    }
+  }
+
+  return maxItems > 0 ? folded.slice(-maxItems) : folded;
+}
