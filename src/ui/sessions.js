@@ -1915,6 +1915,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       homeDir,
       allowedRoots: config.state.allowedRoots,
       sessions: list,
+      registryDir: agentHub.store?.baseDir || "",
     });
 
     if (engineFilter && engineFilter !== "all") {
@@ -2062,21 +2063,58 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   }, 2500);
   queueTimer.unref?.();
 
-  async function createNewSession({ engine, project = "", cwd = "", prompt, newSession = true }) {
+  async function createProject({
+    project = "",
+    name = "",
+    path: explicitPath = "",
+    parent_dir = "",
+    git_init = true,
+    engines,
+  } = {}) {
+    if (!config.state.allowAgents) {
+      throw new Error("电脑端已关闭「智能体调度」权限");
+    }
+    const result = await agentHub.manageProject(
+      {
+        action: "create",
+        project,
+        name,
+        path: explicitPath,
+        parent_dir,
+        git_init: git_init !== false,
+        ...(Array.isArray(engines) ? { engines } : {}),
+      },
+      { caller: { id: "web-ui" } }
+    );
+    emitChange({ type: "projects_updated", path: result.project?.path || "" });
+    return result;
+  }
+
+  async function createNewSession({
+    engine,
+    project = "",
+    cwd = "",
+    createProject: shouldCreateProject = false,
+    gitInit = true,
+    prompt,
+    newSession = true,
+  }) {
     if (!config.state.allowAgents) {
       throw new Error("电脑端已关闭「智能体调度」权限");
     }
     const cleanPrompt = String(prompt || "").trim();
     if (!cleanPrompt) throw new Error("请输入任务内容");
     const cleanProj = String(project || "").trim();
-    const resolvedCwd = cleanProj
-      ? undefined
-      : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
+    const resolvedCwd =
+      cleanProj || shouldCreateProject
+        ? undefined
+        : await config.resolveAllowedPath(cwd || config.state.allowedRoots[0] || ".", { mustExist: true });
     const res = await agentHub.dispatchTask({
       engine: String(engine || "auto").trim(),
       prompt: cleanPrompt,
       ...(cleanProj ? { project: cleanProj } : {}),
       ...(resolvedCwd ? { cwd: resolvedCwd } : cwd ? { cwd } : {}),
+      ...(shouldCreateProject ? { create_project: true, git_init: gitInit !== false } : {}),
       new_session: newSession !== false,
       title: summarizeTitle(cleanPrompt, "新建会话"),
       from_agent: "web-ui",
@@ -2163,6 +2201,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       const found = sessions.find((s) => s.id === id) || null;
       return { session: found, engines };
     },
+    createProject,
     createNewSession,
     sendToSession,
     clearQueue,

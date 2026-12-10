@@ -1008,6 +1008,21 @@ export function createAntigravityAdapter({
       });
     },
 
+    async registerWorkspace(projectDir) {
+      const activeHub = findActiveHub();
+      if (!activeHub || !projectDir) return null;
+      const resolvedDir = existsSync(projectDir) ? realpathSync.native?.(projectDir) || realpathSync(projectDir) : path.resolve(projectDir);
+      const stdUri = toStandardFileUri(resolvedDir);
+      const ok = await callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: resolvedDir })
+        .then(() => true)
+        .catch(() =>
+          callConnectRpc(activeHub, "AddTrackedWorkspace", { workspace: stdUri })
+            .then(() => true)
+            .catch(() => false)
+        );
+      return ok ? { ok: true, workspace: resolvedDir } : null;
+    },
+
     async dispatch({ prompt, cwd, title = "MCP Agent Task", model = "", profile = "", mode = "", headless = false, taskId, store }) {
       const lsExe = findLsExe();
       const activeHub = findActiveHub();
@@ -2437,6 +2452,28 @@ export function createOpenCodeAdapter({
       });
       return applyAvailabilityToProbe(baseProbe, availability);
     },
+    async registerWorkspace(projectDir) {
+      const targetCwd = projectDir ? path.resolve(projectDir) : "";
+      if (!targetCwd) return null;
+      const server = await probeDshServer();
+      if (!server) return null;
+      const wsListRes = await callDshRpc(server, "workspace/list", { _request: {} }, runFetch).catch(() => null);
+      const remoteWorkspaces = Array.isArray(wsListRes?.items)
+        ? wsListRes.items
+        : Array.isArray(wsListRes?.workspaces)
+        ? wsListRes.workspaces
+        : [];
+      let workspaceId = findMatchingDshWorkspaceId(targetCwd, {
+        dshHome: resolvedDshHome,
+        remoteWorkspaces,
+      });
+      if (workspaceId) {
+        return { ok: true, alreadyPresent: true, updated: false, workspaceId };
+      }
+      const wsRes = await callDshRpc(server, "workspace/create", { request: { path: targetCwd } }, runFetch).catch(() => null);
+      workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+      return workspaceId ? { ok: true, alreadyPresent: false, updated: true, workspaceId } : null;
+    },
     async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
       const targetCwd = cwd ? (existsSync(cwd) ? realpathSync.native?.(cwd) || realpathSync(cwd) : path.resolve(cwd)) : "";
       const activeUrl = await probeServerUrl();
@@ -2998,6 +3035,28 @@ export function createDshAdapter({
         dshAuth,
       });
       return applyAvailabilityToProbe(baseProbe, availability);
+    },
+    async registerWorkspace(projectDir) {
+      const targetCwd = projectDir ? path.resolve(projectDir) : "";
+      if (!targetCwd) return null;
+      const server = await probeDshServer();
+      if (!server) return null;
+      const wsListRes = await callDshRpc(server, "workspace/list", { _request: {} }, runFetch).catch(() => null);
+      const remoteWorkspaces = Array.isArray(wsListRes?.items)
+        ? wsListRes.items
+        : Array.isArray(wsListRes?.workspaces)
+        ? wsListRes.workspaces
+        : [];
+      let workspaceId = findMatchingDshWorkspaceId(targetCwd, {
+        dshHome: resolvedDshHome,
+        remoteWorkspaces,
+      });
+      if (workspaceId) {
+        return { ok: true, alreadyPresent: true, updated: false, workspaceId };
+      }
+      const wsRes = await callDshRpc(server, "workspace/create", { request: { path: targetCwd } }, runFetch).catch(() => null);
+      workspaceId = String(wsRes?.workspace?.workspaceId || "").trim();
+      return workspaceId ? { ok: true, alreadyPresent: false, updated: true, workspaceId } : null;
     },
     async dispatch({ prompt, cwd, title = "", foreground = false, taskId, store }) {
       const targetCwd = cwd ? path.resolve(cwd) : "";

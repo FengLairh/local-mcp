@@ -112,7 +112,7 @@ test("desktop launches backend, authenticates, reloads permissions and serves bo
     assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "test", version: "1" } })).protocolVersion, "2025-11-25");
     assert.equal((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
     assert.ok((await rpc("server/discover", {}, true)).supportedVersions.includes("2026-07-28"));
-    const expectedPlatformToolCount = process.platform === "win32" ? 28 : process.platform === "darwin" ? 23 : 22;
+    const expectedPlatformToolCount = process.platform === "win32" ? 29 : process.platform === "darwin" ? 24 : 23;
     const client = new Client({ name: "local-mcp-test", version: "1" });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL(origin + "/mcp"), { requestInit: { headers: { "x-secret-key": manager.sessionSecret } } }));
@@ -1315,7 +1315,7 @@ test("ChatGPT secret-key mode strips mixed-auth securitySchemes while blocking u
     });
     assert.equal(listClassic.status, 200);
     const toolsClassic = (await listClassic.json()).result.tools;
-    const expectedPlatformToolCount = process.platform === "win32" ? 28 : process.platform === "darwin" ? 23 : 22;
+    const expectedPlatformToolCount = process.platform === "win32" ? 29 : process.platform === "darwin" ? 24 : 23;
     assert.equal(toolsClassic.length, expectedPlatformToolCount);
     assert.equal(toolsClassic.some(tool => tool.name === "run_applescript"), process.platform === "darwin");
     assert.equal(toolsClassic.some(tool => tool.name === "run_powershell"), process.platform === "win32");
@@ -9277,4 +9277,407 @@ test("mesh.mjs projects/--project/--new-session CLI and AgentHub/UI router proje
   assert.equal(path.resolve(dispatchedArgs[0].cwd).toLowerCase(), path.resolve(projAlpha).toLowerCase());
   assert.equal(created.task.sessionId, "new-proj-sid");
 });
+
+test("createOrRegisterAgentProject registers zero-session projects idempotently across all 10 engines and guards drive roots", async (t) => {
+  const { createOrRegisterAgentProject, discoverAgentProjects, resolveDefaultCreateParent } = await import("../src/agents/projects.js");
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+
+  const sandbox = await temporary(t);
+  const home = path.join(sandbox, "home");
+  const appData = path.join(sandbox, "appdata");
+  const xdgConfig = path.join(sandbox, "xdg");
+  const registryDir = path.join(sandbox, "registry");
+  await mkdir(path.join(home, "Documents", "GitHub"), { recursive: true });
+  const githubRoot = await realpath(path.join(home, "Documents", "GitHub"));
+  await mkdir(registryDir, { recursive: true });
+
+  // Prepare isolated config/storage fixtures for all engines
+  const env = { ...process.env, APPDATA: appData, XDG_CONFIG_HOME: xdgConfig };
+  const ideBase = (name) =>
+    os.platform() === "win32"
+      ? path.join(appData, name)
+      : os.platform() === "darwin"
+      ? path.join(home, "Library", "Application Support", name)
+      : path.join(xdgConfig, name.toLowerCase());
+
+  // Antigravity storage.json
+  const agStorage = path.join(ideBase("Antigravity"), "User", "globalStorage", "storage.json");
+  await mkdir(path.dirname(agStorage), { recursive: true });
+  await writeFile(agStorage, JSON.stringify({ profileAssociations: { workspaces: {} }, openedPathsList: { entries: [] } }), "utf8");
+
+  // Codex state + config.toml
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(home, ".codex", ".codex-global-state.json"),
+    JSON.stringify({ "local-projects": {}, "project-order": [], "electron-saved-workspace-roots": [] }),
+    "utf8"
+  );
+  await writeFile(path.join(home, ".codex", "config.toml"), 'model = "gpt-5"\n', "utf8");
+
+  // Claude .claude.json
+  await writeFile(path.join(home, ".claude.json"), JSON.stringify({ projects: {} }), "utf8");
+
+  // DSH storages/workspace.json (version 2)
+  await mkdir(path.join(home, ".dsh", "storages"), { recursive: true });
+  await writeFile(
+    path.join(home, ".dsh", "storages", "workspace.json"),
+    JSON.stringify({ version: 2, global: { initialized: true, workspaceIds: [] }, tables: { workspaces: {} } }),
+    "utf8"
+  );
+
+  // WorkBuddy sqlite db
+  await mkdir(path.join(home, ".workbuddy"), { recursive: true });
+  const wbDbPath = path.join(home, ".workbuddy", "workbuddy.db");
+  const wbDb = new DatabaseSync(wbDbPath);
+  try {
+    wbDb.exec("CREATE TABLE workspaces (path TEXT PRIMARY KEY, last_opened_at INTEGER NOT NULL);");
+    wbDb.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, updated_at INTEGER, deleted_at INTEGER);");
+  } finally {
+    wbDb.close();
+  }
+
+  // Gemini, Cursor, Windsurf, ZCode, OpenCode dirs
+  await mkdir(path.join(home, ".gemini"), { recursive: true });
+  await mkdir(path.join(ideBase("Cursor"), "User", "globalStorage"), { recursive: true });
+  await mkdir(ideBase("Windsurf"), { recursive: true });
+  await mkdir(path.join(home, ".zcode"), { recursive: true });
+  await mkdir(path.join(home, ".local", "share", "opencode"), { recursive: true });
+
+  const rpcCalls = [];
+  const fakeProviders = new Map([
+    [
+      "antigravity",
+      {
+        async registerWorkspace(dir) {
+          rpcCalls.push({ engine: "antigravity", dir });
+          return { ok: true, workspace: dir };
+        },
+      },
+    ],
+    [
+      "dsh",
+      {
+        async registerWorkspace(dir) {
+          rpcCalls.push({ engine: "dsh", dir });
+          return { ok: true, updated: true, workspaceId: "dsh-rpc-ws-1" };
+        },
+      },
+    ],
+  ]);
+
+  // Guard: resolveDefaultCreateParent avoids bare drive root when Documents/GitHub is available inside allowedRoots
+  const safeParent = resolveDefaultCreateParent({
+    homeDir: home,
+    allowedRoots: [path.parse(home).root],
+    defaultCwd: path.parse(home).root,
+  });
+  assert.equal(path.resolve(safeParent).toLowerCase(), path.resolve(githubRoot).toLowerCase());
+
+  // 1. Create zero-session project with short name + git init
+  const created = await createOrRegisterAgentProject({
+    action: "create",
+    project: "alpha-zero-proj",
+    homeDir: home,
+    env,
+    allowedRoots: [githubRoot],
+    defaultCwd: githubRoot,
+    registryDir,
+    providers: fakeProviders,
+  });
+
+  assert.equal(created.ok, true);
+  assert.equal(created.created, true);
+  assert.equal(created.gitInitialized, true);
+  const projPath = created.project.path;
+  assert.equal(path.basename(projPath), "alpha-zero-proj");
+  assert.equal(existsSync(path.join(projPath, ".git")), true);
+  assert.equal(rpcCalls.length, 2);
+  assert.equal(created.skippedEngines.length, 0);
+  for (const expectedEng of [
+    "antigravity",
+    "codex",
+    "claude",
+    "dsh",
+    "workbuddy",
+    "gemini",
+    "cursor",
+    "windsurf",
+    "zcode",
+    "opencode",
+  ]) {
+    assert.ok(created.registeredEngines.some((r) => r.engine === expectedEng), `missing registration for ${expectedEng}`);
+  }
+
+  // Verify immediate visibility in discoverAgentProjects even with 0 sessions
+  const discovered = discoverAgentProjects({
+    homeDir: home,
+    env,
+    allowedRoots: [githubRoot],
+    registryDir,
+  });
+  const projEntry = discovered.find((p) => p.name === "alpha-zero-proj");
+  assert.ok(projEntry);
+  assert.equal(projEntry.sessionCount, 0);
+  for (const expectedEng of ["antigravity", "codex", "claude", "dsh", "workbuddy", "gemini", "cursor", "windsurf", "zcode", "opencode"]) {
+    assert.ok(projEntry.engines.includes(expectedEng), `discoverAgentProjects missing ${expectedEng}`);
+  }
+
+  // Verify on-disk persistence formats
+  const codexState = JSON.parse(await readFile(path.join(home, ".codex", ".codex-global-state.json"), "utf8"));
+  assert.equal(Object.keys(codexState["local-projects"]).length, 1);
+  assert.equal(codexState["project-order"].length, 1);
+  assert.equal(codexState["electron-saved-workspace-roots"].length, 1);
+  const codexToml = await readFile(path.join(home, ".codex", "config.toml"), "utf8");
+  assert.match(codexToml, /\[projects\."/);
+  assert.match(codexToml, /trust_level = "trusted"/);
+
+  const dshWs = JSON.parse(await readFile(path.join(home, ".dsh", "storages", "workspace.json"), "utf8"));
+  assert.equal(dshWs.global.workspaceIds.length, 1);
+  assert.equal(Object.keys(dshWs.tables.workspaces).length, 1);
+
+  const wbCheck = new DatabaseSync(wbDbPath, { readOnly: true });
+  try {
+    const rows = wbCheck.prepare("SELECT path FROM workspaces").all();
+    assert.equal(rows.length, 1);
+  } finally {
+    wbCheck.close();
+  }
+
+  // 2. Re-register idempotency check
+  const reRegistered = await createOrRegisterAgentProject({
+    action: "register",
+    project: projPath,
+    homeDir: home,
+    env,
+    allowedRoots: [githubRoot],
+    defaultCwd: githubRoot,
+    registryDir,
+    providers: fakeProviders,
+  });
+  assert.equal(reRegistered.ok, true);
+  assert.equal(reRegistered.created, false);
+
+  const codexStateAfter = JSON.parse(await readFile(path.join(home, ".codex", ".codex-global-state.json"), "utf8"));
+  assert.equal(Object.keys(codexStateAfter["local-projects"]).length, 1);
+  const codexTomlAfter = await readFile(path.join(home, ".codex", "config.toml"), "utf8");
+  assert.equal((codexTomlAfter.match(/\[projects\./g) || []).length, 1);
+
+  const dshWsAfter = JSON.parse(await readFile(path.join(home, ".dsh", "storages", "workspace.json"), "utf8"));
+  assert.equal(dshWsAfter.global.workspaceIds.length, 1);
+  assert.equal(Object.keys(dshWsAfter.tables.workspaces).length, 1);
+});
+
+test("agent_project MCP tool, agent_dispatch create_project, /api/ui/projects/create, and mesh.mjs projects create/register work end to end", async (t) => {
+  const { createUiRouter } = await import("../src/ui/api.js");
+  const { autoSyncMesh } = await import("../src/core/mesh.js");
+
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const workspaceRaw = path.join(dir, "workspace");
+  const outsideDir = path.join(dir, "outside");
+  await mkdir(home, { recursive: true });
+  await mkdir(workspaceRaw, { recursive: true });
+  await mkdir(outsideDir, { recursive: true });
+  const allowedRoot = await realpath(workspaceRaw);
+  await mkdir(path.join(home, ".codex"), { recursive: true });
+  await writeFile(
+    path.join(home, ".codex", ".codex-global-state.json"),
+    JSON.stringify({ "local-projects": {}, "project-order": [], "electron-saved-workspace-roots": [] }),
+    "utf8"
+  );
+  await writeFile(path.join(home, ".claude.json"), JSON.stringify({ projects: {} }), "utf8");
+
+  const config = createRuntimeConfig({
+    cwd: allowedRoot,
+    env: {
+      SECRET_KEY: "proj-tool-secret-9999",
+      CONNECTION_MODE: "local",
+      LOCAL_CONTROL_ROOTS: allowedRoot,
+      ALLOW_AGENTS: "1",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const dispatched = [];
+  const providers = new Map([
+    [
+      "codex",
+      {
+        probe: () => ({ engine: "codex", available: true, supportsPush: true, foregroundPush: false, queueSupported: false }),
+        async dispatch(opts) {
+          dispatched.push(opts);
+          return { sessionId: "proj-created-sess-1", status: "working", transport: "codex_exec" };
+        },
+        async pushMessage() {
+          return { delivered: true, transport: "codex_exec" };
+        },
+      },
+    ],
+  ]);
+
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: allowedRoot,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (candidate, opts = {}) =>
+      config.resolveAllowedPath(candidate || config.state.allowedRoots[0] || ".", { mustExist: opts.mustExist !== false }),
+    audit: (entry) => audit.record(entry),
+    providers,
+  });
+
+  const registry = createToolRegistry({ config, auth, audit, agentHub: hub });
+  const secretChars = JSON.stringify(registry.descriptorsFor({ kind: "secret-key" })).length;
+  assert.ok(secretChars < 16000, `Expected slimmed tools/list < 16000 chars with agent_project, got ${secretChars}`);
+
+  // 1. agent_project create -> list -> register
+  const createRes = await registry.callTool(
+    {
+      params: {
+        name: "agent_project",
+        arguments: { action: "create", project: "mcp-alpha", engines: ["codex", "claude"] },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(createRes.isError, undefined);
+  assert.equal(createRes.structuredContent.ok, true);
+  assert.equal(createRes.structuredContent.created, true);
+  assert.equal(createRes.structuredContent.gitInitialized, true);
+  const createdAlphaPath = createRes.structuredContent.project.path;
+  assert.equal(existsSync(path.join(createdAlphaPath, ".git")), true);
+
+  const listRes = await registry.callTool(
+    {
+      params: {
+        name: "agent_project",
+        arguments: { action: "list", query: "mcp-alpha", engine: "codex" },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(listRes.isError, undefined);
+  assert.equal(listRes.structuredContent.count, 1);
+  assert.equal(listRes.structuredContent.projects[0].name, "mcp-alpha");
+
+  // 2. Whitelist boundary guard
+  const outsideRes = await registry.callTool(
+    {
+      params: {
+        name: "agent_project",
+        arguments: { action: "create", project: "evil-app", parent_dir: outsideDir },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(outsideRes.isError, true);
+
+  // 3. agent_dispatch fails when project missing & create_project=false, succeeds when create_project=true
+  const missingDispatch = await registry.callTool(
+    {
+      params: {
+        name: "agent_dispatch",
+        arguments: { engine: "codex", project: "brand-new-chat-proj", prompt: "init" },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(missingDispatch.isError, true);
+
+  const autoCreateDispatch = await registry.callTool(
+    {
+      params: {
+        name: "agent_dispatch",
+        arguments: { engine: "codex", project: "brand-new-chat-proj", create_project: true, prompt: "hello project" },
+      },
+    },
+    { kind: "secret-key" }
+  );
+  assert.equal(autoCreateDispatch.isError, undefined);
+  assert.equal(autoCreateDispatch.structuredContent.project, "brand-new-chat-proj");
+  assert.equal(existsSync(path.join(autoCreateDispatch.structuredContent.cwd, ".git")), true);
+  assert.equal(path.basename(dispatched[0].cwd), "brand-new-chat-proj");
+
+  // 4. /api/ui/projects/create & /api/ui/projects via UI router
+  const uiRouter = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home });
+  t.after(() => uiRouter.close());
+  const uiServer = createHttpServer((req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    void uiRouter.handle(req, res, url);
+  });
+  await new Promise((r) => uiServer.listen(0, "127.0.0.1", r));
+  t.after(() => uiServer.close());
+  const uiOrigin = `http://127.0.0.1:${uiServer.address().port}`;
+
+  const uiCreateRes = await fetch(`${uiOrigin}/api/ui/projects/create`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ project: "ui-born-app", git_init: false }),
+  });
+  assert.equal(uiCreateRes.status, 200);
+  const uiCreateJson = await uiCreateRes.json();
+  assert.equal(uiCreateJson.ok, true);
+  assert.equal(uiCreateJson.gitInitialized, false);
+  assert.equal(uiCreateJson.project.name, "ui-born-app");
+
+  const uiListRes = await fetch(`${uiOrigin}/api/ui/projects`);
+  assert.equal(uiListRes.status, 200);
+  const uiListJson = await uiListRes.json();
+  assert.ok(uiListJson.projects.some((p) => p.name === "ui-born-app"));
+
+  // 5. mesh.mjs projects create/register + dispatch --create-project
+  autoSyncMesh("", home, new Set(["codex"]), "zh");
+  const meshScriptPath = path.join(home, ".agents", "skills", "localmcp-mesh", "mesh.mjs");
+  const rpcCalls = [];
+  const rpcServer = createHttpServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "mesh-proj-cli-1" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-11-25" } }));
+        return;
+      }
+      rpcCalls.push(body.params);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { structuredContent: { ok: true, echoedTool: body.params?.name } } }));
+    });
+  });
+  await new Promise((r) => rpcServer.listen(0, "127.0.0.1", r));
+  t.after(() => rpcServer.close());
+  const runMesh = async (...args) => {
+    const { stdout } = await execFileAsync(process.execPath, [meshScriptPath, ...args], {
+      encoding: "utf8",
+      timeout: 10000,
+      windowsHide: true,
+      env: { ...process.env, LOCALMCP_URL: `http://127.0.0.1:${rpcServer.address().port}/mcp` },
+    });
+    return JSON.parse(stdout);
+  };
+
+  await runMesh("projects", "create", "cli-app", "--parent", allowedRoot, "--engines", "codex,claude", "--no-git");
+  assert.equal(rpcCalls.at(-1).name, "agent_project");
+  assert.deepEqual(rpcCalls.at(-1).arguments, {
+    action: "create",
+    project: "cli-app",
+    parent_dir: allowedRoot,
+    engines: ["codex", "claude"],
+    git_init: false,
+  });
+
+  await runMesh("projects", "register", createdAlphaPath, "--engines", "dsh");
+  assert.equal(rpcCalls.at(-1).name, "agent_project");
+  assert.deepEqual(rpcCalls.at(-1).arguments, {
+    action: "register",
+    project: createdAlphaPath,
+    engines: ["dsh"],
+  });
+
+  await runMesh("dispatch", "Start work", "--project", "cli-new", "--create-project", "--no-git");
+  assert.equal(rpcCalls.at(-1).name, "agent_dispatch");
+  assert.equal(rpcCalls.at(-1).arguments.create_project, true);
+  assert.equal(rpcCalls.at(-1).arguments.git_init, false);
+});
+
 

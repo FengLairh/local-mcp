@@ -79,6 +79,11 @@ const state = {
   createEngine: "",
   createCwd: "",
   createPrompt: "",
+  showProjectModal: false,
+  creatingProject: false,
+  projectNameInput: "",
+  projectParentDir: "",
+  projectGitInit: true,
   showPermsModal: false,
   toasts: [],
 };
@@ -1063,7 +1068,10 @@ function renderModalsMarkup() {
                     </div>
                     ${hintsHtml}
                     <div class="field-group">
-                      <label class="field-label" for="create-cwd">${esc(UI_COPY.createModal.cwdLabel)}</label>
+                      <div class="field-label-row">
+                        <label class="field-label" for="create-cwd">${esc(UI_COPY.createModal.cwdLabel)}</label>
+                        <button type="button" class="btn btn-ghost btn-compact" data-action="open-project-modal">${esc(UI_COPY.createModal.newProjectBtn || "+ New Project")}</button>
+                      </div>
                       <select id="create-cwd" class="field-select">
                         ${(() => {
                           const opts = [];
@@ -1105,6 +1113,69 @@ function renderModalsMarkup() {
               <button type="submit" class="btn btn-gold" ${
                 launchable.length === 0 || state.creating ? "disabled" : ""
               }>${esc(state.creating ? UI_COPY.createModal.creating : UI_COPY.createModal.submit)}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  if (state.showProjectModal) {
+    const pm = UI_COPY.projectModal || {};
+    const parentCandidates = (state.allowedRoots || []).filter((r) => {
+      const clean = String(r || "").replace(/[\\/]+$/, "");
+      return clean && !/^[a-zA-Z]:$/.test(clean) && clean !== "/";
+    });
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card" data-stop-prop="1">
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(pm.tag || "NEW // PROJECT")} ]</span>
+              <h3 class="modal-title">${esc(pm.title || "Create Project")}</h3>
+            </div>
+            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modals" aria-label="${esc(pm.cancel || "Cancel")}">${ICONS.close}</button>
+          </div>
+          <form id="create-project-form">
+            <div class="modal-body">
+              <div class="field-group">
+                <label class="field-label" for="project-name-input">${esc(pm.nameLabel || "Project Name or Path")}</label>
+                <input
+                  id="project-name-input"
+                  type="text"
+                  class="field-input"
+                  required
+                  value="${esc(state.projectNameInput)}"
+                  placeholder="${esc(pm.namePlaceholder || "my-new-app")}"
+                />
+              </div>
+              ${
+                parentCandidates.length > 0
+                  ? `<div class="field-group">
+                      <label class="field-label" for="project-parent-select">${esc(pm.parentLabel || "Parent Directory")}</label>
+                      <select id="project-parent-select" class="field-select">
+                        <option value="">${esc(pm.autoParentOpt || "Auto-select")}</option>
+                        ${parentCandidates
+                          .map(
+                            (r) =>
+                              `<option value="${esc(r)}" ${r === state.projectParentDir ? "selected" : ""}>${esc(r)}</option>`
+                          )
+                          .join("")}
+                      </select>
+                    </div>`
+                  : ""
+              }
+              <label class="toggle-filter">
+                <input type="checkbox" id="project-git-init" ${state.projectGitInit ? "checked" : ""} />
+                <span>${esc(pm.gitInitLabel || "git init")}</span>
+              </label>
+              <div class="field-hint">${esc(pm.syncHint || "")}</div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="close-modals">${esc(pm.cancel || "Cancel")}</button>
+              <button type="submit" class="btn btn-gold" ${state.creatingProject ? "disabled" : ""}>${esc(
+      state.creatingProject ? pm.creating || "Creating..." : pm.submit || "Create & Sync"
+    )}</button>
             </div>
           </form>
         </div>
@@ -1319,21 +1390,30 @@ function render() {
                 <input type="checkbox" id="running-only-toggle" ${state.runningOnly ? "checked" : ""} />
                 <span>${esc(UI_COPY.nav.runningOnly)}</span>
               </label>
-              ${
-                (state.projects || []).length > 0
-                  ? `<select id="project-filter-select" class="project-filter-select" aria-label="${esc(UI_COPY.session.projectFilterLabel || "Project")}">
-                      <option value="all">${esc(UI_COPY.session.allProjects || "All Projects")}</option>
-                      ${(state.projects || [])
-                        .map(
-                          (p) =>
-                            `<option value="${esc(p.path)}" ${
-                              state.projectFilter === p.path ? "selected" : ""
-                            }>${esc(p.name)}${p.sessionCount ? ` (${p.sessionCount})` : ""}</option>`
-                        )
-                        .join("")}
-                    </select>`
-                  : ""
-              }
+              <div class="project-filter-group">
+                ${
+                  (state.projects || []).length > 0
+                    ? `<select id="project-filter-select" class="project-filter-select" aria-label="${esc(UI_COPY.session.projectFilterLabel || "Project")}">
+                        <option value="all">${esc(UI_COPY.session.allProjects || "All Projects")}</option>
+                        ${(state.projects || [])
+                          .map(
+                            (p) =>
+                              `<option value="${esc(p.path)}" ${
+                                state.projectFilter === p.path ? "selected" : ""
+                              }>${esc(p.name)}${p.sessionCount ? ` (${p.sessionCount})` : ""}</option>`
+                          )
+                          .join("")}
+                      </select>`
+                    : ""
+                }
+                ${
+                  state.capabilities?.agents
+                    ? `<button type="button" class="btn btn-ghost btn-icon project-add-btn" data-action="open-project-modal" title="${esc(
+                        UI_COPY.projectModal?.title || "Create Project"
+                      )}" aria-label="${esc(UI_COPY.projectModal?.button || "New Project")}">${ICONS.plus}</button>`
+                    : ""
+                }
+              </div>
             </div>
           </div>
           <div class="session-list" id="session-list-region">
@@ -1521,6 +1601,16 @@ document.addEventListener("click", async (e) => {
 
   if (action === "open-create") {
     state.showCreateModal = true;
+    state.showProjectModal = false;
+    state.showPermsModal = false;
+    state.tabletDrawerOpen = false;
+    render();
+    return;
+  }
+
+  if (action === "open-project-modal") {
+    state.showProjectModal = true;
+    state.showCreateModal = false;
     state.showPermsModal = false;
     state.tabletDrawerOpen = false;
     render();
@@ -1530,12 +1620,14 @@ document.addEventListener("click", async (e) => {
   if (action === "open-perms") {
     state.showPermsModal = true;
     state.showCreateModal = false;
+    state.showProjectModal = false;
     render();
     return;
   }
 
   if (action === "close-modals") {
     state.showCreateModal = false;
+    state.showProjectModal = false;
     state.showPermsModal = false;
     render();
   }
@@ -1553,6 +1645,10 @@ document.addEventListener("change", async (e) => {
     state.createEngine = e.target.value;
   } else if (e.target.id === "create-cwd") {
     state.createCwd = e.target.value;
+  } else if (e.target.id === "project-parent-select") {
+    state.projectParentDir = e.target.value;
+  } else if (e.target.id === "project-git-init") {
+    state.projectGitInit = Boolean(e.target.checked);
   }
 });
 
@@ -1562,6 +1658,8 @@ document.addEventListener("input", (e) => {
     autoResizeComposer(e.target);
   } else if (e.target.id === "create-prompt") {
     state.createPrompt = e.target.value;
+  } else if (e.target.id === "project-name-input") {
+    state.projectNameInput = e.target.value;
   } else if (e.target.id === "session-search-input") {
     state.searchQuery = e.target.value;
     const clearBtn = document.getElementById("session-search-clear");
@@ -1600,8 +1698,9 @@ document.addEventListener("keydown", (e) => {
     const form = document.getElementById("composer-form");
     form?.requestSubmit();
   } else if (e.key === "Escape") {
-    if (state.showCreateModal || state.showPermsModal) {
+    if (state.showCreateModal || state.showProjectModal || state.showPermsModal) {
       state.showCreateModal = false;
+      state.showProjectModal = false;
       state.showPermsModal = false;
       render();
     } else if (state.tabletDrawerOpen) {
@@ -1655,6 +1754,44 @@ document.addEventListener("submit", async (e) => {
       await loadCockpitData({ targetId: sid });
     } else {
       pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
+    }
+    render();
+    return;
+  }
+
+  if (e.target.id === "create-project-form") {
+    e.preventDefault();
+    const projectVal = String(state.projectNameInput || "").trim();
+    if (!projectVal || state.creatingProject) return;
+    state.creatingProject = true;
+    render();
+    const res = await apiFetch("/api/ui/projects/create", {
+      method: "POST",
+      body: JSON.stringify({
+        project: projectVal,
+        parent_dir: state.projectParentDir || "",
+        git_init: Boolean(state.projectGitInit),
+      }),
+    });
+    state.creatingProject = false;
+    if (res.ok) {
+      const createdPath = res.data?.project?.path || "";
+      const createdName = res.data?.project?.name || projectVal;
+      const syncedCount = Array.isArray(res.data?.registeredEngines) ? res.data.registeredEngines.length : 0;
+      state.showProjectModal = false;
+      state.projectNameInput = "";
+      if (createdPath) {
+        state.projectFilter = createdPath;
+        state.createCwd = createdPath;
+      }
+      const pm = UI_COPY.projectModal || {};
+      const msg = String(pm.createdToast || "Project ready: {name} ({n} tools synced)")
+        .replace(/\{name\}/g, createdName)
+        .replace(/\{n\}/g, String(syncedCount));
+      pushToast(msg);
+      await loadCockpitData({ targetId: state.selectedId });
+    } else {
+      pushToast(res.data?.error || UI_COPY.projectModal?.createFailed || "Failed to create project", true);
     }
     render();
     return;

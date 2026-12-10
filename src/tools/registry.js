@@ -25,6 +25,7 @@ const MAC_ONLY_TOOLS = new Set(["run_applescript"]);
 
 const AGENT_TOOLS = new Set([
   "agent_list",
+  "agent_project",
   "agent_register",
   "agent_dispatch",
   "agent_result",
@@ -80,6 +81,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
     "desktop_inspect",
     "desktop_act",
     "agent_list",
+    "agent_project",
     "agent_register",
     "agent_dispatch",
     "agent_result",

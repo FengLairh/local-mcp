@@ -5,11 +5,11 @@ export function createAgentTools({ config, auth, agentHub }) {
     {
       name: "agent_list",
       title: "List local and registered agents",
-      description: "List engines, agents, sessions, tasks.",
+      description: "List engines, projects, sessions, tasks.",
       inputSchema: {
         type: "object",
         properties: {
-          from_agent: { type: "string", description: "Caller id." },
+          from_agent: { type: "string" },
           engine: { type: "string" },
           project: { type: "string" },
           include_sessions: { type: "boolean" },
@@ -27,9 +27,39 @@ export function createAgentTools({ config, auth, agentHub }) {
       },
     },
     {
+      name: "agent_project",
+      title: "List, create, or register agent projects",
+      description: "List/create/register projects across agents.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "create", "register"] },
+          project: { type: "string" },
+          name: { type: "string" },
+          path: { type: "string" },
+          parent_dir: { type: "string" },
+          git_init: { type: "boolean" },
+          engines: { type: "array", items: { type: "string" } },
+          engine: { type: "string" },
+          query: { type: "string" },
+          limit: { type: "integer", minimum: 1, maximum: 100 },
+          from_agent: { type: "string" },
+          control_pin: { type: "string" },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false, idempotentHint: true },
+      _meta: toolMeta("Managing agent project", "Agent project updated", CONTROL_SECURITY_SCHEMES),
+      async handler(args, { authContext }) {
+        auth.requireCapability("ALLOW_AGENTS", config.state.allowAgents, args.control_pin, authContext);
+        const result = await agentHub.manageProject(args, { caller: authContext?.caller });
+        return okResult(JSON.stringify(result), result);
+      },
+    },
+    {
       name: "agent_register",
       title: "Register or renew an agent",
-      description: "Register/renew an agent instance.",
+      description: "Register/renew an agent.",
       inputSchema: {
         type: "object",
         properties: {
@@ -42,7 +72,7 @@ export function createAgentTools({ config, auth, agentHub }) {
           target_id: { type: "string" },
           status: { type: "string" },
           ttl_seconds: { type: "integer", minimum: 60, maximum: 604800 },
-          from_agent: { type: "string", description: "Caller id." },
+          from_agent: { type: "string" },
           control_pin: { type: "string" },
         },
         required: ["agent_id"],
@@ -68,6 +98,8 @@ export function createAgentTools({ config, auth, agentHub }) {
           prompt: { type: "string" },
           project: { type: "string" },
           cwd: { type: "string" },
+          create_project: { type: "boolean" },
+          git_init: { type: "boolean" },
           new_session: { type: "boolean" },
           title: { type: "string" },
           model: { type: "string" },
@@ -77,8 +109,8 @@ export function createAgentTools({ config, auth, agentHub }) {
           wait_seconds: { type: "integer", minimum: 0, maximum: 20 },
           ttl_seconds: { type: "integer", minimum: 60, maximum: 604800 },
           from_agent: { type: "string", description: "Caller id." },
-          from_session: { type: "string", description: "Session id." },
-          reply_to: { type: "string", description: "Reply target." },
+          from_session: { type: "string" },
+          reply_to: { type: "string" },
           control_pin: { type: "string" },
         },
         required: ["prompt"],
@@ -106,7 +138,7 @@ export function createAgentTools({ config, auth, agentHub }) {
           output_cursor: { type: "integer", minimum: 0 },
           max_chars: { type: "integer", minimum: 200, maximum: 32000 },
           from_agent: { type: "string", description: "Caller id." },
-          from_session: { type: "string", description: "Session id." },
+          from_session: { type: "string" },
           control_pin: { type: "string" },
         },
         required: ["task_id"],
@@ -136,8 +168,8 @@ export function createAgentTools({ config, auth, agentHub }) {
           as_user: { type: "boolean" },
           task_id: { type: "string" },
           from_agent: { type: "string", description: "Caller id." },
-          from_session: { type: "string", description: "Session id." },
-          reply_to: { type: "string", description: "Reply target." },
+          from_session: { type: "string" },
+          reply_to: { type: "string" },
           mark_read: { type: "boolean" },
           include_read: { type: "boolean" },
           limit: { type: "integer", minimum: 1, maximum: 100 },

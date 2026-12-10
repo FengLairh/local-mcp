@@ -105,7 +105,7 @@ function summarizeRuntimeCapabilities(runtimeSummary = null) {
   if (enabled.gui) zhParts.push("desktop_inspect/desktop_act（Cua 无焦点后台操控）");
   if (enabled.screenshot) zhParts.push("take_screenshot");
   if (enabled.open) zhParts.push("expose_port（端口预览与反向代理）/open_target");
-  if (enabled.agents) zhParts.push("agent_list/agent_dispatch/agent_notify/agent_result（跨会话多智能体协同）");
+  if (enabled.agents) zhParts.push("agent_project/agent_list/agent_dispatch/agent_notify/agent_result（跨智能体项目与会话协同）");
 
   const enParts = [
     "computer_status",
@@ -122,7 +122,7 @@ function summarizeRuntimeCapabilities(runtimeSummary = null) {
   if (enabled.gui) enParts.push("desktop_inspect/desktop_act (background Cua)");
   if (enabled.screenshot) enParts.push("take_screenshot");
   if (enabled.open) enParts.push("expose_port (port preview & proxy)/open_target");
-  if (enabled.agents) enParts.push("agent_list/agent_dispatch/agent_notify/agent_result (cross-session mesh)");
+  if (enabled.agents) enParts.push("agent_project/agent_list/agent_dispatch/agent_notify/agent_result (project & session mesh)");
 
   const jaParts = [
     "computer_status",
@@ -139,7 +139,7 @@ function summarizeRuntimeCapabilities(runtimeSummary = null) {
   if (enabled.gui) jaParts.push("desktop_inspect/desktop_act（Cua 背景操作）");
   if (enabled.screenshot) jaParts.push("take_screenshot");
   if (enabled.open) jaParts.push("expose_port（ポート公開・プロキシ）/open_target");
-  if (enabled.agents) jaParts.push("agent_list/agent_dispatch/agent_notify/agent_result（セッション連携）");
+  if (enabled.agents) jaParts.push("agent_project/agent_list/agent_dispatch/agent_notify/agent_result（プロジェクト・セッション連携）");
 
   return {
     version,
@@ -225,14 +225,17 @@ ${MESH_MANAGED_MARKER}
 ## 多智能体协同快捷命令（无需 cd，完整兼容）
 1. **动态探测引擎、项目、会话与实时能力**：
    \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` 或 \`${cmd} projects\`
-2. **向已有会话直接连发/追问消息**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
+2. **新建/纳管项目并写入各智能体侧边栏**：
+   - 新建项目（自动 \`git init\` 并跨引擎注册）：\`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
+   - 纳管已有项目：\`${cmd} projects register <path> [--engines all|a,b]\`
+3. **向已有会话直接连发/追问消息**（支持 \`<engine>:<sessionId>\`、UUID 或已注册 agent）：
    \`${cmd} send <SESSION_OR_TARGET> "<消息>" [--title "<标题>"] [--cwd "<目录>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
-3. **派发新任务或绑定项目创建新会话**：
-   \`${cmd} dispatch <TARGET> "<任务指令>" [--project <name|path>] [--new-session] [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
-4. **查询 / 取消异步任务**：
+4. **派发新任务或绑定项目创建新会话**（支持不存在目录时 \`--create-project\` 自动建项）：
+   \`${cmd} dispatch <TARGET> "<任务指令>" [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<目录>"] [--title "<标题>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+5. **查询 / 取消异步任务**：
    - 查状态与输出：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - 取消执行：\`${cmd} cancel <TASK_ID> ["<原因>"]\`
-5. **注册身份与收件箱兜底**：
+6. **注册身份与收件箱兜底**：
    - 注册：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<目录>"] [--role <r>]\`
    - 发送通知：\`${cmd} notify <TO_AGENT> "<消息>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<标题>"] [--task-id <id>]\`
    - 查看收件箱：\`${cmd} inbox <AGENT_ID> [--all]\`
@@ -286,14 +289,17 @@ ${MESH_MANAGED_MARKER}
 ## Multi-Agent Shortcut Commands (no \`cd\` required)
 1. **Introspect engines, projects, sessions, and capabilities**:
    \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` or \`${cmd} projects\`
-2. **Send a follow-up to an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
+2. **Create or register a project across local agent sidebars**:
+   - Create (with \`git init\` + multi-engine sync): \`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
+   - Register existing path: \`${cmd} projects register <path> [--engines all|a,b]\`
+3. **Send a follow-up to an existing session** (\`<engine>:<sessionId>\`, UUID, or registered agent):
    \`${cmd} send <SESSION_OR_TARGET> "<message>" [--title "<title>"] [--cwd "<dir>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
-3. **Dispatch a task or create a new project-bound session**:
-   \`${cmd} dispatch <TARGET> "<prompt>" [--project <name|path>] [--new-session] [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
-4. **Check or cancel an async task**:
+4. **Dispatch a task or create a new project-bound session** (add \`--create-project\` to auto-create missing projects):
+   \`${cmd} dispatch <TARGET> "<prompt>" [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<dir>"] [--title "<title>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+5. **Check or cancel an async task**:
    - Read receipt: \`${cmd} result <TASK_ID> [--cursor <n>]\`
    - Cancel task: \`${cmd} cancel <TASK_ID> ["<reason>"]\`
-5. **Register identity & inbox fallback**:
+6. **Register identity & inbox fallback**:
    - Register: \`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<dir>"] [--role <r>]\`
    - Notify: \`${cmd} notify <TO_AGENT> "<message>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<title>"] [--task-id <id>]\`
    - Read inbox: \`${cmd} inbox <AGENT_ID> [--all]\`
@@ -347,14 +353,17 @@ ${MESH_MANAGED_MARKER}
 ## マルチエージェント連携ショートカット（\`cd\` 不要・完全互換）
 1. **エンジン・プロジェクト・セッション・能力を動的検出**：
    \`${cmd} list [--engine <name>] [--project <name|path>] [--limit <n>]\` または \`${cmd} projects\`
-2. **既存セッションへ直接送信・連続追問**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
+2. **プロジェクトを新規作成・各エージェントへ一括登録**：
+   - 新規作成（\`git init\` ＆全エンジン登録）：\`${cmd} projects create <name-or-path> [--parent <dir>] [--engines all|a,b] [--no-git]\`
+   - 既存フォルダを登録：\`${cmd} projects register <path> [--engines all|a,b]\`
+3. **既存セッションへ直接送信・連続追問**（\`<engine>:<sessionId>\` / UUID / 登録済み agent）：
    \`${cmd} send <SESSION_OR_TARGET> "<メッセージ>" [--title "<タイトル>"] [--cwd "<ディレクトリ>"] [--from <agent>] [--session <sid>] [--reply-to <target>] [--no-as-user]\`
-3. **非同期タスク委譲・指定プロジェクト配下での新規セッション作成**：
-   \`${cmd} dispatch <TARGET> "<タスク内容>" [--project <name|path>] [--new-session] [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
-4. **タスクの確認・キャンセル**：
+4. **非同期タスク委譲・指定プロジェクト配下での新規セッション作成**（未作成フォルダは \`--create-project\` で自動作成）：
+   \`${cmd} dispatch <TARGET> "<タスク内容>" [--project <name|path>] [--create-project] [--no-git] [--new-session] [--engine <e>] [--cwd "<ディレクトリ>"] [--title "<タイトル>"] [--wait <sec>] [--from <agent>] [--session <sid>] [--reply-to <target>]\`
+5. **タスクの確認・キャンセル**：
    - 状態確認：\`${cmd} result <TASK_ID> [--cursor <n>]\`
    - キャンセル：\`${cmd} cancel <TASK_ID> ["<理由>"]\`
-5. **エージェント登録と受信箱**：
+6. **エージェント登録と受信箱**：
    - 登録：\`${cmd} register <AGENT_ID> [--engine <e>] [--target-id <id>] [--mode push|inbox] [--workspace "<ディレクトリ>"] [--role <r>]\`
    - 通知送信：\`${cmd} notify <TO_AGENT> "<メッセージ>" [--from <agent>] [--session <sid>] [--reply-to <target>] [--title "<タイトル>"] [--task-id <id>]\`
    - 受信箱確認：\`${cmd} inbox <AGENT_ID> [--all]\`
@@ -675,7 +684,17 @@ function tryDirectZCodeInboxFallback(toolName, toolArgs) {
 function parseArgs(argv) {
   const positionals = [];
   const flags = { argList: [] };
-  const boolFlags = new Set(["no-as-user", "headless", "all", "no-mark-read", "full", "new-session"]);
+  const boolFlags = new Set([
+    "no-as-user",
+    "headless",
+    "all",
+    "no-mark-read",
+    "full",
+    "new-session",
+    "create-project",
+    "no-git",
+    "git-init",
+  ]);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--") {
@@ -834,6 +853,34 @@ function buildToolRequest(argv) {
       return { mode: "call", toolName: p1, rawJsonArg: p2, flags };
     }
     case "projects": {
+      if (p1 === "create" || p1 === "register") {
+        if (!p2) {
+          throw new Error(
+            p1 === "create"
+              ? "Usage: node mesh.mjs projects create <NAME_OR_PATH> [--parent <dir>] [--engines all|a,b] [--no-git]"
+              : "Usage: node mesh.mjs projects register <PATH> [--engines all|a,b]"
+          );
+        }
+        const args = { action: p1, project: p2 };
+        if (flags.parent) args.parent_dir = String(flags.parent);
+        if (flags.engines) {
+          args.engines = String(flags.engines)
+            .split(",")
+            .map((item) => item.trim())
+            .filter(Boolean);
+        }
+        if (p1 === "create") args.git_init = !flags["no-git"];
+        else if (flags["git-init"]) args.git_init = true;
+        if (flags.from) args.from_agent = String(flags.from);
+        return { mode: "project_manage", toolName: "agent_project", toolArgs: args, flags };
+      }
+      if (flags.query) {
+        const args = { action: "list", query: String(flags.query) };
+        if (flags.engine) args.engine = String(flags.engine);
+        if (flags.limit !== undefined) args.limit = parseIntOpt(flags.limit, "limit");
+        if (flags.from) args.from_agent = String(flags.from);
+        return { mode: "projects", toolName: "agent_project", toolArgs: args, flags };
+      }
       const args = { include_sessions: true };
       if (flags.engine) args.engine = String(flags.engine);
       if (flags.project) args.project = String(flags.project);
@@ -880,6 +927,8 @@ function buildToolRequest(argv) {
       if (flags.engine) args.engine = String(flags.engine);
       if (flags.project) args.project = String(flags.project);
       if (flags.cwd) args.cwd = String(flags.cwd);
+      if (flags["create-project"]) args.create_project = true;
+      if (flags["no-git"]) args.git_init = false;
       if (flags["new-session"]) args.new_session = true;
       if (flags.title) args.title = String(flags.title);
       if (flags.wait !== undefined) args.wait_seconds = parseIntOpt(flags.wait, "wait");

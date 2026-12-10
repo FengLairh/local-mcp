@@ -2,7 +2,12 @@ import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { AgentStore, DEFAULT_TASK_TTL_MS, TERMINAL_TASK_STATUSES } from "./store.js";
-import { discoverAgentProjects, normalizeProjectPathKey, resolveProjectTarget } from "./projects.js";
+import {
+  createOrRegisterAgentProject,
+  discoverAgentProjects,
+  normalizeProjectPathKey,
+  resolveProjectTarget,
+} from "./projects.js";
 import { createDefaultProviders, isPidAlive, isUuid } from "./providers.js";
 import {
   applyAvailabilityToProbe,
@@ -298,6 +303,7 @@ export class AgentHub {
       homeDir: this.homeDir,
       allowedRoots: this.getAllowedRoots(),
       sessions: discoveredSessions,
+      registryDir: this.store.baseDir,
     });
     const recentTasks = this.store.listTasks({ limit: Math.min(maxLimit, 20) }).map((t) => ({
       taskId: t.taskId,
@@ -428,6 +434,97 @@ export class AgentHub {
     }
   }
 
+  async manageProject(
+    {
+      action = "list",
+      project = "",
+      name = "",
+      path: explicitPath = "",
+      cwd = "",
+      parent_dir = "",
+      git_init,
+      engines,
+      engine = "",
+      query = "",
+      limit = 30,
+      from_agent = "",
+    } = {},
+    { caller = null } = {}
+  ) {
+    const { resolvedFromAgent } = resolveCallerOrigin({ from_agent }, caller);
+    const mode = String(action || "list").trim().toLowerCase();
+
+    if (mode === "list") {
+      const agentsRes = await this.listAgents(
+        {
+          from_agent,
+          engine: engine || undefined,
+          include_sessions: true,
+          limit: 50,
+        },
+        { caller }
+      );
+      let projects = Array.isArray(agentsRes?.projects) ? agentsRes.projects : [];
+      const cleanEngine = engine ? normalizeEngineName(engine) : "";
+      if (cleanEngine) {
+        projects = projects.filter((p) => Array.isArray(p.engines) && p.engines.includes(cleanEngine));
+      }
+      const cleanQuery = String(query || project || name || "").trim().toLowerCase();
+      if (cleanQuery) {
+        projects = projects.filter(
+          (p) =>
+            String(p.name || "").toLowerCase().includes(cleanQuery) ||
+            String(p.path || "").toLowerCase().includes(cleanQuery)
+        );
+      }
+      const capped = projects.slice(0, Math.max(1, Math.min(Number(limit) || 30, 100)));
+      return this._withPiggyback(
+        {
+          ok: true,
+          action: "list",
+          count: capped.length,
+          projects: capped,
+        },
+        resolvedFromAgent
+      );
+    }
+
+    if (mode !== "create" && mode !== "register") {
+      throw new Error(`Unsupported agent_project action '${action}'. Use 'list', 'create', or 'register'.`);
+    }
+
+    const result = await createOrRegisterAgentProject({
+      action: mode,
+      project,
+      name,
+      path: explicitPath,
+      cwd,
+      parent_dir,
+      git_init,
+      engines,
+      homeDir: this.homeDir,
+      allowedRoots: this.getAllowedRoots(),
+      defaultCwd: this.defaultCwd,
+      resolveAllowedCwd: this.resolveAllowedCwd,
+      registryDir: this.store.baseDir,
+      providers: this.providers,
+    });
+
+    await this.audit({
+      tool: "agent_project",
+      action: mode,
+      project: result.project?.name,
+      path: result.project?.path,
+      registeredCount: result.registeredEngines?.length || 0,
+    });
+    this.emitChange({
+      type: "projects_updated",
+      action: mode,
+      path: result.project?.path || "",
+    });
+    return this._withPiggyback(result, resolvedFromAgent);
+  }
+
   async dispatchTask(
     {
       target = "",
@@ -435,6 +532,8 @@ export class AgentHub {
       prompt,
       project = "",
       cwd,
+      create_project = false,
+      git_init = true,
       new_session = false,
       title = "",
       model = "",
@@ -460,13 +559,42 @@ export class AgentHub {
       this.store.touchAgent(resolvedFromAgent);
     }
 
-    const projectTarget = await resolveProjectTarget({
-      project,
-      cwd,
-      homeDir: this.homeDir,
-      allowedRoots: this.getAllowedRoots(),
-      resolveAllowedCwd: this.resolveAllowedCwd,
-    });
+    let projectTarget = null;
+    try {
+      projectTarget = await resolveProjectTarget({
+        project,
+        cwd,
+        homeDir: this.homeDir,
+        allowedRoots: this.getAllowedRoots(),
+        resolveAllowedCwd: this.resolveAllowedCwd,
+        registryDir: this.store.baseDir,
+      });
+    } catch (err) {
+      if (!create_project || (!String(project || "").trim() && !String(cwd || "").trim())) {
+        throw err;
+      }
+      const createdProj = await createOrRegisterAgentProject({
+        action: "create",
+        project,
+        name: project,
+        path: !project && cwd ? cwd : "",
+        cwd,
+        git_init,
+        homeDir: this.homeDir,
+        allowedRoots: this.getAllowedRoots(),
+        defaultCwd: this.defaultCwd,
+        resolveAllowedCwd: this.resolveAllowedCwd,
+        registryDir: this.store.baseDir,
+        providers: this.providers,
+      });
+      this.emitChange({ type: "projects_updated", action: "create", path: createdProj.project.path });
+      projectTarget = {
+        cwd: createdProj.project.path,
+        projectName: createdProj.project.name,
+        git: null,
+        matchedBy: "created",
+      };
+    }
     const resolvedCwd = projectTarget.cwd;
     const ttlMs = ttl_seconds ? Math.max(60, Number(ttl_seconds)) * 1000 : DEFAULT_TASK_TTL_MS;
     const cleanTarget = String(target || "").trim();

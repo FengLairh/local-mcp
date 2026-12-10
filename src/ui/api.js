@@ -327,6 +327,34 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
       return true;
     }
 
+    if (req.method === "GET" && pathname === "/api/ui/projects") {
+      const listing = sessionCtl.listSessions({
+        engineFilter: url.searchParams.get("engine") || "",
+      });
+      const projects = listing.projects || [];
+      sendJson(res, 200, { ok: true, count: projects.length, projects }, SECURITY_HEADERS);
+      return true;
+    }
+
+    if (req.method === "POST" && pathname === "/api/ui/projects/create") {
+      try {
+        const body = await readJsonBody(req);
+        const result = await sessionCtl.createProject({
+          project: body.project || body.name || "",
+          name: body.name || "",
+          path: body.path || "",
+          parent_dir: body.parent_dir || body.parentDir || "",
+          git_init: body.git_init !== undefined ? Boolean(body.git_init) : body.gitInit !== false,
+          engines: Array.isArray(body.engines) ? body.engines : undefined,
+        });
+        await audit.record({ tool: "ui_project_create", project: result.project?.name || "", ok: true, authKind: "ui-session" });
+        sendJson(res, 200, result, SECURITY_HEADERS);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err.message || "创建失败" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/create") {
       try {
         const body = await readJsonBody(req);
@@ -334,6 +362,8 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
           engine: body.engine,
           project: body.project,
           cwd: body.cwd,
+          createProject: Boolean(body.createProject ?? body.create_project),
+          gitInit: body.gitInit !== false && body.git_init !== false,
           newSession: body.newSession,
           prompt: body.prompt,
         });

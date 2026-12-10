@@ -222,15 +222,15 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "read_file",
       title: "Read file",
-      description: "Read UTF-8 (with 1-based offset/limit or startLine/endLine) or base64 file chunks.",
+      description: "Read UTF-8 or base64 file chunks.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string", minLength: 1 },
           encoding: { type: "string", enum: ["utf8", "base64"] },
           maxBytes: { type: "integer", minimum: 1, maximum: 1048576 },
-          offset: { type: "integer", minimum: 0, description: "1-based start line (utf8) or byte offset (base64)." },
-          limit: { type: "integer", minimum: 1, maximum: 2000, description: "Max lines (default 400)." },
+          offset: { type: "integer", minimum: 0 },
+          limit: { type: "integer", minimum: 1, maximum: 2000 },
           byteOffset: { type: "integer", minimum: 0 },
           startLine: { type: "integer", minimum: 1 },
           endLine: { type: "integer", minimum: 1 },
@@ -434,7 +434,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "edit_file",
       title: "Edit file (partial replace)",
-      description: "Atomically apply old_string->new_string, edits[], or 1-based startLine/endLine replacements to a UTF-8 file.",
+      description: "Apply old_string, edits[], or line-range edits.",
       inputSchema: {
         type: "object",
         properties: {
@@ -460,7 +460,7 @@ export function createFilesystemTools({ config, auth }) {
             },
           },
           startLine: { type: "integer", minimum: 1 },
-          endLine: { type: "integer", minimum: 0, description: "Inclusive endLine (< startLine inserts before startLine)." },
+          endLine: { type: "integer", minimum: 0 },
           content: { type: "string" },
           dryRun: { type: "boolean" },
           control_pin: { type: "string" },
@@ -618,7 +618,7 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "transfer_file",
       title: "Transfer and manage files",
-      description: "Stat, chunked base64 read/write, copy/move/delete, or HTTP(S) download/upload.",
+      description: "Stat, chunks, copy/move/delete, or URL transfer.",
       inputSchema: {
         type: "object",
         properties: {
@@ -981,13 +981,13 @@ export function createFilesystemTools({ config, auth }) {
     {
       name: "search_files",
       title: "Search files and content",
-      description: "Indexed file/content search (Everything/mdfind/plocate).",
+      description: "Indexed file/content search.",
       inputSchema: {
         type: "object",
         properties: {
           path: { type: "string" },
-          pattern: { type: "string", description: "Glob or filename substring." },
-          query: { type: "string", description: "Content text or regex." },
+          pattern: { type: "string" },
+          query: { type: "string" },
           isRegex: { type: "boolean" },
           caseSensitive: { type: "boolean" },
           includeHidden: { type: "boolean" },
@@ -995,13 +995,12 @@ export function createFilesystemTools({ config, auth }) {
           extensions: {
             type: "array",
             items: { type: "string" },
-            description: "Extensions e.g. [\"pdf\",\"png\"].",
           },
           fileType: { type: "string", enum: ["file", "dir", "any"] },
-          modifiedAfter: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
-          modifiedBefore: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
-          createdAfter: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
-          createdBefore: { type: "string", description: "ISO date or relative e.g. 7d/24h." },
+          modifiedAfter: { type: "string" },
+          modifiedBefore: { type: "string" },
+          createdAfter: { type: "string" },
+          createdBefore: { type: "string" },
           maxDepth: { type: "integer", minimum: 1 },
           sortBy: { type: "string", enum: ["relevance", "mtime", "ctime", "size", "name"] },
           sortOrder: { type: "string", enum: ["asc", "desc"] },

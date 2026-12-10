@@ -1,8 +1,12 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 const PLATFORM = os.platform();
 
@@ -473,23 +477,108 @@ function readIdeWorkspaceStorageEntries(appName, { homeDir = os.homedir(), env =
   const entries = [];
   const baseDir = resolveAppConfigBase(appName, { homeDir, env });
   const wsStorage = path.join(baseDir, "User", "workspaceStorage");
-  if (!existsSync(wsStorage)) return entries;
-  try {
-    for (const id of readdirSync(wsStorage)) {
-      const wf = path.join(wsStorage, id, "workspace.json");
-      if (!existsSync(wf)) continue;
-      try {
-        const st = statSync(wf);
-        const obj = JSON.parse(readFileSync(wf, "utf8"));
-        const rawUri = obj?.folder || obj?.workspace || "";
-        const decoded = decodeFileUriToPath(rawUri);
+  if (existsSync(wsStorage)) {
+    try {
+      for (const id of readdirSync(wsStorage)) {
+        const wf = path.join(wsStorage, id, "workspace.json");
+        if (!existsSync(wf)) continue;
+        try {
+          const st = statSync(wf);
+          const obj = JSON.parse(readFileSync(wf, "utf8"));
+          const rawUri = obj?.folder || obj?.workspace || "";
+          const decoded = decodeFileUriToPath(rawUri);
+          if (decoded) {
+            entries.push({ path: decoded, updatedAtMs: st.mtimeMs, isSession: false });
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
+  const globalStorageFile = path.join(baseDir, "User", "globalStorage", "storage.json");
+  if (existsSync(globalStorageFile)) {
+    try {
+      const st = statSync(globalStorageFile);
+      const raw = JSON.parse(readFileSync(globalStorageFile, "utf8"));
+      const uriSet = new Set();
+      const profileWorkspaces = raw?.profileAssociations?.workspaces;
+      if (profileWorkspaces && typeof profileWorkspaces === "object") {
+        for (const uri of Object.keys(profileWorkspaces)) {
+          if (uri) uriSet.add(uri);
+        }
+      }
+      if (Array.isArray(raw?.openedPathsList?.entries)) {
+        for (const item of raw.openedPathsList.entries) {
+          const uri = item?.folderUri || item?.workspace?.configPath || "";
+          if (uri) uriSet.add(uri);
+        }
+      }
+      if (Array.isArray(raw?.backupWorkspaces?.folders)) {
+        for (const item of raw.backupWorkspaces.folders) {
+          if (item?.folderUri) uriSet.add(item.folderUri);
+        }
+      }
+      for (const uri of uriSet) {
+        const decoded = decodeFileUriToPath(uri);
         if (decoded) {
           entries.push({ path: decoded, updatedAtMs: st.mtimeMs, isSession: false });
         }
-      } catch {}
-    }
-  } catch {}
+      }
+    } catch {}
+  }
   return entries;
+}
+
+function resolveRegistryFilePath({ registryDir = "", env = process.env, homeDir = os.homedir() } = {}) {
+  const explicitDir = String(registryDir || env?.LOCAL_MCP_ARTIFACT_DIR || "").trim();
+  const baseDir = explicitDir || path.join(homeDir, ".local-mcp");
+  return path.join(baseDir, "projects-registry.json");
+}
+
+export function readLocalMcpProjectRegistry(options = {}) {
+  const filePath = resolveRegistryFilePath(options);
+  if (!existsSync(filePath)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(filePath, "utf8"));
+    const items = raw?.projects && typeof raw.projects === "object" ? Object.values(raw.projects) : [];
+    return items.filter((item) => item && typeof item.path === "string" && item.path.trim());
+  } catch {
+    return [];
+  }
+}
+
+export function recordProjectInLocalRegistry(
+  { name = "", path: projectPath = "", engines = [], gitInit = false } = {},
+  options = {}
+) {
+  const resolved = resolveExistingDirectory(projectPath) || (projectPath ? path.resolve(projectPath) : "");
+  if (!resolved) return null;
+  const filePath = resolveRegistryFilePath(options);
+  let doc = { version: 1, projects: {} };
+  if (existsSync(filePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object" && parsed.projects && typeof parsed.projects === "object") {
+        doc = { version: 1, projects: { ...parsed.projects } };
+      }
+    } catch {}
+  }
+  const key = normalizeProjectPathKey(resolved);
+  const existing = doc.projects[key] || null;
+  const nowIso = new Date().toISOString();
+  const mergedEngines = Array.from(
+    new Set([...(Array.isArray(existing?.engines) ? existing.engines : []), ...(Array.isArray(engines) ? engines : [])].filter(Boolean))
+  ).sort();
+  doc.projects[key] = {
+    name: String(name || existing?.name || path.basename(resolved) || resolved),
+    path: resolved,
+    engines: mergedEngines,
+    gitInit: Boolean(gitInit || existing?.gitInit),
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  atomicWriteJsonFile(filePath, doc);
+  return doc.projects[key];
 }
 
 /**
@@ -501,6 +590,7 @@ export function discoverAgentProjects({
   allowedRoots = [],
   sessions = [],
   includeNonGitRootChildren = false,
+  registryDir = "",
 } = {}) {
   const byKey = new Map();
   const normalizedAllowedRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
@@ -586,11 +676,22 @@ export function discoverAgentProjects({
   for (const item of readGeminiProjectEntries(homeDir)) {
     addRecord(item.path, { engine: "gemini", source: "gemini_tmp", updatedAtMs: item.updatedAtMs });
   }
+  for (const item of readIdeWorkspaceStorageEntries("Antigravity", { homeDir, env })) {
+    addRecord(item.path, { engine: "antigravity", source: "antigravity_storage", updatedAtMs: item.updatedAtMs });
+  }
   for (const item of readIdeWorkspaceStorageEntries("Cursor", { homeDir, env })) {
     addRecord(item.path, { engine: "cursor", source: "cursor_workspace", updatedAtMs: item.updatedAtMs });
   }
   for (const item of readIdeWorkspaceStorageEntries("Windsurf", { homeDir, env })) {
     addRecord(item.path, { engine: "windsurf", source: "windsurf_workspace", updatedAtMs: item.updatedAtMs });
+  }
+
+  for (const regItem of readLocalMcpProjectRegistry({ registryDir, env, homeDir })) {
+    const ts = Date.parse(regItem.updatedAt || regItem.createdAt || 0) || 0;
+    addRecord(regItem.path, { source: "localmcp_registry", updatedAtMs: ts });
+    for (const eng of Array.isArray(regItem.engines) ? regItem.engines : []) {
+      addRecord(regItem.path, { engine: eng, source: "localmcp_registry", updatedAtMs: ts });
+    }
   }
 
   for (const s of Array.isArray(sessions) ? sessions : []) {
@@ -652,6 +753,7 @@ export async function resolveProjectTarget({
   allowedRoots = [],
   resolveAllowedCwd,
   sessions = [],
+  registryDir = "",
 } = {}) {
   const validateDir = async (candidate) => {
     if (typeof resolveAllowedCwd === "function") {
@@ -695,6 +797,7 @@ export async function resolveProjectTarget({
     allowedRoots,
     sessions,
     includeNonGitRootChildren: true,
+    registryDir,
   });
 
   const exactInAllowed = discovered.filter((p) => p.inAllowedRoots && p.name.toLowerCase() === queryLower);
@@ -735,60 +838,110 @@ function atomicWriteJsonFile(filePath, data) {
 }
 
 /**
- * Safely register a project directory in ~/.codex/.codex-global-state.json if not already listed.
+ * Safely register a project directory in ~/.codex/.codex-global-state.json and ~/.codex/config.toml if present.
  */
 export function ensureCodexProjectRegistered(projectDir, homeDir = os.homedir()) {
   const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
   if (!resolved) return { updated: false, reason: "empty_path" };
-  const statePath = path.join(homeDir, ".codex", ".codex-global-state.json");
-  if (!existsSync(statePath)) return { updated: false, reason: "state_missing" };
-  try {
-    const raw = JSON.parse(readFileSync(statePath, "utf8"));
-    if (!raw || typeof raw !== "object") return { updated: false, reason: "invalid_state" };
-    const targetKey = normalizeProjectPathKey(resolved);
-    let dirty = false;
+  const codexDir = path.join(homeDir, ".codex");
+  const statePath = path.join(codexDir, ".codex-global-state.json");
+  const configTomlPath = path.join(codexDir, "config.toml");
+  const hasState = existsSync(statePath);
+  const hasConfig = existsSync(configTomlPath);
+  if (!hasState && !hasConfig) return { updated: false, reason: "state_missing" };
 
-    const localProjects = raw["local-projects"] && typeof raw["local-projects"] === "object" ? raw["local-projects"] : {};
-    let existingId = "";
-    for (const [id, entry] of Object.entries(localProjects)) {
-      const roots = Array.isArray(entry?.rootPaths) ? entry.rootPaths : [];
-      if (roots.some((r) => normalizeProjectPathKey(r) === targetKey)) {
-        existingId = id;
-        break;
-      }
-    }
-    if (!existingId && raw["local-projects"] && typeof raw["local-projects"] === "object") {
-      existingId = randomUUID();
-      const now = Date.now();
-      raw["local-projects"][existingId] = {
-        id: existingId,
-        name: path.basename(resolved),
-        rootPaths: [resolved],
-        createdAt: now,
-        updatedAt: now,
-      };
-      if (Array.isArray(raw["project-order"]) && !raw["project-order"].includes(existingId)) {
-        raw["project-order"].push(existingId);
-      }
-      dirty = true;
-    }
+  const targetKey = normalizeProjectPathKey(resolved);
+  let stateUpdated = false;
+  let stateAlready = false;
+  let existingId = "";
 
-    if (Array.isArray(raw["electron-saved-workspace-roots"])) {
-      const hasRoot = raw["electron-saved-workspace-roots"].some((r) => normalizeProjectPathKey(r) === targetKey);
-      if (!hasRoot) {
-        raw["electron-saved-workspace-roots"].push(resolved);
-        dirty = true;
+  if (hasState) {
+    try {
+      const raw = JSON.parse(readFileSync(statePath, "utf8"));
+      if (raw && typeof raw === "object") {
+        let dirty = false;
+        const localProjects = raw["local-projects"] && typeof raw["local-projects"] === "object" ? raw["local-projects"] : {};
+        for (const [id, entry] of Object.entries(localProjects)) {
+          const roots = Array.isArray(entry?.rootPaths) ? entry.rootPaths : [];
+          if (roots.some((r) => normalizeProjectPathKey(r) === targetKey)) {
+            existingId = id;
+            break;
+          }
+        }
+        if (!existingId && raw["local-projects"] && typeof raw["local-projects"] === "object") {
+          existingId = randomUUID();
+          const now = Date.now();
+          raw["local-projects"][existingId] = {
+            id: existingId,
+            name: path.basename(resolved),
+            rootPaths: [resolved],
+            createdAt: now,
+            updatedAt: now,
+          };
+          if (Array.isArray(raw["project-order"]) && !raw["project-order"].includes(existingId)) {
+            raw["project-order"].push(existingId);
+          }
+          dirty = true;
+        }
+        if (Array.isArray(raw["electron-saved-workspace-roots"])) {
+          const hasRoot = raw["electron-saved-workspace-roots"].some((r) => normalizeProjectPathKey(r) === targetKey);
+          if (!hasRoot) {
+            raw["electron-saved-workspace-roots"].push(resolved);
+            dirty = true;
+          }
+        }
+        if (dirty) {
+          atomicWriteJsonFile(statePath, raw);
+          stateUpdated = true;
+        } else if (existingId) {
+          stateAlready = true;
+        }
       }
-    }
-
-    if (dirty) {
-      atomicWriteJsonFile(statePath, raw);
-      return { updated: true, projectId: existingId, path: resolved };
-    }
-    return { updated: false, alreadyPresent: true, projectId: existingId, path: resolved };
-  } catch {
-    return { updated: false, reason: "read_or_write_error" };
+    } catch {}
   }
+
+  let configUpdated = false;
+  let configAlready = false;
+  if (hasConfig) {
+    try {
+      const text = readFileSync(configTomlPath, "utf8");
+      const knownKeys = [];
+      for (const match of text.matchAll(/^\[projects\.(?:"([^"]+)"|'([^']+)')\]/gm)) {
+        const rawPath = (match[1] || match[2] || "").replace(/\\\\/g, "\\").trim();
+        if (rawPath) knownKeys.push(normalizeProjectPathKey(rawPath));
+      }
+      if (knownKeys.includes(targetKey)) {
+        configAlready = true;
+      } else {
+        const escaped = resolved.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+        const sep = text.length > 0 && !text.endsWith("\n") ? "\n\n" : text.length > 0 ? "\n" : "";
+        const nextText = `${text}${sep}[projects."${escaped}"]\ntrust_level = "trusted"\n`;
+        const tmp = `${configTomlPath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+        writeFileSync(tmp, nextText, "utf8");
+        renameSync(tmp, configTomlPath);
+        configUpdated = true;
+      }
+    } catch {}
+  }
+
+  if (stateUpdated || configUpdated) {
+    return {
+      updated: true,
+      stateUpdated,
+      configUpdated,
+      ...(existingId ? { projectId: existingId } : {}),
+      path: resolved,
+    };
+  }
+  if (stateAlready || configAlready) {
+    return {
+      updated: false,
+      alreadyPresent: true,
+      ...(existingId ? { projectId: existingId } : {}),
+      path: resolved,
+    };
+  }
+  return { updated: false, reason: "read_or_write_error" };
 }
 
 /**
@@ -856,4 +1009,600 @@ export function findMatchingDshWorkspaceId(projectDir, { dshHome = path.join(os.
     } catch {}
   }
   return "";
+}
+
+function isDriveRootPath(dirPath) {
+  const abs = path.resolve(String(dirPath || "").trim());
+  const parsedRoot = path.parse(abs).root;
+  return Boolean(parsedRoot && abs.replace(/[\\/]+$/, "").toLowerCase() === parsedRoot.replace(/[\\/]+$/, "").toLowerCase());
+}
+
+/**
+ * Pick a safe parent directory inside allowedRoots when creating a project from a short name.
+ */
+export function resolveDefaultCreateParent({
+  homeDir = os.homedir(),
+  allowedRoots = [],
+  defaultCwd = "",
+} = {}) {
+  const normalizedRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
+    .map((r) => resolveExistingDirectory(r) || (r ? path.resolve(r) : ""))
+    .filter(Boolean);
+
+  const isInsideRoots = (candidate) => {
+    if (normalizedRoots.length === 0) return true;
+    const ck = normalizeProjectPathKey(candidate);
+    return normalizedRoots.some((root) => {
+      const rk = normalizeProjectPathKey(root);
+      return ck === rk || ck.startsWith(`${rk}/`);
+    });
+  };
+
+  const preferredDevDirs = [
+    path.join(homeDir, "Documents", "GitHub"),
+    path.join(homeDir, "Documents", "github"),
+    path.join(homeDir, "Projects"),
+    path.join(homeDir, "projects"),
+    path.join(homeDir, "workspace"),
+    path.join(homeDir, "src"),
+  ];
+
+  for (const dir of preferredDevDirs) {
+    if (safeStatDir(dir) && isInsideRoots(dir)) {
+      return resolveExistingDirectory(dir) || path.resolve(dir);
+    }
+  }
+
+  for (const root of normalizedRoots) {
+    if (!isDriveRootPath(root) && safeStatDir(root)) {
+      return resolveExistingDirectory(root) || root;
+    }
+  }
+
+  const githubDefault = path.join(homeDir, "Documents", "GitHub");
+  if (isInsideRoots(githubDefault) && safeStatDir(path.join(homeDir, "Documents"))) {
+    return githubDefault;
+  }
+
+  const docsDefault = path.join(homeDir, "Documents");
+  if (isInsideRoots(docsDefault) && safeStatDir(docsDefault)) {
+    return resolveExistingDirectory(docsDefault) || docsDefault;
+  }
+
+  if (defaultCwd && !isDriveRootPath(defaultCwd) && isInsideRoots(defaultCwd)) {
+    return path.resolve(defaultCwd);
+  }
+
+  throw new Error("No safe non-root parent directory found in allowed roots; pass an explicit parent_dir inside allowed roots.");
+}
+
+export function ensureDshProjectRegistered(projectDir, { homeDir = os.homedir() } = {}) {
+  const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
+  if (!resolved) return { updated: false, reason: "empty_path" };
+  const dshHome = path.join(homeDir, ".dsh");
+  const wsFile = path.join(dshHome, "storages", "workspace.json");
+  if (!existsSync(dshHome) && !existsSync(wsFile)) {
+    return { updated: false, reason: "dsh_missing" };
+  }
+  try {
+    let data = {
+      version: 2,
+      global: {
+        initialized: true,
+        defaultWorkspaceId: "",
+        workspaceIds: [],
+        archivedSessionIds: [],
+        pinnedSessionIds: [],
+      },
+      tables: {
+        workspaces: {},
+      },
+    };
+    if (existsSync(wsFile)) {
+      const parsed = JSON.parse(readFileSync(wsFile, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        data = {
+          version: Number(parsed.version) || 2,
+          ...parsed,
+          global: {
+            initialized: true,
+            workspaceIds: [],
+            archivedSessionIds: [],
+            pinnedSessionIds: [],
+            ...(parsed.global && typeof parsed.global === "object" ? parsed.global : {}),
+          },
+          tables: {
+            ...(parsed.tables && typeof parsed.tables === "object" ? parsed.tables : {}),
+            workspaces: {
+              ...(parsed.tables?.workspaces && typeof parsed.tables.workspaces === "object"
+                ? parsed.tables.workspaces
+                : {}),
+            },
+          },
+        };
+      }
+    }
+    const targetKey = normalizeProjectPathKey(resolved);
+    for (const [id, ws] of Object.entries(data.tables.workspaces)) {
+      if (ws?.path && normalizeProjectPathKey(ws.path) === targetKey) {
+        return { updated: false, alreadyPresent: true, workspaceId: id, path: resolved };
+      }
+    }
+    const id = randomUUID();
+    const nowIso = new Date().toISOString();
+    data.tables.workspaces[id] = {
+      path: resolved,
+      title: path.basename(resolved) || resolved,
+      sessionIds: [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    if (!Array.isArray(data.global.workspaceIds)) data.global.workspaceIds = [];
+    if (!data.global.workspaceIds.includes(id)) {
+      data.global.workspaceIds.push(id);
+    }
+    atomicWriteJsonFile(wsFile, data);
+    return { updated: true, workspaceId: id, path: resolved };
+  } catch {
+    return { updated: false, reason: "read_or_write_error" };
+  }
+}
+
+export function ensureWorkBuddyProjectRegistered(projectDir, { homeDir = os.homedir() } = {}) {
+  const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
+  if (!resolved) return { updated: false, reason: "empty_path" };
+  const dbPath = path.join(homeDir, ".workbuddy", "workbuddy.db");
+  const sqlite = getSqliteSync();
+  if (!sqlite?.DatabaseSync || !existsSync(dbPath)) {
+    return { updated: false, reason: existsSync(dbPath) ? "sqlite_unavailable" : "db_missing" };
+  }
+  let db = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { timeout: 3000 });
+    try {
+      db.exec("PRAGMA busy_timeout = 3000;");
+    } catch {}
+    const columns = db.prepare("PRAGMA table_info(workspaces)").all();
+    const colNames = new Set(columns.map((c) => String(c.name || "")));
+    if (!colNames.has("path")) {
+      return { updated: false, reason: "unsupported_schema" };
+    }
+    const targetKey = normalizeProjectPathKey(resolved);
+    const existingRows = db.prepare("SELECT path FROM workspaces").all();
+    if (existingRows.some((r) => normalizeProjectPathKey(r?.path) === targetKey)) {
+      return { updated: false, alreadyPresent: true, path: resolved };
+    }
+
+    const nowMs = Date.now();
+    const insertCols = ["path"];
+    const insertVals = [resolved];
+    for (const col of columns) {
+      const colName = String(col.name || "");
+      if (colName === "path") continue;
+      if (colName === "last_opened_at" || colName === "updated_at" || colName === "created_at") {
+        insertCols.push(colName);
+        insertVals.push(nowMs);
+      } else if (colName === "name" || colName === "title") {
+        insertCols.push(colName);
+        insertVals.push(path.basename(resolved) || resolved);
+      } else if (Number(col.notnull) === 1 && col.dflt_value === null) {
+        const typeStr = String(col.type || "").toUpperCase();
+        insertCols.push(colName);
+        insertVals.push(typeStr.includes("INT") || typeStr.includes("REAL") || typeStr.includes("NUM") ? 0 : "");
+      }
+    }
+    const placeholders = insertCols.map(() => "?").join(", ");
+    db.prepare(`INSERT OR IGNORE INTO workspaces (${insertCols.join(", ")}) VALUES (${placeholders})`).run(...insertVals);
+    return { updated: true, path: resolved };
+  } catch (err) {
+    return { updated: false, reason: err?.code || "sqlite_write_error", detail: err?.message || String(err) };
+  } finally {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
+}
+
+export function ensureGeminiProjectRegistered(projectDir, { homeDir = os.homedir() } = {}) {
+  const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
+  if (!resolved) return { updated: false, reason: "empty_path" };
+  const geminiHome = path.join(homeDir, ".gemini");
+  if (!existsSync(geminiHome)) {
+    return { updated: false, reason: "gemini_missing" };
+  }
+  try {
+    const tmpRoot = path.join(geminiHome, "tmp");
+    const targetKey = normalizeProjectPathKey(resolved);
+    if (existsSync(tmpRoot)) {
+      for (const sub of readdirSync(tmpRoot)) {
+        const rootFile = path.join(tmpRoot, sub, ".project_root");
+        if (!existsSync(rootFile)) continue;
+        try {
+          const existing = readFileSync(rootFile, "utf8").trim();
+          if (normalizeProjectPathKey(existing) === targetKey) {
+            return { updated: false, alreadyPresent: true, rootFile, path: resolved };
+          }
+        } catch {}
+      }
+    }
+    const safeSlug = (path.basename(resolved) || "project")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "project";
+    const hash8 = createHash("sha256").update(targetKey).digest("hex").slice(0, 8);
+    const dirName = `${safeSlug}-${hash8}`;
+    const rootFile = path.join(tmpRoot, dirName, ".project_root");
+    mkdirSync(path.dirname(rootFile), { recursive: true });
+    const tmpFile = `${rootFile}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmpFile, `${resolved}\n`, "utf8");
+    renameSync(tmpFile, rootFile);
+    return { updated: true, rootFile, path: resolved };
+  } catch {
+    return { updated: false, reason: "read_or_write_error" };
+  }
+}
+
+export function ensureIdeStorageProjectRegistered(appName, projectDir, { homeDir = os.homedir(), env = process.env, createIfBaseExists = false } = {}) {
+  const resolved = resolveExistingDirectory(projectDir) || (projectDir ? path.resolve(projectDir) : "");
+  if (!resolved) return { updated: false, reason: "empty_path" };
+  const baseDir = resolveAppConfigBase(appName, { homeDir, env });
+  const storagePath = path.join(baseDir, "User", "globalStorage", "storage.json");
+  const dotHome = path.join(homeDir, `.${appName.toLowerCase()}`);
+  const hasStorage = existsSync(storagePath);
+  if (!hasStorage && !(createIfBaseExists && (existsSync(baseDir) || existsSync(dotHome)))) {
+    return { updated: false, reason: "storage_missing" };
+  }
+  try {
+    let raw = {};
+    if (hasStorage) {
+      raw = JSON.parse(readFileSync(storagePath, "utf8"));
+      if (!raw || typeof raw !== "object") raw = {};
+    }
+    const targetKey = normalizeProjectPathKey(resolved);
+    const stdUri = toStandardFileUri(resolved);
+    const agUri = toAntigravityWorkspaceUri(resolved);
+    const preferredUri = appName === "Antigravity" ? agUri : stdUri;
+    let dirty = false;
+
+    if (!raw.profileAssociations || typeof raw.profileAssociations !== "object") {
+      raw.profileAssociations = {};
+    }
+    if (!raw.profileAssociations.workspaces || typeof raw.profileAssociations.workspaces !== "object") {
+      raw.profileAssociations.workspaces = {};
+    }
+    const existingProfileMatch = Object.keys(raw.profileAssociations.workspaces).some(
+      (uri) => normalizeProjectPathKey(decodeFileUriToPath(uri)) === targetKey
+    );
+    if (!existingProfileMatch) {
+      raw.profileAssociations.workspaces[preferredUri] = "__default__profile__";
+      dirty = true;
+    }
+
+    if (Array.isArray(raw?.openedPathsList?.entries)) {
+      const hasEntry = raw.openedPathsList.entries.some(
+        (entry) => normalizeProjectPathKey(decodeFileUriToPath(entry?.folderUri || "")) === targetKey
+      );
+      if (!hasEntry) {
+        raw.openedPathsList.entries.push({ folderUri: preferredUri });
+        dirty = true;
+      }
+    }
+
+    if (Array.isArray(raw?.backupWorkspaces?.folders)) {
+      const hasFolder = raw.backupWorkspaces.folders.some(
+        (entry) => normalizeProjectPathKey(decodeFileUriToPath(entry?.folderUri || "")) === targetKey
+      );
+      if (!hasFolder) {
+        raw.backupWorkspaces.folders.push({ folderUri: preferredUri });
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      atomicWriteJsonFile(storagePath, raw);
+      return { updated: true, storagePath, uri: preferredUri, path: resolved };
+    }
+    return { updated: false, alreadyPresent: true, storagePath, uri: preferredUri, path: resolved };
+  } catch {
+    return { updated: false, reason: "read_or_write_error" };
+  }
+}
+
+export async function createOrRegisterAgentProject({
+  action = "register",
+  project = "",
+  name = "",
+  path: explicitPath = "",
+  cwd = "",
+  parent_dir = "",
+  git_init,
+  engines,
+  homeDir = os.homedir(),
+  env = process.env,
+  allowedRoots = [],
+  defaultCwd = "",
+  resolveAllowedCwd,
+  registryDir = "",
+  providers = null,
+} = {}) {
+  const mode = String(action || "register").trim().toLowerCase();
+  if (mode !== "create" && mode !== "register") {
+    throw new Error(`Unsupported createOrRegisterAgentProject action '${action}'.`);
+  }
+
+  const rawInput = String(explicitPath || project || name || cwd || "").trim();
+  if (!rawInput) {
+    throw new Error("project, name, or path is required.");
+  }
+
+  const validateAllowed = async (candidate, mustExist) => {
+    if (typeof resolveAllowedCwd === "function") {
+      return await resolveAllowedCwd(candidate, { mustExist });
+    }
+    const resolved = path.resolve(candidate);
+    if (mustExist && !safeStatDir(resolved)) {
+      throw new Error(`Directory does not exist: ${resolved}`);
+    }
+    return resolved;
+  };
+
+  let targetDir = "";
+  let created = false;
+  let gitInitialized = false;
+  let gitInitError = "";
+
+  if (mode === "register") {
+    const lookedLikePath = /[\\/]/.test(rawInput) || /^[a-zA-Z]:/.test(rawInput) || rawInput.startsWith(".") || rawInput.startsWith("~");
+    if (lookedLikePath) {
+      targetDir = await validateAllowed(rawInput, true);
+    } else {
+      const matched = await resolveProjectTarget({
+        project: rawInput,
+        homeDir,
+        env,
+        allowedRoots,
+        resolveAllowedCwd: (cand) => validateAllowed(cand, true),
+      });
+      targetDir = matched.cwd;
+    }
+  } else {
+    const looksLikePath = /[\\/]/.test(rawInput) || /^[a-zA-Z]:/.test(rawInput) || rawInput.startsWith(".") || rawInput.startsWith("~");
+    let candidatePath = "";
+    if (looksLikePath) {
+      candidatePath = await validateAllowed(rawInput, false);
+    } else {
+      if (rawInput === "." || rawInput === ".." || /[\\/]/.test(rawInput)) {
+        throw new Error(`Invalid short project name '${rawInput}'.`);
+      }
+      const parentBase = String(parent_dir || "").trim()
+        ? await validateAllowed(String(parent_dir).trim(), false)
+        : resolveDefaultCreateParent({ homeDir, allowedRoots, defaultCwd });
+      if (isDriveRootPath(parentBase)) {
+        throw new Error(`Refusing to create project directly under drive root '${parentBase}'. Pass an explicit subdirectory.`);
+      }
+      candidatePath = await validateAllowed(path.join(parentBase, rawInput), false);
+    }
+
+    if (isDriveRootPath(candidatePath)) {
+      throw new Error(`Refusing to use filesystem root '${candidatePath}' as a project directory.`);
+    }
+
+    const existedBefore = Boolean(safeStatDir(candidatePath));
+    mkdirSync(candidatePath, { recursive: true });
+    targetDir = resolveExistingDirectory(candidatePath) || candidatePath;
+    created = !existedBefore;
+  }
+
+  const shouldGitInit = git_init !== undefined ? Boolean(git_init) : mode === "create";
+  if (shouldGitInit && !existsSync(path.join(targetDir, ".git"))) {
+    try {
+      await execFileAsync("git", ["init"], {
+        cwd: targetDir,
+        timeout: 10000,
+        windowsHide: true,
+      });
+      gitInitialized = true;
+    } catch (err) {
+      gitInitError = err?.message || String(err);
+    }
+  }
+
+  const allTargetEngines = [
+    "antigravity",
+    "codex",
+    "claude",
+    "dsh",
+    "workbuddy",
+    "gemini",
+    "cursor",
+    "windsurf",
+    "zcode",
+    "opencode",
+  ];
+  const reqList = Array.isArray(engines)
+    ? engines.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+    : [];
+  const wantsAll = reqList.length === 0 || reqList.includes("all");
+  const normalizedRequested = wantsAll
+    ? allTargetEngines
+    : Array.from(
+        new Set(
+          reqList.map((item) => {
+            if (item === "ag") return "antigravity";
+            if (item === "codebuddy" || item === "cbc") return "workbuddy";
+            return item;
+          })
+        )
+      );
+
+  const registeredEngines = [];
+  const skippedEngines = [];
+  const recordedEngineNames = [];
+
+  for (const engine of normalizedRequested) {
+    if (engine === "antigravity") {
+      const agProvider = providers?.get?.("antigravity");
+      if (typeof agProvider?.refreshProbe === "function") {
+        await agProvider.refreshProbe().catch(() => {});
+      }
+      let rpcResult = null;
+      if (typeof agProvider?.registerWorkspace === "function") {
+        rpcResult = await agProvider.registerWorkspace(targetDir).catch(() => null);
+      }
+      const storageResult = ensureIdeStorageProjectRegistered("Antigravity", targetDir, { homeDir, env });
+      if (rpcResult?.ok || storageResult.updated || storageResult.alreadyPresent) {
+        recordedEngineNames.push("antigravity");
+        registeredEngines.push({
+          engine: "antigravity",
+          updated: Boolean(rpcResult?.ok || storageResult.updated),
+          alreadyPresent: Boolean(!rpcResult?.ok && storageResult.alreadyPresent),
+          method: rpcResult?.ok ? (storageResult.updated ? "connectrpc+storage" : "connectrpc") : "storage_json",
+        });
+      } else if (!wantsAll) {
+        skippedEngines.push({ engine: "antigravity", reason: "daemon_offline_and_storage_missing" });
+      } else {
+        skippedEngines.push({ engine: "antigravity", reason: "not_detected" });
+      }
+      continue;
+    }
+
+    if (engine === "codex") {
+      const codexRes = ensureCodexProjectRegistered(targetDir, homeDir);
+      if (codexRes.updated || codexRes.alreadyPresent) {
+        recordedEngineNames.push("codex");
+        registeredEngines.push({ engine: "codex", ...codexRes, method: "global_state+config_toml" });
+      } else {
+        skippedEngines.push({ engine: "codex", reason: codexRes.reason || "config_missing" });
+      }
+      continue;
+    }
+
+    if (engine === "claude") {
+      const claudeRes = ensureClaudeProjectRegistered(targetDir, homeDir);
+      if (claudeRes.updated || claudeRes.alreadyPresent) {
+        recordedEngineNames.push("claude");
+        registeredEngines.push({ engine: "claude", ...claudeRes, method: "claude_json" });
+      } else {
+        skippedEngines.push({ engine: "claude", reason: claudeRes.reason || "config_missing" });
+      }
+      continue;
+    }
+
+    if (engine === "dsh") {
+      const dshProvider = providers?.get?.("dsh");
+      let rpcResult = null;
+      if (typeof dshProvider?.registerWorkspace === "function") {
+        rpcResult = await dshProvider.registerWorkspace(targetDir).catch(() => null);
+      }
+      const diskRes = ensureDshProjectRegistered(targetDir, { homeDir });
+      if (rpcResult?.ok || diskRes.updated || diskRes.alreadyPresent) {
+        recordedEngineNames.push("dsh");
+        registeredEngines.push({
+          engine: "dsh",
+          updated: Boolean(rpcResult?.updated || diskRes.updated),
+          alreadyPresent: Boolean(!rpcResult?.updated && !diskRes.updated && (rpcResult?.alreadyPresent || diskRes.alreadyPresent)),
+          workspaceId: rpcResult?.workspaceId || diskRes.workspaceId || "",
+          method: rpcResult?.ok ? (diskRes.updated || diskRes.alreadyPresent ? "rpc+workspace_json" : "rpc") : "workspace_json",
+        });
+      } else {
+        skippedEngines.push({ engine: "dsh", reason: diskRes.reason || "not_detected" });
+      }
+      continue;
+    }
+
+    if (engine === "workbuddy") {
+      const wbRes = ensureWorkBuddyProjectRegistered(targetDir, { homeDir });
+      if (wbRes.updated || wbRes.alreadyPresent) {
+        recordedEngineNames.push("workbuddy");
+        registeredEngines.push({ engine: "workbuddy", ...wbRes, method: "sqlite_workspaces" });
+      } else {
+        skippedEngines.push({ engine: "workbuddy", reason: wbRes.reason || "db_missing" });
+      }
+      continue;
+    }
+
+    if (engine === "gemini") {
+      const gemRes = ensureGeminiProjectRegistered(targetDir, { homeDir });
+      if (gemRes.updated || gemRes.alreadyPresent) {
+        recordedEngineNames.push("gemini");
+        registeredEngines.push({ engine: "gemini", ...gemRes, method: "gemini_project_root" });
+      } else {
+        skippedEngines.push({ engine: "gemini", reason: gemRes.reason || "gemini_missing" });
+      }
+      continue;
+    }
+
+    if (engine === "cursor" || engine === "windsurf") {
+      const appName = engine === "cursor" ? "Cursor" : "Windsurf";
+      const ideRes = ensureIdeStorageProjectRegistered(appName, targetDir, {
+        homeDir,
+        env,
+        createIfBaseExists: true,
+      });
+      if (ideRes.updated || ideRes.alreadyPresent) {
+        recordedEngineNames.push(engine);
+        registeredEngines.push({ engine, ...ideRes, method: "storage_json" });
+      } else {
+        skippedEngines.push({ engine, reason: ideRes.reason || "config_missing" });
+      }
+      continue;
+    }
+
+    if (engine === "zcode" || engine === "opencode") {
+      const existsEngineDir =
+        engine === "zcode"
+          ? existsSync(path.join(homeDir, ".zcode"))
+          : existsSync(path.join(homeDir, ".local", "share", "opencode")) ||
+            existsSync(path.join(homeDir, ".config", "opencode")) ||
+            Boolean(providers?.get?.("opencode")?.probe?.()?.installed);
+      if (existsEngineDir || !wantsAll) {
+        recordedEngineNames.push(engine);
+        registeredEngines.push({ engine, updated: true, method: "localmcp_registry" });
+      } else {
+        skippedEngines.push({ engine, reason: "config_missing" });
+      }
+      continue;
+    }
+
+    skippedEngines.push({ engine, reason: "unsupported_engine" });
+  }
+
+  recordProjectInLocalRegistry(
+    {
+      name: path.basename(targetDir) || targetDir,
+      path: targetDir,
+      engines: recordedEngineNames,
+      gitInit: gitInitialized || existsSync(path.join(targetDir, ".git")),
+    },
+    { registryDir, env, homeDir }
+  );
+
+  const discovered = discoverAgentProjects({
+    homeDir,
+    env,
+    allowedRoots,
+    includeNonGitRootChildren: true,
+    registryDir,
+  });
+  const targetKey = normalizeProjectPathKey(targetDir);
+  const projectSummary = discovered.find((p) => normalizeProjectPathKey(p.path) === targetKey) || {
+    name: path.basename(targetDir) || targetDir,
+    path: targetDir,
+    engines: recordedEngineNames.sort(),
+    sources: ["localmcp_registry"],
+    sessionCount: 0,
+    inAllowedRoots: true,
+  };
+
+  return {
+    ok: true,
+    action: mode,
+    created,
+    gitInitialized,
+    ...(gitInitError ? { gitInitError } : {}),
+    project: projectSummary,
+    registeredEngines,
+    skippedEngines,
+  };
 }
