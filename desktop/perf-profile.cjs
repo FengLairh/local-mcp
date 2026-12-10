@@ -33,6 +33,32 @@ function normalizeLiteUiMode(raw) {
   return "auto";
 }
 
+function normalizeWindowBounds(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const width = Math.round(Number(raw.width));
+  const height = Math.round(Number(raw.height));
+  if (!Number.isFinite(width) || !Number.isFinite(height)) return null;
+  if (width < 800 || height < 500 || width > 7680 || height > 4320) return null;
+  const x = Number.isFinite(Number(raw.x)) ? Math.round(Number(raw.x)) : null;
+  const y = Number.isFinite(Number(raw.y)) ? Math.round(Number(raw.y)) : null;
+  if (x === null || y === null) {
+    return { width, height };
+  }
+  if (x < -7680 || x > 7680 || y < -4320 || y > 4320) {
+    return { width, height };
+  }
+  return { x, y, width, height };
+}
+
+function computeAdaptiveZoomFactor(contentWidth, contentHeight) {
+  const w = Number(contentWidth) || 0;
+  const h = Number(contentHeight) || 0;
+  if (w < 1360 || h < 760) return 1;
+  const raw = Math.min(w / 1480, h / 820);
+  const quantized = Math.round(raw * 20) / 20;
+  return Math.max(1, Math.min(1.45, Number(quantized.toFixed(2))));
+}
+
 function getGpuFallbackStatePath(userDataDir) {
   if (!userDataDir) return "";
   return path.join(userDataDir, "gpu-fallback-state.json");
@@ -266,10 +292,12 @@ module.exports = {
   LOW_SPEC_MAX_MEM_GB,
   applyChromiumStartupSwitches,
   clearGpuCrashState,
+  computeAdaptiveZoomFactor,
   detectHardwareProfile,
   getGpuFallbackStatePath,
   isSoftwareCompositingStatus,
   normalizeLiteUiMode,
+  normalizeWindowBounds,
   readGpuFallbackState,
   reclaimMemoryAfterWindowClosed,
   recordGpuCrash,

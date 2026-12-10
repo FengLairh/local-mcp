@@ -10216,12 +10216,40 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   assert.equal(rm.getSnapshot().performance.liteEffective, true);
   await rm.dispose();
 
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(880, 560), 1);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(1280, 760), 1);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(1920, 1032), 1.25);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(2048, 1104), 1.35);
+  assert.equal(perfProfile.computeAdaptiveZoomFactor(2560, 1392), 1.45);
+  assert.deepEqual(perfProfile.normalizeWindowBounds({ x: 100.4, y: 50.6, width: 1024, height: 700 }), {
+    x: 100,
+    y: 51,
+    width: 1024,
+    height: 700,
+  });
+  assert.equal(perfProfile.normalizeWindowBounds({ x: 0, y: 0, width: 300, height: 200 }), null);
+
+  const winStateDir = await temporary(t);
+  const rmWin = new RuntimeManager(root, { bundledAppDir: root, dataDir: winStateDir, mode: "dev" });
+  rmWin.saveSettings({
+    windowMaximized: true,
+    windowBounds: { x: 120, y: 80, width: 1100, height: 720 },
+  });
+  await rmWin.dispose();
+  const rmWinReloaded = new RuntimeManager(root, { bundledAppDir: root, dataDir: winStateDir, mode: "dev" });
+  assert.equal(rmWinReloaded.settings.windowMaximized, true);
+  assert.deepEqual(rmWinReloaded.settings.windowBounds, { x: 120, y: 80, width: 1100, height: 720 });
+  await rmWinReloaded.dispose();
+
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
   assert.doesNotMatch(mainSrc, /^\s*app\.disableHardwareAcceleration\(\);/m);
   assert.doesNotMatch(mainSrc, /win\.on\(["']will-move["']/);
   assert.doesNotMatch(mainSrc, /hookWindowMessage\(0x0231/);
   assert.match(mainSrc, /win\.on\(["']maximize["']/);
   assert.match(mainSrc, /win\.on\(["']unmaximize["']/);
+  assert.match(mainSrc, /win\.on\(["']moved["']/);
+  assert.match(mainSrc, /setZoomFactor\(/);
+  assert.match(mainSrc, /persistWindowState/);
   assert.match(perfProfile.DISABLED_CHROMIUM_FEATURES, /CalculateNativeWinOcclusion/);
   assert.match(mainSrc, /titleBarStyle:\s*isMac\s*\?\s*["']hiddenInset["']\s*:\s*["']hidden["']/);
   assert.match(mainSrc, /transparent:\s*false/);
@@ -10242,6 +10270,7 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   const appSrc = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
   assert.match(appSrc, /state\.updateInfo\?\.hasUpdate\s*&&\s*localizedNotes\.length\s*>\s*0/);
   assert.match(appSrc, /function PerfHud/);
+  assert.match(appSrc, /localmcp:perf-pause/);
   assert.doesNotMatch(appSrc, /setProperty\(["']--sx["']/);
 
   const cssSrc = await readFile(path.join(root, "desktop", "renderer-src", "styles.css"), "utf8");

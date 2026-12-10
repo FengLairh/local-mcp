@@ -113,13 +113,14 @@ const SessionClock = React.memo(function SessionClock({ connectedAt }) {
     const el = ref.current;
     if (!el || !connectedAt) return undefined;
     let timer = null;
+    let perfPaused = document.documentElement.classList.contains("perf-paused");
     const sync = () => {
       if (ref.current) {
         ref.current.textContent = formatDuration(connectedAt);
       }
     };
     const start = () => {
-      if (timer) return;
+      if (timer || perfPaused || document.hidden) return;
       sync();
       timer = setInterval(sync, 1000);
     };
@@ -130,15 +131,22 @@ const SessionClock = React.memo(function SessionClock({ connectedAt }) {
       }
     };
     const onVisibility = () => {
-      if (document.hidden) stop();
+      if (document.hidden || perfPaused) stop();
       else start();
     };
-    if (!document.hidden) start();
+    const onPerfPause = (e) => {
+      perfPaused = Boolean(e?.detail?.paused);
+      if (perfPaused) stop();
+      else start();
+    };
+    if (!document.hidden && !perfPaused) start();
     else sync();
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("localmcp:perf-pause", onPerfPause);
     return () => {
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("localmcp:perf-pause", onPerfPause);
     };
   }, [connectedAt]);
 
@@ -224,8 +232,11 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
       rafId = requestAnimationFrame(tick);
     };
 
+    let perfPaused = document.documentElement.classList.contains("perf-paused");
+
     const start = () => {
       if (active && rafId) return;
+      if (document.hidden || perfPaused) return;
       active = true;
       lastFrameTs = 0;
       rafId = requestAnimationFrame(tick);
@@ -242,26 +253,33 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
     };
 
     const onFocus = () => {
-      if (!document.hidden) start();
+      if (!document.hidden && !perfPaused) start();
     };
     const onBlur = () => {
       stop();
     };
     const onVisibility = () => {
-      if (document.hidden) stop();
+      if (document.hidden || perfPaused) stop();
+      else start();
+    };
+    const onPerfPause = (e) => {
+      perfPaused = Boolean(e?.detail?.paused);
+      if (perfPaused) stop();
       else start();
     };
 
-    if (!document.hidden) start();
+    if (!document.hidden && !perfPaused) start();
     window.addEventListener("focus", onFocus);
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("localmcp:perf-pause", onPerfPause);
     return () => {
       stop();
       resetFnRef.current = null;
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("localmcp:perf-pause", onPerfPause);
     };
   }, []);
 
@@ -1419,13 +1437,19 @@ export default function App() {
   useEffect(() => {
     let winFocused = true;
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
+    let winDragging = false;
+    let lastPaused = null;
 
     const applyPause = () => {
-      const paused = !winFocused || !winVisible || document.hidden;
+      const paused = !winFocused || !winVisible || winDragging || document.hidden;
       perfPausedRef.current = paused;
       document.documentElement.classList.toggle("perf-paused", paused);
       if (paused && stageRef.current) {
         stageRef.current.classList.remove("is-tracking");
+      }
+      if (paused !== lastPaused) {
+        lastPaused = paused;
+        window.dispatchEvent(new CustomEvent("localmcp:perf-pause", { detail: { paused } }));
       }
     };
 
@@ -1435,16 +1459,19 @@ export default function App() {
     };
     const onBlur = () => {
       winFocused = false;
+      winDragging = false;
       applyPause();
     };
     const onVisibility = () => {
       winVisible = !document.hidden;
+      if (document.hidden) winDragging = false;
       applyPause();
     };
     const offActivity = api?.onWindowActivity?.((act) => {
       if (!act || typeof act !== "object") return;
       if (typeof act.focused === "boolean") winFocused = act.focused;
       if (typeof act.visible === "boolean") winVisible = act.visible;
+      if (typeof act.dragging === "boolean") winDragging = act.dragging;
       if (typeof act.maximized === "boolean") setIsMaximized(act.maximized);
       applyPause();
     });

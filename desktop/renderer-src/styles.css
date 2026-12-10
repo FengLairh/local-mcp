@@ -98,6 +98,7 @@
   --font-sans: "Chakra Petch", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --font-mono: "Chakra Petch", "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
 
+  --hg-titlebar-h: 40px;
   --hg-rail-w: 168px;
   --hg-core-size: 268px;
   --hg-disc-size: 182px;
@@ -115,19 +116,20 @@
 
 @media (min-width: 1120px) and (min-height: 660px) {
   :root {
-    --hg-rail-w: clamp(184px, 13.5vw, 232px);
-    --hg-core-size: clamp(296px, min(28vw, 46vh), 432px);
+    --hg-titlebar-h: 38px;
+    --hg-rail-w: clamp(180px, 13.5vw, 212px);
+    --hg-core-size: clamp(296px, min(27vw, 45vh), 388px);
     --hg-disc-size: calc(var(--hg-core-size) * 0.679);
     --hg-ripple-size: calc(var(--hg-core-size) * 0.716);
-    --hg-connect-panel-w: clamp(396px, 31vw, 560px);
-    --hg-connect-gap: clamp(44px, 5.5vw, 96px);
-    --hg-connect-pad-x: clamp(18px, 1.5vw, 24px);
-    --hg-connect-pad-y: clamp(12px, 1.1vw, 18px);
-    --hg-core-clock-size: clamp(26px, 2.2vw, 36px);
-    --hg-core-title-size: clamp(17px, 1.35vw, 22px);
-    --hg-core-hint-size: clamp(13.5px, 0.9vw, 15px);
-    --hg-core-icon-size: clamp(28px, 2.2vw, 38px);
-    --hg-page-pad: clamp(24px, 2.4vw, 40px);
+    --hg-connect-panel-w: clamp(388px, 30vw, 456px);
+    --hg-connect-gap: clamp(40px, 4.5vw, 72px);
+    --hg-connect-pad-x: clamp(16px, 1.3vw, 20px);
+    --hg-connect-pad-y: clamp(10px, 0.9vw, 14px);
+    --hg-core-clock-size: clamp(26px, 2.0vw, 33px);
+    --hg-core-title-size: clamp(17px, 1.25vw, 20px);
+    --hg-core-hint-size: clamp(13px, 0.88vw, 14.5px);
+    --hg-core-icon-size: clamp(28px, 2.0vw, 34px);
+    --hg-page-pad: clamp(24px, 2.2vw, 34px);
   }
 }
 
@@ -215,7 +217,7 @@
   position: relative;
   z-index: 30;
   order: -1;
-  height: 40px;
+  height: var(--hg-titlebar-h);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -307,7 +309,7 @@
 
 .hg-page-flow > * {
   width: 100%;
-  max-width: 1120px;
+  max-width: 960px;
   margin-inline: auto;
 }
 
@@ -317,7 +319,7 @@
 
 .hg-page-flow-wide > * {
   width: 100%;
-  max-width: 1380px;
+  max-width: 1180px;
   margin-inline: auto;
 }
 
@@ -900,8 +902,14 @@ html.perf-paused .hg-ring-vernier,
 html.perf-paused .hg-eq-bar,
 html.perf-paused .hg-ripple-ring,
 html.perf-paused .hg-signal-ring,
-html.perf-paused .hg-core-disc {
+html.perf-paused .hg-core-disc,
+html.perf-paused .hg-view-enter {
   animation-play-state: paused !important;
+}
+
+html.perf-paused .hg-ring-caliper,
+html.perf-paused .hg-panel {
+  transition: none !important;
 }
 
 html.perf-paused .hg-crosshair-x,

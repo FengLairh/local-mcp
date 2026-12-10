@@ -33,6 +33,7 @@ const {
 const {
   detectHardwareProfile,
   normalizeLiteUiMode,
+  normalizeWindowBounds,
   resolveEffectiveLiteMode,
 } = require("./perf-profile.cjs");
 const {
@@ -1715,6 +1716,8 @@ class RuntimeManager extends EventEmitter {
       onboardingDismissed: false,
       copySecurityAcked: false,
       trayLightweightNotified: false,
+      windowMaximized: false,
+      windowBounds: null,
       permissions: {
         ALLOW_WRITES: seed.ALLOW_WRITES !== undefined ? seed.ALLOW_WRITES === "1" : true,
         ALLOW_SHELL: seed.ALLOW_SHELL !== undefined ? seed.ALLOW_SHELL === "1" : true,
@@ -1783,6 +1786,8 @@ class RuntimeManager extends EventEmitter {
           ...defaults,
           ...saved,
           liteUiMode: normalizeLiteUiMode(saved.liteUiMode),
+          windowMaximized: Boolean(saved.windowMaximized),
+          windowBounds: normalizeWindowBounds(saved.windowBounds),
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
           autoConnect: Boolean(saved.autoConnect),
           autoUpdate: saved.autoUpdate !== false,
@@ -1958,10 +1963,14 @@ class RuntimeManager extends EventEmitter {
       "onboardingDismissed",
       "copySecurityAcked",
       "trayLightweightNotified",
+      "windowMaximized",
     ]) {
       if (has(boolKey)) {
         next[boolKey] = Boolean(diskObj[boolKey]);
       }
+    }
+    if (has("windowBounds")) {
+      next.windowBounds = normalizeWindowBounds(diskObj.windowBounds);
     }
     if (has("persistedSecretKey")) {
       const key = String(diskObj.persistedSecretKey || "").trim();
@@ -2093,6 +2102,12 @@ class RuntimeManager extends EventEmitter {
     }
     if (rest.liteUiMode !== undefined) {
       rest.liteUiMode = normalizeLiteUiMode(rest.liteUiMode);
+    }
+    if (rest.windowMaximized !== undefined) {
+      rest.windowMaximized = Boolean(rest.windowMaximized);
+    }
+    if (rest.windowBounds !== undefined) {
+      rest.windowBounds = normalizeWindowBounds(rest.windowBounds);
     }
     const languageChanged = rest.language !== undefined && rest.language !== this.settings.language;
     if (rest.cfAuthHostname !== undefined) {

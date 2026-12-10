@@ -73,7 +73,9 @@ const { migrateLegacyUserData } = require("./migration.cjs");
 const {
   applyChromiumStartupSwitches,
   clearGpuCrashState,
+  computeAdaptiveZoomFactor,
   detectHardwareProfile,
+  normalizeWindowBounds,
   reclaimMemoryAfterWindowClosed,
   recordGpuCrash,
 } = require("./perf-profile.cjs");
@@ -182,7 +184,9 @@ class McpDesktopApplication {
     this.macDmgPromptShown = false;
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
-    this.winActivity = { focused: false, visible: false, maximized: false };
+    this.winDragEndTimer = null;
+    this.lastNormalBounds = null;
+    this.winActivity = { focused: false, visible: false, maximized: false, dragging: false };
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
     this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
     const paths = resolveRuntimePaths();
@@ -265,7 +269,8 @@ class McpDesktopApplication {
     if (
       next.focused === this.winActivity.focused &&
       next.visible === this.winActivity.visible &&
-      next.maximized === this.winActivity.maximized
+      next.maximized === this.winActivity.maximized &&
+      next.dragging === this.winActivity.dragging
     ) {
       return;
     }
@@ -275,6 +280,94 @@ class McpDesktopApplication {
         this.win.webContents.send("mcp-desktop:window-activity", next);
       } catch {}
     }
+  }
+
+  resolveInitialWindowState() {
+    const savedMaximized = Boolean(this.runtime.settings?.windowMaximized);
+    const savedBounds = normalizeWindowBounds(this.runtime.settings?.windowBounds);
+    let validBounds = null;
+    let targetDisplay = null;
+    try {
+      const displays = screen.getAllDisplays() || [];
+      if (savedBounds && Number.isFinite(savedBounds.x) && Number.isFinite(savedBounds.y)) {
+        for (const d of displays) {
+          const wa = d?.workArea;
+          if (!wa) continue;
+          const overlapW = Math.min(savedBounds.x + savedBounds.width, wa.x + wa.width) - Math.max(savedBounds.x, wa.x);
+          const overlapH = Math.min(savedBounds.y + savedBounds.height, wa.y + wa.height) - Math.max(savedBounds.y, wa.y);
+          if (overlapW >= 120 && overlapH >= 80) {
+            validBounds = savedBounds;
+            targetDisplay = d;
+            break;
+          }
+        }
+      } else if (savedBounds) {
+        validBounds = { width: savedBounds.width, height: savedBounds.height };
+      }
+      if (!targetDisplay) {
+        targetDisplay = screen.getPrimaryDisplay?.() || displays[0] || null;
+      }
+    } catch {
+      if (savedBounds) {
+        validBounds = { width: savedBounds.width, height: savedBounds.height };
+      }
+    }
+    return {
+      maximized: savedMaximized,
+      bounds: validBounds,
+      targetDisplay,
+    };
+  }
+
+  persistWindowState(win = this.win) {
+    if (!win || win.isDestroyed() || IS_SMOKE_TEST) return;
+    try {
+      const maximized = Boolean(win.isMaximized());
+      const minimized = Boolean(win.isMinimized());
+      const rawNormal =
+        typeof win.getNormalBounds === "function"
+          ? win.getNormalBounds()
+          : !maximized && !minimized
+          ? win.getBounds()
+          : null;
+      const nextBounds = normalizeWindowBounds(rawNormal) || this.lastNormalBounds || null;
+      if (nextBounds) {
+        this.lastNormalBounds = nextBounds;
+      }
+      const curBounds = normalizeWindowBounds(this.runtime.settings?.windowBounds);
+      const curMax = Boolean(this.runtime.settings?.windowMaximized);
+      const boundsSame =
+        (curBounds === null && nextBounds === null) ||
+        (curBounds &&
+          nextBounds &&
+          curBounds.x === nextBounds.x &&
+          curBounds.y === nextBounds.y &&
+          curBounds.width === nextBounds.width &&
+          curBounds.height === nextBounds.height);
+      if (boundsSame && curMax === maximized) return;
+      this.runtime.saveSettings({
+        windowBounds: nextBounds,
+        windowMaximized: maximized,
+      });
+    } catch {}
+  }
+
+  syncAdaptiveZoom(win = this.win, overrideSize = null) {
+    if (!win || win.isDestroyed() || IS_SMOKE_TEST) return;
+    try {
+      let w = Number(overrideSize?.width) || 0;
+      let h = Number(overrideSize?.height) || 0;
+      if (w <= 0 || h <= 0) {
+        const cb = win.getContentBounds();
+        w = cb?.width || 0;
+        h = cb?.height || 0;
+      }
+      const target = computeAdaptiveZoomFactor(w, h);
+      const current = Number(win.webContents.getZoomFactor?.() || 1);
+      if (Math.abs(current - target) >= 0.005) {
+        win.webContents.setZoomFactor(target);
+      }
+    } catch {}
   }
 
   cancelTrayMemoryReclaim() {
@@ -697,15 +790,26 @@ class McpDesktopApplication {
 
   createMainWindow({ forceShow = false } = {}) {
     this.cancelTrayMemoryReclaim();
+    clearTimeout(this.winDragEndTimer);
+    this.winDragEndTimer = null;
     const silent = !forceShow && (IS_SILENT_LAUNCH || Boolean(this.runtime.settings.silentStartup));
     const dark = this.isEffectiveDark();
     const isMac = process.platform === "darwin";
+    const initialWinState = this.resolveInitialWindowState();
+    const initBounds = initialWinState.bounds;
+    const shouldStartMaximized = Boolean(initialWinState.maximized);
+    if (initBounds) {
+      this.lastNormalBounds = initBounds;
+    }
 
     const win = new BrowserWindow({
       title: APP_WINDOW_TITLE,
       icon: this.appIcon,
-      width: 880,
-      height: 560,
+      width: initBounds?.width || 880,
+      height: initBounds?.height || 560,
+      ...(Number.isFinite(initBounds?.x) && Number.isFinite(initBounds?.y)
+        ? { x: initBounds.x, y: initBounds.y }
+        : {}),
       minWidth: 800,
       minHeight: 500,
       show: false,
@@ -730,14 +834,74 @@ class McpDesktopApplication {
       },
     });
     this.win = win;
-    this.winActivity = { focused: false, visible: false, maximized: false };
+    this.winActivity = {
+      focused: false,
+      visible: false,
+      maximized: shouldStartMaximized,
+      dragging: false,
+    };
+
+    const markDragActive = () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      if (!this.winActivity.dragging) {
+        this.emitWindowActivity({ dragging: true });
+      }
+      clearTimeout(this.winDragEndTimer);
+      this.winDragEndTimer = setTimeout(() => {
+        this.winDragEndTimer = null;
+        if (this.win === win && !win.isDestroyed()) {
+          this.emitWindowActivity({ dragging: false });
+        }
+      }, 180);
+      this.winDragEndTimer.unref?.();
+    };
+
+    win.on("move", markDragActive);
+    win.on("resize", markDragActive);
+
+    win.on("moved", () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      clearTimeout(this.winDragEndTimer);
+      this.winDragEndTimer = null;
+      this.emitWindowActivity({ dragging: false });
+      this.persistWindowState(win);
+    });
+
+    win.on("resized", () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      clearTimeout(this.winDragEndTimer);
+      this.winDragEndTimer = null;
+      this.emitWindowActivity({ dragging: false });
+      this.syncAdaptiveZoom(win);
+      this.persistWindowState(win);
+    });
 
     win.on("maximize", () => {
-      this.emitWindowActivity({ maximized: true });
+      if (this.win !== win || win.isDestroyed()) return;
+      clearTimeout(this.winDragEndTimer);
+      this.winDragEndTimer = null;
+      this.emitWindowActivity({ maximized: true, dragging: false });
+      this.syncAdaptiveZoom(win);
+      this.persistWindowState(win);
     });
 
     win.on("unmaximize", () => {
-      this.emitWindowActivity({ maximized: false });
+      if (this.win !== win || win.isDestroyed()) return;
+      clearTimeout(this.winDragEndTimer);
+      this.winDragEndTimer = null;
+      this.emitWindowActivity({ maximized: false, dragging: false });
+      this.syncAdaptiveZoom(win);
+      this.persistWindowState(win);
+    });
+
+    win.on("enter-full-screen", () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      this.syncAdaptiveZoom(win);
+    });
+
+    win.on("leave-full-screen", () => {
+      if (this.win !== win || win.isDestroyed()) return;
+      this.syncAdaptiveZoom(win);
     });
 
     win.once("ready-to-show", () => {
@@ -759,8 +923,20 @@ class McpDesktopApplication {
             try { app.focus({ steal: true }); } catch {}
           }
         }
-        win.show();
+        if (shouldStartMaximized) {
+          win.maximize();
+          if (!win.isVisible()) win.show();
+        } else {
+          win.show();
+        }
         win.focus();
+        this.syncAdaptiveZoom(win);
+        this.emitWindowActivity({
+          focused: win.isFocused(),
+          visible: win.isVisible(),
+          maximized: win.isMaximized(),
+          dragging: false,
+        });
       } else if (process.platform === "darwin" && silent) {
         app.dock?.hide();
       }
@@ -774,6 +950,7 @@ class McpDesktopApplication {
     });
 
     win.on("close", (event) => {
+      this.persistWindowState(win);
       if (this.quitting) return;
       const lightweight = this.runtime.settings.lightweightModeOnClose !== false;
       if (lightweight) {
@@ -818,40 +995,50 @@ class McpDesktopApplication {
     });
 
     win.on("blur", () => {
-      this.emitWindowActivity({ focused: false });
+      this.emitWindowActivity({ focused: false, dragging: false });
     });
 
     win.on("show", () => {
-      this.emitWindowActivity({ visible: true });
+      this.emitWindowActivity({ visible: true, maximized: win.isMaximized() });
+      this.syncAdaptiveZoom(win);
       this.runtime?.syncSettingsFromDiskIfChanged?.({ emit: true });
     });
 
     win.on("hide", () => {
-      this.emitWindowActivity({ visible: false, focused: false });
+      this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
 
     win.on("minimize", () => {
-      this.emitWindowActivity({ visible: false, focused: false });
+      this.emitWindowActivity({ visible: false, focused: false, dragging: false });
     });
 
     win.on("restore", () => {
-      this.emitWindowActivity({ visible: true, maximized: win.isMaximized() });
+      this.emitWindowActivity({ visible: true, maximized: win.isMaximized(), dragging: false });
+      this.syncAdaptiveZoom(win);
     });
 
     win.on("closed", () => {
+      clearTimeout(this.winDragEndTimer);
+      this.winDragEndTimer = null;
       if (this.win === win) {
         this.win = null;
       }
-      this.winActivity = { focused: false, visible: false, maximized: false };
+      this.winActivity = { focused: false, visible: false, maximized: false, dragging: false };
       this.scheduleTrayMemoryReclaim();
     });
 
     win.webContents.on("did-finish-load", () => {
       if (this.win !== win || win.isDestroyed()) return;
+      const preZoomSize =
+        shouldStartMaximized && !win.isMaximized() && initialWinState.targetDisplay?.workArea
+          ? initialWinState.targetDisplay.workArea
+          : null;
+      this.syncAdaptiveZoom(win, preZoomSize);
       this.emitWindowActivity({
         focused: win.isFocused(),
         visible: win.isVisible(),
-        maximized: win.isMaximized(),
+        maximized: shouldStartMaximized || win.isMaximized(),
+        dragging: false,
       });
     });
 
@@ -1995,6 +2182,7 @@ if (gotSingleInstanceLock) {
       desktopApp.disposedDone = true;
       desktopApp.cancelTrayMemoryReclaim?.();
       clearTimeout(desktopApp.gpuHealthyTimer);
+      clearTimeout(desktopApp.winDragEndTimer);
       desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
       void desktopApp.runtime.dispose().finally(() => {
