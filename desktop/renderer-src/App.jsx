@@ -103,7 +103,9 @@ function sanitizeCfPrefixInput(raw, maxLength = CF_PREFIX_MAX_LENGTH) {
 
 function formatDuration(isoStart) {
   if (!isoStart) return "00:00";
-  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(isoStart).getTime()) / 1000));
+  const startMs = new Date(isoStart).getTime();
+  if (!Number.isFinite(startMs)) return "00:00";
+  const diffSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
   const hrs = Math.floor(diffSec / 3600);
   const mins = String(Math.floor((diffSec % 3600) / 60)).padStart(2, "0");
   const secs = String(diffSec % 60).padStart(2, "0");
@@ -116,34 +118,59 @@ const SessionClock = React.memo(function SessionClock({ connectedAt }) {
   useEffect(() => {
     const el = ref.current;
     if (!el || !connectedAt) return undefined;
+    const startMs = new Date(connectedAt).getTime();
+    if (!Number.isFinite(startMs)) {
+      el.textContent = "00:00";
+      return undefined;
+    }
     let timer = null;
-    let perfPaused = document.documentElement.classList.contains("perf-paused");
+    let winVisible = !document.documentElement.classList.contains("perf-hidden");
+    let lastText = el.textContent || "";
     const sync = () => {
-      if (ref.current) {
-        ref.current.textContent = formatDuration(connectedAt);
+      if (!ref.current) return;
+      const nextText = formatDuration(connectedAt);
+      if (nextText !== lastText) {
+        lastText = nextText;
+        ref.current.textContent = nextText;
       }
-    };
-    const start = () => {
-      if (timer || perfPaused || document.hidden) return;
-      sync();
-      timer = setInterval(sync, 1000);
     };
     const stop = () => {
       if (timer) {
-        clearInterval(timer);
+        clearTimeout(timer);
         timer = null;
       }
     };
+    const scheduleNext = () => {
+      stop();
+      if (!winVisible || document.hidden) return;
+      const elapsedMs = Math.max(0, Date.now() - startMs);
+      const delay = Math.max(50, 1000 - (elapsedMs % 1000) + 15);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!winVisible || document.hidden) return;
+        sync();
+        scheduleNext();
+      }, delay);
+    };
+    const start = () => {
+      if (timer || !winVisible || document.hidden) return;
+      sync();
+      scheduleNext();
+    };
     const onVisibility = () => {
-      if (document.hidden || perfPaused) stop();
+      if (document.hidden || !winVisible) stop();
       else start();
     };
     const onPerfPause = (e) => {
-      perfPaused = Boolean(e?.detail?.paused);
-      if (perfPaused) stop();
+      if (typeof e?.detail?.visible === "boolean") {
+        winVisible = e.detail.visible;
+      } else {
+        winVisible = !document.documentElement.classList.contains("perf-hidden");
+      }
+      if (!winVisible || document.hidden) stop();
       else start();
     };
-    if (!document.hidden && !perfPaused) start();
+    if (!document.hidden && winVisible) start();
     else sync();
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("localmcp:perf-pause", onPerfPause);
@@ -1457,21 +1484,32 @@ export default function App() {
   }, [liteEffective]);
 
   useEffect(() => {
-    let winFocused = true;
+    let winFocused =
+      typeof document !== "undefined" && typeof document.hasFocus === "function"
+        ? document.hasFocus()
+        : true;
     let winVisible = typeof document !== "undefined" ? !document.hidden : true;
     let winDragging = false;
     let lastPaused = null;
+    let lastVisible = null;
 
     const applyPause = () => {
-      const paused = !winFocused || !winVisible || winDragging || document.hidden;
+      const visible = winVisible && !document.hidden;
+      const paused = !winFocused || !visible || winDragging;
       perfPausedRef.current = paused;
       document.documentElement.classList.toggle("perf-paused", paused);
+      document.documentElement.classList.toggle("perf-hidden", !visible);
       if (paused && stageRef.current) {
         stageRef.current.classList.remove("is-tracking");
       }
-      if (paused !== lastPaused) {
+      if (paused !== lastPaused || visible !== lastVisible) {
         lastPaused = paused;
-        window.dispatchEvent(new CustomEvent("localmcp:perf-pause", { detail: { paused } }));
+        lastVisible = visible;
+        window.dispatchEvent(
+          new CustomEvent("localmcp:perf-pause", {
+            detail: { paused, visible, focused: winFocused, dragging: winDragging },
+          })
+        );
       }
     };
 

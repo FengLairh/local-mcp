@@ -10056,6 +10056,12 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   assert.match(appSrc, /state\.updateInfo\?\.hasUpdate\s*&&\s*localizedNotes\.length\s*>\s*0/);
   assert.match(appSrc, /function PerfHud/);
   assert.match(appSrc, /localmcp:perf-pause/);
+  assert.match(appSrc, /classList\.toggle\(["']perf-hidden["'],\s*!visible\)/);
+  const sessionClockBlock = appSrc.match(/const SessionClock = React\.memo\([\s\S]*?\n\}\);/)?.[0] || "";
+  assert.ok(sessionClockBlock.length > 0, "SessionClock definition should exist");
+  assert.match(sessionClockBlock, /perf-hidden/);
+  assert.match(sessionClockBlock, /e\?\.detail\?\.visible/);
+  assert.doesNotMatch(sessionClockBlock, /perf-paused|e\?\.detail\?\.paused/);
   assert.doesNotMatch(appSrc, /setProperty\(["']--sx["']/);
 
   const cssSrc = await readFile(path.join(root, "desktop", "renderer-src", "styles.css"), "utf8");
