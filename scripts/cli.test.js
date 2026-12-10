@@ -128,7 +128,13 @@ test("audit and daemon files rotate at five MiB and replace the previous backup"
 });
 
 test("all seven tunnel modes and SSH-less smart routing order", async () => {
-  const { TUNNEL_PROVIDERS, resolveAutoOrder, hasActiveTunInterface, buildCleanTunnelEnv } = await import("../src/cli/tunnel.js");
+  const {
+    TUNNEL_PROVIDERS,
+    resolveAutoOrder,
+    hasActiveTunInterface,
+    buildCleanTunnelEnv,
+    LOCALHOST_RUN_URL_RE,
+  } = await import("../src/cli/tunnel.js");
   assert.deepEqual(TUNNEL_PROVIDERS, [
     "auto",
     "local",
@@ -162,8 +168,9 @@ test("all seven tunnel modes and SSH-less smart routing order", async () => {
   assert.equal(env.all_proxy, undefined);
   assert.ok(env.NO_PROXY.includes("127.0.0.1"));
 
-  // localhost.run banner admin URL must be excluded while assigned lhr.life URL matches
-  const lhrRe = /https:\/\/(?!(?:admin|www|docs)\.)[a-z0-9.-]+\.(?:lhr\.life|localhost\.run)\b/i;
-  assert.equal("Connect to https://admin.localhost.run to manage".match(lhrRe), null);
-  assert.equal("abc123.lhr.life tunneled: https://abc123.lhr.life".match(lhrRe)?.[0], "https://abc123.lhr.life");
+  // localhost.run banner admin URL must be excluded while assigned single/multi-label lhr.life URLs match
+  assert.equal("Connect to https://admin.localhost.run to manage".match(LOCALHOST_RUN_URL_RE), null);
+  assert.equal("Docs: https://www.localhost.run".match(LOCALHOST_RUN_URL_RE), null);
+  assert.equal("abc123.lhr.life tunneled: https://abc123.lhr.life".match(LOCALHOST_RUN_URL_RE)?.[0], "https://abc123.lhr.life");
+  assert.equal("edge.abc123.lhr.life tunneled: https://edge.abc123.lhr.life".match(LOCALHOST_RUN_URL_RE)?.[0], "https://edge.abc123.lhr.life");
 });

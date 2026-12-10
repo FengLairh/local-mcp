@@ -4195,9 +4195,7 @@ class RuntimeManager extends EventEmitter {
           const childAlive = Boolean(child && child.exitCode === null && child.signalCode === null);
           const childRegistered = Boolean(child?._tunnelRegistered);
           if (consecutiveTunTransportErrors >= 3 && childAlive && childRegistered) {
-            if (!localHealthOk) {
-              localHealthOk = await checkLocalHealth();
-            }
+            localHealthOk = await checkLocalHealth();
             if (localHealthOk) {
               this.writeAppLog(
                 "warn",

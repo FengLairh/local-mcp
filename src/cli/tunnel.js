@@ -187,6 +187,8 @@ function waitForUrl(child, regex, timeoutMs, providerName) {
   });
 }
 
+export const LOCALHOST_RUN_URL_RE = /https:\/\/(?!(?:admin|www|docs)\.)[a-z0-9.-]+\.(?:lhr\.life|localhost\.run)\b/i;
+
 async function startSingleProvider(provider, config, port, homeDir) {
   const tunnelEnv = buildCleanTunnelEnv();
   const knownHostsOpt =
@@ -225,7 +227,7 @@ async function startSingleProvider(provider, config, port, homeDir) {
     );
     const origin = await waitForUrl(
       child,
-      /https:\/\/(?!(?:admin|www|docs)\.)[a-z0-9-]+\.(?:lhr\.life|localhost\.run)\b/i,
+      LOCALHOST_RUN_URL_RE,
       20000,
       "localhost_run",
     );

@@ -8188,6 +8188,8 @@ test("loopback auth allows Bearer secret-key and strict loopback in tunnel mode 
       { "x-forwarded-proto": "https" },
       { "cf-connecting-ip": "198.51.100.1" },
       { "x-forwarded-for": "198.51.100.2" },
+      { "x-real-ip": "198.51.100.3" },
+      { forwarded: "for=198.51.100.4;proto=https" },
     ]) {
       const res = await fetch(`${origin}/mcp`, {
         method: "POST",
@@ -8211,6 +8213,17 @@ test("loopback auth allows Bearer secret-key and strict loopback in tunnel mode 
       body: rpcBody,
     });
     assert.equal(crossSiteOriginRes.status, 403);
+
+    const wrongPortOriginRes = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        origin: "http://127.0.0.1:9999",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: rpcBody,
+    });
+    assert.equal(wrongPortOriginRes.status, 403);
 
     const secFetchCrossSiteRes = await fetch(`${origin}/mcp`, {
       method: "POST",
@@ -8282,6 +8295,36 @@ test("loopback auth allows Bearer secret-key and strict loopback in tunnel mode 
       body: rpcBody,
     });
     assert.equal(frpHttpNoKey.status, 200);
+
+    // 6. cloudflare_auth mode (quickTunnel === false) accepts Bearer secret-key and localhost Host loopback
+    manager.activeProvider = "cloudflare_auth";
+    manager.writeSessionEnvFile(port, manager.sessionSecret, {
+      tunnelMode: "cloudflare_auth",
+      publicMcpUrl: "https://cf-auth.example.invalid/mcp",
+    });
+    await manager.notifyBackendReload(port, manager.sessionSecret);
+
+    const cfAuthBearer = await fetch(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        "x-forwarded-for": "203.0.113.88",
+        authorization: `Bearer ${manager.sessionSecret}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: rpcBody,
+    });
+    assert.equal(cfAuthBearer.status, 200);
+
+    const cfAuthLocalhostNoKey = await fetch(`http://localhost:${port}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: rpcBody,
+    });
+    assert.equal(cfAuthLocalhostNoKey.status, 200);
   } finally {
     await manager.dispose();
   }
@@ -8454,8 +8497,30 @@ test("TUN detection, auto-route port-22 avoidance, proxy env stripping, and veri
       ),
       /fetch failed/
     );
-  } finally {
+
+    // Unhealthy local /health must NOT bypass even with TUN active and tunnel registered
     await new Promise((resolve) => healthServer.close(resolve));
+    await assert.rejects(
+      manager.verifyPublicEndpoint(
+        manager.generation,
+        "https://unhealthy-local.trycloudflare.com/mcp",
+        "secret-123",
+        {
+          tunActive: true,
+          localPort: healthPort,
+          tunnelChild: fakeTunnelChild,
+          probeIntervalMs: 10,
+          maxDurationMs: 120,
+          clientMod: mockResetClientMod,
+          transportMod: mockTransportMod,
+        }
+      ),
+      /fetch failed/
+    );
+  } finally {
+    if (healthServer.listening) {
+      await new Promise((resolve) => healthServer.close(resolve));
+    }
     await manager.dispose();
   }
 });
