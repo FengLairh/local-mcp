@@ -4041,7 +4041,7 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.languageLabel}</span>
-                        <div className="grid h-8 w-[264px] shrink-0 grid-cols-4 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[66px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.lang.auto },
                             { id: "zh", label: UI_COPY.lang.zh },
@@ -4063,7 +4063,7 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.appearanceLabel}</span>
-                        <div className="grid h-8 w-[264px] shrink-0 grid-cols-3 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[66px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.theme.auto },
                             { id: "light", label: UI_COPY.theme.light },
@@ -4097,7 +4097,7 @@ export default function App() {
                             </span>
                           )}
                         </div>
-                        <div className="grid h-8 w-[264px] shrink-0 grid-cols-3 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[66px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: dCopy.settings.liteUiAuto },
                             { id: "on", label: dCopy.settings.liteUiOn },
