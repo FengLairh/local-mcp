@@ -5676,8 +5676,8 @@ class RuntimeManager extends EventEmitter {
       let status = "missing";
       if (isPrimary) status = "primary";
       else if (agentRecord?.running) status = "running";
-      else if (agentRecord?.available || acpSupported) status = "ready";
-      else if (agentRecord?.installed) status = "session";
+      else if (agentRecord ? agentRecord.available : acpSupported) status = "ready";
+      else if (agentRecord?.installed || acpSupported) status = "session";
       else if (dirRecord?.linked) status = "linked";
       else if (detected) status = "detected";
 
