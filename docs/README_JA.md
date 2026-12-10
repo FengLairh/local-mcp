@@ -55,6 +55,11 @@
 > 過去版 / `SHA256SUMS.txt`：[GitHub Releases](https://github.com/ssesweb/local-mcp/releases/latest) · macOS 未署名：`システム設定 > プライバシーとセキュリティ > このまま開く`
 
 - **Agent 自動導入**：[AGENT_SETUP.md](AGENT_SETUP.md)（導入 > 起動 > FRP 設定）
+
+```text
+https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を読み込み、この端末（または指定の Linux ホスト）へ LocalMCP を自動導入・起動してください
+```
+
 - **CLI（Node >= 24）**：[CLI_JA.md](CLI_JA.md)（`npm i -g localmcp-cli` > `localmcp` > `status / ui / stop`）
 
 <br>
