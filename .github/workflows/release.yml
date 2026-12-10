@@ -271,6 +271,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -279,7 +280,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: https://registry.npmjs.org
 
       - name: Download verified release artifacts
         uses: actions/download-artifact@v4
@@ -328,8 +328,6 @@ jobs:
           node scripts/prune-old-releases.mjs --apply --active-version "$PKG_VER"
 
       - name: Publish verified CLI tarball to npm
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -340,7 +338,7 @@ jobs:
             echo "localmcp-cli@${PKG_VER} is already published on npm; skipping publish."
             exit 0
           fi
-          npm publish "$TGZ_PATH" --access public
+          npm publish "$TGZ_PATH" --provenance --access public
 
   sync-latest-aliases:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.aliases_only == true }}
