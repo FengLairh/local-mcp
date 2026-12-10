@@ -25,9 +25,54 @@ Perl-Compatible Regular Expressions
 Copyright (c) 1997-2012 University of Cambridge (BSD 3-Clause License)
 `;
 
-function isValidBinary(filePath) {
+function verifyBinaryHeader(filePath, platform = process.platform, arch = process.arch) {
   try {
-    return Boolean(filePath && fs.existsSync(filePath) && fs.statSync(filePath).size >= MIN_BINARY_BYTES);
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const head = Buffer.alloc(64);
+      const bytesRead = fs.readSync(fd, head, 0, 64, 0);
+      if (bytesRead < 4) return false;
+      if (platform === "win32") {
+        if (head[0] !== 0x4d || head[1] !== 0x5a) return false;
+        const peOff = fs.statSync(filePath).size >= 64 ? head.readUInt32LE(0x3c) : 0;
+        if (peOff > 0 && peOff + 6 <= fs.statSync(filePath).size) {
+          const pe = Buffer.alloc(6);
+          fs.readSync(fd, pe, 0, 6, peOff);
+          if (pe[0] !== 0x50 || pe[1] !== 0x45 || pe[2] !== 0 || pe[3] !== 0) return false;
+          const machine = pe.readUInt16LE(4);
+          const expectedMachine = arch === "arm64" ? 0xaa64 : 0x8664;
+          return machine === expectedMachine;
+        }
+        return true;
+      }
+      if (platform === "darwin") {
+        const magicBE = head.readUInt32BE(0);
+        const magicLE = head.readUInt32LE(0);
+        return (
+          magicBE === 0xfeedfacf ||
+          magicBE === 0xcafebabe ||
+          magicLE === 0xfeedfacf ||
+          magicLE === 0xcafebabe ||
+          magicBE === 0xbebafeca
+        );
+      }
+      return head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function isValidBinary(filePath, platform = process.platform, arch = process.arch) {
+  try {
+    return Boolean(
+      filePath &&
+        fs.existsSync(filePath) &&
+        fs.statSync(filePath).size >= MIN_BINARY_BYTES &&
+        verifyBinaryHeader(filePath, platform, arch)
+    );
   } catch {
     return false;
   }
@@ -70,24 +115,54 @@ async function downloadWithRetry(url, destPath, { attempts = 3, timeoutMs = 9000
   throw new Error(`Failed to download ${url} after ${attempts} attempts: ${lastErr?.message || lastErr}`);
 }
 
+function assertSafeTarEntries(tarCmd, archivePath) {
+  const listing = execFileSync(tarCmd, ["-tf", archivePath], {
+    encoding: "utf8",
+    timeout: 20000,
+    windowsHide: true,
+  });
+  for (const rawLine of String(listing || "").split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (!entry) continue;
+    if (
+      entry.includes("\0") ||
+      entry.startsWith("/") ||
+      entry.startsWith("\\") ||
+      /^[A-Za-z]:/.test(entry)
+    ) {
+      throw new Error(`Unsafe archive entry path rejected: ${entry}`);
+    }
+    const parts = entry.split(/[\\/]+/).filter(Boolean);
+    if (parts.includes("..")) {
+      throw new Error(`Path traversal archive entry rejected: ${entry}`);
+    }
+  }
+}
+
 function extractBinaryFromArchive(archivePath, destBinPath, wantedName) {
   const tempExtract = path.join(path.dirname(destBinPath), `_extract_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`);
   fs.mkdirSync(tempExtract, { recursive: true });
   try {
     const tarCmd = process.platform === "win32" ? "tar.exe" : "tar";
+    assertSafeTarEntries(tarCmd, archivePath);
     execFileSync(tarCmd, ["-xf", archivePath, "-C", tempExtract], {
       timeout: 60000,
       windowsHide: true,
     });
+    const realRoot = fs.realpathSync(tempExtract);
     const wantedLower = wantedName.toLowerCase();
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           const hit = walk(full);
           if (hit) return hit;
-        } else if (entry.name.toLowerCase() === wantedLower) {
-          return full;
+        } else if (entry.isFile() && entry.name.toLowerCase() === wantedLower) {
+          const realFile = fs.realpathSync(full);
+          if (realFile === realRoot || realFile.startsWith(realRoot + path.sep)) {
+            return realFile;
+          }
         }
       }
       return "";
@@ -168,13 +243,13 @@ async function ensureCloudflaredBinary({
   forcePinned = Boolean(process.env.CI) || process.env.RELEASE_FORCE_PINNED_BINS === "1",
 } = {}) {
   const ext = platform === "win32" ? ".exe" : "";
-  if (process.env.CLOUDFLARED_BIN && isValidBinary(process.env.CLOUDFLARED_BIN)) {
+  if (process.env.CLOUDFLARED_BIN && isValidBinary(process.env.CLOUDFLARED_BIN, platform, arch)) {
     return process.env.CLOUDFLARED_BIN;
   }
 
   const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin");
   const cachedPath = path.join(cacheDir, `cloudflared-${CLOUDFLARED_VERSION}-${platform}-${arch}${ext}`);
-  if (isValidBinary(cachedPath)) {
+  if (isValidBinary(cachedPath, platform, arch)) {
     return cachedPath;
   }
 
@@ -185,7 +260,7 @@ async function ensureCloudflaredBinary({
       platform === "darwin" ? "/opt/homebrew/bin/cloudflared" : "",
       platform === "darwin" ? "/usr/local/bin/cloudflared" : "",
     ];
-    const hit = localCandidates.find((p) => isValidBinary(p));
+    const hit = localCandidates.find((p) => isValidBinary(p, platform, arch));
     if (hit) return hit;
   }
 
@@ -206,10 +281,38 @@ async function ensureCloudflaredBinary({
     }
   }
 
-  if (!isValidBinary(cachedPath)) {
+  if (!isValidBinary(cachedPath, platform, arch)) {
     throw new Error(`Invalid cloudflared binary at ${cachedPath}`);
   }
   return cachedPath;
+}
+
+async function verifyReleaseFrpcChecksum(archivePath, filename, version) {
+  const sumsUrl = `https://github.com/fatedier/frp/releases/download/v${version}/frp_sha256_checksums.txt`;
+  const resp = await fetch(sumsUrl, {
+    redirect: "follow",
+    headers: { "User-Agent": "local-mcp-release-builder" },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch official frp SHA256SUMS (${resp.status})`);
+  }
+  const text = await resp.text();
+  let expected = "";
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (m && path.basename(m[2].trim()) === filename) {
+      expected = m[1].toLowerCase();
+      break;
+    }
+  }
+  if (!expected) {
+    throw new Error(`Missing SHA-256 entry for ${filename} in frp_sha256_checksums.txt`);
+  }
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(archivePath)).digest("hex").toLowerCase();
+  if (actual !== expected) {
+    throw new Error(`frpc archive SHA-256 mismatch: expected ${expected}, got ${actual}`);
+  }
 }
 
 async function ensureReleaseFrpcBinary({
@@ -219,19 +322,19 @@ async function ensureReleaseFrpcBinary({
   forcePinned = Boolean(process.env.CI) || process.env.RELEASE_FORCE_PINNED_BINS === "1",
 } = {}) {
   const ext = platform === "win32" ? ".exe" : "";
-  if (process.env.FRPC_BIN && isValidBinary(process.env.FRPC_BIN)) {
+  if (process.env.FRPC_BIN && isValidBinary(process.env.FRPC_BIN, platform, arch)) {
     return process.env.FRPC_BIN;
   }
 
   const cacheDir = path.join(rootDir, ".mcp-artifacts", "release-bin");
   const cachedPath = path.join(cacheDir, `frpc-${FRP_VERSION}-${platform}-${arch}${ext}`);
-  if (isValidBinary(cachedPath)) {
+  if (isValidBinary(cachedPath, platform, arch)) {
     return cachedPath;
   }
 
   if (!forcePinned) {
     const localHit = resolveFrpcBinary({ dataDir: rootDir });
-    if (isValidBinary(localHit)) {
+    if (isValidBinary(localHit, platform, arch)) {
       return localHit;
     }
   }
@@ -241,12 +344,13 @@ async function ensureReleaseFrpcBinary({
   console.log(`[release-bins] Downloading pinned frpc v${FRP_VERSION} (${platform}/${arch})...`);
   await downloadWithRetry(asset.url, archivePath);
   try {
+    await verifyReleaseFrpcChecksum(archivePath, asset.filename, FRP_VERSION);
     extractBinaryFromArchive(archivePath, cachedPath, asset.wantedName);
   } finally {
     fs.rmSync(archivePath, { force: true });
   }
 
-  if (!isValidBinary(cachedPath)) {
+  if (!isValidBinary(cachedPath, platform, arch)) {
     throw new Error(`Invalid frpc binary at ${cachedPath}`);
   }
   return cachedPath;
@@ -303,7 +407,7 @@ async function ensureCuaDriverBinaries({
   fs.mkdirSync(cacheDir, { recursive: true });
 
   const targets = asset.wantedFiles.map((name) => ({ name, full: path.join(cacheDir, name) }));
-  if (targets.every((t) => isValidBinary(t.full))) {
+  if (targets.every((t) => isValidBinary(t.full, platform, arch))) {
     return targets;
   }
 
@@ -313,7 +417,7 @@ async function ensureCuaDriverBinaries({
   try {
     for (const t of targets) {
       extractBinaryFromArchive(archivePath, t.full, t.name);
-      if (!isValidBinary(t.full)) {
+      if (!isValidBinary(t.full, platform, arch)) {
         throw new Error(`Invalid cua-driver binary at ${t.full}`);
       }
     }
@@ -403,4 +507,5 @@ module.exports = {
   getEverythingAssetInfo,
   getFrpAssetInfo,
   resolveWindowsOpenSsh,
+  verifyBinaryHeader,
 };

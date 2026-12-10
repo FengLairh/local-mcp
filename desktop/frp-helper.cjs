@@ -1,6 +1,7 @@
 "use strict";
 
 const { execFileSync } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -253,24 +254,54 @@ function parseSimpleFrpToml(content) {
   return out;
 }
 
+function assertSafeTarEntries(tarCmd, archivePath) {
+  const listing = execFileSync(tarCmd, ["-tf", archivePath], {
+    encoding: "utf8",
+    timeout: 20000,
+    windowsHide: true,
+  });
+  for (const rawLine of String(listing || "").split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (!entry) continue;
+    if (
+      entry.includes("\0") ||
+      entry.startsWith("/") ||
+      entry.startsWith("\\") ||
+      /^[A-Za-z]:/.test(entry)
+    ) {
+      throw new Error(`Unsafe archive entry path rejected: ${entry}`);
+    }
+    const parts = entry.split(/[\\/]+/).filter(Boolean);
+    if (parts.includes("..")) {
+      throw new Error(`Path traversal archive entry rejected: ${entry}`);
+    }
+  }
+}
+
 function extractFrpcFromArchive(archivePath, destBinPath) {
   const tempExtract = path.join(path.dirname(destBinPath), `_frp_extract_${Date.now()}`);
   fs.mkdirSync(tempExtract, { recursive: true });
   try {
     const tarCmd = process.platform === "win32" ? "tar.exe" : "tar";
+    assertSafeTarEntries(tarCmd, archivePath);
     execFileSync(tarCmd, ["-xf", archivePath, "-C", tempExtract], {
       timeout: 30000,
       windowsHide: true,
     });
+    const realRoot = fs.realpathSync(tempExtract);
     const wanted = process.platform === "win32" ? "frpc.exe" : "frpc";
     const walk = (dir) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink()) continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
           const hit = walk(full);
           if (hit) return hit;
-        } else if (entry.name.toLowerCase() === wanted) {
-          return full;
+        } else if (entry.isFile() && entry.name.toLowerCase() === wanted) {
+          const realFile = fs.realpathSync(full);
+          if (realFile === realRoot || realFile.startsWith(realRoot + path.sep)) {
+            return realFile;
+          }
         }
       }
       return "";
@@ -337,6 +368,33 @@ function getFrpReleaseAssetInfo() {
   };
 }
 
+async function verifyFrpcArchiveSha256(archivePath, filename, version) {
+  const sumsUrl = `https://github.com/fatedier/frp/releases/download/v${version}/frp_sha256_checksums.txt`;
+  const resp = await fetch(sumsUrl, {
+    redirect: "follow",
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!resp.ok) {
+    throw new Error(`获取 frpc 官方校验和失败 (HTTP ${resp.status})`);
+  }
+  const text = await resp.text();
+  let expected = "";
+  for (const line of text.split(/\r?\n/)) {
+    const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+    if (m && path.basename(m[2].trim()) === filename) {
+      expected = m[1].toLowerCase();
+      break;
+    }
+  }
+  if (!expected) {
+    throw new Error(`frp_sha256_checksums.txt 中未找到 ${filename} 的校验和`);
+  }
+  const actual = crypto.createHash("sha256").update(fs.readFileSync(archivePath)).digest("hex").toLowerCase();
+  if (actual !== expected) {
+    throw new Error(`frpc 压缩包 SHA-256 校验失败 (expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)})`);
+  }
+}
+
 async function ensureFrpcBinary({ binDir = "", dataDir = "", onProgress } = {}) {
   const existing = resolveFrpcBinary({ binDir, dataDir });
   if (existing) return existing;
@@ -361,6 +419,7 @@ async function ensureFrpcBinary({ binDir = "", dataDir = "", onProgress } = {}) 
   const buf = Buffer.from(await resp.arrayBuffer());
   fs.writeFileSync(archivePath, buf);
   try {
+    await verifyFrpcArchiveSha256(archivePath, asset.filename, FRP_VERSION);
     const extracted = extractFrpcFromArchive(archivePath, destBinPath);
     if (!extracted) {
       throw new Error("解压 frpc 压缩包失败");

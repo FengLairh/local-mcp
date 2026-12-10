@@ -24,9 +24,11 @@ if (-not $expectedHash) {
   throw "Could not find SHA-256 entry for $MsiName in SHA256SUMS.txt."
 }
 
+$tempRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
+if (-not $tempRoot) { throw "Cannot resolve TEMP directory." }
 $hashTag = $expectedHash.Substring(0, 12)
-$partPath = Join-Path $env:TEMP "LocalMCP-win-x64-$hashTag.msi.part"
-$msiPath = Join-Path $env:TEMP "LocalMCP-win-x64-$hashTag.msi"
+$partPath = Join-Path $tempRoot "LocalMCP-win-x64-$hashTag.msi.part"
+$msiPath = Join-Path $tempRoot "LocalMCP-win-x64-$hashTag.msi"
 
 function Download-WithResume {
   param(
@@ -102,14 +104,33 @@ if ($actualHash -ne $expectedHash) {
   throw "SHA-256 verification failed. Expected $expectedHash, got $actualHash."
 }
 
-$running = Get-Process -Name 'LocalMCP' -ErrorAction SilentlyContinue
-if ($running) {
-  Write-Host "[LocalMCP] Closing running LocalMCP instance..."
-  $running | Stop-Process -Force -ErrorAction SilentlyContinue
-  for ($i = 0; $i -lt 20; $i++) {
-    if (-not (Get-Process -Name 'LocalMCP' -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 250
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+if (-not $localAppData) { throw "Cannot resolve LOCALAPPDATA directory." }
+$canonicalDir = Join-Path $localAppData 'Programs\LocalMCP'
+$legacyLowerDir = Join-Path $localAppData 'Programs\local-mcp'
+$installPrefixes = @($canonicalDir, $legacyLowerDir) | ForEach-Object { $_.TrimEnd('\').ToLowerInvariant() + '\' }
+
+foreach ($procName in @('LocalMCP', 'cloudflared', 'frpc', 'Everything', 'cua-driver', 'node')) {
+  Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
+    $procPath = ''
+    try { $procPath = [string]$_.Path } catch {}
+    if ($procPath) {
+      $normProc = $procPath.ToLowerInvariant()
+      if ($installPrefixes | Where-Object { $normProc.StartsWith($_) }) {
+        Write-Host "[LocalMCP] Closing running $procName instance..."
+        Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
   }
+}
+for ($i = 0; $i -lt 20; $i++) {
+  $still = Get-Process -Name 'LocalMCP' -ErrorAction SilentlyContinue | Where-Object {
+    $p = ''
+    try { $p = [string]$_.Path } catch {}
+    $p -and ($installPrefixes | Where-Object { $p.ToLowerInvariant().StartsWith($_) })
+  }
+  if (-not $still) { break }
+  Start-Sleep -Milliseconds 250
 }
 
 Write-Host "[LocalMCP] Installing silently via msiexec..."
@@ -117,9 +138,6 @@ $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msiPath, 'R
 if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
   throw "msiexec installation failed with exit code $($proc.ExitCode)."
 }
-
-$canonicalDir = Join-Path $env:LOCALAPPDATA 'Programs\LocalMCP'
-$legacyLowerDir = Join-Path $env:LOCALAPPDATA 'Programs\local-mcp'
 function Get-AppPkgVer([string]$dir) {
   $pkgPath = Join-Path $dir 'resources\app\package.json'
   if (-not (Test-Path -LiteralPath $pkgPath)) { return [version]'0.0.0' }
@@ -194,11 +212,19 @@ if (Test-Path -LiteralPath $targetExe) {
     }
   } catch {}
 }
-if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and ($canonVer -ge $lowerVer)) {
+if (($installDir -eq $canonicalDir) -and (Test-Path -LiteralPath $legacyLowerDir) -and (Test-Path -LiteralPath (Join-Path $legacyLowerDir 'LocalMCP.exe')) -and ($canonVer -ge $lowerVer)) {
   try {
     Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop
     [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($legacyLowerDir, 'OnlyErrorDialogs', 'SendToRecycleBin')
   } catch {
+    Get-ChildItem -LiteralPath $legacyLowerDir -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+      $_.Attributes -band [IO.FileAttributes]::ReparsePoint
+    } | ForEach-Object {
+      try {
+        if ($_.Attributes -band [IO.FileAttributes]::Directory) { [System.IO.Directory]::Delete($_.FullName, $false) }
+        else { [System.IO.File]::Delete($_.FullName) }
+      } catch {}
+    }
     Remove-Item -LiteralPath $legacyLowerDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

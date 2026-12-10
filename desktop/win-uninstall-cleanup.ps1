@@ -75,8 +75,43 @@ function Test-LocalMcpManagedDir {
 
 function Remove-ReparseDir {
   param([string]$LinkPath)
+  if (-not $LinkPath) { return }
   try {
-    cmd.exe /c "rmdir `"$LinkPath`"" 2>$null | Out-Null
+    $item = Get-Item -LiteralPath $LinkPath -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+    if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+      [System.IO.Directory]::Delete($LinkPath, $false)
+    } else {
+      [System.IO.File]::Delete($LinkPath)
+    }
+  } catch {}
+}
+
+function Remove-SafeDirectoryTree {
+  param(
+    [string]$TargetPath,
+    [string]$ExpectedParent
+  )
+  if (-not $TargetPath -or -not $ExpectedParent) { return }
+  try {
+    $fullTarget = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\')
+    $fullParent = [System.IO.Path]::GetFullPath($ExpectedParent).TrimEnd('\')
+    if (-not $fullTarget.ToLowerInvariant().StartsWith($fullParent.ToLowerInvariant() + '\')) { return }
+    if (-not (Test-Path -LiteralPath $fullTarget)) { return }
+    $rootItem = Get-Item -LiteralPath $fullTarget -Force -ErrorAction SilentlyContinue
+    if (-not $rootItem) { return }
+    if ($rootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      Remove-ReparseDir -LinkPath $fullTarget
+      return
+    }
+    if ($rootItem.PSIsContainer) {
+      Get-ChildItem -LiteralPath $fullTarget -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-SafeDirectoryTree -TargetPath $_.FullName -ExpectedParent $fullTarget
+      }
+      Remove-Item -LiteralPath $fullTarget -Force -ErrorAction SilentlyContinue
+    } else {
+      Remove-Item -LiteralPath $fullTarget -Force -ErrorAction SilentlyContinue
+    }
   } catch {}
 }
 
@@ -135,7 +170,8 @@ if ($homeDir) {
 $appData = [Environment]::GetFolderPath('ApplicationData')
 if ($appData) {
   $dataDir = Join-Path $appData 'local-mcp'
-  if (Test-Path -LiteralPath $dataDir -PathType Container) {
+  $dataItem = Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue
+  if ($dataItem -and $dataItem.PSIsContainer -and -not ($dataItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     $cleanupTargets = @(
       (Join-Path $dataDir '.mcp-artifacts\hot-update'),
       (Join-Path $dataDir '.mcp-artifacts\downloads'),
@@ -146,7 +182,7 @@ if ($appData) {
     )
     foreach ($target in $cleanupTargets) {
       if (Test-Path -LiteralPath $target) {
-        Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-SafeDirectoryTree -TargetPath $target -ExpectedParent $dataDir
       }
     }
   }
