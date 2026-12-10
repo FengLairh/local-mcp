@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "../src/core/require-node24.js";
 import { options, translate, menu, helpText } from "../src/cli/options.js";
 import { readFileSync } from "node:fs";
 import path from "node:path";

@@ -7,11 +7,11 @@
 <p>Zero-Login Tunneling · Millisecond Everything / Spotlight Search · Cua Background Desktop Control · Responsive Mobile Cockpit · Built-in Skill Packs</p>
 
 <p>
-  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="docs/badges/version.svg" alt="version" /></a>
-  <img src="docs/badges/platform.svg" alt="platform" />
+  <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/version.svg" alt="version" /></a>
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/platform.svg" alt="platform" />
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="LICENSE"><img src="docs/badges/license.svg" alt="Apache-2.0 License" /></a>
+  <a href="LICENSE"><img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/license.svg" alt="Apache-2.0 License" /></a>
 </p>
 
 <p>
@@ -35,7 +35,7 @@
 <summary>View macOS Apple Silicon native desktop &amp; menu bar screenshot</summary>
 <br>
 <p align="center">
-  <img src="docs/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS Desktop & Menu Bar" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS Desktop & Menu Bar" />
 </p>
 <p align="center"><sub>macOS · Native Apple Silicon Desktop &amp; Menu Bar App</sub></p>
 </details>
@@ -76,7 +76,7 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 
 ### CLI
 
-On Node.js 20+, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints the responsive mobile / tablet / PC remote cockpit URL).
+Desktop installers already bundle Electron 45.6 (Node 24.23), so no separate Node.js installation is needed. For standalone CLI / `npx localmcp-cli` usage on **Node.js >= 24**, run `npx localmcp-cli` directly (`npx localmcp-cli ui` prints the responsive mobile / tablet / PC remote cockpit URL).
 
 <br>
 
@@ -130,7 +130,7 @@ Type `@` in your cloud chat to pick your linked LocalMCP instance and run guarde
 On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the top of instructions, and syncs auto-localized skills (`~/.agents`, `~/.codex`, `~/.claude`, `~/.cursor`, `~/.dsh`):
 
 - **Files & Millisecond Search**: `list_directory`, `read_file`, `write_file`, `edit_file`, `apply_patch`, `transfer_file`, `search_files` (native Windows Everything IPC reuse + bundled fallback, native Spotlight `mdfind` on macOS)
-- **Shell, Port Preview & Zero-Drop Updates**: `computer_status`, `code_diagnostics`, `run_shell`, `run_powershell`, `run_command`, `expose_port` (SSH-free local port & reverse cloud-sandbox preview over active tunnel), `self_update` (~300ms live hot-swap without dropping active tunnels)
+- **Shell, Port Preview & Zero-Drop Control**: `computer_status`, `code_diagnostics`, `run_shell`, `run_powershell`, `run_command`, `expose_port` (SSH-free local port & reverse cloud-sandbox preview over active tunnel), `self_update` (runtime introspection, auto-update policy control, zero-drop in-place backend reload, and SHA-256 verified full-package silent upgrades)
 - **Background Desktop Control**: `desktop_inspect`, `desktop_act`, `take_screenshot`, `open_target`, `run_applescript` + pointer fallback (Cua accessibility tree inspection & actions without stealing mouse focus)
 - **Multi-Agent Mesh & Skill Packs**: `agent_list`, `agent_register`, `agent_dispatch`, `agent_result`, `agent_notify`, plus auto-localized `localmcp-mesh` and cross-platform `localmcp-calendar` (Windows + macOS)
 
@@ -152,11 +152,11 @@ On connect, LocalMCP prunes tools to the active OS, pins `GUIDE.md` rules to the
       <sub>WeChat Group (LocalMCP)</sub>
     </td>
     <td align="center">
-      <img src="docs/qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
       <sub>QQ Group (801123215)</sub>
     </td>
     <td align="center">
-      <img src="docs/wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
       <sub>Author WeChat (Quiet_Phoenix)</sub>
     </td>
   </tr>

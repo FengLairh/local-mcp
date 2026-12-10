@@ -1,3 +1,4 @@
+import "./core/require-node24.js";
 import { createServer } from "node:http";
 import path from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";

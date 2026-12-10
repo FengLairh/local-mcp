@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
       - name: Check syntax & version consistency
         run: npm run check
       - name: Prepare CLI package
@@ -61,7 +61,7 @@ jobs:
 
   build-windows:
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
-    name: Build & E2E-Verify Windows x64 + Hot-Patch
+    name: Build & E2E-Verify Windows x64 (MSI & Portable)
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -71,7 +71,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
 
       - name: Install dependencies
@@ -84,12 +84,12 @@ jobs:
           npm run check
           npm test
 
-      - name: Build Windows MSI, Portable ZIP, and Hot-Patch Bundle
+      - name: Build Windows MSI and Portable ZIP
         run: npm run desktop:release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Verify Windows artifacts, Hot-Patch boot, Detached Updater & N-1 -> N MSI Upgrade
+      - name: Verify Windows artifacts, Detached Updater & N-1 -> N MSI Upgrade
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,17 +99,12 @@ jobs:
           $setupPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64.msi"
           $zipPath = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable.zip"
           $unpackedDir = Join-Path "dist-release" "LocalMCP-$ver-win-x64-portable"
-          $patchZip = Join-Path "dist-release" "patch-LocalMCP-$ver-app-patch.zip"
-          $patchManifest = Join-Path "dist-release" "patch-manifest.json"
 
           foreach ($p in @($setupPath, $zipPath)) {
             if (-not (Test-Path $p)) { throw "Missing expected artifact: $p" }
             $size = (Get-Item $p).Length
             if ($size -lt 40MB) { throw "Artifact too small ($size bytes): $p" }
             Write-Host "OK: $p ($([math]::Round($size / 1MB, 2)) MB)"
-          }
-          if (-not (Test-Path $patchZip) -or -not (Test-Path $patchManifest)) {
-            throw "Missing hot-patch artifacts: $patchZip or $patchManifest"
           }
 
           $cfBin = Join-Path $unpackedDir "resources\bin\cloudflared.exe"
@@ -153,8 +148,6 @@ jobs:
             --app-dir (Join-Path $unpackedDir "resources\app") `
             --exe (Join-Path $unpackedDir "LocalMCP.exe") `
             --msi $setupPath `
-            --patch-zip $patchZip `
-            --patch-manifest $patchManifest `
             --test-msi-upgrade
 
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
@@ -162,8 +155,6 @@ jobs:
           Copy-Item $zipPath -Destination "release-out/"
           Copy-Item $setupPath -Destination "release-out/LocalMCP-win-x64.msi"
           Copy-Item $zipPath -Destination "release-out/LocalMCP-win-x64-portable.zip"
-          Copy-Item $patchZip -Destination "release-out/"
-          Copy-Item $patchManifest -Destination "release-out/"
           $hashes = Get-FileHash "release-out/*" -Algorithm SHA256
           $hashes | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content "release-out/SHA256SUMS-win.txt" -Encoding UTF8
           Get-Content "release-out/SHA256SUMS-win.txt"
@@ -188,7 +179,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           cache: npm
 
       - name: Install dependencies
@@ -282,7 +273,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: https://registry.npmjs.org
 
       - name: Download verified release artifacts

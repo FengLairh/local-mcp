@@ -19,8 +19,6 @@ function parseArgs(argv) {
     appDir: "",
     exe: "",
     msi: "",
-    patchZip: "",
-    patchManifest: "",
     testMsiUpgrade: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -29,8 +27,6 @@ function parseArgs(argv) {
     else if (a === "--app-dir") opts.appDir = path.resolve(argv[++i]);
     else if (a === "--exe") opts.exe = path.resolve(argv[++i]);
     else if (a === "--msi") opts.msi = path.resolve(argv[++i]);
-    else if (a === "--patch-zip") opts.patchZip = path.resolve(argv[++i]);
-    else if (a === "--patch-manifest") opts.patchManifest = path.resolve(argv[++i]);
     else if (a === "--test-msi-upgrade") opts.testMsiUpgrade = true;
   }
   return opts;
@@ -155,47 +151,24 @@ export async function verifyPackagedServerBoot({ exePath, appDir, expectedVersio
   }
 }
 
-export async function verifyHotPatchE2E({
-  exePath,
-  bundledAppDir,
-  patchZipPath,
-  patchManifestPath,
-  expectedVersion,
-}) {
-  assert.ok(fs.existsSync(patchZipPath), `Missing patch zip: ${patchZipPath}`);
-  assert.ok(fs.existsSync(patchManifestPath), `Missing patch manifest: ${patchManifestPath}`);
-
-  const zipBuffer = fs.readFileSync(patchZipPath);
-  const actualSha = createHash("sha256").update(zipBuffer).digest("hex");
-  const manifest = JSON.parse(fs.readFileSync(patchManifestPath, "utf8"));
-  assert.equal(manifest.version, expectedVersion, "patch-manifest version mismatch");
-  assert.equal(manifest.patchSha256, actualSha, "patch-manifest SHA-256 mismatch");
-  assert.ok(manifest.mainProcessHash && manifest.mainProcessHash.length >= 12, "patch-manifest missing mainProcessHash");
-
-  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-hotpatch-"));
+export function verifyLegacyHotUpdateCleanupSafety(bundledAppDir) {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-clean-"));
+  const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-target-"));
   try {
-    const staged = hotUpdater.stageHotPatch({
-      zipBuffer,
-      expectedSha256: manifest.patchSha256,
-      targetVersion: "99.99.99",
-      expectedRuntimeAbi: manifest.runtimeAbi,
-      currentVersion: "0.0.1",
-      currentRuntimeAbi: manifest.runtimeAbi,
-      dataDir: tmpDataDir,
-      bundledAppDir,
-    });
-    assert.equal(hotUpdater.computeMainProcessHash(staged.appDir), manifest.mainProcessHash);
-    verifyRendererDistIntegrity(staged.appDir, "hot-patch");
-    await verifyPackagedServerBoot({
-      exePath,
-      appDir: staged.appDir,
-      expectedVersion,
-      label: "hot-patch+junction",
-    });
+    const sentinel = path.join(targetDir, "keep-me.txt");
+    fs.writeFileSync(sentinel, "intact", "utf8");
+    const legacyVerDir = path.join(hotUpdater.getHotUpdatePaths(tmpDataDir).versionsDir, "v0.2.4");
+    fs.mkdirSync(legacyVerDir, { recursive: true });
+    const linkPath = path.join(legacyVerDir, "node_modules");
+    fs.symlinkSync(targetDir, linkPath, process.platform === "win32" ? "junction" : "dir");
+    const res = hotUpdater.cleanupLegacyHotUpdateArtifacts(tmpDataDir);
+    assert.equal(res.cleaned, true);
+    assert.equal(fs.existsSync(hotUpdater.getHotUpdatePaths(tmpDataDir).baseDir), false);
+    assert.equal(fs.readFileSync(sentinel, "utf8"), "intact");
+    console.log(`[verify-e2e] OK legacy hot-update cleanup preserved target (${path.basename(bundledAppDir || "app")})`);
   } finally {
-    try {
-      hotUpdater.safeRemoveDirSync(tmpDataDir);
-    } catch {}
+    try { fs.rmSync(tmpDataDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(targetDir, { recursive: true, force: true }); } catch {}
   }
 }
 
@@ -414,15 +387,7 @@ async function main() {
   }
   if (opts.platform === "win32") {
     await verifyWindowsDetachedSurvival();
-    if (opts.patchZip && opts.patchManifest && opts.exe && opts.appDir) {
-      await verifyHotPatchE2E({
-        exePath: opts.exe,
-        bundledAppDir: opts.appDir,
-        patchZipPath: opts.patchZip,
-        patchManifestPath: opts.patchManifest,
-        expectedVersion,
-      });
-    }
+    verifyLegacyHotUpdateCleanupSafety(opts.appDir);
     if (opts.msi) {
       verifyMsiDatabaseTables(opts.msi, expectedVersion);
       if (opts.testMsiUpgrade) {

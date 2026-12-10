@@ -1,3 +1,4 @@
+import "../src/core/require-node24.js";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";

@@ -103,7 +103,7 @@ function findExistingAssetsWorktree() {
   return "";
 }
 
-const ALLOWED_ASSET_DIRS = ["demos", "tutorials", "community"];
+const ALLOWED_ASSET_DIRS = ["demos", "tutorials", "community", "screenshots"];
 
 export function commitSingleSnapshotOnAssets(wtDir, message, push = false) {
   const tmpBranch = `assets-snap-${process.pid}`;

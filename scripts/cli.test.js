@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -173,4 +174,66 @@ test("all seven tunnel modes and SSH-less smart routing order", async () => {
   assert.equal("Docs: https://www.localhost.run".match(LOCALHOST_RUN_URL_RE), null);
   assert.equal("abc123.lhr.life tunneled: https://abc123.lhr.life".match(LOCALHOST_RUN_URL_RE)?.[0], "https://abc123.lhr.life");
   assert.equal("edge.abc123.lhr.life tunneled: https://edge.abc123.lhr.life".match(LOCALHOST_RUN_URL_RE)?.[0], "https://edge.abc123.lhr.life");
+});
+
+test("Node >= 24 gate rejects Node < 24 and node:sqlite works cleanly across system Node and Electron", async t => {
+  const { parseNodeMajor, formatNodeUpgradeMessage, assertSupportedNodeVersion } = await import("../src/core/require-node24.js");
+  assert.equal(parseNodeMajor("22.14.0"), 22);
+  assert.equal(parseNodeMajor("v24.22.1"), 24);
+  assert.ok(formatNodeUpgradeMessage("22.14.0").includes(">= 24.0.0"));
+
+  let exitCode = null;
+  let errOut = "";
+  const blocked = assertSupportedNodeVersion({
+    nodeVersion: "22.14.0",
+    writeError: (msg) => { errOut += msg; },
+    exit: (code) => { exitCode = code; },
+  });
+  assert.equal(blocked, false);
+  assert.equal(exitCode, 1);
+  assert.match(errOut, /24\.0\.0/);
+
+  for (const entry of ["bin/cli.js", "src/server.js", "scripts/check.js"]) {
+    const firstStmt = fs.readFileSync(entry, "utf8").split(/\r?\n/).find((line) => line.trim() && !line.startsWith("#!"));
+    assert.match(firstStmt || "", /require-node24\.js/, `${entry} must import require-node24.js first`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-sqlite-test-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const { DatabaseSync } = await import("node:sqlite");
+  const dbPath = path.join(tmpDir, "sys.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);");
+  const ins = db.prepare("INSERT INTO items (name) VALUES (?)");
+  ins.run("alpha");
+  const row = db.prepare("SELECT name FROM items WHERE id = ?").get(1);
+  assert.equal(row?.name, "alpha");
+  db.close();
+
+  const req = createRequire(import.meta.url);
+  let electronBin = "";
+  try {
+    electronBin = req("electron");
+  } catch {}
+  if (electronBin && fs.existsSync(electronBin)) {
+    const eDbPath = path.join(tmpDir, "electron.db");
+    const eScript = [
+      "import { DatabaseSync } from 'node:sqlite';",
+      `const db = new DatabaseSync(${JSON.stringify(eDbPath)});`,
+      "db.exec('PRAGMA journal_mode = WAL; CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT);');",
+      "db.prepare('INSERT INTO kv (k, v) VALUES (?, ?)').run('node', process.versions.node);",
+      "const row = db.prepare('SELECT v FROM kv WHERE k = ?').get('node');",
+      "db.close();",
+      "console.log(JSON.stringify({ node: process.versions.node, val: row.v }));",
+    ].join(" ");
+    const out = execFileSync(electronBin, ["--input-type=module", "-e", eScript], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      encoding: "utf8",
+      timeout: 30000,
+    }).trim();
+    const parsed = JSON.parse(out.split(/\r?\n/).pop());
+    assert.ok(parseNodeMajor(parsed.node) >= 24, `Expected Electron Node >= 24, got ${parsed.node}`);
+    assert.equal(parsed.val, parsed.node);
+  }
 });

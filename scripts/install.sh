@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# LocalMCP macOS Installer (Desktop bundles Electron 45.6 / Node 24.23; CLI requires Node.js >= 24)
 set -euo pipefail
 
 REPO="ssesweb/local-mcp"

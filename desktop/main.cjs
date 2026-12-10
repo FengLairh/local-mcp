@@ -43,10 +43,9 @@ function isSafeExternalUrl(rawUrl) {
 }
 const { pathToFileURL } = require("node:url");
 const {
-  activateStagedHotPatch,
+  cleanupLegacyHotUpdateArtifacts,
   cleanupLegacyNsisUserInstall,
   cleanupLegacyProgramFilesInstall,
-  computeMainProcessHash,
   consumeReconnectMarker,
   ejectMountedLocalMcpDmgs,
   healWindowsInstalledShortcuts,
@@ -56,17 +55,13 @@ const {
   launchMacDmgMoveToApplications,
   launchMacSilentInstaller,
   launchMacUninstallScript,
+  launchWindowsPortableUpdater,
   launchWindowsSilentInstaller,
   launchWindowsUninstallScript,
   resolveMacAppBundlePath,
   resolveMacDmgVolumePath,
-  tryBootHotOverride,
   writeReconnectMarker,
 } = require("./hot-updater.cjs");
-
-if (tryBootHotOverride(__dirname)) {
-  return;
-}
 
 const { createAppIconPng, createMacTrayIconPng } = require("./icon-gen.cjs");
 const { migrateLegacyUserData } = require("./migration.cjs");
@@ -436,6 +431,15 @@ class McpDesktopApplication {
     if (IS_DEV_REPO) {
       this.watchRendererFiles();
     }
+    try {
+      const legacyClean = cleanupLegacyHotUpdateArtifacts(this.runtimePaths.dataDir);
+      if (legacyClean?.cleaned) {
+        this.runtime.writeAppLog(
+          "info",
+          `Cleaned legacy hot-update artifacts safely (${legacyClean.removedPath})`
+        );
+      }
+    } catch {}
     await this.runtime.initialize();
     this.updateTray(this.runtime.getSnapshot());
     if (!IS_SMOKE_TEST) {
@@ -1403,10 +1407,10 @@ async function doOpenDir(){
     this.runtime.on("auto-update-changed", () => {
       this.syncAutoUpdateTimers({ runInitial: false });
     });
-    this.runtime.on("request-hot-apply", () => {
+    this.runtime.on("request-full-apply", (prep) => {
       const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
-      void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible }).catch((err) => {
-        this.runtime.writeAppLog("error", `MCP self_update hot-apply failed: ${err?.message || err}`);
+      void this.launchPreparedFullUpdate({ prep, forceSilent: !wasVisible }).catch((err) => {
+        this.runtime.writeAppLog("error", `MCP self_update full-apply failed: ${err?.message || err}`);
       });
     });
     this.runtime.on("local-port-changed", ({ previousPort, nextPort } = {}) => {
@@ -1466,70 +1470,74 @@ async function doOpenDir(){
     }
   }
 
-  async applyOrRelaunchHotUpdate({ forceSilent = false } = {}) {
-    const activated = activateStagedHotPatch({
-      dataDir: this.runtimePaths.dataDir,
-      currentVersion: this.runtime.appVersion,
-      bundledAppDir: this.runtime.getBundledAppDir(),
-    });
-    if (!activated) {
-      throw new Error("No staged hot update available to activate.");
-    }
-
-    const currMainHash = computeMainProcessHash(APP_DIR);
-    const nextMainHash = computeMainProcessHash(activated.appDir);
-    const mainProcessChanged = Boolean(currMainHash && nextMainHash && currMainHash !== nextMainHash);
-    const providerId = String(
-      this.runtime.effectiveProvider || this.runtime.settings?.tunnelProvider || ""
-    ).trim();
-    const hasStableEndpoint =
-      this.runtime.settings?.connectionMode === "local" ||
-      providerId === "cloudflare_auth" ||
-      providerId === "frp_custom";
-
-    // Preserve active tunnel in place when main-process entry files are unchanged (or on ephemeral random tunnels)
-    if (this.runtime.phase === "connected" && (!mainProcessChanged || !hasStableEndpoint)) {
-      await this.runtime.hotSwapBackendAndVersion(activated);
-      this.overrideRendererIndex = path.join(activated.appDir, "desktop", "renderer-dist", "index.html");
-      const nextPreload = path.join(activated.appDir, "desktop", "preload.cjs");
-      if (fs.existsSync(nextPreload)) {
-        this.overridePreloadPath = nextPreload;
-      }
-      if (this.win && !this.win.isDestroyed()) {
-        // Defer reload slightly so IPC response resolves cleanly in renderer before navigation
-        setTimeout(() => {
-          if (!this.win || this.win.isDestroyed() || this.quitting) return;
-          if (!fs.existsSync(path.join(__dirname, "preload.cjs"))) {
-            const wasVisible = this.win.isVisible();
-            this.win.destroy();
-            this.win = null;
-            if (wasVisible) this.createMainWindow({ forceShow: true });
-          } else {
-            void this.win.loadFile(this.resolveRendererIndex()).catch(() => {});
-          }
-        }, 120);
-      }
-      try {
-        this.uiCopyMod = await import(
-          pathToFileURL(path.join(activated.appDir, "src", "ui", "copy.js")).href
-        );
-      } catch {}
-      return { ok: true, inPlace: true, version: activated.version };
-    }
-
-    const relaunchArgs = ["--hot-relaunch"];
-    if (forceSilent) {
-      relaunchArgs.push("--silent");
-    } else {
-      relaunchArgs.push("--show-window");
-    }
+  async launchPreparedFullUpdate({ prep = null, forceSilent = false } = {}) {
+    const prepared = prep || (await this.runtime.downloadAndPrepareUpdate());
+    const relaunchArgs = ["--hot-relaunch", forceSilent ? "--silent" : "--show-window"];
     if (this.runtime.phase === "connected") {
       relaunchArgs.push("--reconnect-once");
       writeReconnectMarker(this.runtimePaths.dataDir);
     }
 
-    await this.performAppRelaunch({ relaunchArgs });
-    return { ok: true, inPlace: false, version: activated.version };
+    if (
+      process.platform === "win32" &&
+      (prepared.ext === ".exe" || prepared.ext === ".msi") &&
+      this.runtimePaths.mode === "installed"
+    ) {
+      launchWindowsSilentInstaller({
+        installerPath: prepared.installerPath,
+        currentPid: process.pid,
+        relaunchArgs,
+      });
+      setTimeout(() => {
+        this.quitting = true;
+        app.quit();
+      }, 350);
+      return { ok: true, launchedInstaller: true, silent: true, installerPath: prepared.installerPath };
+    }
+
+    if (
+      process.platform === "win32" &&
+      prepared.ext === ".zip" &&
+      this.runtimePaths.mode === "portable"
+    ) {
+      launchWindowsPortableUpdater({
+        zipPath: prepared.installerPath,
+        currentPid: process.pid,
+        installDir: EXE_DIR,
+        relaunchArgs,
+      });
+      setTimeout(() => {
+        this.quitting = true;
+        app.quit();
+      }, 350);
+      return {
+        ok: true,
+        launchedInstaller: true,
+        silent: true,
+        portable: true,
+        installerPath: prepared.installerPath,
+      };
+    }
+
+    if (process.platform === "darwin" && prepared.ext === ".zip") {
+      const appBundlePath = resolveMacAppBundlePath(process.execPath);
+      if (appBundlePath) {
+        launchMacSilentInstaller({
+          zipPath: prepared.installerPath,
+          currentPid: process.pid,
+          appBundlePath,
+          relaunchArgs,
+        });
+        setTimeout(() => {
+          this.quitting = true;
+          app.quit();
+        }, 350);
+        return { ok: true, launchedInstaller: true, silent: true, installerPath: prepared.installerPath };
+      }
+    }
+
+    await shell.openPath(prepared.installerPath);
+    return { ok: true, launchedInstaller: false, installerPath: prepared.installerPath };
   }
 
   clearAutoUpdateTimers() {
@@ -1577,7 +1585,7 @@ async function doOpenDir(){
           !this.runtime.hasLocalCodeChanges() &&
           !info.readyToApply
         ) {
-          await this.runtime.stageHotUpdateIfCompatible({ silent: true });
+          await this.runtime.prepareFullUpdateIfCompatible({ silent: true });
         }
       } catch {}
     };
@@ -1622,9 +1630,11 @@ async function doOpenDir(){
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
           this.runtime.writeAppLog(
             "info",
-            `Auto-applying staged hot-update v${this.runtime.updateInfo.latestVersion} during idle window`
+            `Auto-applying verified full update v${this.runtime.updateInfo.latestVersion} during idle window`
           );
-          void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible });
+          void this.launchPreparedFullUpdate({ forceSilent: !wasVisible }).catch((err) => {
+            this.runtime.writeAppLog("error", `Auto full-update failed: ${err?.message || err}`);
+          });
         }
       }, 3 * 60 * 1000);
       this.idleUpdateTimer.unref?.();
@@ -1821,53 +1831,8 @@ async function doOpenDir(){
           if (!info?.hasUpdate && !payload?.force) {
             return { ok: true, upToDate: true, currentVersion: info?.currentVersion || this.runtime.appVersion };
           }
-          const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false }).catch(() => null);
-          if (hotRes?.mode === "hot") {
-            setTimeout(() => {
-              void this.applyOrRelaunchHotUpdate({ forceSilent: false });
-            }, 250);
-            return { ok: true, hotApplied: true, version: hotRes.version || info?.latestVersion };
-          }
           const prep = await this.runtime.downloadAndPrepareUpdate();
-          const relaunchArgs = ["--hot-relaunch", "--show-window"];
-          if (this.runtime.phase === "connected") {
-            relaunchArgs.push("--reconnect-once");
-            writeReconnectMarker(this.runtimePaths.dataDir);
-          }
-          if (
-            process.platform === "win32" &&
-            (prep.ext === ".exe" || prep.ext === ".msi") &&
-            this.runtimePaths.mode === "installed"
-          ) {
-            launchWindowsSilentInstaller({
-              installerPath: prep.installerPath,
-              currentPid: process.pid,
-              relaunchArgs,
-            });
-            setTimeout(() => {
-              this.quitting = true;
-              app.quit();
-            }, 350);
-            return { ok: true, launchedInstaller: true, silent: true };
-          }
-          if (process.platform === "darwin" && prep.ext === ".zip") {
-            const appBundlePath = resolveMacAppBundlePath(process.execPath);
-            if (appBundlePath) {
-              launchMacSilentInstaller({
-                zipPath: prep.installerPath,
-                currentPid: process.pid,
-                appBundlePath,
-                relaunchArgs,
-              });
-              setTimeout(() => {
-                this.quitting = true;
-                app.quit();
-              }, 350);
-              return { ok: true, launchedInstaller: true, silent: true };
-            }
-          }
-          await shell.openPath(prep.installerPath);
-          return { ok: true, launchedInstaller: false, installerPath: prep.installerPath };
+          return await this.launchPreparedFullUpdate({ prep, forceSilent: false });
         }
         case "openDataDir":
           await shell.openPath(this.runtimePaths.dataDir);
@@ -2023,83 +1988,9 @@ async function doOpenDir(){
         case "checkUpdates":
           return await this.runtime.checkForUpdates({ silent: Boolean(payload?.silent) });
         case "installUpdate": {
-          if (!payload?.forceFull) {
-            const hotRes = await this.runtime.stageHotUpdateIfCompatible({ silent: false });
-            if (hotRes?.mode === "hot") {
-              if (this.runtime.phase === "connected") {
-                const swapRes = await this.applyOrRelaunchHotUpdate({ forceSilent: false });
-                return { ok: true, hotApplied: true, inPlace: swapRes.inPlace, version: swapRes.version };
-              }
-              setTimeout(() => {
-                void this.applyOrRelaunchHotUpdate({ forceSilent: false });
-              }, 250);
-              return { ok: true, hotApplied: true, inPlace: false };
-            }
-            if (hotRes?.mode === "error") {
-              const dlUrl = String(this.runtime.updateInfo?.downloadUrl || "").trim();
-              const trustedHostRe = this.runtime.getTrustedReleaseHostRegex();
-              const hasDirectInstaller = Boolean(
-                dlUrl &&
-                  trustedHostRe.test(dlUrl) &&
-                  [".exe", ".dmg", ".zip", ".msi"].includes(path.extname(new URL(dlUrl).pathname).toLowerCase())
-              );
-              if (!hasDirectInstaller) {
-                throw new Error(`增量更新包下载失败 (${hotRes.reason || "network_error"})，请稍后重试`);
-              }
-              this.runtime.writeAppLog(
-                "warn",
-                `Hot-update stage failed (${hotRes.reason || "error"}), falling back to full installer: ${dlUrl}`
-              );
-            }
-          }
           const prep = await this.runtime.downloadAndPrepareUpdate();
-          const wasConnected = this.runtime.phase === "connected";
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
-          const relaunchArgs = ["--hot-relaunch"];
-          if (!wasVisible) {
-            relaunchArgs.push("--silent");
-          } else {
-            relaunchArgs.push("--show-window");
-          }
-          if (wasConnected) {
-            relaunchArgs.push("--reconnect-once");
-            writeReconnectMarker(this.runtimePaths.dataDir);
-          }
-
-          if (
-            process.platform === "win32" &&
-            (prep.ext === ".exe" || prep.ext === ".msi") &&
-            this.runtimePaths.mode === "installed"
-          ) {
-            launchWindowsSilentInstaller({
-              installerPath: prep.installerPath,
-              currentPid: process.pid,
-              relaunchArgs,
-            });
-            setTimeout(() => {
-              this.quitting = true;
-              app.quit();
-            }, 350);
-            return { ok: true, launchedInstaller: true, silent: true, installerPath: prep.installerPath };
-          }
-          if (process.platform === "darwin" && prep.ext === ".zip") {
-            const appBundlePath = resolveMacAppBundlePath(process.execPath);
-            if (appBundlePath) {
-              launchMacSilentInstaller({
-                zipPath: prep.installerPath,
-                currentPid: process.pid,
-                appBundlePath,
-                relaunchArgs,
-              });
-              setTimeout(() => {
-                this.quitting = true;
-                app.quit();
-              }, 350);
-              return { ok: true, launchedInstaller: true, silent: true, installerPath: prep.installerPath };
-            }
-          }
-          await shell.openPath(prep.installerPath);
-          return { ok: true, launchedInstaller: false, installerPath: prep.installerPath };
+          return await this.launchPreparedFullUpdate({ prep, forceSilent: !wasVisible });
         }
         case "openExternalUrl": {
           const rawUrl = String(payload?.url || "").trim();

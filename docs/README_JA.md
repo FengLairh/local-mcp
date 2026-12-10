@@ -35,7 +35,7 @@
 <summary>macOS Apple Silicon ネイティブ画面＆メニューバー常駐のスクリーンショットを見る</summary>
 <br>
 <p align="center">
-  <img src="screenshots/desktop-mac-standby.jpg" width="820" alt="macOS デスクトップ＆メニューバー" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS デスクトップ＆メニューバー" />
 </p>
 <p align="center"><sub>macOS · Apple Silicon ネイティブ対応＆メニューバー常駐</sub></p>
 </details>
@@ -76,7 +76,7 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 
 ### CLI 版
 
-Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマホ・タブレット対応コンソールの URL 表示は `npx localmcp-cli ui`）。
+デスクトップ版インストーラー（MSI / DMG）には Electron 45.6 / Node 24.23 が同梱されており、別途 Node.js を導入する必要はありません。CLI / `npx localmcp-cli` のみシステム **Node.js >= 24** が必要です（`npx localmcp-cli` で起動、スマホ・タブレット対応コンソールの URL 表示は `npx localmcp-cli ui`）。
 
 <br>
 
@@ -130,7 +130,7 @@ Node.js 20+ 環境では `npx localmcp-cli` だけで起動できます（スマ
 OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優先ルールと多言語対応ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動連携します：
 
 - **ファイル操作＆ミリ秒検索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows はネイティブ IPC で既存 Everything を優先再利用／内蔵フォールバック、macOS は Spotlight `mdfind` で高速検索）
-- **シェル・ポートプレビュー＆無瞬断更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（SSH 不要のローカルポート＆クラウドサンドボックス逆中継プレビュー）、`self_update`（トンネルを維持したまま約 300ms でホットスワップ更新）
+- **シェル・ポートプレビュー＆自己更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（SSH 不要のローカルポート＆クラウドサンドボックス逆中継プレビュー）、`self_update`（ランタイム自己診断・自動更新制御・トンネル無瞬断インプレース再読込・SHA-256 検証付きフルパッケージサイレント更新）
 - **背景デスクトップ操作**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` ほか（マウスを奪わない Cua 背景アクセシビリティ操作）
 - **マルチエージェント連携＆スキルパック**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`、および表示言語に自動追従する `localmcp-mesh`・`localmcp-calendar`（Windows / macOS カレンダー連携）
 
@@ -152,11 +152,11 @@ OS に応じて必要なツールのみをスリムに公開し、`GUIDE.md` 優
       <sub>WeChat グループ (LocalMCP)</sub>
     </td>
     <td align="center">
-      <img src="qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="156" alt="LocalMCP QQ Group QR (801123215)" /><br />
       <sub>QQ グループ (801123215)</sub>
     </td>
     <td align="center">
-      <img src="wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-qr.webp" width="156" alt="Author WeChat QR (Quiet_Phoenix)" /><br />
       <sub>開発者 WeChat (Quiet_Phoenix)</sub>
     </td>
   </tr>

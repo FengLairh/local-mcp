@@ -640,12 +640,6 @@ async function main() {
     fs.rmSync(savedWxsPath, { force: true });
   }
 
-  console.log("[release] Building lightweight hot-patch bundle...");
-  execFileSync(process.execPath, [path.join(ROOT_DIR, "scripts", "build-hot-patch.mjs")], {
-    cwd: ROOT_DIR,
-    stdio: "inherit",
-  });
-
   console.log("[release] Done! Output directory:", RELEASE_DIR);
 }
 

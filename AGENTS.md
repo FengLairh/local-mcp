@@ -23,12 +23,13 @@
 
 ### 1.2 分支与外部媒体资源隔离（`main` 与 `assets` 孤儿分支）
 
-- **`main` 分支职责**：承载源码、构建与测试脚本、核心文档，以及客户端离线运行所需的极小体积永久静态资源（`docs/badges/*.svg`、内置离线字体 `chakra-petch-*.woff2`、永久有效的 QQ 交流群二维码 `qq-group-qr.webp` 与作者个人微信兜底二维码 `wechat-qr.webp`），保持主线与增量热更包（`~630 KB`）零大体积媒体负担。
-- **独立孤儿分支 `assets`（`origin/assets`）三目录职责与单提交防膨胀规范**：
+- **`main` 分支职责**：承载源码、构建与测试脚本、纯文本核心文档，以及客户端离线运行所需的极小体积永久静态资源（`docs/badges/*.svg`、内置离线字体 `chakra-petch-*.woff2`、内置桌面端兜底二维码 `desktop/renderer-src/assets/{qq-group-qr,wechat-qr}.webp`），保持主线零冗余大体积媒体负担。
+- **独立孤儿分支 `assets`（`origin/assets`）四目录职责与单提交防膨胀规范**：
   - `demos/`：三语 README 真实界面大屏演示动图（`step*-{zh,en,ja}.webp`）。
   - `tutorials/`：桌面端快速上手弹窗按语言懒加载的真实界面交互动图（`{connect,domain,context}-{zh,en,ja}.webp` 与 `manifest.json`）。
-  - `community/`：周期性动态轮换的外部社群媒体（`wechat-group-qr.webp` `360×360` 二维码与 `wechat-group-meta.json` 有效期元数据）。
-  - **单提交无历史快照**：更新 `assets` 分支统一使用无父孤儿单提交快照（`git checkout --orphan` + `git push --force-with-lease origin assets`），完整保留 `demos/`、`tutorials/`、`community/` 当前最新文件且零历史废弃二进制堆积。
+  - `community/`：外部社群媒体（`wechat-group-qr.webp`、`wechat-group-meta.json`、`qq-group-qr.webp`、`wechat-qr.webp`）。
+  - `screenshots/`：三语 README 桌面端真实截图（`desktop-mac-standby.jpg`、`desktop-win-connected.jpg`）。
+  - **单提交无历史快照**：更新 `assets` 分支统一使用无父孤儿单提交快照（`git checkout --orphan` + `git push --force-with-lease origin assets`），完整保留 `demos/`、`tutorials/`、`community/`、`screenshots/` 当前最新文件且零历史废弃二进制堆积。
 - **引用、自动化录制与降级机制**：
   - 三语文档统一使用 `https://raw.githubusercontent.com/ssesweb/local-mcp/assets/<path>` 引用 `assets` 分支媒体资源。
   - 桌面端教程动图与微信群二维码均优先通过 jsDelivr CDN 与 GitHub Raw 双源按需拉取：教程动图按当前界面语言单图加载并以内置矢量示意图作为离线兜底；微信群码校验 `expiresAt` 有效期，离线或过期时自动回退至内置个人微信码（`wechat-qr.webp`）。
@@ -50,19 +51,18 @@
 - **标题自解释与零冗余副文**：页面标题、表单标签、开关项与操作按钮保持单行直白自解释；次级文本仅用于展示动态业务状态值（如当前绑定域名、版本号、目录数量、规则条数）。
 - **字号基准**：桌面端与 `/ui` 全部可见文字字号保持 `13px` 及以上。
 
-## 3. 单人单机双轨静默更新机制（增量热更新 + 免向导底座更新）
+## 3. 纯全量原子更新机制与原地 `reload`
 
-- **增量热更新路径（日常迭代）**：纯 JavaScript 逻辑、多语言词条与界面调整保持 `desktop/hot-updater.cjs` 的 `computeRuntimeAbi` 稳定（当前代际为 `b4`），通过 `patch-LocalMCP-<version>-app-patch.zip` 与 `patch-manifest.json`（含 `mainProcessHash`）下发：
-  - 更新探测阶段先经 `verifyReleaseAssetsPublished` 核验远端发布包资源就绪后再提示新版本，并在增量包暂存成功后展示「立即生效」按钮。
-  - 生效切换时校验 `mainProcessHash`（覆盖 `desktop/main.cjs`、`desktop/preload.cjs`、`desktop/hot-updater.cjs`）：主进程文件未变更时原地免重启热切后端（动态遍历重绑 `RuntimeManager.prototype` 实例方法，内置子进程秒退检测与 2 秒重试）；主进程文件变更且当前处于固定端点通道时自动走 `--reconnect-once` 秒级重连重启，消除半新半旧脑裂态。
-  - 清理历史补丁目录时先递归安全拆解嵌套 Junction 与符号链接（`detachNestedSymlinks`），并始终保留当前生效目录（`active.json` 与 `process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE`）及上一回滚版本。
-- **底座静默升级路径（原生二进制或运行时变更）**：新增或升级 `resources/bin/` 原生二进制组件（`cua-driver`、`cloudflared`、`frpc`、`Everything.exe`）、变更生产依赖或升级 Electron 主版本时，同步递增 `desktop/hot-updater.cjs` 中 `computeRuntimeAbi` 的代际标识（当前为 `b4`），由客户端一键静默完成升级并在重启后通过 `reconnect-after-update.json` 自动恢复原有连接状态：
-  - **Windows WiX 单用户免弹窗 MSI 模式**：构建三语本地化 `LocalMCP-<ver>-win-x64.msi`（及永久最新直链别名 `LocalMCP-win-x64.msi`），`ALLUSERS=""` 固定安装至当前用户目录 `%LOCALAPPDATA%\Programs\LocalMCP`，`MajorUpgrade Schedule="afterInstallInitialize"` 自动识别并覆盖旧版；应用内静默升级与分级卸载脚本统一经由 `wscript.exe` 脱离父进程隐藏拉起（`msiexec /i ... /qn /norestart`）并写入 `win-updater.log`；启动时按 `package.json` 版本号比对保护现行安装目录，静默清理历史旧路径残留与失效 `HKCU Run` 自启项。
-  - **macOS 原地包替换模式**：构建阶段同时产出首次安装所用的 `.dmg`（含永久别名 `LocalMCP-mac-arm64.dmg` 与只读磁盘映像运行一键移入 `/Applications` 提示）及应用内更新所用的 `.zip`（`ditto --sequesterRsrc --keepParent`）；应用内点击更新后后台拉取 `.zip`，通过 `ditto -x -k` 解压、`xattr -cr` 清除隔离属性、清空热更覆盖环境变量防止回退旧版，原子替换当前 `.app` 包（含备份回滚）并通过 `open -a` 自动重启。
+- **彻底废除旁路 `app-patch.zip` 热覆盖**：桌面端不再通过 `%APPDATA%` 旁路覆盖 `resources/app`，启动早期自动安全解绑并清理历史残留 `hot-update` 目录中的 Junction/符号链接（不伤及被链接目标目录），彻底消除双目录脑裂。
+- **全量静默升级路径（桌面端）**：`checkForUpdates` 获取远端版本与 `SHA256SUMS.txt` 校验信息后，通过 `downloadAndPrepareUpdate()` 进行断点续传下载与强制 SHA-256 校验，并在空闲窗口（`isSafeIdleWindow`）或用户/MCP 显式触发时经独立脱离进程完成原子替换并通过 `reconnect-after-update.json` 自动恢复隧道与连接：
+  - **Windows WiX 单用户免弹窗 MSI 模式**：构建三语本地化 `LocalMCP-<ver>-win-x64.msi`（及永久最新直链别名 `LocalMCP-win-x64.msi`），`ALLUSERS=""` 固定安装至当前用户目录 `%LOCALAPPDATA%\Programs\LocalMCP`，经由 `wscript.exe` 脱离父进程隐藏拉起（`msiexec /i ... /qn /norestart`）覆盖安装并自动重拉起。
+  - **Windows 便携版 ZIP 原地替换模式**：校验 ZIP 后由脱离脚本替换除 `data/` 与 `portable.flag` 外的全部程序文件并重拉起。
+  - **macOS 原地包替换模式**：下载 `.zip` 校验 SHA-256 后经 `ditto -x -k` 解压、`xattr -cr` 清除隔离属性，原子替换 `.app` 包（含备份回滚）并通过 `open -a` 自动重启。
+- **不断隧道原地 `reload`**：MCP `self_update(action="reload")` 仅原地平滑重拉 `server.js` 子进程并广播 `notifications/tools/list_changed`，外层 Electron 与公网隧道不断连。
 
 ## 4. 本地开发、配置目录、极速安装与 CLI 运维细则
 
-- **源码运行环境**：命令行服务端需要 Node.js 20+；桌面端开发与打包（Electron 45）需要 Node.js 22.12+。
+- **源码运行环境**：命令行服务端、CLI 与桌面端开发均要求 **Node.js >= 24.0.0**（桌面端打包内置 Electron 45.6 / Node 24.23，用户无需单独装 Node）。
   ```bash
   npm ci
   npx install-electron

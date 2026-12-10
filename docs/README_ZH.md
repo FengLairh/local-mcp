@@ -35,7 +35,7 @@
 <summary>查看 macOS Apple Silicon 原生界面与菜单栏常驻截图</summary>
 <br>
 <p align="center">
-  <img src="screenshots/desktop-mac-standby.jpg" width="820" alt="macOS 桌面端与菜单栏常驻" />
+  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS 桌面端与菜单栏常驻" />
 </p>
 <p align="center"><sub>macOS · 原生 Apple Silicon 桌面端与菜单栏常驻</sub></p>
 </details>
@@ -76,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/inst
 
 ### 命令行（CLI）
 
-Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx localmcp-cli ui` 输出手机 / 平板 / PC 自适应遥控工作台地址。
+桌面安装包（MSI / DMG）已内置 Electron 45.6 / Node 24.23，无需用户单独安装 Node。仅命令行 / `npx localmcp-cli` 需要系统 **Node.js >= 24**：直接运行 `npx localmcp-cli` 启动服务，执行 `npx localmcp-cli ui` 输出手机 / 平板 / PC 自适应遥控工作台地址。
 
 <br>
 
@@ -130,7 +130,7 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
 连接后按运行平台精简暴露核心工具，自动置顶注入 `GUIDE.md` 偏好规则与本机技能索引（自动同步 `~/.agents`、`~/.codex`、`~/.claude`、`~/.cursor`、`~/.dsh` 等目录，随界面语言自动切换中/英/日技能文档）：
 
 - **文件与毫秒检索**：`list_directory`、`read_file`、`write_file`、`edit_file`、`apply_patch`、`transfer_file`、`search_files`（Windows 优先走原生 IPC 复用本机 Everything 或内置索引、macOS 调 Spotlight `mdfind` 毫秒检索）
-- **终端、端口预览与热更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（免 SSH 复用现有隧道透出本地端口或云端沙箱反向预览）、`self_update`（约 300ms 无损热更新，不断隧道不变密钥）
+- **终端、端口预览与自更新**：`computer_status`、`code_diagnostics`、`run_shell`、`run_powershell`、`run_command`、`expose_port`（免 SSH 复用现有隧道透出本地端口或云端沙箱反向预览）、`self_update`（运行态自省、自动更新策略控制、不断隧道原地重载及 SHA-256 校验全量静默升级）
 - **无焦点桌面操控**：`desktop_inspect`、`desktop_act`、`take_screenshot`、`open_target`、`run_applescript` 及键鼠兜底（内置 Cua Driver 后台读取无障碍树并点按输入，不抢占鼠标焦点）
 - **多智能体协同与技能包**：`agent_list`、`agent_register`、`agent_dispatch`、`agent_result`、`agent_notify`，内置 `localmcp-mesh` 多智能体协作与 `localmcp-calendar`（Windows + macOS 本地日程提醒）一键技能包
 
@@ -156,11 +156,11 @@ Node.js 20+ 环境可直接运行 `npx localmcp-cli` 启动服务；执行 `npx 
       <sub>微信交流群（LocalMCP）</sub>
     </td>
     <td align="center">
-      <img src="qq-group-qr.webp" width="160" alt="本地智控 QQ 交流群二维码 (801123215)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/qq-group-qr.webp" width="160" alt="本地智控 QQ 交流群二维码 (801123215)" /><br />
       <sub>QQ 交流群（801123215）</sub>
     </td>
     <td align="center">
-      <img src="wechat-qr.webp" width="160" alt="作者微信二维码 (Quiet_Phoenix，备注 LocalMCP 拉群)" /><br />
+      <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/community/wechat-qr.webp" width="160" alt="作者微信二维码 (Quiet_Phoenix，备注 LocalMCP 拉群)" /><br />
       <sub>作者微信（满员/过期兜底）</sub>
     </td>
   </tr>

@@ -23,12 +23,11 @@ if (existsSync(versionJsonPath)) {
     vj.notesI18n = { zh: [...vj.notes], en: [...vj.notes], ja: [...vj.notes] };
   }
   vj.downloads = {
-    patch: `${dlBase}/patch-LocalMCP-${ver}-app-patch.zip`,
-    patchManifest: `${dlBase}/patch-manifest.json`,
     winSetup: `${dlBase}/LocalMCP-${ver}-win-x64.msi`,
     winPortable: `${dlBase}/LocalMCP-${ver}-win-x64-portable.zip`,
     macZip: `${dlBase}/LocalMCP-${ver}-mac-arm64.zip`,
     macDmg: `${dlBase}/LocalMCP-${ver}-mac-arm64.dmg`,
+    checksums: `${dlBase}/SHA256SUMS.txt`,
   };
   writeFileSync(versionJsonPath, JSON.stringify(vj, null, 2) + "\n", "utf8");
 }

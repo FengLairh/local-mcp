@@ -44,7 +44,7 @@ open -a /Applications/LocalMCP.app
 Standard data directory:
 - User data directory: `~/Library/Application Support/local-mcp`
 
-### 1.3 CLI & Linux Headless Service (Node.js 20+)
+### 1.3 CLI & Linux Headless Service (Node.js >= 24)
 
 Start daemon in local or tunnel mode:
 

@@ -22,13 +22,10 @@ const {
   resolveFrpcBinary,
 } = require("./frp-helper.cjs");
 const {
-  activateStagedHotPatch,
+  cleanupLegacyHotUpdateArtifacts,
   computeRuntimeAbi,
-  ensureNodeModulesLink,
-  getHotUpdatePaths,
   isLegacyProgramFilesInstall,
   safeRemoveDirSync,
-  stageHotPatch,
 } = require("./hot-updater.cjs");
 const {
   detectHardwareProfile,
@@ -379,8 +376,11 @@ class RuntimeManager extends EventEmitter {
       notesI18n: {},
       releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
       downloadUrl: "",
-      patchUrl: "",
-      patchManifestUrl: "",
+      checksumsUrl: "",
+      expectedSha256: "",
+      sha256Map: {},
+      stagedInstallerPath: "",
+      verifiedSha256: "",
       checking: false,
       downloading: false,
       retrying: false,
@@ -414,6 +414,11 @@ class RuntimeManager extends EventEmitter {
       this.pruneDownloadedUpdates();
     } catch {
       // ignore startup download cleanup errors
+    }
+    try {
+      cleanupLegacyHotUpdateArtifacts(this.dataDir);
+    } catch {
+      // ignore legacy hot-update cleanup errors
     }
 
     this.disposed = false;
@@ -524,7 +529,8 @@ class RuntimeManager extends EventEmitter {
       if (!cached || typeof cached !== "object") return;
       const latestVersion = String(cached.latestVersion || this.appVersion).trim() || this.appVersion;
       const hasUpdate = compareSemver(latestVersion, this.appVersion) > 0;
-      const readyToApply = hasUpdate && this.hasStagedHotVersion(latestVersion);
+      const downloadUrl = String(cached.downloadUrl || "");
+      const readyToApply = hasUpdate && this.hasVerifiedFullInstaller(latestVersion, downloadUrl);
       const notesI18n = {};
       if (cached.notesI18n && typeof cached.notesI18n === "object") {
         for (const k of ["zh", "en", "ja"]) {
@@ -539,14 +545,14 @@ class RuntimeManager extends EventEmitter {
         latestVersion: hasUpdate ? latestVersion : this.appVersion,
         hasUpdate,
         readyToApply,
-        updateMode: hasUpdate ? String(cached.updateMode || "") : "",
+        updateMode: hasUpdate ? "full" : "",
         expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
         notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
         notesI18n,
         releasePage: String(cached.releasePage || this.updateInfo.releasePage),
-        downloadUrl: String(cached.downloadUrl || ""),
-        patchUrl: String(cached.patchUrl || ""),
-        patchManifestUrl: String(cached.patchManifestUrl || ""),
+        downloadUrl,
+        checksumsUrl: String(cached.checksumsUrl || ""),
+        sha256Map: cached.sha256Map && typeof cached.sha256Map === "object" ? cached.sha256Map : {},
         checkedAt: String(cached.checkedAt || ""),
       };
     } catch {}
@@ -566,8 +572,8 @@ class RuntimeManager extends EventEmitter {
         notesI18n: this.updateInfo.notesI18n || {},
         releasePage: this.updateInfo.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest",
         downloadUrl: this.updateInfo.downloadUrl || "",
-        patchUrl: this.updateInfo.patchUrl || "",
-        patchManifestUrl: this.updateInfo.patchManifestUrl || "",
+        checksumsUrl: this.updateInfo.checksumsUrl || "",
+        sha256Map: this.updateInfo.sha256Map || {},
         checkedAt: this.updateInfo.checkedAt || "",
         error: this.updateInfo.error || "",
         autoUpdate: this.settings.autoUpdate !== false,
@@ -619,12 +625,24 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  hasStagedHotVersion(targetVer) {
+  hasVerifiedFullInstaller(targetVer, downloadUrl) {
     try {
-      const { stagedFile } = getHotUpdatePaths(this.dataDir);
-      if (!fs.existsSync(stagedFile)) return false;
-      const staged = JSON.parse(fs.readFileSync(stagedFile, "utf8"));
-      return staged?.version === targetVer && staged?.runtimeAbi === this.getRuntimeAbi();
+      const rawUrl = String(downloadUrl || "").trim();
+      if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return false;
+      const baseName = path.basename(new URL(rawUrl).pathname);
+      if (!baseName) return false;
+      const destPath = path.join(this.downloadsDir, baseName);
+      const verifiedPath = `${destPath}.verified.json`;
+      if (!fs.existsSync(destPath) || !fs.existsSync(verifiedPath)) return false;
+      const meta = JSON.parse(fs.readFileSync(verifiedPath, "utf8"));
+      const st = fs.statSync(destPath);
+      return Boolean(
+        meta &&
+          meta.version === targetVer &&
+          meta.url === rawUrl &&
+          Number(meta.bytes) === st.size &&
+          /^[0-9a-f]{64}$/i.test(String(meta.sha256 || ""))
+      );
     } catch {
       return false;
     }
@@ -658,8 +676,9 @@ class RuntimeManager extends EventEmitter {
       let notesI18n = {};
       let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
       let downloadUrl = releasePage;
-      let patchUrl = "";
-      let patchManifestUrl = "";
+      let checksumsUrl = "";
+      let sha256Map = {};
+      let expectedBytes = 0;
       let hasManifestDownloads = false;
       let sourceKind = "manifest";
 
@@ -675,12 +694,17 @@ class RuntimeManager extends EventEmitter {
         notes = Array.isArray(data.notes) ? data.notes.map(String) : notesI18n.zh || [];
         releasePage = data.releasePage || releasePage;
         downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
-        patchUrl =
-          data.downloads?.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
-        patchManifestUrl =
-          data.downloads?.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+        if (data.downloads?.sha256 && typeof data.downloads.sha256 === "object") {
+          sha256Map = { ...data.downloads.sha256 };
+        }
+        checksumsUrl = String(data.downloads?.checksums || "").trim();
+        if (!checksumsUrl && downloadUrl && downloadUrl !== releasePage) {
+          try {
+            const u = new URL(downloadUrl);
+            const dirPath = u.pathname.slice(0, u.pathname.lastIndexOf("/") + 1);
+            checksumsUrl = `${u.origin}${dirPath}SHA256SUMS.txt`;
+          } catch {}
+        }
         hasManifestDownloads = Boolean(data.downloads);
       } else if (data?.tag_name) {
         sourceKind = "github_release";
@@ -690,26 +714,32 @@ class RuntimeManager extends EventEmitter {
         notesI18n = parsed.notesI18n;
         releasePage = data.html_url || releasePage;
         const assetDownloads = {};
+        const assetSizes = {};
+        let sumsMain = "";
+        let sumsWin = "";
+        let sumsMac = "";
         if (Array.isArray(data.assets)) {
           for (const a of data.assets) {
             const name = String(a?.name || "");
             const dl = String(a?.browser_download_url || "");
             if (!name || !dl) continue;
+            if (Number(a?.size) > 0) assetSizes[dl] = Number(a.size);
+            const digest = String(a?.digest || "").trim();
+            if (/^sha256:[0-9a-f]{64}$/i.test(digest)) {
+              sha256Map[name] = digest.slice("sha256:".length).toLowerCase();
+            }
             if (name.endsWith("-win-x64.msi") || name.includes("-win-x64-setup.")) assetDownloads.winSetup = dl;
             else if (name.endsWith("-win-x64-portable.zip")) assetDownloads.winPortable = dl;
             else if (name.endsWith("-mac-arm64.zip")) assetDownloads.macZip = dl;
             else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
-            else if (name.endsWith("-app-patch.zip")) assetDownloads.patch = dl;
-            else if (name === "patch-manifest.json") assetDownloads.patchManifest = dl;
+            else if (name === "SHA256SUMS.txt") sumsMain = dl;
+            else if (name === "SHA256SUMS-win.txt") sumsWin = dl;
+            else if (name === "SHA256SUMS-mac.txt") sumsMac = dl;
           }
         }
         downloadUrl = this.pickPlatformDownloadUrl(assetDownloads, releasePage);
-        patchUrl =
-          assetDownloads.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
-        patchManifestUrl =
-          assetDownloads.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
+        expectedBytes = Number(assetSizes[downloadUrl] || 0);
+        checksumsUrl = sumsMain || (process.platform === "darwin" ? sumsMac : sumsWin) || "";
       }
 
       if (!latestVersion) {
@@ -721,8 +751,9 @@ class RuntimeManager extends EventEmitter {
         notesI18n,
         releasePage,
         downloadUrl,
-        patchUrl,
-        patchManifestUrl,
+        checksumsUrl,
+        sha256Map,
+        expectedBytes,
         hasManifestDownloads,
         sourceKind,
       };
@@ -733,7 +764,7 @@ class RuntimeManager extends EventEmitter {
 
   async verifyReleaseAssetsPublished(cand) {
     if (!cand || cand.sourceKind === "github_release") return true;
-    const probeUrl = cand.patchManifestUrl || cand.downloadUrl;
+    const probeUrl = cand.downloadUrl;
     if (!probeUrl || probeUrl === cand.releasePage) return true;
     try {
       const res = await fetch(probeUrl, {
@@ -742,19 +773,7 @@ class RuntimeManager extends EventEmitter {
         signal: AbortSignal.timeout(4000),
         headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
       });
-      if (res.status === 404) {
-        if (cand.downloadUrl && cand.downloadUrl !== probeUrl && cand.downloadUrl !== cand.releasePage) {
-          const fallbackRes = await fetch(cand.downloadUrl, {
-            method: "HEAD",
-            redirect: "follow",
-            signal: AbortSignal.timeout(4000),
-            headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
-          });
-          return fallbackRes.status !== 404;
-        }
-        return false;
-      }
-      return true;
+      return res.status !== 404;
     } catch {
       return true;
     }
@@ -811,7 +830,7 @@ class RuntimeManager extends EventEmitter {
 
     if (best) {
       const hasUpdate = compareSemver(best.latestVersion, this.appVersion) > 0;
-      const readyToApply = hasUpdate && this.hasStagedHotVersion(best.latestVersion);
+      const readyToApply = hasUpdate && this.hasVerifiedFullInstaller(best.latestVersion, best.downloadUrl);
       let updateMode = "";
       let expectedBytes = 0;
       if (hasUpdate) {
@@ -831,8 +850,8 @@ class RuntimeManager extends EventEmitter {
         notesI18n: best.notesI18n || {},
         releasePage: best.releasePage,
         downloadUrl: best.downloadUrl,
-        patchUrl: best.patchUrl,
-        patchManifestUrl: best.patchManifestUrl,
+        checksumsUrl: best.checksumsUrl || "",
+        sha256Map: best.sha256Map || {},
         checking: false,
         downloading: false,
         retrying: false,
@@ -879,45 +898,64 @@ class RuntimeManager extends EventEmitter {
   }
 
   async probeUpdateModeAndSize(cand) {
-    const trustedHostRe = this.getTrustedReleaseHostRegex();
-    const hotPreconditionsOk = Boolean(
-      this.isBundled &&
-        this.mode !== "dev" &&
-        (this.allowLoopbackPatchForTests || this.hasBundledCuaDriver()) &&
-        (this.allowLoopbackPatchForTests || !(this.mode === "installed" && isLegacyProgramFilesInstall()))
-    );
-    const manifestUrl = String(cand?.patchManifestUrl || "").trim();
-    const patchUrl = String(cand?.patchUrl || "").trim();
-
-    if (hotPreconditionsOk && trustedHostRe.test(manifestUrl) && trustedHostRe.test(patchUrl)) {
-      try {
-        const res = await fetch(manifestUrl, {
-          redirect: "follow",
-          signal: AbortSignal.timeout(3500),
-          headers: { Accept: "application/json", "User-Agent": `LocalMCP/${this.appVersion}` },
-        });
-        if (res.ok) {
-          const manifest = await res.json();
-          if (manifest && manifest.runtimeAbi === this.getRuntimeAbi()) {
-            const patchSize = Number(manifest.patchSize || 0);
-            return {
-              updateMode: "hot",
-              expectedBytes: Number.isFinite(patchSize) && patchSize > 0 ? patchSize : 0,
-            };
-          }
-        }
-      } catch {
-        // Fall through to full update mode probe
-      }
-    }
-
     const dlUrl = String(cand?.downloadUrl || "").trim();
+    const cachedBytes = Number(cand?.expectedBytes || 0);
     const expectedBytes =
-      dlUrl && dlUrl !== cand?.releasePage ? await this.fetchContentLengthHead(dlUrl, 3500) : 0;
+      cachedBytes > 0
+        ? cachedBytes
+        : dlUrl && dlUrl !== cand?.releasePage
+        ? await this.fetchContentLengthHead(dlUrl, 3500)
+        : 0;
     return {
       updateMode: "full",
       expectedBytes,
     };
+  }
+
+  parseSha256SumsText(text, targetFileName) {
+    const want = String(targetFileName || "").trim().toLowerCase();
+    if (!want || !text) return "";
+    for (const rawLine of String(text).split(/\r?\n/)) {
+      const line = rawLine.trim();
+      const m = line.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+      if (!m) continue;
+      const name = path.basename(m[2].trim()).toLowerCase();
+      if (name === want) {
+        return m[1].toLowerCase();
+      }
+    }
+    return "";
+  }
+
+  async computeFileSha256(filePath) {
+    return await new Promise((resolve, reject) => {
+      const hash = crypto.createHash("sha256");
+      const rs = fs.createReadStream(filePath);
+      rs.on("data", (chunk) => hash.update(chunk));
+      rs.on("end", () => resolve(hash.digest("hex").toLowerCase()));
+      rs.on("error", reject);
+    });
+  }
+
+  async resolveExpectedSha256(baseName, updateInfo = this.updateInfo) {
+    const direct = String(updateInfo?.expectedSha256 || "").trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(direct)) return direct;
+    const mapHit = String(updateInfo?.sha256Map?.[baseName] || "").trim().toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(mapHit)) return mapHit;
+    const checksumsUrl = String(updateInfo?.checksumsUrl || "").trim();
+    if (!checksumsUrl || !this.getTrustedReleaseHostRegex().test(checksumsUrl)) {
+      return "";
+    }
+    try {
+      const fetched = await this.fetchBufferWithRetry(checksumsUrl, {
+        accept: "text/plain",
+        timeoutMs: 6000,
+      });
+      if (!fetched.ok || !fetched.buffer) return "";
+      return this.parseSha256SumsText(fetched.buffer.toString("utf8"), baseName);
+    } catch {
+      return "";
+    }
   }
 
   pruneDownloadedUpdates({ nowMs = Date.now(), maxAgeMs = 48 * 60 * 60 * 1000, scanDirs } = {}) {
@@ -1036,9 +1074,9 @@ class RuntimeManager extends EventEmitter {
     throw lastErr || new Error("Network error");
   }
 
-  async stageHotUpdateIfCompatible({ silent = false, force = false } = {}) {
+  async prepareFullUpdateIfCompatible({ silent = false, force = false } = {}) {
     if (!this.isBundled || this.mode === "dev") {
-      return { mode: "full", reason: "dev_mode" };
+      return { mode: "skipped", reason: "dev_mode" };
     }
     if (silent && !force) {
       this.syncSettingsFromDiskIfChanged({ emit: false });
@@ -1049,114 +1087,14 @@ class RuntimeManager extends EventEmitter {
         return { mode: "skipped", reason: "local_code_modified" };
       }
     }
-    if (!this.allowLoopbackPatchForTests && !this.hasBundledCuaDriver()) {
-      return { mode: "full", reason: "missing_cua_driver_binary" };
-    }
-    if (!this.allowLoopbackPatchForTests && this.mode === "installed" && isLegacyProgramFilesInstall()) {
-      return { mode: "full", reason: "legacy_program_files_install" };
-    }
     if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
-      await this.checkForUpdates({ silent: true });
+      await this.checkForUpdates({ silent });
     }
     if (!this.updateInfo.hasUpdate) {
       return { mode: "none" };
     }
-    if (this.hasStagedHotVersion(this.updateInfo.latestVersion)) {
-      this.updateInfo = { ...this.updateInfo, readyToApply: true };
-      this.saveCachedUpdateState();
-      this.emitState();
-      return { mode: "hot", alreadyStaged: true };
-    }
-
-    const trustedHostRe = this.getTrustedReleaseHostRegex();
-    const manifestUrl = String(this.updateInfo.patchManifestUrl || "").trim();
-    const patchUrl = String(this.updateInfo.patchUrl || "").trim();
-    if (!trustedHostRe.test(manifestUrl) || !trustedHostRe.test(patchUrl)) {
-      return { mode: "full", reason: "untrusted_or_missing_patch_url" };
-    }
-
-    try {
-      const mFetched = await this.fetchBufferWithRetry(manifestUrl, {
-        accept: "application/json",
-        timeoutMs: 12000,
-      });
-      if (!mFetched.ok) {
-        if (mFetched.status === 404) {
-          return { mode: "full", reason: "manifest_http_404" };
-        }
-        return { mode: "error", reason: `manifest_http_${mFetched.status}` };
-      }
-      const manifest = JSON.parse(mFetched.buffer.toString("utf8"));
-      const currentAbi = this.getRuntimeAbi();
-      if (!manifest || manifest.runtimeAbi !== currentAbi) {
-        return { mode: "full", reason: "runtime_abi_changed" };
-      }
-
-      const expectedPatchBytes = Number(manifest.patchSize || 0) || 0;
-      if (!silent) {
-        this.updateInfo = {
-          ...this.updateInfo,
-          downloading: true,
-          retrying: false,
-          downloadProgress: 10,
-          downloadedBytes: 0,
-          totalBytes: expectedPatchBytes,
-          error: "",
-        };
-        this.emitState();
-      }
-
-      const pFetched = await this.fetchBufferWithRetry(patchUrl, {
-        timeoutMs: 25000,
-        onRetry: () => {
-          if (!silent) {
-            this.updateInfo = { ...this.updateInfo, downloading: true, retrying: true };
-            this.emitState();
-          }
-        },
-      });
-      if (!pFetched.ok || !pFetched.buffer) {
-        if (!silent) {
-          this.updateInfo = { ...this.updateInfo, downloading: false, retrying: false };
-          this.emitState();
-        }
-        return { mode: "error", reason: `patch_http_${pFetched.status}` };
-      }
-      const zipBuffer = pFetched.buffer;
-
-      const staged = stageHotPatch({
-        zipBuffer,
-        expectedSha256: manifest.patchSha256,
-        targetVersion: manifest.version || this.updateInfo.latestVersion,
-        expectedRuntimeAbi: manifest.runtimeAbi,
-        currentVersion: this.appVersion,
-        currentRuntimeAbi: currentAbi,
-        dataDir: this.dataDir,
-        bundledAppDir: this.getBundledAppDir(),
-      });
-
-      this.updateInfo = {
-        ...this.updateInfo,
-        downloading: false,
-        retrying: false,
-        downloadProgress: 100,
-        downloadedBytes: zipBuffer.length,
-        totalBytes: zipBuffer.length,
-        readyToApply: true,
-        error: "",
-      };
-      this.saveCachedUpdateState();
-      this.writeAppLog("info", `Staged lightweight hot-update v${staged.version} (${zipBuffer.length} bytes)`);
-      this.emitState();
-      return { mode: "hot", staged };
-    } catch (err) {
-      if (!silent) {
-        this.updateInfo = { ...this.updateInfo, downloading: false, retrying: false };
-        this.emitState();
-      }
-      this.writeAppLog("warn", `Hot-update stage failed: ${err?.message || err}`);
-      return { mode: "error", reason: err?.message || String(err) };
-    }
+    const prep = await this.downloadAndPrepareUpdate();
+    return { mode: "full", prep };
   }
 
   async downloadAndPrepareUpdate() {
@@ -1183,6 +1121,7 @@ class RuntimeManager extends EventEmitter {
     const destPath = path.join(this.downloadsDir, baseName);
     const partPath = `${destPath}.part`;
     const metaPath = `${destPath}.part.meta.json`;
+    const verifiedPath = `${destPath}.verified.json`;
 
     const readPartMeta = () => {
       try {
@@ -1227,21 +1166,47 @@ class RuntimeManager extends EventEmitter {
         knownTotal = await this.fetchContentLengthHead(rawUrl, 3500);
       }
       if (destSize > 0 && knownTotal > 0 && destSize === knownTotal) {
-        fs.rmSync(partPath, { force: true });
-        fs.rmSync(metaPath, { force: true });
-        this.updateInfo = {
-          ...this.updateInfo,
-          updateMode: "full",
-          expectedBytes: knownTotal,
-          downloading: false,
-          retrying: false,
-          downloadProgress: 100,
-          downloadedBytes: destSize,
-          totalBytes: knownTotal,
-          error: "",
-        };
-        this.emitState();
-        return { ok: true, installerPath: destPath, ext, reused: true, bytes: destSize };
+        const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
+        const actualSha = await this.computeFileSha256(destPath);
+        if (expectedSha && actualSha !== expectedSha) {
+          fs.rmSync(destPath, { force: true });
+          fs.rmSync(verifiedPath, { force: true });
+          fs.rmSync(partPath, { force: true });
+          fs.rmSync(metaPath, { force: true });
+        } else {
+          fs.rmSync(partPath, { force: true });
+          fs.rmSync(metaPath, { force: true });
+          try {
+            fs.writeFileSync(
+              verifiedPath,
+              JSON.stringify({
+                version: this.updateInfo.latestVersion || "",
+                url: rawUrl,
+                bytes: destSize,
+                sha256: actualSha,
+                verifiedAt: new Date().toISOString(),
+              }),
+              "utf8"
+            );
+          } catch {}
+          this.updateInfo = {
+            ...this.updateInfo,
+            updateMode: "full",
+            expectedBytes: knownTotal,
+            readyToApply: true,
+            stagedInstallerPath: destPath,
+            verifiedSha256: actualSha,
+            downloading: false,
+            retrying: false,
+            downloadProgress: 100,
+            downloadedBytes: destSize,
+            totalBytes: knownTotal,
+            error: "",
+          };
+          this.saveCachedUpdateState();
+          this.emitState();
+          return { ok: true, installerPath: destPath, ext, reused: true, bytes: destSize, sha256: actualSha };
+        }
       }
     }
 
@@ -1498,8 +1463,35 @@ class RuntimeManager extends EventEmitter {
       fs.renameSync(partPath, destPath);
       fs.rmSync(metaPath, { force: true });
 
+      const actualSha = await this.computeFileSha256(destPath);
+      const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
+      if (expectedSha && actualSha !== expectedSha) {
+        fs.rmSync(destPath, { force: true });
+        fs.rmSync(verifiedPath, { force: true });
+        throw new Error(
+          `安装包 SHA-256 校验失败 (expected ${expectedSha.slice(0, 12)}..., got ${actualSha.slice(0, 12)}...)`
+        );
+      }
+
+      try {
+        fs.writeFileSync(
+          verifiedPath,
+          JSON.stringify({
+            version: this.updateInfo.latestVersion || "",
+            url: rawUrl,
+            bytes: finalSize,
+            sha256: actualSha,
+            verifiedAt: new Date().toISOString(),
+          }),
+          "utf8"
+        );
+      } catch {}
+
       this.updateInfo = {
         ...this.updateInfo,
+        readyToApply: true,
+        stagedInstallerPath: destPath,
+        verifiedSha256: actualSha,
         downloading: false,
         retrying: false,
         downloadProgress: 100,
@@ -1507,16 +1499,19 @@ class RuntimeManager extends EventEmitter {
         totalBytes: finalSize,
         error: "",
       };
+      this.saveCachedUpdateState();
       this.emitState();
-      return { ok: true, installerPath: destPath, ext, bytes: finalSize, attempts: attemptsUsed };
+      return { ok: true, installerPath: destPath, ext, bytes: finalSize, sha256: actualSha, attempts: attemptsUsed };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.updateInfo = {
         ...this.updateInfo,
+        readyToApply: false,
         downloading: false,
         retrying: false,
         error: `下载失败: ${msg}`,
       };
+      this.saveCachedUpdateState();
       this.emitState();
       throw err;
     }
@@ -2320,83 +2315,12 @@ class RuntimeManager extends EventEmitter {
       }
     }
 
-    const hotPaths = getHotUpdatePaths(this.dataDir);
-    const hotBaseDir = hotPaths.baseDir;
-    if (hotBaseDir && fs.existsSync(hotBaseDir)) {
-      if (!preserveActiveHotDir) {
-        const bytes = this._measurePathBytes(hotBaseDir);
-        try {
-          if (!safeRemoveDirSync(hotBaseDir)) {
-            throw new Error("safeRemoveDirSync failed");
-          }
-          freedBytes += bytes;
-        } catch {
-          for (const entry of fs.readdirSync(hotBaseDir)) {
-            const full = path.join(hotBaseDir, entry);
-            const entryBytes = this._measurePathBytes(full);
-            try {
-              if (safeRemoveDirSync(full)) {
-                freedBytes += entryBytes;
-              }
-            } catch {}
-          }
-        }
-      } else {
-        const protectedDirs = new Set();
-        const protectVersionName = (rawVer) => {
-          const cleanVer = String(rawVer || "").replace(/^v/i, "").trim();
-          if (cleanVer && !/[\\/]/.test(cleanVer)) {
-            protectedDirs.add(normKey(path.join(hotPaths.versionsDir, `v${cleanVer}`)));
-          }
-        };
-        const activeEnvRaw = String(process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE || "").trim();
-        if (activeEnvRaw) {
-          protectedDirs.add(normKey(activeEnvRaw));
-          protectVersionName(activeEnvRaw);
-        }
-        try {
-          if (fs.existsSync(hotPaths.activeFile)) {
-            const activeMeta = JSON.parse(fs.readFileSync(hotPaths.activeFile, "utf8"));
-            for (const cand of [activeMeta?.appDir, activeMeta?.dir]) {
-              if (cand) protectedDirs.add(normKey(cand));
-            }
-            if (activeMeta?.version) {
-              protectVersionName(activeMeta.version);
-            }
-          }
-        } catch {}
-
-        if (fs.existsSync(hotPaths.stagedFile)) {
-          const bytes = this._measurePathBytes(hotPaths.stagedFile);
-          try {
-            fs.rmSync(hotPaths.stagedFile, { force: true });
-            freedBytes += bytes;
-          } catch {}
-        }
-
-        if (fs.existsSync(hotPaths.versionsDir)) {
-          for (const entry of fs.readdirSync(hotPaths.versionsDir)) {
-            const full = path.join(hotPaths.versionsDir, entry);
-            if (protectedDirs.has(normKey(full))) continue;
-            const bytes = this._measurePathBytes(full);
-            try {
-              if (safeRemoveDirSync(full)) {
-                freedBytes += bytes;
-              }
-            } catch {}
-          }
-        }
-
-        for (const entry of fs.readdirSync(hotBaseDir)) {
-          if (entry === "versions" || entry === "active.json") continue;
-          const full = path.join(hotBaseDir, entry);
-          const bytes = this._measurePathBytes(full);
-          try {
-            if (safeRemoveDirSync(full)) {
-              freedBytes += bytes;
-            }
-          } catch {}
-        }
+    const hotLegacyDir = path.join(this.artifactDir, "hot-update");
+    if (fs.existsSync(hotLegacyDir)) {
+      const bytes = this._measurePathBytes(hotLegacyDir);
+      const res = cleanupLegacyHotUpdateArtifacts(this.dataDir);
+      if (res.cleaned) {
+        freedBytes += bytes;
       }
     }
 
@@ -3382,81 +3306,73 @@ class RuntimeManager extends EventEmitter {
         }
       }
 
-      const stageRes = await this.stageHotUpdateIfCompatible({ silent: false, force: Boolean(msg.force) });
-      if (stageRes?.mode === "error" || stageRes?.mode === "skipped") {
+      let prep;
+      try {
+        prep = await this.downloadAndPrepareUpdate();
+      } catch (dlErr) {
         reply(true, {
           ok: false,
           updated: false,
-          retryable: stageRes?.mode === "error",
-          reason: stageRes?.reason || "hot_patch_download_failed",
-          ...upgradeInfo,
-          mcpRuntime: msg.mcpRuntime || null,
-          upgradeInfo,
-          message: `增量更新包下载或校验未成功 (${stageRes?.reason || "network_error"})，请稍后重试。`,
-        });
-        return;
-      }
-      if (stageRes?.mode !== "hot") {
-        reply(true, {
-          ok: false,
-          updated: false,
-          requiresFullInstaller: true,
-          reason: stageRes?.reason || "full_installer_required",
+          retryable: true,
+          reason: "full_installer_download_or_sha_failed",
           downloadUrl: info.downloadUrl,
           ...upgradeInfo,
           mcpRuntime: msg.mcpRuntime || null,
           upgradeInfo,
-          message: "该版本涉及底层运行时变更，无法增量热替换，请在桌面端或发布页下载完整安装包更新。",
+          message: dlErr instanceof Error ? dlErr.message : String(dlErr),
         });
         return;
       }
 
       const previousVersion = this.appVersion;
       const targetVersion = info.latestVersion;
-      const tunnelPreserved = this.phase === "connected";
+      const tunnelWillReconnect = this.phase === "connected";
+      const freshUpgrade = this.buildUpgradeInfoSnapshot(langPref);
 
-      // Reply 200 OK to MCP client FIRST, then hot-swap backend 300ms later so HTTP response flushes cleanly!
+      if (this.listenerCount("request-full-apply") > 0) {
+        reply(true, {
+          ok: true,
+          updated: true,
+          mode: "full-installer",
+          updateMode: "full",
+          previousVersion,
+          targetVersion,
+          installerPath: prep.installerPath,
+          sha256: prep.sha256 || "",
+          swapDelayMs: 350,
+          tunnelWillReconnect,
+          ...freshUpgrade,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo: freshUpgrade,
+          message: `已校验 v${targetVersion} 全量安装包（SHA-256 验证通过），将在 350ms 后启动静默替换并自动恢复连接。`,
+        });
+
+        clearTimeout(this.hotSwapTimer);
+        this.hotSwapTimer = setTimeout(() => {
+          this.hotSwapTimer = null;
+          if (this.disposed) return;
+          this.emit("request-full-apply", prep);
+        }, 350);
+        this.hotSwapTimer.unref?.();
+        return;
+      }
+
       reply(true, {
         ok: true,
-        updated: true,
-        mode: "live-hot-swap",
+        updated: false,
+        downloaded: true,
+        readyToApply: true,
+        mode: "full-installer-prepared",
+        updateMode: "full",
         previousVersion,
         targetVersion,
-        swapDelayMs: 300,
-        tunnelPreserved,
-        connectorUrlUnchanged: true,
-        ...upgradeInfo,
+        installerPath: prep.installerPath,
+        sha256: prep.sha256 || "",
+        ...freshUpgrade,
         mcpRuntime: msg.mcpRuntime || null,
-        upgradeInfo,
-        message: `已校验 v${targetVersion} 增量包，将在 300ms 后无损热切换后端（隧道域名与连接密钥保持不变）。`,
+        upgradeInfo: freshUpgrade,
+        message: `已下载并校验 v${targetVersion} 全量安装包（${prep.installerPath}）。`,
       });
-
-      clearTimeout(this.hotSwapTimer);
-      this.hotSwapTimer = setTimeout(() => {
-        this.hotSwapTimer = null;
-        if (this.disposed) return;
-        if (this.listenerCount("request-hot-apply") > 0) {
-          this.emit("request-hot-apply");
-          return;
-        }
-        const activated = activateStagedHotPatch({
-          dataDir: this.dataDir,
-          currentVersion: this.appVersion,
-          bundledAppDir: this.getBundledAppDir(),
-        });
-        if (activated) {
-          const swapPromise = this.hotSwapBackendAndVersion(activated).catch((err) => {
-            this.writeAppLog("error", `Fallback hotSwapBackendAndVersion failed: ${err?.message || err}`);
-          });
-          this.activeHotSwapPromise = swapPromise;
-          swapPromise.finally(() => {
-            if (this.activeHotSwapPromise === swapPromise) {
-              this.activeHotSwapPromise = null;
-            }
-          });
-        }
-      }, 300);
-      this.hotSwapTimer.unref?.();
     } catch (err) {
       reply(false, err instanceof Error ? err.message : String(err));
     }
@@ -3505,121 +3421,6 @@ class RuntimeManager extends EventEmitter {
     }
 
     if (!this.disposed) {
-      this.emitState();
-    }
-    return this.getSnapshot();
-  }
-
-  async hotSwapBackendAndVersion(activated) {
-    if (this.disposed) return this.getSnapshot();
-    const prevRootDir = this.rootDir;
-    const prevVersion = this.appVersion;
-    const prevUpdateInfo = this.updateInfo;
-
-    ensureNodeModulesLink(activated.appDir, this.getBundledAppDir());
-
-    this.rootDir = activated.appDir;
-    this.appVersion = activated.version;
-    this.bootSrcHash = this.computeCurrentSrcHash();
-    this.backendLoadedCodeHash = this.bootSrcHash;
-    this.updateInfo = {
-      ...this.updateInfo,
-      currentVersion: activated.version,
-      latestVersion: activated.version,
-      hasUpdate: false,
-      readyToApply: false,
-      downloading: false,
-      error: "",
-    };
-    this.saveCachedUpdateState();
-
-    try {
-      const nextModulePath = path.join(activated.appDir, "desktop", "runtime-manager.cjs");
-      if (fs.existsSync(nextModulePath)) {
-        delete require.cache[require.resolve(nextModulePath)];
-        const NextRuntimeManager = require(nextModulePath)?.RuntimeManager;
-        if (NextRuntimeManager?.prototype) {
-          for (const methodName of Object.getOwnPropertyNames(NextRuntimeManager.prototype)) {
-            if (methodName === "constructor") continue;
-            const desc = Object.getOwnPropertyDescriptor(NextRuntimeManager.prototype, methodName);
-            if (desc && typeof desc.value === "function") {
-              this[methodName] = desc.value.bind(this);
-            }
-          }
-        }
-      }
-    } catch {}
-
-    if (this.phase === "connected" && this.sessionPort && this.sessionSecret && !this.disposed) {
-      const swapGen = this.generation;
-      this.backendHotSwapping = true;
-      try {
-        this.stopBackendSse();
-        const oldChild = this.backendChild;
-        const oldPid = oldChild?.pid;
-        this.backendChild = null;
-        try {
-          if (oldChild?.connected) oldChild.disconnect();
-        } catch {}
-        if (oldPid) {
-          await this.killProcessTree(oldPid);
-          if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
-          await new Promise((r) => setTimeout(r, 150));
-        }
-        if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
-        try {
-          try {
-            await this.spawnBackend(swapGen, this.sessionPort);
-          } catch (firstErr) {
-            if (this.disposed || this.generation !== swapGen) throw firstErr;
-            this.writeAppLog(
-              "warn",
-              `Hot-swap backend v${activated.version} first attempt failed (${firstErr?.message || firstErr}), retrying after 2s`
-            );
-            ensureNodeModulesLink(activated.appDir, this.getBundledAppDir());
-            await new Promise((r) => setTimeout(r, 2000));
-            if (this.disposed || this.generation !== swapGen) throw firstErr;
-            await this.spawnBackend(swapGen, this.sessionPort);
-          }
-        } catch (spawnErr) {
-          if (this.disposed || this.generation !== swapGen) {
-            return this.getSnapshot();
-          }
-          this.writeAppLog(
-            "warn",
-            `Hot-swap backend v${activated.version} failed (${spawnErr?.message || spawnErr}), rolling back to v${prevVersion}`
-          );
-          this.rootDir = prevRootDir;
-          this.appVersion = prevVersion;
-          this.updateInfo = prevUpdateInfo;
-          try {
-            const { activeFile } = getHotUpdatePaths(this.dataDir);
-            fs.rmSync(activeFile, { force: true });
-          } catch {}
-          if (!this.disposed && this.generation === swapGen) {
-            await this.spawnBackend(swapGen, this.sessionPort).catch(() => {});
-          }
-          if (!this.disposed && this.generation === swapGen) {
-            this.ensureBackendSse(this.sessionPort, this.sessionSecret);
-            this.emitState();
-          }
-          throw spawnErr;
-        }
-        if (this.disposed || this.generation !== swapGen) {
-          await this.cleanupChildrenOnly();
-          return this.getSnapshot();
-        }
-        this.ensureBackendSse(this.sessionPort, this.sessionSecret);
-        this.writeAppLog(
-          "info",
-          `Live hot-swapped MCP backend to v${activated.version} on port ${this.sessionPort} preserving tunnel ${this.publicOrigin}`
-        );
-      } finally {
-        this.backendHotSwapping = false;
-      }
-    }
-    if (!this.disposed) {
-      void this.discoverLocalTools({ autoSync: true }).catch(() => {});
       this.emitState();
     }
     return this.getSnapshot();

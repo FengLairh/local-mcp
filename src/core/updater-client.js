@@ -90,8 +90,6 @@ export function readCachedUpdateState(artifactDir, currentVersion = "") {
     notesI18n,
     releasePage: String(raw.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest"),
     downloadUrl: String(raw.downloadUrl || ""),
-    patchUrl: String(raw.patchUrl || ""),
-    patchManifestUrl: String(raw.patchManifestUrl || ""),
     checkedAt: String(raw.checkedAt || ""),
     error: String(raw.error || ""),
   };
@@ -113,8 +111,6 @@ export function writeCachedUpdateState(artifactDir, info = {}) {
     notesI18n: info.notesI18n && typeof info.notesI18n === "object" ? info.notesI18n : {},
     releasePage: String(info.releasePage || existing.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest"),
     downloadUrl: String(info.downloadUrl || existing.downloadUrl || ""),
-    patchUrl: String(info.patchUrl || existing.patchUrl || ""),
-    patchManifestUrl: String(info.patchManifestUrl || existing.patchManifestUrl || ""),
     checkedAt: String(info.checkedAt || existing.checkedAt || ""),
     error: String(info.error || ""),
   };
@@ -290,24 +286,8 @@ function pickStandaloneDownloadUrl(downloads, releasePage, platform = process.pl
   return downloads.winSetup || downloads.winPortable || releasePage;
 }
 
-async function probeStandaloneModeAndBytes({ hasUpdate, patchManifestUrl, downloadUrl, releasePage, currentVersion }) {
+async function probeStandaloneModeAndBytes({ hasUpdate, downloadUrl, releasePage, currentVersion }) {
   if (!hasUpdate) return { updateMode: "", expectedBytes: 0 };
-  if (patchManifestUrl) {
-    try {
-      const res = await fetch(patchManifestUrl, {
-        redirect: "follow",
-        signal: AbortSignal.timeout(2500),
-        headers: { Accept: "application/json", "User-Agent": `LocalMCP/${currentVersion}` },
-      });
-      if (res.ok) {
-        const manifest = await res.json();
-        const patchSize = Number(manifest?.patchSize || 0);
-        if (patchSize > 0) {
-          return { updateMode: "hot", expectedBytes: patchSize };
-        }
-      }
-    } catch {}
-  }
   if (downloadUrl && downloadUrl !== releasePage) {
     try {
       const res = await fetch(downloadUrl, {
@@ -356,8 +336,6 @@ export async function checkRemoteVersion(
       let notesI18n = {};
       let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
       let downloadUrl = releasePage;
-      let patchUrl = "";
-      let patchManifestUrl = "";
 
       if (data?.version) {
         latestVersion = String(data.version).replace(/^v/i, "").trim();
@@ -371,12 +349,6 @@ export async function checkRemoteVersion(
         notes = Array.isArray(data.notes) ? data.notes.map(String) : notesI18n.zh || [];
         releasePage = data.releasePage || releasePage;
         downloadUrl = pickStandaloneDownloadUrl(data.downloads, releasePage, platform);
-        patchUrl =
-          data.downloads?.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
-        patchManifestUrl =
-          data.downloads?.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       } else if (data?.tag_name) {
         latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
         const parsed = parseReleaseBodyNotes(data.body);
@@ -393,24 +365,15 @@ export async function checkRemoteVersion(
             else if (name.endsWith("-win-x64-portable.zip")) assetDownloads.winPortable = dl;
             else if (name.endsWith("-mac-arm64.zip")) assetDownloads.macZip = dl;
             else if (name.endsWith("-mac-arm64.dmg")) assetDownloads.macDmg = dl;
-            else if (name.endsWith("-app-patch.zip")) assetDownloads.patch = dl;
-            else if (name === "patch-manifest.json") assetDownloads.patchManifest = dl;
           }
         }
         downloadUrl = pickStandaloneDownloadUrl(assetDownloads, releasePage, platform);
-        patchUrl =
-          assetDownloads.patch ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-LocalMCP-${latestVersion}-app-patch.zip`;
-        patchManifestUrl =
-          assetDownloads.patchManifest ||
-          `https://github.com/ssesweb/local-mcp/releases/download/v${latestVersion}/patch-manifest.json`;
       }
 
       if (!latestVersion) continue;
       const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
       const probe = await probeStandaloneModeAndBytes({
         hasUpdate,
-        patchManifestUrl,
         downloadUrl,
         releasePage,
         currentVersion,
@@ -429,8 +392,6 @@ export async function checkRemoteVersion(
         notesI18n,
         releasePage,
         downloadUrl,
-        patchUrl,
-        patchManifestUrl,
         checkedAt: new Date().toISOString(),
       };
     } catch (err) {
@@ -730,11 +691,13 @@ export async function invokeSelfUpdate(
     ok: false,
     action: "apply",
     updated: false,
+    updateMode: "full",
     mode: "standalone_or_legacy_supervisor",
+    upgradeCommand: "npm install -g localmcp-cli@latest",
     ...upgradeInfo,
     ...(mcpRuntime ? { mcpRuntime } : {}),
     upgradeInfo,
     message:
-      "当前后端运行在独立命令行或旧版桌面壳下（未挂载 IPC 热切换通道）。请先升级一次桌面端至 v0.0.10+，后续即可直接通过 MCP 全自动无感自更新。",
+      "当前运行在独立 CLI/Server 模式下：桌面端已统一采用全量包 + SHA-256 校验更新，请运行 npm install -g localmcp-cli@latest 更新 CLI，或从 releasePage 下载安装最新完整桌面客户端。",
   };
 }

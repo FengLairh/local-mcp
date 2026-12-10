@@ -131,74 +131,6 @@ function removeLinkOrDir(targetPath) {
   } catch {}
 }
 
-function ensureNodeModulesLink(targetAppDir, bundledAppDir) {
-  if (!targetAppDir || !bundledAppDir) return;
-  const rawSrcModules = path.join(bundledAppDir, "node_modules");
-  const dstModules = path.join(targetAppDir, "node_modules");
-  if (!fs.existsSync(rawSrcModules)) return;
-
-  let srcModules = rawSrcModules;
-  try {
-    srcModules = fs.realpathSync(rawSrcModules);
-  } catch {}
-  if (path.resolve(srcModules) === path.resolve(dstModules)) return;
-
-  try {
-    const st = fs.lstatSync(dstModules);
-    if (st.isSymbolicLink() || st.isDirectory()) {
-      let realDst = "";
-      try {
-        realDst = fs.realpathSync(dstModules);
-      } catch {}
-      if (
-        realDst &&
-        path.resolve(realDst) === path.resolve(srcModules) &&
-        hasRequiredRuntimePackages(dstModules)
-      ) {
-        return;
-      }
-      removeLinkOrDir(dstModules);
-    }
-  } catch {}
-  fs.symlinkSync(srcModules, dstModules, process.platform === "win32" ? "junction" : "dir");
-}
-
-function normalizeExtractedBackslashEntries(destDir) {
-  const rootResolved = path.resolve(destDir);
-  const walk = (dir) => {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.name.includes("\\")) {
-        const parts = entry.name.split(/\\+/).filter(Boolean);
-        if (parts.length > 0 && !parts.some((p) => p === "." || p === "..")) {
-          const targetPath = path.resolve(dir, ...parts);
-          if (targetPath.startsWith(rootResolved + path.sep)) {
-            fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-            if (entry.isDirectory()) {
-              fs.cpSync(fullPath, targetPath, { recursive: true, force: true });
-              fs.rmSync(fullPath, { recursive: true, force: true });
-              walk(targetPath);
-              continue;
-            }
-            fs.renameSync(fullPath, targetPath);
-            continue;
-          }
-        }
-      }
-      if (entry.isDirectory()) {
-        walk(fullPath);
-      }
-    }
-  };
-  walk(rootResolved);
-}
-
 function safeRemoveDirSync(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return true;
   try {
@@ -207,116 +139,6 @@ function safeRemoveDirSync(dirPath) {
   } catch {
     return false;
   }
-}
-
-function extractZipArchive(zipPath, destDir) {
-  if (!safeRemoveDirSync(destDir)) {
-    throw new Error(`Unable to replace locked directory: ${destDir}`);
-  }
-  fs.mkdirSync(destDir, { recursive: true });
-
-  if (process.platform === "win32") {
-    execFileSync(
-      "powershell.exe",
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory($env:__MCP_ZIP_SRC, $env:__MCP_ZIP_DST)",
-      ],
-      {
-        timeout: 30000,
-        windowsHide: true,
-        env: {
-          ...process.env,
-          __MCP_ZIP_SRC: zipPath,
-          __MCP_ZIP_DST: destDir,
-        },
-      }
-    );
-    return;
-  }
-
-  if (process.platform === "darwin" && fs.existsSync("/usr/bin/ditto")) {
-    execFileSync("/usr/bin/ditto", ["-x", "-k", zipPath, destDir], { timeout: 30000 });
-    normalizeExtractedBackslashEntries(destDir);
-    return;
-  }
-
-  execFileSync("unzip", ["-oq", zipPath, "-d", destDir], { timeout: 30000 });
-  normalizeExtractedBackslashEntries(destDir);
-}
-
-function validateExtractedAppDir(appDir) {
-  const required = [
-    "package.json",
-    path.join("desktop", "main.cjs"),
-    path.join("desktop", "runtime-manager.cjs"),
-    path.join("desktop", "preload.cjs"),
-    path.join("desktop", "renderer-dist", "index.html"),
-    path.join("src", "server.js"),
-  ];
-  for (const rel of required) {
-    if (!fs.existsSync(path.join(appDir, rel))) {
-      throw new Error(`Hot update bundle missing required file: ${rel}`);
-    }
-  }
-}
-
-function stageHotPatch({
-  zipBuffer,
-  expectedSha256,
-  targetVersion,
-  expectedRuntimeAbi,
-  currentVersion,
-  currentRuntimeAbi,
-  dataDir,
-  bundledAppDir,
-}) {
-  const cleanTargetVer = String(targetVersion || "").replace(/^v/i, "").trim();
-  if (!cleanTargetVer || compareSemver(cleanTargetVer, currentVersion) <= 0) {
-    throw new Error(`Target version (${cleanTargetVer}) is not newer than current (${currentVersion}).`);
-  }
-  if (!expectedRuntimeAbi || expectedRuntimeAbi !== currentRuntimeAbi) {
-    throw new Error(`Runtime ABI mismatch (expected ${currentRuntimeAbi}, got ${expectedRuntimeAbi || "none"}).`);
-  }
-  const actualSha = crypto.createHash("sha256").update(zipBuffer).digest("hex").toLowerCase();
-  if (!expectedSha256 || actualSha !== String(expectedSha256).trim().toLowerCase()) {
-    throw new Error(`Hot update SHA-256 mismatch (expected ${expectedSha256}, got ${actualSha}).`);
-  }
-
-  const paths = getHotUpdatePaths(dataDir);
-  fs.mkdirSync(paths.versionsDir, { recursive: true });
-
-  const tmpZip = path.join(paths.baseDir, `download-${cleanTargetVer}-${Date.now()}.zip`);
-  const defaultVersionDir = path.join(paths.versionsDir, `v${cleanTargetVer}`);
-  let versionDir = defaultVersionDir;
-  if (fs.existsSync(defaultVersionDir) && !safeRemoveDirSync(defaultVersionDir)) {
-    versionDir = path.join(paths.versionsDir, `v${cleanTargetVer}-${Date.now().toString(36)}`);
-  }
-  fs.writeFileSync(tmpZip, zipBuffer);
-  try {
-    extractZipArchive(tmpZip, versionDir);
-    validateExtractedAppDir(versionDir);
-    ensureNodeModulesLink(versionDir, bundledAppDir);
-  } finally {
-    try { fs.rmSync(tmpZip, { force: true }); } catch {}
-  }
-
-  const record = {
-    version: cleanTargetVer,
-    runtimeAbi: expectedRuntimeAbi,
-    appDir: versionDir,
-    sha256: actualSha,
-    stagedAt: new Date().toISOString(),
-  };
-  const tmpStaged = `${paths.stagedFile}.tmp`;
-  fs.writeFileSync(tmpStaged, JSON.stringify(record, null, 2), "utf8");
-  fs.renameSync(tmpStaged, paths.stagedFile);
-  return record;
 }
 
 function readJsonSafe(filePath) {
@@ -328,46 +150,23 @@ function readJsonSafe(filePath) {
   }
 }
 
-function activateStagedHotPatch({ dataDir, currentVersion, bundledAppDir }) {
-  const paths = getHotUpdatePaths(dataDir);
-  const staged = readJsonSafe(paths.stagedFile);
-  if (!staged || !staged.version || !staged.appDir) {
-    return null;
+function cleanupLegacyHotUpdateArtifacts(dataDir) {
+  if (!dataDir) return { cleaned: false, removedPath: "" };
+  const { baseDir } = getHotUpdatePaths(dataDir);
+  if (!baseDir || !fs.existsSync(baseDir)) {
+    return { cleaned: false, removedPath: "" };
   }
-  validateExtractedAppDir(staged.appDir);
-  if (bundledAppDir) {
-    ensureNodeModulesLink(staged.appDir, bundledAppDir);
-  }
-
-  const activeRecord = {
-    ...staged,
-    activatedAt: new Date().toISOString(),
-  };
-  const tmpActive = `${paths.activeFile}.tmp`;
-  fs.writeFileSync(tmpActive, JSON.stringify(activeRecord, null, 2), "utf8");
-  fs.renameSync(tmpActive, paths.activeFile);
-  try { fs.rmSync(paths.stagedFile, { force: true }); } catch {}
-
-  // Prune older hot-update folders while keeping staged, current, and boot-active (preload.cjs!) versions safe.
-  try {
-    const bootOverride = String(process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE || "").replace(/^v/i, "").trim();
-    const keep = new Set([
-      `v${staged.version}`,
-      `v${String(currentVersion || "").replace(/^v/i, "")}`,
-      ...(staged.appDir ? [path.basename(staged.appDir)] : []),
-      ...(bootOverride ? [`v${bootOverride}`] : []),
-    ]);
-    for (const entry of fs.readdirSync(paths.versionsDir, { withFileTypes: true })) {
-      if (entry.isDirectory() && !keep.has(entry.name)) {
-        safeRemoveDirSync(path.join(paths.versionsDir, entry.name));
-      }
-    }
-  } catch {}
-
-  return activeRecord;
+  const ok = safeRemoveDirSync(baseDir);
+  return { cleaned: Boolean(ok), removedPath: baseDir };
 }
 
-function isSafeIdleWindow({ dataDir, startedAtMs, isWindowActive, now = new Date() }) {
+function isSafeIdleWindow({
+  dataDir,
+  startedAtMs,
+  isWindowActive,
+  now = new Date(),
+  staleTaskMaxAgeMs = 6 * 60 * 60 * 1000,
+}) {
   if (isWindowActive) {
     return { safe: false, reason: "window_active" };
   }
@@ -376,7 +175,7 @@ function isSafeIdleWindow({ dataDir, startedAtMs, isWindowActive, now = new Date
     return { safe: false, reason: "recently_started" };
   }
 
-  // Never interrupt running or waiting cross-agent tasks.
+  // Never interrupt fresh running or waiting cross-agent tasks; ignore zombie tasks older than staleTaskMaxAgeMs.
   const taskDirs = [
     path.join(dataDir, ".mcp-artifacts", "tasks"),
     path.join(dataDir, ".mcp-artifacts", "agent-hub", "agent-hub", "tasks"),
@@ -386,8 +185,19 @@ function isSafeIdleWindow({ dataDir, startedAtMs, isWindowActive, now = new Date
     try {
       for (const name of fs.readdirSync(dir)) {
         if (!name.endsWith(".json")) continue;
-        const task = readJsonSafe(path.join(dir, name));
+        const taskPath = path.join(dir, name);
+        const task = readJsonSafe(taskPath);
         if (task && (task.status === "working" || task.status === "input_required")) {
+          const parsedTs = Date.parse(task.updatedAt || task.createdAt || "");
+          let taskTs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : 0;
+          if (!taskTs) {
+            try {
+              taskTs = fs.statSync(taskPath).mtimeMs || 0;
+            } catch {}
+          }
+          if (taskTs > 0 && nowMs - taskTs > staleTaskMaxAgeMs) {
+            continue;
+          }
           return { safe: false, reason: "active_agent_task" };
         }
       }
@@ -410,70 +220,6 @@ function isSafeIdleWindow({ dataDir, startedAtMs, isWindowActive, now = new Date
   } catch {}
 
   return { safe: true, isOffPeak };
-}
-
-function tryBootHotOverride(bundledDesktopDir) {
-  if (globalThis.__LOCAL_MCP_HOT_OVERRIDE_BOOTED || process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE) {
-    return false;
-  }
-  try {
-    const electron = require("electron");
-    const app = electron?.app;
-    if (!app) return false;
-
-    const bundledAppDir = path.resolve(bundledDesktopDir, "..");
-    const exeDir = path.dirname(process.execPath);
-    const isPortable = fs.existsSync(path.join(exeDir, "portable.flag"));
-    const isDevRepo = fs.existsSync(path.join(bundledAppDir, ".git")) && !isPortable;
-    if (isDevRepo || process.argv.includes("--smoke-test")) {
-      return false;
-    }
-
-    const dataDir = isPortable ? path.join(exeDir, "data") : path.join(app.getPath("appData"), "local-mcp");
-    const paths = getHotUpdatePaths(dataDir);
-    const active = readJsonSafe(paths.activeFile);
-    if (!active || !active.version || !active.appDir) {
-      return false;
-    }
-
-    const bundledPkg = readJsonSafe(path.join(bundledAppDir, "package.json")) || { version: "0.0.0" };
-    const bundledAbi = computeRuntimeAbi(bundledPkg, process.versions.electron);
-
-    if (compareSemver(active.version, bundledPkg.version) <= 0 || active.runtimeAbi !== bundledAbi) {
-      try { fs.rmSync(paths.activeFile, { force: true }); } catch {}
-      return false;
-    }
-
-    validateExtractedAppDir(active.appDir);
-    ensureNodeModulesLink(active.appDir, bundledAppDir);
-
-    globalThis.__LOCAL_MCP_HOT_OVERRIDE_BOOTED = true;
-    process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = String(active.version);
-    process.env.LOCAL_MCP_BUNDLED_APP_DIR = bundledAppDir;
-    require(path.join(active.appDir, "desktop", "main.cjs"));
-    return true;
-  } catch (err) {
-    delete globalThis.__LOCAL_MCP_HOT_OVERRIDE_BOOTED;
-    delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-    try {
-      const electron = require("electron");
-      const exeDir = path.dirname(process.execPath);
-      const isPortable = fs.existsSync(path.join(exeDir, "portable.flag"));
-      const dataDir = isPortable
-        ? path.join(exeDir, "data")
-        : path.join(electron.app.getPath("appData"), "local-mcp");
-      const paths = getHotUpdatePaths(dataDir);
-      fs.rmSync(paths.activeFile, { force: true });
-      const logDir = path.join(dataDir, ".mcp-logs");
-      fs.mkdirSync(logDir, { recursive: true });
-      fs.appendFileSync(
-        path.join(logDir, "desktop-main.log"),
-        `${new Date().toISOString()} [WARN] Hot override boot failed, rolled back to bundled app: ${err?.message || err}\n`,
-        "utf8"
-      );
-    } catch {}
-    return false;
-  }
 }
 
 function isLegacyProgramFilesInstall(execPath = process.execPath, platform = process.platform, env = process.env) {
@@ -835,6 +581,100 @@ function launchWindowsSilentInstaller({
     },
   });
   return { scriptPath, vbsPath, targetExe };
+}
+
+function buildWindowsPortableUpdateScript() {
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$targetPid = [int]$env:__MCP_UPD_PID",
+    "$zipPath = $env:__MCP_UPD_ZIP",
+    "$installDir = $env:__MCP_UPD_INSTALL_DIR",
+    "$argsJson = $env:__MCP_UPD_ARGS_JSON",
+    "$stageDir = Join-Path $env:TEMP (\"localmcp-portable-stage-\" + [DateTime]::UtcNow.Ticks)",
+    "$logDir = Join-Path $installDir 'data\\.mcp-logs'",
+    "New-Item -ItemType Directory -Force -Path $logDir | Out-Null",
+    "$logFile = Join-Path $logDir 'win-updater.log'",
+    "function Write-UpdLog([string]$msg) {",
+    "  Add-Content -LiteralPath $logFile -Value (\"$([DateTime]::UtcNow.ToString('o')) $msg\") -Encoding UTF8 -ErrorAction SilentlyContinue",
+    "}",
+    "Write-UpdLog \"[portable] waiting for pid=$targetPid zip=$zipPath\"",
+    "for ($i = 0; $i -lt 120; $i++) {",
+    "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+    "  Start-Sleep -Milliseconds 250",
+    "}",
+    "if ($zipPath -and (Test-Path -LiteralPath $zipPath) -and $installDir -and (Test-Path -LiteralPath $installDir)) {",
+    "  try {",
+    "    Add-Type -AssemblyName System.IO.Compression.FileSystem",
+    "    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)",
+    "    $srcRoot = $stageDir",
+    "    if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'LocalMCP.exe'))) {",
+    "      $subExe = Get-ChildItem -LiteralPath $stageDir -Filter 'LocalMCP.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1",
+    "      if ($subExe) { $srcRoot = $subExe.DirectoryName }",
+    "    }",
+    "    if (Test-Path -LiteralPath (Join-Path $srcRoot 'LocalMCP.exe')) {",
+    "      Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue | ForEach-Object {",
+    "        if ($_.Name -ne 'data' -and $_.Name -ne 'portable.flag') {",
+    "          Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue",
+    "        }",
+    "      }",
+    "      Get-ChildItem -LiteralPath $srcRoot -Force -ErrorAction SilentlyContinue | ForEach-Object {",
+    "        if ($_.Name -ne 'data') {",
+    "          Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $installDir $_.Name) -Recurse -Force -ErrorAction SilentlyContinue",
+    "        }",
+    "      }",
+    "      $flagPath = Join-Path $installDir 'portable.flag'",
+    "      if (-not (Test-Path -LiteralPath $flagPath)) { Set-Content -LiteralPath $flagPath -Value \"portable=1`n\" -Encoding UTF8 }",
+    "      Write-UpdLog \"[portable] replaced app files preserving data/ in $installDir\"",
+    "    } else {",
+    "      Write-UpdLog \"[portable] LocalMCP.exe not found inside extracted zip\"",
+    "    }",
+    "  } catch {",
+    "    Write-UpdLog \"[portable] update failed: $($_.Exception.Message)\"",
+    "  }",
+    "  Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue",
+    "  Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue",
+    "}",
+    "$targetExe = Join-Path $installDir 'LocalMCP.exe'",
+    "if (Test-Path -LiteralPath $targetExe) {",
+    "  $relaunchArgs = @()",
+    "  if ($argsJson) { $relaunchArgs = @($argsJson | ConvertFrom-Json) }",
+    "  if ($relaunchArgs.Count -gt 0) {",
+    "    Start-Process -FilePath $targetExe -ArgumentList $relaunchArgs",
+    "  } else {",
+    "    Start-Process -FilePath $targetExe",
+    "  }",
+    "}",
+    "if ($env:__MCP_UPD_VBS) { Remove-Item -LiteralPath $env:__MCP_UPD_VBS -Force -ErrorAction SilentlyContinue }",
+    "Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue",
+  ].join("\r\n");
+}
+
+function launchWindowsPortableUpdater({
+  zipPath,
+  currentPid = process.pid,
+  installDir,
+  relaunchArgs = [],
+  env = process.env,
+  spawnFn = spawn,
+  tmpDir = os.tmpdir(),
+}) {
+  if (!zipPath || !installDir) {
+    throw new Error("Missing zipPath or installDir for portable update.");
+  }
+  const scriptPath = path.join(tmpDir, `localmcp-win-portable-update-${Date.now()}.ps1`);
+  fs.writeFileSync(scriptPath, "\uFEFF" + buildWindowsPortableUpdateScript() + "\r\n", "utf8");
+  const { vbsPath } = spawnDetachedWindowsPsScript({
+    scriptPath,
+    spawnFn,
+    env: {
+      ...env,
+      __MCP_UPD_PID: String(currentPid),
+      __MCP_UPD_ZIP: zipPath,
+      __MCP_UPD_INSTALL_DIR: installDir,
+      __MCP_UPD_ARGS_JSON: JSON.stringify(Array.isArray(relaunchArgs) ? relaunchArgs : []),
+    },
+  });
+  return { scriptPath, vbsPath, installDir, targetExe: path.join(installDir, "LocalMCP.exe") };
 }
 
 function healWindowsInstalledShortcuts({
@@ -1508,17 +1348,13 @@ module.exports = {
   computeRuntimeAbi,
   computeMainProcessHash,
   getHotUpdatePaths,
-  ensureNodeModulesLink,
   safeRemoveDirSync,
   removeLinkOrDir,
   removeTreeSafe,
-  normalizeExtractedBackslashEntries,
-  extractZipArchive,
-  validateExtractedAppDir,
-  stageHotPatch,
-  activateStagedHotPatch,
+  unlinkJunctionOrSymlink,
+  detachNestedSymlinks,
+  cleanupLegacyHotUpdateArtifacts,
   isSafeIdleWindow,
-  tryBootHotOverride,
   isLegacyProgramFilesInstall,
   resolveMacAppBundlePath,
   isRunningFromMacDmgVolume,
@@ -1531,6 +1367,8 @@ module.exports = {
   spawnDetachedWindowsPsScript,
   buildWindowsSilentUpdateScript,
   launchWindowsSilentInstaller,
+  buildWindowsPortableUpdateScript,
+  launchWindowsPortableUpdater,
   healWindowsInstalledShortcuts,
   cleanupLegacyProgramFilesInstall,
   cleanupLegacyNsisUserInstall,

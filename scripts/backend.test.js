@@ -33,7 +33,6 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import frp from "../desktop/frp-helper.cjs";
 import { migrateLegacyUserData } from "../desktop/migration.cjs";
 import hotUpdater from "../desktop/hot-updater.cjs";
-import { buildHotPatchBundle, createZipFromDirectory } from "./build-hot-patch.mjs";
 import { createAgentHub } from "../src/agents/hub.js";
 import {
   buildAgentApiEnv,
@@ -686,58 +685,26 @@ test("run_shell executes cross-platform scripts with lossless UTF-8 and workdir 
   assert.ok(res.structuredContent.stdout.text.includes("sub"));
 });
 
-test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node_modules, and respects idle safety", async t => {
-  const outDir = await temporary(t);
+test("hot-updater safely cleans legacy hot-update junctions without harming targets, respects idle/stale-task window, and reloadBackendInPlace preserves tunnel", async t => {
   const dataDir = await temporary(t);
-  const { patchPath, manifest } = buildHotPatchBundle({ outDir });
-  const zipBuffer = await readFile(patchPath);
-  assert.ok(zipBuffer.length > 50_000 && zipBuffer.length < 2_000_000, "hot patch should be lightweight");
+  const bundledAppDir = await temporary(t);
+  const realModules = path.join(bundledAppDir, "node_modules");
+  await mkdir(path.join(realModules, "dotenv"), { recursive: true });
+  await writeFile(path.join(realModules, "dotenv", "package.json"), JSON.stringify({ name: "dotenv", keep: true }));
 
-  // Reject wrong SHA-256
-  assert.throws(() =>
-    hotUpdater.stageHotPatch({
-      zipBuffer,
-      expectedSha256: "0".repeat(64),
-      targetVersion: "9.9.9",
-      expectedRuntimeAbi: manifest.runtimeAbi,
-      currentVersion: "0.0.1",
-      currentRuntimeAbi: manifest.runtimeAbi,
-      dataDir,
-      bundledAppDir: root,
-    })
-  );
+  const legacyHotDir = hotUpdater.getHotUpdatePaths(dataDir).baseDir;
+  const legacyVerDir = path.join(legacyHotDir, "versions", "v0.1.9");
+  await mkdir(legacyVerDir, { recursive: true });
+  await writeFile(path.join(legacyVerDir, "marker.txt"), "legacy");
+  await symlink(realModules, path.join(legacyVerDir, "node_modules"), process.platform === "win32" ? "junction" : "dir");
 
-  // Reject mismatched runtime ABI
-  assert.throws(() =>
-    hotUpdater.stageHotPatch({
-      zipBuffer,
-      expectedSha256: manifest.patchSha256,
-      targetVersion: "9.9.9",
-      expectedRuntimeAbi: "abi-e99-different",
-      currentVersion: "0.0.1",
-      currentRuntimeAbi: manifest.runtimeAbi,
-      dataDir,
-      bundledAppDir: root,
-    })
-  );
+  const clean1 = hotUpdater.cleanupLegacyHotUpdateArtifacts(dataDir);
+  assert.equal(clean1.cleaned, true);
+  assert.equal(existsSync(legacyHotDir), false);
+  const intact = JSON.parse(await readFile(path.join(realModules, "dotenv", "package.json"), "utf8"));
+  assert.equal(intact.keep, true);
+  assert.equal(hotUpdater.cleanupLegacyHotUpdateArtifacts(dataDir).cleaned, false);
 
-  // Valid stage & activate + node_modules link check
-  const staged = hotUpdater.stageHotPatch({
-    zipBuffer,
-    expectedSha256: manifest.patchSha256,
-    targetVersion: "9.9.9",
-    expectedRuntimeAbi: manifest.runtimeAbi,
-    currentVersion: "0.0.1",
-    currentRuntimeAbi: manifest.runtimeAbi,
-    dataDir,
-    bundledAppDir: root,
-  });
-  assert.equal(staged.version, "9.9.9");
-  const activated = hotUpdater.activateStagedHotPatch({ dataDir, currentVersion: "0.0.1" });
-  assert.equal(activated.version, "9.9.9");
-  await readFile(path.join(activated.appDir, "node_modules", "@modelcontextprotocol", "sdk", "package.json"), "utf8");
-
-  // Idle safety checks (window active, recent MCP call, active agent task, off-peak quiet window)
   const tenMinAgo = Date.now() - 10 * 60 * 1000;
   assert.equal(
     hotUpdater.isSafeIdleWindow({ dataDir, startedAtMs: tenMinAgo, isWindowActive: true }).safe,
@@ -754,7 +721,33 @@ test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node
     true
   );
 
-  // Recent audit write blocks idle update
+  const tasksDir = path.join(dataDir, ".mcp-artifacts", "tasks");
+  await mkdir(tasksDir, { recursive: true });
+  const freshTaskFile = path.join(tasksDir, "fresh.json");
+  await writeFile(freshTaskFile, JSON.stringify({ status: "working", updatedAt: offPeakNow.toISOString() }));
+  assert.equal(
+    hotUpdater.isSafeIdleWindow({
+      dataDir,
+      startedAtMs: offPeakNow.getTime() - 20 * 60 * 1000,
+      isWindowActive: false,
+      now: offPeakNow,
+    }).reason,
+    "active_agent_task"
+  );
+  await writeFile(
+    freshTaskFile,
+    JSON.stringify({ status: "working", updatedAt: new Date(offPeakNow.getTime() - 7 * 60 * 60 * 1000).toISOString() })
+  );
+  assert.equal(
+    hotUpdater.isSafeIdleWindow({
+      dataDir,
+      startedAtMs: offPeakNow.getTime() - 20 * 60 * 1000,
+      isWindowActive: false,
+      now: offPeakNow,
+    }).safe,
+    true
+  );
+
   const auditDir = path.join(dataDir, ".mcp-audit");
   await mkdir(auditDir, { recursive: true });
   await writeFile(path.join(auditDir, "actions.jsonl"), '{"tool":"read_file"}\n');
@@ -767,7 +760,6 @@ test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node
     false
   );
 
-  // Default rotateKeyEachSession is false & live hot-swap preserves ephemeral tunnel URL, port, and secret key!
   const manager = new RuntimeManager(root, { dataDir });
   assert.equal(manager.settings.rotateKeyEachSession, false);
   manager.nodeBinary = process.execPath;
@@ -780,104 +772,54 @@ test("hot-updater builds ~200KB patch bundle, verifies SHA-256 & ABI, links node
   manager.phase = "connected";
   manager.writeSessionEnvFile(port, manager.sessionSecret);
 
-  // Modify staged v9.9.9 package.json version so we can verify backendChild swaps to 9.9.9 live
-  const pkg999Path = path.join(activated.appDir, "package.json");
-  const pkg999 = JSON.parse(await readFile(pkg999Path, "utf8"));
-  pkg999.version = "9.9.9";
-  await writeFile(pkg999Path, JSON.stringify(pkg999, null, 2) + "\n", "utf8");
-
   try {
     await manager.spawnBackend(manager.generation, port);
-    const snapAfterSwap = await manager.hotSwapBackendAndVersion(activated);
+    const snapAfterSwap = await manager.reloadBackendInPlace();
     assert.equal(snapAfterSwap.phase, "connected");
     assert.equal(snapAfterSwap.publicOrigin, "https://keep-same-temp-domain.trycloudflare.com");
     assert.equal(snapAfterSwap.sessionPort, port);
     assert.equal(snapAfterSwap.connectorUrl, `https://keep-same-temp-domain.trycloudflare.com/mcp?secret-key=${manager.sessionSecret}`);
 
     const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
-    assert.equal(health.version, "9.9.9");
+    assert.equal(health.ok, true);
   } finally {
     await manager.dispose();
   }
 });
 
-test("MCP self_update tool checks remote version and performs lossless post-response live hot-swap", async t => {
-  const outDir = await temporary(t);
+test("MCP self_update tool verifies full installer SHA-256, rejects corrupted binaries, and triggers post-response request-full-apply", async t => {
   const dataDir = await temporary(t);
-
-  // Build a real hot-patch bundle and rewrite its staged version to 9.9.9
-  const { patchPath, manifest } = buildHotPatchBundle({ outDir });
-  const tempExtract = await temporary(t);
-  hotUpdater.stageHotPatch({
-    zipBuffer: await readFile(patchPath),
-    expectedSha256: manifest.patchSha256,
-    targetVersion: "9.9.9",
-    expectedRuntimeAbi: manifest.runtimeAbi,
-    currentVersion: "0.0.10",
-    currentRuntimeAbi: manifest.runtimeAbi,
-    dataDir: tempExtract,
-    bundledAppDir: root,
-  });
-  const act999 = hotUpdater.activateStagedHotPatch({ dataDir: tempExtract, currentVersion: "0.0.10" });
-  const pkg999Path = path.join(act999.appDir, "package.json");
-  const pkg999 = JSON.parse(await readFile(pkg999Path, "utf8"));
-  pkg999.version = "9.9.9";
-  await writeFile(pkg999Path, JSON.stringify(pkg999, null, 2) + "\n", "utf8");
-
-  // Re-zip 9.9.9 appDir or serve original verified zip + update package.json via buildHotPatchBundle trick:
-  // Even better: serve original verified zip as 9.9.9 (stageHotPatch sets staged.version = manifest.version = "9.9.9",
-  // and let's also build zip with package.json 9.9.9 so server.js readPackageVersion() returns "9.9.9"!)
-  const patch999Zip = path.join(outDir, "LocalMCP-9.9.9-app-patch.zip");
-  // Remove linked node_modules junction/symlink before re-packing lightweight patch zip
-  await rm(path.join(act999.appDir, "node_modules"), { recursive: true, force: true });
-  createZipFromDirectory(act999.appDir, patch999Zip);
-  const zip999Bytes = await readFile(patch999Zip);
-  const sha999 = createHash("sha256").update(zip999Bytes).digest("hex");
-
-  let serverOrigin = "";
+  const payload = Buffer.alloc(192 * 1024, 0x42);
+  const validSha = createHash("sha256").update(payload).digest("hex");
+  const badSha = "f".repeat(64);
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.9-mac-arm64.zip" : "LocalMCP-9.9.9-win-x64.msi";
+  let srvOrigin = "";
   const updateSrv = createHttpServer((req, res) => {
     if (req.url === "/version.json") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
         version: "9.9.9",
-        notes: ["MCP self_update E2E verified"],
-        releasePage: serverOrigin + "/release",
-        downloads: {
-          patch: serverOrigin + "/LocalMCP-9.9.9-app-patch.zip",
-          patchManifest: serverOrigin + "/patch-manifest.json",
-        },
+        notes: ["Full installer SHA-256 verified"],
+        releasePage: srvOrigin + "/release",
+        downloads: { winSetup: srvOrigin + "/LocalMCP-9.9.9-win-x64.msi", macZip: srvOrigin + "/LocalMCP-9.9.9-mac-arm64.zip", checksums: srvOrigin + "/SHA256SUMS.txt" },
       }));
       return;
     }
-    if (req.url === "/patch-manifest.json") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        version: "9.9.9",
-        runtimeAbi: manifest.runtimeAbi,
-        patchFile: "LocalMCP-9.9.9-app-patch.zip",
-        patchSize: zip999Bytes.length,
-        patchSha256: sha999,
-      }));
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(validSha + "  LocalMCP-9.9.9-win-x64.msi\n" + validSha + "  LocalMCP-9.9.9-mac-arm64.zip\n");
       return;
     }
-    if (req.url === "/LocalMCP-9.9.9-app-patch.zip") {
-      res.writeHead(200, { "content-type": "application/zip" });
-      res.end(zip999Bytes);
-      return;
+    if (req.url === "/LocalMCP-9.9.9-win-x64.msi" || req.url === "/LocalMCP-9.9.9-mac-arm64.zip") {
+      if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(payload.length) }).end();
+      return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(payload.length) }).end(payload);
     }
     res.writeHead(404).end();
   });
   await new Promise(resolve => updateSrv.listen(0, "127.0.0.1", resolve));
   t.after(() => { updateSrv.closeAllConnections?.(); updateSrv.close(); });
-  serverOrigin = `http://127.0.0.1:${updateSrv.address().port}`;
-
-  const manager = new RuntimeManager(root, {
-    dataDir,
-    isBundled: true,
-    mode: "installed",
-    updateSources: [serverOrigin + "/version.json"],
-    allowLoopbackPatchForTests: true,
-  });
+  srvOrigin = "http://127.0.0.1:" + updateSrv.address().port;
+  const manager = new RuntimeManager(root, { dataDir, isBundled: true, mode: "installed", updateSources: [srvOrigin + "/version.json"], allowLoopbackPatchForTests: true });
   manager.nodeBinary = process.execPath;
   manager.settings.allowedRoots = [dataDir];
   const port = await manager.pickFreePort();
@@ -886,54 +828,35 @@ test("MCP self_update tool checks remote version and performs lossless post-resp
   manager.publicOrigin = "https://self-update-keep-alive.trycloudflare.com";
   manager.phase = "connected";
   manager.writeSessionEnvFile(port, manager.sessionSecret);
-
+  const fullApplyEvents = [];
+  manager.on("request-full-apply", (prep) => fullApplyEvents.push(prep));
   try {
     await manager.spawnBackend(manager.generation, port);
-    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
-    const headers = {
-      "x-secret-key": manager.sessionSecret,
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-    };
+    const mcpUrl = "http://127.0.0.1:" + port + "/mcp";
     const callMcp = async (name, args = {}) => {
       const res = await fetch(mcpUrl, {
         method: "POST",
-        headers,
+        headers: { "x-secret-key": manager.sessionSecret, "content-type": "application/json", accept: "application/json, text/event-stream" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
       });
       assert.equal(res.status, 200);
-      const body = await res.json();
-      assert.equal(body.error, undefined);
-      assert.equal(body.result.isError, undefined);
-      return body.result.structuredContent;
+      return (await res.json()).result.structuredContent;
     };
-
     const checkRes = await callMcp("self_update", { action: "check" });
     assert.equal(checkRes.hasUpdate, true);
-    assert.equal(checkRes.latestVersion, "9.9.9");
-    assert.equal(checkRes.liveHotSwapSupported, true);
-
+    assert.equal(checkRes.updateMode, "full");
+    assert.equal(checkRes.expectedBytes, payload.length);
+    manager.updateInfo.sha256Map = { [assetName]: badSha };
+    await assert.rejects(() => manager.downloadAndPrepareUpdate(), /SHA-256/);
+    assert.equal(existsSync(path.join(manager.downloadsDir, assetName)), false);
+    manager.updateInfo.sha256Map = { [assetName]: validSha };
     const applyRes = await callMcp("self_update", { action: "apply" });
     assert.equal(applyRes.ok, true);
-    assert.equal(applyRes.updated, true);
-    assert.equal(applyRes.targetVersion, "9.9.9");
-    assert.equal(applyRes.tunnelPreserved, true);
-    assert.equal(applyRes.connectorUrlUnchanged, true);
-
-    // Wait for the 300ms post-response deferred hot-swap to finish cleanly
-    const deadline = Date.now() + 8000;
-    let statusAfter = null;
-    while (Date.now() < deadline) {
-      await delay(200);
-      try {
-        statusAfter = await callMcp("computer_status", {});
-        if (statusAfter.version === "9.9.9" && !manager.backendHotSwapping) break;
-      } catch {}
-    }
-    assert.equal(statusAfter?.version, "9.9.9");
-    assert.equal(manager.backendHotSwapping, false);
-    assert.equal(manager.publicOrigin, "https://self-update-keep-alive.trycloudflare.com");
-    assert.equal(manager.getConnectorUrl(), `https://self-update-keep-alive.trycloudflare.com/mcp?secret-key=${manager.sessionSecret}`);
+    assert.equal(applyRes.mode, "full-installer");
+    assert.equal(applyRes.sha256, validSha);
+    for (let i = 0; i < 40 && fullApplyEvents.length === 0; i++) await delay(100);
+    assert.equal(fullApplyEvents.length, 1);
+    assert.equal(existsSync(fullApplyEvents[0].installerPath), true);
   } finally {
     await manager.dispose();
   }
@@ -1458,8 +1381,8 @@ test("multi-language copy, localized release notes, and release-asset readiness 
           body: mdBody,
           assets: [
             { name: "LocalMCP-98.1.0-win-x64.msi", browser_download_url: "https://example.com/win.msi" },
-            { name: "patch-LocalMCP-98.1.0-app-patch.zip", browser_download_url: "https://example.com/patch-LocalMCP-98.1.0-app-patch.zip" },
-            { name: "patch-manifest.json", browser_download_url: "https://example.com/patch-manifest.json" },
+            { name: "LocalMCP-98.1.0-mac-arm64.zip", browser_download_url: "https://example.com/mac.zip" },
+            { name: "SHA256SUMS.txt", browser_download_url: "https://example.com/SHA256SUMS.txt" },
           ],
         })
       );
@@ -1470,7 +1393,7 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   await new Promise((resolve) => ghSrv.listen(0, "127.0.0.1", resolve));
   t.after(() => { ghSrv.closeAllConnections?.(); ghSrv.close(); });
   const ghParsed = await manager.fetchSingleUpdateSource(`http://127.0.0.1:${ghSrv.address().port}/gh-latest`);
-  assert.equal(ghParsed.patchUrl, "https://example.com/patch-LocalMCP-98.1.0-app-patch.zip");
+  assert.equal(ghParsed.checksumsUrl, "https://example.com/SHA256SUMS.txt");
   assert.deepEqual(ghParsed.notesI18n.zh, ["第一条中文说明", "第二条中文说明"]);
   assert.deepEqual(ghParsed.notesI18n.en, ["First EN note", "Second EN note"]);
   assert.deepEqual(ghParsed.notesI18n.ja, ["日本語ノート1", "日本語ノート2"]);
@@ -1776,10 +1699,10 @@ test("slimmed MCP context keeps tools/list under 16KB, prunes cross-platform too
   assert.ok(statusRes.structuredContent.hints.every((h) => !h.startsWith("[用户引导]")));
 });
 
-test("multi-hop hot-update flattens node_modules junctions across pruning and desktop UI guards against shrink/undef regressions", async t => {
+test("RuntimeManager constructor safely cleans legacy hot-update junctions and desktop UI guards against shrink/undef regressions", async t => {
   const { createRequire } = await import("node:module");
   const req = createRequire(import.meta.url);
-  const { activateStagedHotPatch, ensureNodeModulesLink, getHotUpdatePaths } = req("../desktop/hot-updater.cjs");
+  const { getHotUpdatePaths } = req("../desktop/hot-updater.cjs");
 
   const baseDir = await realpath(await temporary(t));
   const dataDir = await realpath(await temporary(t));
@@ -1790,46 +1713,16 @@ test("multi-hop hot-update flattens node_modules junctions across pruning and de
   await writeFile(path.join(realModules, "dotenv", "package.json"), JSON.stringify({ name: "dotenv", version: "16.0.0" }));
   await writeFile(path.join(bundledAppDir, "package.json"), JSON.stringify({ name: "local-mcp", version: "0.1.0" }));
 
-  const makeMockExtracted = async (ver) => {
-    const { versionsDir, stagedFile } = getHotUpdatePaths(dataDir);
-    const vDir = path.join(versionsDir, `v${ver}`);
-    await mkdir(path.join(vDir, "desktop", "renderer-dist"), { recursive: true });
-    await mkdir(path.join(vDir, "src"), { recursive: true });
-    await writeFile(path.join(vDir, "package.json"), JSON.stringify({ name: "local-mcp", version: ver }));
-    await writeFile(path.join(vDir, "desktop", "main.cjs"), "// main\n");
-    await writeFile(path.join(vDir, "desktop", "runtime-manager.cjs"), "module.exports = {};\n");
-    await writeFile(path.join(vDir, "desktop", "preload.cjs"), "// preload\n");
-    await writeFile(path.join(vDir, "desktop", "renderer-dist", "index.html"), "<html></html>\n");
-    await writeFile(path.join(vDir, "src", "server.js"), "// server\n");
-    await writeFile(stagedFile, JSON.stringify({ version: ver, runtimeAbi: "abi-test", appDir: vDir }));
-    return vDir;
-  };
-
-  const prevOverrideEnv = process.env.LOCAL_MCP_BUNDLED_APP_DIR;
-  delete process.env.LOCAL_MCP_BUNDLED_APP_DIR;
-  t.after(() => {
-    if (prevOverrideEnv !== undefined) process.env.LOCAL_MCP_BUNDLED_APP_DIR = prevOverrideEnv;
-  });
+  const { versionsDir, stagedFile } = getHotUpdatePaths(dataDir);
+  const vDir = path.join(versionsDir, "v0.1.3");
+  await mkdir(vDir, { recursive: true });
+  await writeFile(stagedFile, JSON.stringify({ version: "0.1.3", appDir: vDir }));
+  await symlink(realModules, path.join(vDir, "node_modules"), process.platform === "win32" ? "junction" : "dir");
 
   const manager = new RuntimeManager(bundledAppDir, { dataDir });
   try {
-    // Simulate 3 consecutive in-place hot-updates (0.1.0 -> 0.1.1 -> 0.1.2 -> 0.1.3) where 0.1.1 gets pruned!
-    for (const nextVer of ["0.1.1", "0.1.2", "0.1.3"]) {
-      const vDir = await makeMockExtracted(nextVer);
-      ensureNodeModulesLink(vDir, manager.getBundledAppDir());
-      const activated = activateStagedHotPatch({
-        dataDir,
-        currentVersion: manager.appVersion,
-        bundledAppDir: manager.getBundledAppDir(),
-      });
-      assert.ok(activated);
-      await manager.hotSwapBackendAndVersion(activated);
-      assert.equal(manager.getBundledAppDir(), bundledAppDir);
-    }
-
-    const v3Modules = path.join(getHotUpdatePaths(dataDir).versionsDir, "v0.1.3", "node_modules");
-    assert.equal(await realpath(v3Modules), await realpath(realModules));
-    const dotenvPkg = JSON.parse(await readFile(path.join(v3Modules, "dotenv", "package.json"), "utf8"));
+    assert.equal(existsSync(getHotUpdatePaths(dataDir).baseDir), false);
+    const dotenvPkg = JSON.parse(await readFile(path.join(realModules, "dotenv", "package.json"), "utf8"));
     assert.equal(dotenvPkg.name, "dotenv");
   } finally {
     await manager.dispose();
@@ -2395,31 +2288,6 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
       return;
     }
 
-    if (req.url === "/hot-version.json") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          version: "99.2.0",
-          notes: ["热更新测试"],
-          notesI18n: { zh: ["热更新测试"], en: ["Hot update test"], ja: ["ホット更新テスト"] },
-          releasePage: srvOrigin + "/releases",
-          downloads: {
-            patchManifest: srvOrigin + "/hot-manifest.json",
-            patch: srvOrigin + "/patch-LocalMCP-99.2.0-app-patch.zip",
-            winSetup: srvOrigin + "/LocalMCP-99.2.0-win-x64.msi",
-            macZip: srvOrigin + "/LocalMCP-99.2.0-mac-arm64.zip",
-          },
-        })
-      );
-      return;
-    }
-
-    if (req.url === "/hot-manifest.json") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ version: "99.2.0", runtimeAbi: currentAbi, patchSize: 471859 }));
-      return;
-    }
-
     if (req.url === "/full-version.json") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
@@ -2429,19 +2297,11 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
           notesI18n: { zh: ["全量更新测试"], en: ["Full update test"], ja: ["フル更新テスト"] },
           releasePage: srvOrigin + "/releases",
           downloads: {
-            patchManifest: srvOrigin + "/mismatch-manifest.json",
-            patch: srvOrigin + "/patch-LocalMCP-99.3.0-app-patch.zip",
             winSetup: srvOrigin + "/LocalMCP-99.3.0-win-x64.msi",
             macZip: srvOrigin + "/LocalMCP-99.3.0-mac-arm64.zip",
           },
         })
       );
-      return;
-    }
-
-    if (req.url === "/mismatch-manifest.json") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ version: "99.3.0", runtimeAbi: "abi-e99-b9-mismatch", patchSize: 471859 }));
       return;
     }
 
@@ -2461,14 +2321,6 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   });
   srvOrigin = ["http", "://127.0.0.1:", String(srv.address().port)].join("");
 
-  // 1. checkForUpdates identifies hot update mode + expectedBytes
-  probeManager.updateSources = [srvOrigin + "/hot-version.json"];
-  const hotUpd = await probeManager.checkForUpdates({ silent: false });
-  assert.equal(hotUpd.hasUpdate, true);
-  assert.equal(hotUpd.updateMode, "hot");
-  assert.equal(hotUpd.expectedBytes, 471859);
-
-  // 2. checkForUpdates identifies full update mode + expectedBytes from HEAD
   probeManager.updateSources = [srvOrigin + "/full-version.json"];
   const fullUpd = await probeManager.checkForUpdates({ silent: false });
   assert.equal(fullUpd.hasUpdate, true);
@@ -2738,14 +2590,14 @@ test("cleanupAllManagedSkillsEverywhere and cleanCachesAndInjections remove mana
   await writeFile(path.join(rmgr.auditDir, "actions.jsonl"), '{"tool":"read_file"}\n');
 
   const hotRoot = path.join(rmgr.artifactDir, "hot-update");
-  const activeVerDir = path.join(hotRoot, "versions", "v0.1.10");
-  const oldVerDir = path.join(hotRoot, "versions", "v0.1.9");
-  await mkdir(activeVerDir, { recursive: true });
-  await mkdir(oldVerDir, { recursive: true });
-  await writeFile(path.join(activeVerDir, "marker.txt"), "active");
-  await writeFile(path.join(oldVerDir, "stale.bin"), "y".repeat(2048));
-  await writeFile(path.join(hotRoot, "active.json"), JSON.stringify({ version: "0.1.10", dir: activeVerDir }));
-  await writeFile(path.join(hotRoot, "staged.json"), JSON.stringify({ version: "0.1.11", dir: oldVerDir }));
+  const legacyVerDir = path.join(hotRoot, "versions", "v0.1.9");
+  const targetKeepDir = path.join(dir, "keep-node-modules");
+  await mkdir(targetKeepDir, { recursive: true });
+  await writeFile(path.join(targetKeepDir, "dep.json"), '{"keep":true}');
+  await mkdir(legacyVerDir, { recursive: true });
+  await writeFile(path.join(legacyVerDir, "stale.bin"), "y".repeat(2048));
+  await symlink(targetKeepDir, path.join(legacyVerDir, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  await writeFile(path.join(hotRoot, "active.json"), JSON.stringify({ version: "0.1.10", dir: legacyVerDir }));
 
   const res = await rmgr.cleanCachesAndInjections({ homedir: home });
   assert.equal(res.ok, true);
@@ -2766,16 +2618,14 @@ test("cleanupAllManagedSkillsEverywhere and cleanCachesAndInjections remove mana
   assert.ok((await stat(userLinkedSkill)).isDirectory());
   assert.equal(await readFile(path.join(userCodexSkill, "SKILL.md"), "utf8"), "# User Only\n");
 
-  // Caches cleared, active hot-update and user config preserved
+  // Caches & legacy hot-update cleared without harming junction targets; user config preserved
   await assert.rejects(() => stat(path.join(rmgr.downloadsDir, "old-installer.msi")));
   await assert.rejects(() => stat(path.join(rmgr.artifactDir, "oauth-clients.json")));
   await assert.rejects(() => stat(path.join(rmgr.logDir, "desktop-main.log.1")));
-  await assert.rejects(() => stat(oldVerDir));
-  await assert.rejects(() => stat(path.join(hotRoot, "staged.json")));
+  await assert.rejects(() => stat(hotRoot));
+  assert.equal(await readFile(path.join(targetKeepDir, "dep.json"), "utf8"), '{"keep":true}');
   assert.equal(await readFile(rmgr.mainLogPath, "utf8"), "");
   assert.equal(await readFile(path.join(rmgr.auditDir, "actions.jsonl"), "utf8"), "");
-  assert.equal(await readFile(path.join(activeVerDir, "marker.txt"), "utf8"), "active");
-  assert.ok((await stat(path.join(hotRoot, "active.json"))).isFile());
   assert.equal(await readFile(rmgr.guidePath, "utf8"), "# My Personal Guide\n");
   assert.equal(await readFile(rmgr.baseEnvPath, "utf8"), "MCP_SERVER_NAME=KeepEnv\n");
   const persisted = JSON.parse(await readFile(rmgr.settingsPath, "utf8"));
@@ -2931,40 +2781,29 @@ function listZipEntryNames(zipBuf) {
   return names;
 }
 
-test("hot-patch ZIP uses forward slashes, extractor normalizes backslash entries, and macOS updater migrates legacy bundle name", async t => {
+test("Windows portable updater script preserves data and portable.flag, and macOS updater migrates legacy bundle name", async t => {
   const outDir = await temporary(t);
-  const { patchPath } = buildHotPatchBundle({ outDir });
-  const zipBuf = await readFile(patchPath);
-  const entryNames = listZipEntryNames(zipBuf);
-
-  assert.ok(entryNames.length > 10);
-  assert.equal(entryNames.some((n) => n.includes("\\")), false, "Hot-patch ZIP entries must use forward slashes");
-  for (const required of [
-    "package.json",
-    "desktop/main.cjs",
-    "desktop/hot-updater.cjs",
-    "desktop/runtime-manager.cjs",
-    "desktop/renderer-dist/index.html",
-    "src/server.js",
-  ]) {
-    assert.ok(entryNames.includes(required), `Hot-patch ZIP missing entry: ${required}`);
-  }
-
-  // Simulate POSIX extraction of a legacy Windows-backslash zip and verify normalization + traversal guard
-  if (process.platform !== "win32") {
-    const extractDir = await temporary(t);
-    await writeFile(path.join(extractDir, "package.json"), "{}");
-    await writeFile(path.join(extractDir, "desktop\\main.cjs"), "main");
-    await writeFile(path.join(extractDir, "desktop\\runtime-manager.cjs"), "rm");
-    await writeFile(path.join(extractDir, "desktop\\preload.cjs"), "pre");
-    await writeFile(path.join(extractDir, "desktop\\renderer-dist\\index.html"), "html");
-    await writeFile(path.join(extractDir, "src\\server.js"), "srv");
-    await writeFile(path.join(extractDir, "..\\outside-escape.txt"), "nope");
-    hotUpdater.normalizeExtractedBackslashEntries(extractDir);
-    hotUpdater.validateExtractedAppDir(extractDir);
-    assert.equal(await readFile(path.join(extractDir, "desktop", "main.cjs"), "utf8"), "main");
-    await assert.rejects(() => stat(path.join(path.dirname(extractDir), "outside-escape.txt")));
-  }
+  const psScript = hotUpdater.buildWindowsPortableUpdateScript();
+  assert.ok(psScript.includes("portable.flag"));
+  assert.ok(psScript.includes("ZipFile]::ExtractToDirectory"));
+  assert.ok(psScript.includes("__MCP_UPD_INSTALL_DIR"));
+  const zipPath = path.join(outDir, "LocalMCP-0.2.5-win-x64-portable.zip");
+  const installDir = path.join(outDir, "LocalMCP-Portable");
+  const spawnedPortable = [];
+  hotUpdater.launchWindowsPortableUpdater({
+    zipPath,
+    installDir,
+    currentPid: 99999,
+    relaunchArgs: ["--hot-relaunch", "--silent"],
+    spawnFn: (cmd, args, opts) => {
+      spawnedPortable.push({ cmd, args, opts });
+      return { unref() {} };
+    },
+    tmpDir: outDir,
+  });
+  assert.equal(spawnedPortable.length, 1);
+  assert.equal(spawnedPortable[0].opts.env.__MCP_UPD_ZIP, zipPath);
+  assert.equal(spawnedPortable[0].opts.env.__MCP_UPD_INSTALL_DIR, installDir);
 
   // macOS DMG move defaults to /Applications/LocalMCP.app and silent updater migrates 本地智控.app -> LocalMCP.app
   const dmgMoveRes = hotUpdater.launchMacDmgMoveToApplications({
@@ -6044,7 +5883,7 @@ test("discoverGlobalInstructionFiles deduplicates links, picks latest mtime in a
   assert.ok(appendIdx > globalIdx, "GUIDE.md should be appended after global .md");
 });
 
-test("cleanCachesAndInjections protects active.json appDir and env version while safely removing stale junction dirs", async t => {
+test("cleanCachesAndInjections cleans legacy hot-update junctions safely and protects target node_modules", async t => {
   const hotUpdater = (await import("../desktop/hot-updater.cjs")).default;
   const { RuntimeManager } = (await import("../desktop/runtime-manager.cjs")).default;
   const mainSource = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
@@ -6067,115 +5906,16 @@ test("cleanCachesAndInjections protects active.json appDir and env version while
   await mkdir(fakeHome, { recursive: true });
 
   const hotPaths = hotUpdater.getHotUpdatePaths(cleanDataDir);
-  const activeVerDir = path.join(hotPaths.versionsDir, "v0.1.19");
-  const envVerDir = path.join(hotPaths.versionsDir, "v0.1.18");
   const oldVerDir = path.join(hotPaths.versionsDir, "v0.1.17");
-  for (const dir of [activeVerDir, envVerDir, oldVerDir]) {
-    await mkdir(path.join(dir, "desktop"), { recursive: true });
-    await writeFile(path.join(dir, "desktop", "main.cjs"), "// stub", "utf8");
-    hotUpdater.ensureNodeModulesLink(dir, bundledAppDir);
-  }
-  await writeFile(
-    hotPaths.activeFile,
-    JSON.stringify({ version: "0.1.19", appDir: activeVerDir }, null, 2),
-    "utf8"
-  );
+  await mkdir(path.join(oldVerDir, "desktop"), { recursive: true });
+  await writeFile(path.join(oldVerDir, "desktop", "main.cjs"), "// stub", "utf8");
+  await symlink(bundledModules, path.join(oldVerDir, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  await writeFile(hotPaths.activeFile, JSON.stringify({ version: "0.1.19", appDir: oldVerDir }, null, 2), "utf8");
 
-  const prevOverride = process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-  process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = "0.1.18";
-  try {
-    const rmgr = new RuntimeManager(root, {
-      dataDir: cleanDataDir,
-      binDir: path.join(sandbox, "bin"),
-    });
-    const res = await rmgr.cleanCachesAndInjections({ homedir: fakeHome });
-    assert.equal(res.ok, true);
-  } finally {
-    if (prevOverride === undefined) delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-    else process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = prevOverride;
-  }
-
-  assert.ok((await stat(path.join(activeVerDir, "desktop", "main.cjs"))).isFile());
-  assert.ok((await stat(path.join(envVerDir, "desktop", "main.cjs"))).isFile());
-  await assert.rejects(() => stat(oldVerDir));
-  assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
-});
-
-test("hot-updater safely re-stages over linked node_modules, clears override env before relaunch, and protects active appDir on cache cleanup", async t => {
-  const outDir = await temporary(t);
-  const dataDir = await temporary(t);
-  const bundledAppDir = await temporary(t);
-  const bundledModules = path.join(bundledAppDir, "node_modules");
-  await mkdir(path.join(bundledModules, "@modelcontextprotocol", "sdk"), { recursive: true });
-  await mkdir(path.join(bundledModules, "dotenv"), { recursive: true });
-  await writeFile(path.join(bundledModules, "@modelcontextprotocol", "sdk", "package.json"), '{"name":"@modelcontextprotocol/sdk"}');
-  await writeFile(path.join(bundledModules, "dotenv", "package.json"), '{"name":"dotenv"}');
-
-  // 1. Re-staging the same version over an existing extracted dir containing a node_modules junction/symlink
-  const { patchPath, manifest } = buildHotPatchBundle({ outDir });
-  const zipBuffer = await readFile(patchPath);
-  const firstStaged = hotUpdater.stageHotPatch({
-    zipBuffer,
-    expectedSha256: manifest.patchSha256,
-    targetVersion: "9.9.9",
-    expectedRuntimeAbi: manifest.runtimeAbi,
-    currentVersion: "0.0.1",
-    currentRuntimeAbi: manifest.runtimeAbi,
-    dataDir,
-    bundledAppDir,
-  });
-  const secondStaged = hotUpdater.stageHotPatch({
-    zipBuffer,
-    expectedSha256: manifest.patchSha256,
-    targetVersion: "9.9.9",
-    expectedRuntimeAbi: manifest.runtimeAbi,
-    currentVersion: "0.0.1",
-    currentRuntimeAbi: manifest.runtimeAbi,
-    dataDir,
-    bundledAppDir,
-  });
-  assert.equal(secondStaged.appDir, firstStaged.appDir);
-  assert.ok((await stat(path.join(secondStaged.appDir, "desktop", "main.cjs"))).isFile());
-  assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
-
-  // 2. main.cjs clears LOCAL_MCP_HOT_OVERRIDE_ACTIVE before app.relaunch so relaunched process honors active.json
-  const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
-  const relaunchIdx = mainSrc.indexOf("app.relaunch(");
-  const clearEnvIdx = mainSrc.indexOf("delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE");
-  assert.ok(relaunchIdx > 0, "expected app.relaunch in desktop/main.cjs");
-  assert.ok(
-    clearEnvIdx > 0 && clearEnvIdx < relaunchIdx,
-    "desktop/main.cjs must clear LOCAL_MCP_HOT_OVERRIDE_ACTIVE before app.relaunch()"
-  );
-
-  // 3. cleanCachesAndInjections protects active.json.appDir & version-env dir and removes old linked dirs safely
-  const cleanDataDir = await temporary(t);
-  const fakeHome = await temporary(t);
-  const { versionsDir, activeFile } = hotUpdater.getHotUpdatePaths(cleanDataDir);
-  const activeVerDir = path.join(versionsDir, "v0.1.18");
-  const envVerDir = path.join(versionsDir, "v0.1.17");
-  const oldVerDir = path.join(versionsDir, "v0.1.15");
-  for (const dir of [activeVerDir, envVerDir, oldVerDir]) {
-    await mkdir(path.join(dir, "desktop"), { recursive: true });
-    await writeFile(path.join(dir, "desktop", "main.cjs"), "// stub");
-    hotUpdater.ensureNodeModulesLink(dir, bundledAppDir);
-  }
-  await writeFile(activeFile, JSON.stringify({ version: "0.1.18", appDir: activeVerDir }, null, 2));
-
-  const prevOverride = process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-  process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = "0.1.17";
-  try {
-    const rmgr = new RuntimeManager(root, { dataDir: cleanDataDir });
-    const res = await rmgr.cleanCachesAndInjections({ homedir: fakeHome });
-    assert.equal(res.ok, true);
-  } finally {
-    if (prevOverride === undefined) delete process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
-    else process.env.LOCAL_MCP_HOT_OVERRIDE_ACTIVE = prevOverride;
-  }
-
-  assert.ok((await stat(path.join(activeVerDir, "desktop", "main.cjs"))).isFile());
-  assert.ok((await stat(path.join(envVerDir, "desktop", "main.cjs"))).isFile());
-  await assert.rejects(() => stat(oldVerDir));
+  const rmgr = new RuntimeManager(root, { dataDir: cleanDataDir, binDir: path.join(sandbox, "bin") });
+  const res = await rmgr.cleanCachesAndInjections({ homedir: fakeHome });
+  assert.equal(res.ok, true);
+  assert.equal(existsSync(hotPaths.baseDir), false);
   assert.ok((await stat(path.join(bundledModules, "dotenv", "package.json"))).isFile());
 });
 
@@ -9812,9 +9552,8 @@ test("self_update & computer_status expose mcpRuntime code hashes, reloadRequire
   assert.equal(statusAfterDisable.update.autoUpdate, false);
 
   // 5. Desktop Supervisor IPC: check surfaces i18n notes & hot mode/bytes, configure persists desktop-settings.json, and guards block silent/unforced apply
-  const { patchPath, manifest } = buildHotPatchBundle({ outDir: path.join(tempRoot, "patch-out") });
-  const zipBytes = await readFile(patchPath);
-  const zipSha = createHash("sha256").update(zipBytes).digest("hex");
+  const fakeBinBytes = Buffer.alloc(128 * 1024, 0x55);
+  const fakeSha = createHash("sha256").update(fakeBinBytes).digest("hex");
 
   let mockOrigin = "";
   const mockSrv = createHttpServer((req, res) => {
@@ -9831,29 +9570,23 @@ test("self_update & computer_status expose mcpRuntime code hashes, reloadRequire
           },
           releasePage: `${mockOrigin}/release`,
           downloads: {
-            patch: `${mockOrigin}/patch.zip`,
-            patchManifest: `${mockOrigin}/patch-manifest.json`,
+            winSetup: `${mockOrigin}/LocalMCP-9.8.7-win-x64.msi`,
+            macZip: `${mockOrigin}/LocalMCP-9.8.7-mac-arm64.zip`,
+            checksums: `${mockOrigin}/SHA256SUMS.txt`,
           },
         })
       );
       return;
     }
-    if (req.url === "/patch-manifest.json") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          version: "9.8.7",
-          runtimeAbi: manifest.runtimeAbi,
-          patchFile: "patch.zip",
-          patchSize: zipBytes.length,
-          patchSha256: zipSha,
-        })
-      );
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${fakeSha}  LocalMCP-9.8.7-win-x64.msi\n${fakeSha}  LocalMCP-9.8.7-mac-arm64.zip\n`);
       return;
     }
-    if (req.url === "/patch.zip") {
-      res.writeHead(200, { "content-type": "application/zip" });
-      res.end(zipBytes);
+    if (req.url === "/LocalMCP-9.8.7-win-x64.msi" || req.url === "/LocalMCP-9.8.7-mac-arm64.zip") {
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(fakeBinBytes.length) });
+      if (req.method === "HEAD") res.end();
+      else res.end(fakeBinBytes);
       return;
     }
     res.writeHead(404).end();
@@ -9900,8 +9633,8 @@ test("self_update & computer_status expose mcpRuntime code hashes, reloadRequire
     const checkBody = (await postMcp("tools/call", { name: "self_update", arguments: { action: "check" } })).result.structuredContent;
     assert.equal(checkBody.upgradeInfo.latestVersion, "9.8.7");
     assert.equal(checkBody.upgradeInfo.hasUpdate, true);
-    assert.equal(checkBody.upgradeInfo.updateMode, "hot");
-    assert.equal(checkBody.upgradeInfo.expectedBytes, zipBytes.length);
+    assert.equal(checkBody.upgradeInfo.updateMode, "full");
+    assert.equal(checkBody.upgradeInfo.expectedBytes, fakeBinBytes.length);
     assert.deepEqual(checkBody.upgradeInfo.notes, ["English release notes"]);
     assert.deepEqual(checkBody.upgradeInfo.notesI18n.ja, ["日本語リリースノート"]);
     assert.equal(checkBody.upgradeInfo.autoUpdate, true);
@@ -9926,8 +9659,8 @@ test("self_update & computer_status expose mcpRuntime code hashes, reloadRequire
     const persistedSettings = JSON.parse(await readFile(manager.settingsPath, "utf8"));
     assert.equal(persistedSettings.autoUpdate, false);
 
-    // Silent background stage is skipped when autoUpdate=false
-    const silentSkip = await manager.stageHotUpdateIfCompatible({ silent: true });
+    // Silent background prepare is skipped when autoUpdate=false
+    const silentSkip = await manager.prepareFullUpdateIfCompatible({ silent: true });
     assert.equal(silentSkip.mode, "skipped");
     assert.equal(silentSkip.reason, "auto_update_disabled");
 
@@ -9947,7 +9680,7 @@ test("self_update & computer_status expose mcpRuntime code hashes, reloadRequire
       path.join(appCopy, "src", "core", "protocol.js"),
       (await readFile(path.join(appCopy, "src", "core", "protocol.js"), "utf8")) + "\n// local custom patch\n"
     );
-    const silentLocalSkip = await manager.stageHotUpdateIfCompatible({ silent: true });
+    const silentLocalSkip = await manager.prepareFullUpdateIfCompatible({ silent: true });
     assert.equal(silentLocalSkip.mode, "skipped");
     assert.equal(silentLocalSkip.reason, "local_code_modified");
 
