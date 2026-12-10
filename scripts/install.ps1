@@ -113,7 +113,7 @@ if ($running) {
 }
 
 Write-Host "[LocalMCP] Installing silently via msiexec..."
-$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msiPath, '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden
+$proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msiPath, 'REINSTALLMODE=amus', '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden
 if ($proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
   throw "msiexec installation failed with exit code $($proc.ExitCode)."
 }

@@ -427,7 +427,7 @@ function buildWindowsSilentUpdateScript() {
     "}",
     "if ($installer -and (Test-Path -LiteralPath $installer)) {",
     "  if ($installer -match '\\.msi$') {",
-    "    $msiProc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer, '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden",
+    "    $msiProc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer, 'REINSTALLMODE=amus', '/qn', '/norestart') -Wait -PassThru -WindowStyle Hidden",
     "    Write-UpdLog \"[msiexec] finished exitCode=$($msiProc.ExitCode)\"",
     "    $canonicalDir = Join-Path $env:LOCALAPPDATA 'Programs\\LocalMCP'",
     "    $legacyLowerDir = Join-Path $env:LOCALAPPDATA 'Programs\\local-mcp'",

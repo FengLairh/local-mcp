@@ -2403,12 +2403,14 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   assert.ok((await stat(keepMeta)).isFile());
   assert.ok((await stat(unrelatedFile)).isFile());
 
-  // 5. MSI silent update script removes leftover NSIS Uninstall *.exe & HKCU entries without executing uninstaller
+  // 5. MSI silent update script forces overwrite of modified unversioned files (REINSTALLMODE=amus) and cleans leftover NSIS entries
   const winSilentScript = hotUpdater.buildWindowsSilentUpdateScript();
-  assert.ok(winSilentScript.includes("msiexec.exe") && winSilentScript.includes("'/qn'"));
+  assert.ok(winSilentScript.includes("msiexec.exe") && winSilentScript.includes("'REINSTALLMODE=amus'") && winSilentScript.includes("'/qn'"));
   assert.ok(winSilentScript.includes("Uninstall *.exe"));
   assert.ok(winSilentScript.includes("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"));
   assert.ok(winSilentScript.includes("WindowsInstaller -ne 1"));
+  const installPs1 = await readFile(path.join(root, "scripts", "install.ps1"), "utf8");
+  assert.ok(installPs1.includes("'REINSTALLMODE=amus'"));
 });
 
 test("macOS DMG guide generator, auto-eject, DMG run detection, and Downloads cert.pem adoption", async t => {
