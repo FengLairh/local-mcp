@@ -1,71 +1,73 @@
-# LocalMCP CLI 使用指南
+# LocalMCP CLI Guide
 
-适用于 Linux 服务器、无头主机（Headless）或仅需命令行运行的场景。桌面端安装包（MSI / DMG）已内置运行环境，无需使用本指南。
+**English** | [简体中文](CLI_ZH.md) | [日本語](CLI_JA.md)
 
-## 1. 环境与安装
+For Linux servers, headless hosts, and terminal-only workflows. Desktop installers (MSI / DMG) bundle the runtime and do not require this guide.
 
-需要 **Node.js >= 24.0.0**。
+## 1. Requirements & Install
+
+Requires **Node.js >= 24.0.0**.
 
 ```bash
 npm i -g localmcp-cli
 localmcp --version
 ```
 
-也可以免安装直接运行：`npx localmcp-cli`。
+Or run directly without global install: `npx localmcp-cli`.
 
-## 2. 启动服务
+## 2. Start
 
-- **交互式启动（推荐首次使用）**：按提示选择全权控制或自定义模式，启动后自动输出公网 MCP 连接地址。
+- **Interactive setup (recommended first time)**:
 
 ```bash
 localmcp
 ```
 
-- **后台守护模式（Daemon）**：
+- **Background daemon**:
 
 ```bash
 localmcp --daemon
 ```
 
-- **只读受限模式**（仅允许读取指定目录，禁止写入与命令执行）：
+- **Read-only mode** (read-only access to the target directory; writes and shell disabled):
 
 ```bash
 localmcp --read-only --root . --daemon
 ```
 
-- **前台运行**（适合 Docker / 容器入口）：
+- **Foreground mode** (for Docker / containers):
 
 ```bash
 localmcp --foreground
 ```
 
-## 3. 日常管理命令
+## 3. Instance Management
 
-| 命令 | 说明 |
+| Command | Description |
 | :--- | :--- |
-| `localmcp status` | 查看当前后台实例的运行状态与进程信息 |
-| `localmcp url` | 输出当前实例的 MCP 连接地址 |
-| `localmcp ui` | 输出手机 / 平板 / PC 远程遥控工作台地址与终端二维码 |
-| `localmcp stop` | 停止当前运行的后台实例 |
-| `localmcp --resume` | 按上次保存的配置恢复启动 |
+| `localmcp status` | Show running daemon status and PID |
+| `localmcp url` | Print the active MCP connector URL |
+| `localmcp ui` | Print remote cockpit URL and terminal QR code |
+| `localmcp stop` | Stop the running background instance |
+| `localmcp --resume` | Restart with the last saved configuration |
 
-## 4. Linux 开机自启与本机技能桥接
+## 4. Linux Auto-Start & Local Skill Mesh
 
-- **systemd 用户级开机自启**（Linux，配合 `linger` 支持未登录自启）：
+- **systemd user service** (Linux, supports boot auto-start with `linger`):
 
 ```bash
 localmcp service install
 localmcp service uninstall
 ```
 
-- **安装 / 卸载本机 AI 技能桥接（`localmcp-mesh`）**：
+- **Install / uninstall local AI skill bridge (`localmcp-mesh`)**:
 
 ```bash
 localmcp mesh install
 localmcp mesh uninstall
 ```
 
-## 5. 配置、日志与安全提醒
+## 5. Data Directory & Security
 
-- **数据目录**：配置、PID 文件与 5 MiB 轮转日志统一保存在 `~/.local-mcp/`。
-- **安全提醒**：`localmcp` 生成的连接地址包含访问密钥（`secret-key`），请勿公开泄露；临时测试完成后请及时执行 `localmcp stop` 关闭服务。
+- **Config & logs**: Stored in `~/.local-mcp/` (config, PID, and 5 MiB rotating logs).
+- **Security**: Connector URLs include `secret-key`; do not expose them publicly and run `localmcp stop` when temporary testing is finished.
