@@ -845,7 +845,7 @@ function LibraryPage({
             </h3>
           </div>
           <div className="hg-panel shrink-0 overflow-hidden rounded-[3px]">
-            <div className="hg-hatch grid h-9 grid-cols-[172px_84px_minmax(0,1fr)_56px_112px_60px] items-center gap-2 border-b border-border px-3.5 font-mono text-[13px] text-muted-foreground">
+            <div className="hg-hatch grid h-9 grid-cols-[172px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 border-b border-border px-3.5 font-mono text-[13px] text-muted-foreground">
               <span className="truncate whitespace-nowrap">{libCopy.colName}</span>
               <span className="truncate whitespace-nowrap">{libCopy.colProgram || "程序"}</span>
               <span className="min-w-0 truncate whitespace-nowrap">{libCopy.colSkillDir || libCopy.colLocation}</span>
@@ -871,17 +871,30 @@ function LibraryPage({
                 const statusText =
                   row.status === "session" && issueStatusText
                     ? issueStatusText
+                    : row.status === "ready" && row.acpSupported
+                    ? libCopy.statusAcpReady || "ACP 就绪"
                     : statusTextMap[row.status] || libCopy.statusDetected;
                 const isRunning = row.status === "running";
                 const isMissing = row.status === "missing";
+                const badgeTitle = row.isPrimary
+                  ? libCopy.badgePrimaryTip || ""
+                  : row.installedProgram && row.hasMesh
+                  ? row.acpSupported && row.acpCommand
+                    ? `${libCopy.badgeMeshTip || ""} · ${libCopy.badgeAcpTip || "ACP"} (${row.acpCommand})`
+                    : libCopy.badgeMeshTip || ""
+                  : row.installedProgram && row.acpSupported
+                  ? `${libCopy.badgeAcpTip || "ACP"}${row.acpCommand ? ` (${row.acpCommand})` : ""}`
+                  : "";
                 return (
                   <div
                     key={row.id}
-                    onClick={() => onJumpToSkills?.(row.id)}
-                    className="grid min-h-11 cursor-pointer grid-cols-[172px_84px_minmax(0,1fr)_56px_112px_60px] items-center gap-2 px-3.5 py-2 text-[14px] transition-colors hover:bg-muted/30"
+                    onClick={() => row.skillDir && onJumpToSkills?.(row.id)}
+                    className={`grid min-h-11 grid-cols-[172px_84px_minmax(0,1fr)_56px_124px_60px] items-center gap-2 px-3.5 py-2 text-[14px] transition-colors hover:bg-muted/30 ${
+                      row.skillDir ? "cursor-pointer" : ""
+                    }`}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <div className="flex w-[72px] shrink-0 items-center">
+                      <div className="flex w-[72px] shrink-0 items-center" title={badgeTitle}>
                         {row.isPrimary ? (
                           <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-[#e0ac42]/60 bg-[#e0ac42]/10 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/12 dark:text-[#dfb053]">
                             {libCopy.badgePrimary}
@@ -889,6 +902,10 @@ function LibraryPage({
                         ) : row.installedProgram && row.hasMesh ? (
                           <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-muted-foreground">
                             {libCopy.badgeMesh}
+                          </span>
+                        ) : row.installedProgram && row.acpSupported ? (
+                          <span className="inline-flex w-full justify-center whitespace-nowrap rounded-[2px] border border-foreground/25 bg-muted/60 px-1.5 py-0.5 font-mono text-[13px] leading-tight text-foreground">
+                            {libCopy.badgeAcp || "ACP"}
                           </span>
                         ) : null}
                       </div>
@@ -905,14 +922,14 @@ function LibraryPage({
                       className={`truncate font-mono text-[13px] ${
                         row.executable ? "text-foreground" : "text-muted-foreground"
                       }`}
-                      title={row.executable || ""}
+                      title={row.acpCommand || row.executable || ""}
                     >
                       {exeName}
                     </span>
 
                     <span
                       className="min-w-0 truncate font-mono text-[13px] text-muted-foreground select-text"
-                      title={row.skillDir || ""}
+                      title={row.skillDir || row.acpCommand || ""}
                     >
                       {compactDir}
                     </span>
@@ -936,16 +953,16 @@ function LibraryPage({
                     </div>
 
                     <span
-                      className={`shrink-0 text-right font-mono text-[13.5px] tabular-nums ${
+                      className={`shrink-0 truncate whitespace-nowrap text-right font-mono text-[13.5px] tabular-nums ${
                         isRunning
                           ? "font-semibold text-[#b8821e] dark:text-[#dfb053]"
                           : !row.installedProgram
                           ? "text-muted-foreground"
                           : "text-foreground"
                       }`}
-                      title={row.agentNextStep || ""}
+                      title={row.agentNextStep || row.acpCommand || ""}
                     >
-                      {countText} / {statusText}
+                      {row.skillDir ? `${countText} / ${statusText}` : statusText}
                     </span>
 
                     <div

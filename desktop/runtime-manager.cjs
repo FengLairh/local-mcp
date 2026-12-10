@@ -5556,9 +5556,18 @@ class RuntimeManager extends EventEmitter {
       forceReloadMeshModule ? `${meshModuleUrl}?reload=${Date.now()}` : meshModuleUrl
     );
     const { listSkillPacks, syncEnabledSkillPacks } = await this.importAppModule("src", "core", "skill-packs.js");
+    const { detectAllAcpAgents, enrichProbeWithAcp } = await this.importAppModule("src", "agents", "acp-registry.js");
 
-    const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
-    const detectedEngines = new Set(agents.filter((a) => a.installed || a.running).map((a) => a.engine));
+    const rawAgents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
+    const acpDetected = detectAllAcpAgents();
+    const acpByEngine = new Map(acpDetected.map((item) => [String(item.engine || "").toLowerCase(), item]));
+    const agents = rawAgents.map((probe) => enrichProbeWithAcp(probe));
+    const detectedEngines = new Set(
+      [
+        ...agents.filter((a) => a.installed || a.running).map((a) => a.engine),
+        ...acpDetected.filter((a) => a.acpSupported).map((a) => a.engine),
+      ].filter(Boolean)
+    );
     const autoInject = this.settings.autoInjectMesh !== false;
     const locale = this.settings.language || "auto";
 
@@ -5639,17 +5648,23 @@ class RuntimeManager extends EventEmitter {
       });
     }
 
+    const catalogEngines = new Set();
     for (const entry of TOOL_CATALOG) {
       const skillDir = resolveCatalogSkillDir(entry, homedir);
       const parentDir = resolveCatalogParentDir(entry, homedir);
       const dirRecord = skills.directories.find((d) => d.id === entry.id) || null;
+      const engineKey = String(entry.engine || "").toLowerCase();
+      if (engineKey) catalogEngines.add(engineKey);
       const agentRecord = entry.engine ? agents.find((a) => a.engine === entry.engine) || null : null;
+      const acpRecord = engineKey ? acpByEngine.get(engineKey) || null : null;
+      const acpSupported = Boolean(agentRecord?.acpSupported || acpRecord?.acpSupported);
+      const acpCommand = agentRecord?.acpCommand || acpRecord?.acpCommand || "";
       const isPrimary = path.relative(skillDir, skills.activeDirectory.path) === "";
       const skillDirExists = fs.existsSync(skillDir);
       const parentExists = skillDirExists || fs.existsSync(parentDir);
-      const installedProgram = Boolean(agentRecord?.installed || agentRecord?.running);
+      const installedProgram = Boolean(agentRecord?.installed || agentRecord?.running || acpSupported);
       const detected = Boolean(isPrimary || dirRecord || parentExists || installedProgram);
-      const executable = agentRecord?.executable || "";
+      const executable = agentRecord?.executable || acpRecord?.commandPath || "";
       const openTargetPath = skillDirExists
         ? skillDir
         : fs.existsSync(parentDir)
@@ -5661,7 +5676,7 @@ class RuntimeManager extends EventEmitter {
       let status = "missing";
       if (isPrimary) status = "primary";
       else if (agentRecord?.running) status = "running";
-      else if (agentRecord?.available) status = "ready";
+      else if (agentRecord?.available || acpSupported) status = "ready";
       else if (agentRecord?.installed) status = "session";
       else if (dirRecord?.linked) status = "linked";
       else if (detected) status = "detected";
@@ -5672,12 +5687,12 @@ class RuntimeManager extends EventEmitter {
         engine: entry.engine || "",
         isPrimary,
         installedProgram,
-        sessionEnabled: Boolean(entry.engine && !disabledSet.has(String(entry.engine).toLowerCase())),
+        sessionEnabled: Boolean(entry.engine && !disabledSet.has(engineKey)),
         detected,
         status,
         agentIssue: agentRecord?.issue || null,
         agentNextStep: agentRecord?.nextStep || "",
-        agentActivationMode: agentRecord?.activationMode || "",
+        agentActivationMode: agentRecord?.activationMode || (acpSupported ? "acp" : ""),
         skillDir,
         executable,
         openTargetPath,
@@ -5685,6 +5700,37 @@ class RuntimeManager extends EventEmitter {
         dirSkills: dirRecord?.skills || [],
         linked: Boolean(dirRecord?.linked),
         hasMesh: Boolean(dirRecord?.hasMesh || (isPrimary && installed)),
+        acpSupported,
+        acpCommand,
+      });
+    }
+
+    for (const acp of acpDetected) {
+      const engineKey = String(acp.engine || "").toLowerCase();
+      if (!acp.acpSupported || !engineKey || catalogEngines.has(engineKey)) continue;
+      const executable = acp.commandPath || "";
+      const openTargetPath = executable && fs.existsSync(executable) ? path.dirname(executable) : "";
+      catalogRows.push({
+        id: `acp-${engineKey}`,
+        label: acp.label || acp.engine,
+        engine: acp.engine,
+        isPrimary: false,
+        installedProgram: true,
+        sessionEnabled: !disabledSet.has(engineKey),
+        detected: true,
+        status: "ready",
+        agentIssue: null,
+        agentNextStep: "",
+        agentActivationMode: "acp",
+        skillDir: "",
+        executable,
+        openTargetPath,
+        skillCount: 0,
+        dirSkills: [],
+        linked: false,
+        hasMesh: false,
+        acpSupported: true,
+        acpCommand: acp.acpCommand || "",
       });
     }
 

@@ -1296,6 +1296,14 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   assert.equal(getUiCopy("en").desktop.nav.about, "Update / About");
   assert.equal(getUiCopy("ja").desktop.nav.settings, "一般設定");
   assert.equal(getUiCopy("ja").desktop.nav.about, "更新 / 概要");
+  assert.equal(getUiCopy("zh").desktop.library.badgePrimary, "主技能库");
+  assert.equal(getUiCopy("zh").desktop.library.badgeMesh, "已协同");
+  assert.equal(getUiCopy("en").desktop.library.badgePrimary, "Primary");
+  assert.equal(getUiCopy("ja").desktop.library.badgeMesh, "連携済");
+  for (const locale of ["zh", "en", "ja"]) {
+    assert.equal(getUiCopy(locale).desktop.library.badgeAcp, "ACP");
+    assert.ok(getUiCopy(locale).desktop.library.statusAcpReady);
+  }
   assert.equal(getUiCopy("zh").desktop.settings.secDisplay, "界面与语言");
   assert.equal(getUiCopy("en").desktop.settings.secDisplay, "Display & Language");
   assert.equal(getUiCopy("ja").desktop.settings.secDisplay, "表示と言語");
