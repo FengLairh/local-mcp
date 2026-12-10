@@ -11064,6 +11064,27 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   const appJsRes = await fetch(`${origin1}/ui/app.js`);
   assert.equal(appJsRes.status, 200);
   assert.match(appJsRes.headers.get("content-type") || "", /javascript/);
+  assert.match(appJsRes.headers.get("content-security-policy") || "", /font-src 'self'/);
+
+  for (const weight of [500, 600, 700]) {
+    const fontRes = await fetch(`${origin1}/ui/fonts/chakra-petch-${weight}.woff2`);
+    assert.equal(fontRes.status, 200);
+    assert.equal(fontRes.headers.get("content-type"), "font/woff2");
+    const fontBuf = Buffer.from(await fontRes.arrayBuffer());
+    assert.equal(fontBuf.subarray(0, 4).toString("ascii"), "wOF2");
+  }
+  const missingFontRes = await fetch(`${origin1}/ui/fonts/missing.woff2`);
+  assert.equal(missingFontRes.status, 404);
+
+  const uiCssSrc = await readFile(path.join(root, "src", "ui", "public", "styles.css"), "utf8");
+  assert.match(uiCssSrc, /--font-display:/);
+  assert.match(uiCssSrc, /--font-sans:/);
+  assert.match(uiCssSrc, /--font-mono:/);
+  assert.match(uiCssSrc, /@media\s*\(max-width:\s*639px\)/);
+  assert.match(uiCssSrc, /@media\s*\(min-width:\s*640px\)\s*and\s*\(max-width:\s*959px\)/);
+  assert.match(uiCssSrc, /@media\s*\(min-width:\s*960px\)\s*and\s*\(max-width:\s*1279px\)/);
+  assert.match(uiCssSrc, /@media\s*\(min-width:\s*1920px\)/);
+  assert.match(uiCssSrc, /@media\s*\(max-height:\s*540px\)/);
 
   // 2. Full connector URL pasted directly into /api/ui/login succeeds and returns persistent cookie
   const loginRes = await fetch(`${origin1}/api/ui/login`, {
@@ -11239,6 +11260,61 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   assert.match(appJsxSrc, /data-secret-scope="url"/);
   assert.match(appJsxSrc, /data-secret-scope="key"/);
   assert.match(appJsxSrc, /data-secret-scope="frp"/);
+
+  // 8. Zero-dependency syntax highlighting module + Markdown fenced code + XSS safety + size guard
+  const syntaxRes = await fetch(`${origin1}/ui/syntax-highlight.js`);
+  assert.equal(syntaxRes.status, 200);
+  assert.match(syntaxRes.headers.get("content-type") || "", /javascript/);
+
+  const { highlightCode, resolveLanguageFromPath, MAX_HIGHLIGHT_BYTES } = await import(
+    "../src/ui/public/syntax-highlight.js"
+  );
+  const { renderMarkdown } = await import("../src/ui/public/markdown.js");
+
+  assert.equal(resolveLanguageFromPath("C:\\repo\\.env.production"), "dotenv");
+  assert.equal(resolveLanguageFromPath("/tmp/config.ini"), "dotenv");
+  assert.equal(resolveLanguageFromPath("/tmp/Dockerfile"), "shell");
+  assert.equal(resolveLanguageFromPath("/tmp/app.tsx"), "typescript");
+  assert.equal(resolveLanguageFromPath("/tmp/script.ps1"), "powershell");
+
+  const envHtml = highlightCode('# comment\n[sec]\nexport API_PORT = 8080 # inline\nENABLE=true\nNAME="ok"', {
+    filePath: ".env",
+  });
+  assert.match(envHtml, /<span class="sh-cmt"># comment<\/span>/);
+  assert.match(envHtml, /<span class="sh-head">\[sec\]<\/span>/);
+  assert.match(envHtml, /<span class="sh-kw">export<\/span>/);
+  assert.match(envHtml, /<span class="sh-prop">API_PORT<\/span>/);
+  assert.match(envHtml, /<span class="sh-op">=<\/span>/);
+  assert.match(envHtml, /<span class="sh-num">8080<\/span>/);
+  assert.match(envHtml, /<span class="sh-cmt"># inline<\/span>/);
+  assert.match(envHtml, /<span class="sh-bool">true<\/span>/);
+  assert.match(envHtml, /<span class="sh-str">&quot;ok&quot;<\/span>/);
+
+  const jsHtml = highlightCode('const x = fn("a") + 42;\n// <script>alert(1)</script>', { lang: "js" });
+  assert.match(jsHtml, /<span class="sh-kw">const<\/span>/);
+  assert.match(jsHtml, /<span class="sh-fn">fn<\/span>/);
+  assert.match(jsHtml, /<span class="sh-str">&quot;a&quot;<\/span>/);
+  assert.match(jsHtml, /<span class="sh-num">42<\/span>/);
+  assert.ok(!jsHtml.includes("<script>"), "XSS tags must be escaped inside highlighted code");
+
+  const jsonHtml = highlightCode('{"port": 20549, "ok": true}', { lang: "json" });
+  assert.match(jsonHtml, /<span class="sh-prop">&quot;port&quot;<\/span>/);
+  assert.match(jsonHtml, /<span class="sh-num">20549<\/span>/);
+  assert.match(jsonHtml, /<span class="sh-bool">true<\/span>/);
+
+  const pyHtml = highlightCode('@dec\ndef run(x):\n    return None # <img onerror=x>', { lang: "python" });
+  assert.match(pyHtml, /<span class="sh-type">@dec<\/span>/);
+  assert.match(pyHtml, /<span class="sh-kw">def<\/span>/);
+  assert.match(pyHtml, /<span class="sh-bool">None<\/span>/);
+  assert.ok(!pyHtml.includes("<img"), "HTML tags in Python comments must be escaped");
+
+  const hugePlain = highlightCode("const a = <tag>;\n" + "x".repeat(MAX_HIGHLIGHT_BYTES + 64), { lang: "js" });
+  assert.ok(!hugePlain.includes("<span class=\"sh-"), "Oversized buffers must safely degrade to plain escaped text");
+  assert.ok(hugePlain.includes("&lt;tag&gt;"));
+
+  const mdHtml = renderMarkdown("```python\ndef hi():\n    return 1\n```");
+  assert.match(mdHtml, /<span class="sh-kw">def<\/span>/);
+  assert.match(mdHtml, /<span class="sh-num">1<\/span>/);
 });
 
 

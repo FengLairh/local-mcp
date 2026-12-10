@@ -1,4 +1,5 @@
 // Zero-dependency XSS-safe GFM Markdown & Diff renderer for LocalMCP Web Cockpit (/ui).
+import { highlightCode } from "./syntax-highlight.js";
 
 export function escHtml(value) {
   return String(value ?? "")
@@ -98,7 +99,11 @@ export function renderMarkdown(source, { copyCodeLabel = "复制代码" } = {}) 
       if (i < lines.length) i += 1;
       const codeText = codeLines.join("\n");
       const isDiff = lang === "diff" || lang === "patch";
-      const bodyHtml = isDiff ? renderDiffLines(codeText) : escHtml(codeText);
+      const bodyHtml = isDiff
+        ? renderDiffLines(codeText)
+        : lang
+        ? highlightCode(codeText, { lang })
+        : escHtml(codeText);
       blocks.push(`
         <div class="md-code-card">
           <div class="md-code-bar">

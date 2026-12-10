@@ -1,5 +1,6 @@
 import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
 import { escHtml as esc, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
+import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
 
 let UI_COPY = getUiCopy(localStorage.getItem("lmcp_ui_lang") || "auto");
 
@@ -42,8 +43,11 @@ const ICONS = {
   trash: `<svg width="14" height="14" ${ICON_ATTR}><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6M14 11v6"></path></svg>`,
 };
 
-const mqPhone = window.matchMedia("(max-width: 767px)");
-const mqTablet = window.matchMedia("(min-width: 768px) and (max-width: 1079px)");
+const mqPhone = window.matchMedia("(max-width: 639px)");
+const mqTablet = window.matchMedia("(min-width: 640px) and (max-width: 959px)");
+const mqNarrow = window.matchMedia("(min-width: 960px) and (max-width: 1279px)");
+const mqUltrawide = window.matchMedia("(min-width: 1920px)");
+const mqShortLandscape = window.matchMedia("(max-height: 540px) and (pointer: coarse)");
 
 function isPhoneViewport() {
   return mqPhone.matches;
@@ -53,14 +57,101 @@ function isTabletViewport() {
   return mqTablet.matches;
 }
 
-const STICKY_BOTTOM_THRESHOLD = 52;
-const DEFAULT_LEFT_W = 308;
-const DEFAULT_RIGHT_W = 400;
+function isDrawerRightViewport() {
+  return mqPhone.matches || mqTablet.matches || mqNarrow.matches;
+}
 
-function readClampedWidth(key, fallback, min, max) {
-  const n = Number(localStorage.getItem(key));
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
+const STICKY_BOTTOM_THRESHOLD = 52;
+const LEFT_W_STORAGE_KEY = "lmcp_ui_left_w";
+const RIGHT_W_STORAGE_KEY = "lmcp_ui_right_w";
+
+function readStoredWidth(key) {
+  const raw = localStorage.getItem(key);
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+function getPaneTierBounds() {
+  const vw = window.innerWidth || 1440;
+  if (vw >= 1920) {
+    return {
+      leftDefault: 360,
+      leftMin: 240,
+      leftMax: Math.min(520, Math.floor(vw * 0.28)),
+      rightDefault: 620,
+      rightMin: 360,
+      rightMax: Math.min(920, Math.floor(vw * 0.44)),
+      minCenter: 540,
+      rightIsOverlay: false,
+    };
+  }
+  if (vw >= 960 && vw <= 1279) {
+    return {
+      leftDefault: 300,
+      leftMin: 220,
+      leftMax: Math.min(360, Math.floor(vw * 0.36)),
+      rightDefault: 480,
+      rightMin: 320,
+      rightMax: Math.min(580, Math.floor(vw * 0.56)),
+      minCenter: 460,
+      rightIsOverlay: true,
+    };
+  }
+  return {
+    leftDefault: 308,
+    leftMin: 220,
+    leftMax: 440,
+    rightDefault: 420,
+    rightMin: 300,
+    rightMax: 680,
+    minCenter: 480,
+    rightIsOverlay: vw < 1280,
+  };
+}
+
+function getEffectivePaneWidths() {
+  const bounds = getPaneTierBounds();
+  const vw = window.innerWidth || 1440;
+  let left = Math.max(bounds.leftMin, Math.min(bounds.leftMax, state.leftWidth ?? bounds.leftDefault));
+  let right = Math.max(bounds.rightMin, Math.min(bounds.rightMax, state.rightWidth ?? bounds.rightDefault));
+
+  if (vw >= 960) {
+    const leftActive = !state.pcSidebarCollapsed;
+    const rightInline = state.rightPanelOpen && !bounds.rightIsOverlay;
+    const resizerBudget = (leftActive ? 5 : 0) + (rightInline ? 5 : 0);
+    const maxCombined = Math.max(220, vw - resizerBudget - bounds.minCenter);
+
+    if (leftActive && rightInline) {
+      if (left + right > maxCombined) {
+        const minSum = bounds.leftMin + bounds.rightMin;
+        if (maxCombined <= minSum) {
+          left = bounds.leftMin;
+          right = Math.max(bounds.rightMin, maxCombined - left);
+        } else {
+          const extraAvail = maxCombined - minSum;
+          const extraLeft = Math.max(0, left - bounds.leftMin);
+          const extraRight = Math.max(0, right - bounds.rightMin);
+          const extraSum = extraLeft + extraRight || 1;
+          left = Math.round(bounds.leftMin + (extraAvail * extraLeft) / extraSum);
+          right = Math.max(bounds.rightMin, maxCombined - left);
+        }
+      }
+    } else if (leftActive) {
+      left = Math.max(bounds.leftMin, Math.min(left, maxCombined));
+    } else if (rightInline) {
+      right = Math.max(bounds.rightMin, Math.min(right, maxCombined));
+    }
+  }
+  return { left, right, bounds };
+}
+
+function applyEffectivePaneWidths() {
+  const bodyEl = document.querySelector(".cockpit-body");
+  if (!bodyEl) return;
+  const { left, right } = getEffectivePaneWidths();
+  bodyEl.style.setProperty("--left-w", `${left}px`);
+  bodyEl.style.setProperty("--right-w", `${right}px`);
 }
 
 const state = {
@@ -94,8 +185,8 @@ const state = {
   mobileDetailOpen: false,
   tabletDrawerOpen: false,
   pcSidebarCollapsed: false,
-  leftWidth: readClampedWidth("lmcp_ui_left_w", DEFAULT_LEFT_W, 220, 460),
-  rightWidth: readClampedWidth("lmcp_ui_right_w", DEFAULT_RIGHT_W, 300, 680),
+  leftWidth: readStoredWidth(LEFT_W_STORAGE_KEY),
+  rightWidth: readStoredWidth(RIGHT_W_STORAGE_KEY),
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
   rightTab: localStorage.getItem("lmcp_ui_right_tab") || "files",
   openCombo: "",
@@ -375,8 +466,14 @@ function syncSessionUrl(session, { replace = false } = {}) {
   const targetPath = buildSessionUrl(session);
   if (window.location.pathname === targetPath) return;
   try {
+    const curState = window.history.state;
+    const fromList = Boolean(curState?.lmcpList) && !replace;
     const fn = replace ? window.history.replaceState : window.history.pushState;
-    fn.call(window.history, { lmcpDetail: session.id }, "", targetPath);
+    const nextState = {
+      lmcpDetail: session.id,
+      lmcpFromList: replace ? Boolean(curState?.lmcpFromList) : fromList,
+    };
+    fn.call(window.history, nextState, "", targetPath);
   } catch {}
 }
 
@@ -476,7 +573,8 @@ function bindMobileViewportEngine() {
   let rafId = 0;
 
   const updateViewportVars = () => {
-    if (!isPhoneViewport() || (vv && vv.scale !== 1)) {
+    const usesVisualVp = isPhoneViewport() || mqShortLandscape.matches;
+    if (!usesVisualVp || (vv && vv.scale !== 1)) {
       document.documentElement.style.removeProperty("--app-vh");
       document.documentElement.style.removeProperty("--app-vtop");
       return;
@@ -495,6 +593,7 @@ function bindMobileViewportEngine() {
 
   const scheduleUpdate = () => {
     updateViewportVars();
+    applyEffectivePaneWidths();
     cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(updateViewportVars);
   };
@@ -555,10 +654,20 @@ function bindMobileViewportEngine() {
     }
   });
 
-  mqPhone.addEventListener("change", () => render());
+  mqPhone.addEventListener("change", () => {
+    state.tabletDrawerOpen = false;
+    render();
+  });
   mqTablet.addEventListener("change", () => {
     state.tabletDrawerOpen = false;
     render();
+  });
+  mqNarrow.addEventListener("change", () => {
+    state.tabletDrawerOpen = false;
+    render();
+  });
+  mqUltrawide.addEventListener("change", () => {
+    applyEffectivePaneWidths();
   });
 }
 
@@ -1829,9 +1938,10 @@ function renderDetailPaneMarkup() {
   const rightBtnHtml = `
     <button
       type="button"
-      class="btn${state.rightPanelOpen ? " btn-gold" : ""}"
+      class="btn btn-icon-mobile${state.rightPanelOpen ? " btn-gold" : ""}"
       data-action="toggle-right-panel"
       title="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
+      aria-label="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
     >
       ${ICONS.panelRight}
       <span class="btn-label-desktop">${esc(wbCopy().toolsBtn || "Workspace")}</span>
@@ -2020,13 +2130,15 @@ function renderDetailPaneMarkup() {
         }
       </div>
     </div>
-    <div class="timeline-scroll" id="timeline-region">
-      ${renderTimelineMarkup(detail)}
+    <div class="timeline-stage">
+      <div class="timeline-scroll" id="timeline-region">
+        ${renderTimelineMarkup(detail)}
+      </div>
+      <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
+        ${ICONS.arrowDown}
+        <span>${esc(UI_COPY.nav.scrollToBottom)}</span>
+      </button>
     </div>
-    <button type="button" id="scroll-bottom-pill" class="scroll-bottom-btn" data-action="scroll-bottom" ${state.stickyBottom ? "hidden" : ""}>
-      ${ICONS.arrowDown}
-      <span>${esc(UI_COPY.nav.scrollToBottom)}</span>
-    </button>
     <div id="permission-region">${permissionHtml}</div>
     <div class="composer-wrap" id="composer-region">
       ${composerHtml}
@@ -2045,7 +2157,10 @@ function renderRightFilesMarkup() {
       if (state.fileEditing) {
         bodyHtml = `<textarea id="file-editor-input" class="wb-file-editor" spellcheck="false">${esc(state.fileDraft)}</textarea>`;
       } else {
-        bodyHtml = `<pre class="wb-file-preview-pre">${esc(f.content || "")}</pre>`;
+        const text = String(f.content || "");
+        const lang = resolveLanguageFromPath(f.relPath || f.name || f.path, text);
+        const body = lang ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path }) : esc(text);
+        bodyHtml = `<pre class="wb-file-preview-pre"><code>${body}</code></pre>`;
       }
     } else if (f.kind === "image") {
       bodyHtml = `
@@ -2389,8 +2504,7 @@ function bindTimelineScrollTracker() {
 function bindPaneResizers() {
   const bodyEl = document.querySelector(".cockpit-body");
   if (!bodyEl) return;
-  bodyEl.style.setProperty("--left-w", `${state.leftWidth}px`);
-  bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
+  applyEffectivePaneWidths();
 
   for (const handle of bodyEl.querySelectorAll(".pane-resizer")) {
     if (handle.dataset.bound === "1") continue;
@@ -2399,14 +2513,13 @@ function bindPaneResizers() {
 
     handle.addEventListener("dblclick", () => {
       if (side === "left") {
-        state.leftWidth = DEFAULT_LEFT_W;
-        localStorage.setItem("lmcp_ui_left_w", String(state.leftWidth));
-        bodyEl.style.setProperty("--left-w", `${state.leftWidth}px`);
+        state.leftWidth = null;
+        localStorage.removeItem(LEFT_W_STORAGE_KEY);
       } else {
-        state.rightWidth = DEFAULT_RIGHT_W;
-        localStorage.setItem("lmcp_ui_right_w", String(state.rightWidth));
-        bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
+        state.rightWidth = null;
+        localStorage.removeItem(RIGHT_W_STORAGE_KEY);
       }
+      applyEffectivePaneWidths();
     });
 
     handle.addEventListener("pointerdown", (e) => {
@@ -2415,15 +2528,26 @@ function bindPaneResizers() {
       handle.setPointerCapture?.(e.pointerId);
       handle.classList.add("is-dragging");
       const startX = e.clientX;
-      const startW = side === "left" ? state.leftWidth : state.rightWidth;
+      const { left: effLeft, right: effRight, bounds } = getEffectivePaneWidths();
+      const startW = side === "left" ? effLeft : effRight;
+      const vw = window.innerWidth || 1440;
+
+      const maxLeft =
+        state.rightPanelOpen && !bounds.rightIsOverlay
+          ? Math.max(bounds.leftMin, Math.min(bounds.leftMax, vw - effRight - 10 - bounds.minCenter))
+          : Math.max(bounds.leftMin, Math.min(bounds.leftMax, vw - 5 - bounds.minCenter));
+      const maxRight =
+        !state.pcSidebarCollapsed && !bounds.rightIsOverlay
+          ? Math.max(bounds.rightMin, Math.min(bounds.rightMax, vw - effLeft - 10 - bounds.minCenter))
+          : Math.max(bounds.rightMin, Math.min(bounds.rightMax, vw - 5 - bounds.minCenter));
 
       const onMove = (ev) => {
         const delta = ev.clientX - startX;
         if (side === "left") {
-          state.leftWidth = Math.max(220, Math.min(460, Math.round(startW + delta)));
+          state.leftWidth = Math.max(bounds.leftMin, Math.min(maxLeft, Math.round(startW + delta)));
           bodyEl.style.setProperty("--left-w", `${state.leftWidth}px`);
         } else {
-          state.rightWidth = Math.max(300, Math.min(680, Math.round(startW - delta)));
+          state.rightWidth = Math.max(bounds.rightMin, Math.min(maxRight, Math.round(startW - delta)));
           bodyEl.style.setProperty("--right-w", `${state.rightWidth}px`);
         }
       };
@@ -2437,8 +2561,12 @@ function bindPaneResizers() {
         window.removeEventListener("pointerup", cleanup);
         window.removeEventListener("pointercancel", cleanup);
         window.removeEventListener("blur", cleanup);
-        localStorage.setItem("lmcp_ui_left_w", String(state.leftWidth));
-        localStorage.setItem("lmcp_ui_right_w", String(state.rightWidth));
+        if (side === "left" && state.leftWidth !== null) {
+          localStorage.setItem(LEFT_W_STORAGE_KEY, String(state.leftWidth));
+        }
+        if (side === "right" && state.rightWidth !== null) {
+          localStorage.setItem(RIGHT_W_STORAGE_KEY, String(state.rightWidth));
+        }
       };
 
       window.addEventListener("pointermove", onMove);
@@ -2485,11 +2613,13 @@ function updateQuotePillFromSelection() {
     return;
   }
   state.quoteText = text.slice(0, 1200);
-  const left = Math.max(76, Math.min(window.innerWidth - 76, rect.left + rect.width / 2));
-  const top = Math.max(46, rect.top - 8);
+  pill.hidden = false;
+  const halfW = Math.max(72, Math.ceil((pill.offsetWidth || 120) / 2) + 10);
+  const minTop = isPhoneViewport() ? 58 : 108;
+  const left = Math.max(halfW, Math.min(window.innerWidth - halfW, rect.left + rect.width / 2));
+  const top = Math.max(minTop, rect.top - 8);
   pill.style.left = `${Math.round(left)}px`;
   pill.style.top = `${Math.round(top)}px`;
-  pill.hidden = false;
 }
 
 function bindSelectionQuoteEngine() {
@@ -2780,7 +2910,7 @@ function renderModalsMarkup() {
           </div>
           <div class="modal-body">
             <div>
-              <div class="perm-row">
+              <div class="perm-row is-lang-row">
                 <span>${esc(UI_COPY.lang.label)}</span>
                 ${renderLangSegmented()}
               </div>
@@ -2843,7 +2973,7 @@ function render() {
           <div class="auth-panel-body">
             <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
               <span class="brand-mark">${ICONS.terminal}</span>
-              <span class="brand-title">${esc(UI_COPY.brand.name)} · ${esc(UI_COPY.brand.cockpitTitle)}</span>
+              <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
             </div>
             <h1 class="auth-title">${esc(UI_COPY.auth.title)}</h1>
             <p class="auth-hint">${esc(UI_COPY.auth.hint)}</p>
@@ -2898,7 +3028,7 @@ function render() {
             title="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
           >${ICONS.sidebar}</button>
           <span class="brand-mark">${ICONS.terminal}</span>
-          <span class="brand-title">${esc(UI_COPY.brand.name)} · ${esc(UI_COPY.brand.cockpitTitle)}</span>
+          <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
           <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
           ${state.serverName ? `<span class="server-name">· ${esc(state.serverName)}</span>` : ""}
         </div>
@@ -2931,7 +3061,7 @@ function render() {
         </div>
       </header>
 
-      <div class="${bodyClasses}" style="--left-w:${state.leftWidth}px;--right-w:${state.rightWidth}px;">
+      <div class="${bodyClasses}" style="--left-w:${getEffectivePaneWidths().left}px;--right-w:${getEffectivePaneWidths().right}px;">
         <div class="drawer-backdrop" data-action="close-drawers"></div>
         <aside class="session-pane">
           <div class="pane-kicker hg-hatch">
@@ -3039,15 +3169,18 @@ function render() {
   renderToasts();
 }
 
-// Close open combobox / skill popovers when clicking outside
-document.addEventListener("pointerdown", (e) => {
+function dismissOpenComboInPlace() {
   if (!state.openCombo) return;
-  const target = e.target instanceof Element ? e.target : null;
-  if (target?.closest("[data-combo-popover]") || target?.closest('[data-action="toggle-combo"]')) return;
   state.openCombo = "";
   state.comboQuery = "";
-  render();
-});
+  document.querySelectorAll("[data-combo-popover]").forEach((el) => el.remove());
+  document.querySelectorAll(".combo-trigger.is-open").forEach((el) => el.classList.remove("is-open"));
+  const skillsBtn = document.querySelector('[data-combo="skills"]');
+  if (skillsBtn) {
+    const hasPicked = (state.selectedSkillsBySession.get(state.activeDetail?.id || "") || []).length > 0;
+    skillsBtn.classList.toggle("is-active", hasPicked);
+  }
+}
 
 // Prevent collapsing text selection before quote pill click fires
 document.addEventListener("mousedown", (e) => {
@@ -3070,6 +3203,14 @@ document.addEventListener("mousedown", (e) => {
 
 // Event delegation
 document.addEventListener("click", async (e) => {
+  const clickTarget = e.target instanceof Element ? e.target : null;
+  if (
+    state.openCombo &&
+    !clickTarget?.closest("[data-combo-popover]") &&
+    !clickTarget?.closest('[data-action="toggle-combo"]')
+  ) {
+    dismissOpenComboInPlace();
+  }
   const stopProp = e.target.closest("[data-stop-prop]");
   const actionEl = e.target.closest("[data-action]");
   if (!actionEl) return;
@@ -3114,7 +3255,7 @@ document.addEventListener("click", async (e) => {
 
   if (action === "close-drawers") {
     state.tabletDrawerOpen = false;
-    if (isTabletViewport() || isPhoneViewport()) state.rightPanelOpen = false;
+    if (isDrawerRightViewport()) state.rightPanelOpen = false;
     render();
     return;
   }
@@ -3465,8 +3606,10 @@ document.addEventListener("click", async (e) => {
 
   if (action === "back-list") {
     state.mobileDetailOpen = false;
-    if (window.history.state?.lmcpDetail) {
+    if (window.history.state?.lmcpFromList) {
       try { window.history.back(); } catch {}
+    } else if (window.location.pathname !== "/ui") {
+      try { window.history.replaceState({ lmcpList: true }, "", "/ui"); } catch {}
     }
     render();
     return;
@@ -3679,6 +3822,9 @@ document.addEventListener("keydown", (e) => {
       render();
     } else if (state.tabletDrawerOpen) {
       state.tabletDrawerOpen = false;
+      render();
+    } else if (state.rightPanelOpen && isDrawerRightViewport()) {
+      state.rightPanelOpen = false;
       render();
     }
   }

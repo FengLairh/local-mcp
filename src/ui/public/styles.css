@@ -1,3 +1,30 @@
+@font-face {
+  font-family: "Chakra Petch";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/ui/fonts/chakra-petch-500.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212;
+}
+
+@font-face {
+  font-family: "Chakra Petch";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/ui/fonts/chakra-petch-600.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212;
+}
+
+@font-face {
+  font-family: "Chakra Petch";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/ui/fonts/chakra-petch-700.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212;
+}
+
 :root {
   --bg: #f5f4f1;
   --rail: #ffffff;
@@ -21,9 +48,26 @@
   --err-soft: rgba(209, 56, 56, 0.12);
   --panel-shadow: 0 2px 8px rgba(22, 21, 19, 0.05);
   --shadow-modal: 0 20px 48px -16px rgba(22, 21, 19, 0.24);
-  --font-sans: "Segoe UI Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Mono", "SFMono-Regular", "Consolas", monospace;
+  --font-display: "Chakra Petch", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
+  --topbar-h: calc(50px + env(safe-area-inset-top, 0px));
   --chat-col-max: 820px;
+
+  /* Syntax Highlighting (ZENITH / One Light high-contrast tokens) */
+  --sh-keyword: #a626a4;
+  --sh-property: #0550ae;
+  --sh-variable: #953800;
+  --sh-function: #6f42c1;
+  --sh-number: #c15000;
+  --sh-bool: #a626a4;
+  --sh-string: #116329;
+  --sh-operator: #57606a;
+  --sh-punctuation: #57606a;
+  --sh-type: #9a6700;
+  --sh-regex: #0184bc;
+  --sh-comment: #6e7781;
+  --sh-heading: #cf222e;
 }
 
 html.dark {
@@ -49,6 +93,21 @@ html.dark {
   --err-soft: rgba(229, 83, 83, 0.14);
   --panel-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.65);
   --shadow-modal: 0 24px 60px -16px rgba(0, 0, 0, 0.78);
+
+  /* Syntax Highlighting (ECLIPSE / One Dark Enhanced tokens) */
+  --sh-keyword: #c678dd;
+  --sh-property: #61afef;
+  --sh-variable: #e06c75;
+  --sh-function: #61afef;
+  --sh-number: #d19a66;
+  --sh-bool: #c678dd;
+  --sh-string: #98c379;
+  --sh-operator: #56b6c2;
+  --sh-punctuation: #abb2bf;
+  --sh-type: #e5c07b;
+  --sh-regex: #56b6c2;
+  --sh-comment: #7f848e;
+  --sh-heading: #e06c75;
 }
 
 *,
@@ -63,15 +122,49 @@ body,
   margin: 0;
   padding: 0;
   width: 100%;
+  max-width: 100%;
   height: 100%;
+  overflow: hidden;
   background: var(--bg);
   color: var(--fg);
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   -webkit-text-size-adjust: 100%;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 2px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 button,
@@ -106,6 +199,8 @@ button {
 
 /* Shell Frame */
 .cockpit-shell {
+  width: 100%;
+  max-width: 100vw;
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -115,15 +210,17 @@ button {
 
 /* Top bar */
 .topbar {
-  min-height: calc(50px + env(safe-area-inset-top, 0px));
+  min-height: var(--topbar-h);
   padding: env(safe-area-inset-top, 0px) 16px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  max-width: 100%;
   background: var(--rail);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  overflow: hidden;
   z-index: 30;
 }
 
@@ -133,6 +230,7 @@ button {
   gap: 9px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .brand-mark {
@@ -148,25 +246,33 @@ button {
 }
 
 .brand-title {
-  font-size: 15px;
+  font-family: var(--font-display);
+  font-size: 15.5px;
   font-weight: 600;
   letter-spacing: -0.01em;
+  line-height: 1.25;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .brand-code {
-  font-family: var(--font-mono);
+  font-family: var(--font-display);
   font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
   color: var(--muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .server-name {
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--muted);
+  min-width: 0;
+  flex: 0 1 auto;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -261,10 +367,12 @@ button {
 /* Auth Screen */
 .auth-screen {
   min-height: 100dvh;
+  max-height: 100dvh;
+  overflow-y: auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
 }
 
 .auth-panel {
@@ -282,9 +390,12 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--font-mono);
+  font-family: var(--font-display);
   font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .auth-panel-body {
@@ -292,10 +403,12 @@ button {
 }
 
 .auth-title {
+  font-family: var(--font-display);
   margin: 0 0 6px;
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
 }
 
 .auth-hint {
@@ -303,6 +416,10 @@ button {
   font-size: 14px;
   color: var(--muted);
   line-height: 1.55;
+}
+
+#login-key-input:not(:placeholder-shown) {
+  letter-spacing: 0.08em;
 }
 
 .field-input,
@@ -414,8 +531,11 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-family: var(--font-mono);
+  font-family: var(--font-display);
   font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
   flex-shrink: 0;
 }
@@ -486,10 +606,18 @@ button {
   flex: 1;
 }
 
+.filter-combo-row > .combo-wrap:first-child {
+  flex: 0.9;
+}
+
+.filter-combo-row > .combo-wrap:nth-child(2) {
+  flex: 1.1;
+}
+
 .combo-trigger {
   width: 100%;
   height: 32px;
-  padding: 0 8px 0 9px;
+  padding: 0 7px 0 8px;
   border-radius: 2px;
   border: 1px solid var(--border-strong);
   background: var(--bg);
@@ -499,7 +627,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 4px;
   cursor: pointer;
   transition: border-color 110ms linear, background-color 110ms linear;
 }
@@ -512,6 +640,7 @@ button {
 
 .combo-trigger-text {
   min-width: 0;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -520,11 +649,19 @@ button {
   gap: 5px;
 }
 
+.combo-trigger-text > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .combo-trigger-count {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .combo-caret {
@@ -635,15 +772,16 @@ button {
 
 .combo-item-meta {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .combo-item-sub {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   color: var(--muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -944,6 +1082,15 @@ button {
 }
 
 /* Conversation Message Stream (DSH editorial flow) */
+.timeline-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .timeline-scroll {
   position: relative;
   flex: 1;
@@ -958,6 +1105,7 @@ button {
 .timeline-inner {
   max-width: var(--chat-col-max);
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -968,6 +1116,7 @@ button {
 .turn-user {
   align-self: flex-end;
   max-width: min(560px, 86%);
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -983,8 +1132,9 @@ button {
   border-right: 3px solid var(--gold);
   color: var(--fg);
   font-size: 15px;
-  line-height: 1.6;
+  line-height: 1.62;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -1022,6 +1172,7 @@ button {
 /* Assistant Message (flat editorial prose, DSH style) */
 .turn-assistant {
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1036,6 +1187,7 @@ button {
 /* DSH Process Group & Tool Execution Tree */
 .process-group {
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1145,12 +1297,16 @@ button {
   display: flex;
   flex-direction: column;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Thinking Row */
 .thinking-wrap {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .thinking-row {
@@ -1326,6 +1482,8 @@ button {
   border: 1px solid var(--border);
   background: var(--code-bg);
   overflow: hidden;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tool-detail-section + .tool-detail-section {
@@ -1340,9 +1498,17 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--muted);
+}
+
+.tool-detail-head > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tool-detail-pre {
@@ -1350,12 +1516,16 @@ button {
   padding: 9px 11px;
   font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  tab-size: 2;
   color: var(--fg);
   white-space: pre-wrap;
   word-break: break-word;
+  max-width: 100%;
   max-height: 230px;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .tool-detail-pre.is-diff {
@@ -1384,13 +1554,38 @@ button {
   color: var(--muted);
 }
 
+/* Syntax Highlighting Token Classes */
+.sh-kw { color: var(--sh-keyword); font-weight: 500; }
+.sh-prop { color: var(--sh-property); font-weight: 500; }
+.sh-var { color: var(--sh-variable); }
+.sh-fn { color: var(--sh-function); }
+.sh-num { color: var(--sh-number); }
+.sh-bool { color: var(--sh-bool); font-weight: 500; }
+.sh-str { color: var(--sh-string); }
+.sh-op { color: var(--sh-operator); }
+.sh-punc { color: var(--sh-punctuation); }
+.sh-type { color: var(--sh-type); }
+.sh-rx { color: var(--sh-regex); }
+.sh-cmt { color: var(--sh-comment); font-style: italic; }
+.sh-head { color: var(--sh-heading); font-weight: 600; }
+.sh-strong { font-weight: 700; }
+.sh-em { font-style: italic; }
+
+html.dark .sh-kw,
+html.dark .sh-prop,
+html.dark .sh-bool {
+  font-weight: 400;
+}
+
 /* Markdown Prose Styling */
 .md-prose {
   font-size: 15px;
   line-height: 1.68;
   color: var(--fg);
+  overflow-wrap: anywhere;
   word-break: break-word;
   min-width: 0;
+  max-width: 100%;
 }
 
 .md-prose > *:first-child {
@@ -1460,12 +1655,16 @@ button {
   border-radius: 2px;
   background: var(--elevated);
   border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-link {
   color: var(--gold);
   text-decoration: underline;
   text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-quote {
@@ -1484,6 +1683,7 @@ button {
 
 .md-code-card {
   margin: 10px 0;
+  max-width: 100%;
   border-radius: 2px;
   border: 1px solid var(--border);
   background: var(--code-bg);
@@ -1498,9 +1698,21 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--muted);
+}
+
+.md-code-lang {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .md-copy-btn {
@@ -1527,6 +1739,9 @@ button {
   font-family: var(--font-mono);
   font-size: 13.5px;
   line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  tab-size: 2;
+  max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
@@ -1534,6 +1749,7 @@ button {
 .md-table-wrap {
   margin: 10px 0;
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
@@ -1663,23 +1879,33 @@ button {
 
 .composer-chip {
   height: 24px;
+  max-width: 100%;
   padding: 0 6px 0 8px;
   border-radius: 2px;
   border: 1px solid var(--border-strong);
   background: var(--elevated);
   color: var(--fg);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
+.composer-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer-chip.is-goal {
+  font-family: var(--font-display);
   background: var(--gold-soft);
   border-color: var(--gold);
   color: var(--fg);
   font-weight: 600;
+  letter-spacing: 0.03em;
 }
 
 .composer-chip-remove {
@@ -1767,12 +1993,15 @@ button {
 
 .composer-telemetry {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
   max-width: 240px;
   padding: 0 4px;
 }
@@ -1909,7 +2138,7 @@ button {
 
 .wb-path-crumb {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   min-width: 0;
   overflow: hidden;
@@ -1971,10 +2200,11 @@ button {
 
 .wb-file-meta {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .wb-file-preview-pre {
@@ -1982,11 +2212,15 @@ button {
   padding: 10px 12px;
   font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.55;
+  line-height: 1.58;
+  font-variant-numeric: tabular-nums;
+  tab-size: 2;
   color: var(--fg);
   background: var(--code-bg);
   white-space: pre;
+  max-width: 100%;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   flex: 1;
   min-height: 0;
 }
@@ -2046,8 +2280,10 @@ button {
 }
 
 .wb-diff-title {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   color: var(--muted);
   margin-bottom: 6px;
   text-transform: uppercase;
@@ -2057,11 +2293,11 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 22px;
-  padding: 0 4px;
+  min-width: 24px;
+  padding: 0 5px;
   border-radius: 2px;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   background: var(--gold-soft);
   color: var(--fg);
@@ -2100,7 +2336,7 @@ button {
   background: var(--card);
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -2119,12 +2355,14 @@ button {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 10px 12px;
   background: #11100e;
   color: #e9e4db;
   font-family: var(--font-mono);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
@@ -2210,7 +2448,8 @@ button {
 }
 
 .empty-title {
-  font-size: 16px;
+  font-family: var(--font-display);
+  font-size: 16.5px;
   font-weight: 600;
   color: var(--fg);
 }
@@ -2218,7 +2457,8 @@ button {
 .empty-hint {
   font-size: 14px;
   color: var(--muted);
-  max-width: 340px;
+  max-width: 420px;
+  line-height: 1.55;
 }
 
 /* Modal Dialog */
@@ -2230,19 +2470,19 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 18px;
+  padding: 16px;
 }
 
 .modal-card {
   width: 100%;
-  max-width: 486px;
+  max-width: min(500px, calc(100vw - 32px));
   background: var(--card);
   border: 1px solid var(--border-strong);
   border-top: 2px solid var(--gold);
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
-  max-height: 90dvh;
+  max-height: 88dvh;
 }
 
 .modal-head {
@@ -2251,29 +2491,45 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .modal-head-left {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
 }
 
 .modal-tag {
-  font-family: var(--font-mono);
+  font-family: var(--font-display);
   font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .modal-title {
+  font-family: var(--font-display);
   margin: 0;
   font-size: 16px;
   font-weight: 600;
+  line-height: 1.3;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .modal-body {
   padding: 16px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2297,6 +2553,7 @@ button {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .perm-row {
@@ -2309,14 +2566,20 @@ button {
   font-size: 14.5px;
 }
 
+.perm-row.is-lang-row {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
 .perm-row:last-child {
   border-bottom: 0;
 }
 
 .perm-state {
-  font-family: var(--font-mono);
+  font-family: var(--font-display);
   font-size: 13.5px;
   font-weight: 600;
+  letter-spacing: 0.03em;
   flex-shrink: 0;
 }
 
@@ -2357,13 +2620,143 @@ button {
 }
 
 /* =========================================================================
-   TABLET BREAKPOINT (768px - 1079px): Full-width chat + Slide-over Drawer
+   TIER 5: ULTRAWIDE / 4K (>= 1920px)
+   Converged reading width, comfortable code/diff/shell proportions
    ========================================================================= */
-@media (min-width: 768px) and (max-width: 1079px) {
-  .brand-code {
+@media (min-width: 1920px) {
+  :root {
+    --chat-col-max: 920px;
+  }
+
+  .topbar {
+    padding: env(safe-area-inset-top, 0px) 24px 0;
+  }
+
+  .detail-header {
+    padding: 10px 28px;
+  }
+
+  .timeline-scroll {
+    padding: 24px 36px 22px;
+  }
+
+  .composer-wrap {
+    padding: 12px 36px calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .turn-user {
+    max-width: min(640px, 78%);
+  }
+
+  .wb-file-preview-pre,
+  .wb-file-editor,
+  .tool-detail-pre,
+  .shell-viewport {
+    font-size: 13.5px;
+    line-height: 1.6;
+  }
+
+  .modal-card {
+    max-width: 540px;
+  }
+}
+
+/* =========================================================================
+   TIER 3: NARROW LAPTOP / 11-13" / LANDSCAPE TABLET (960px - 1279px)
+   2-column base (Left Sidebar + Center Chat) + Overlay Right Workspace Drawer
+   ========================================================================= */
+@media (min-width: 960px) and (max-width: 1279px) {
+  .cockpit-body,
+  .cockpit-body.right-panel-open {
+    grid-template-columns: var(--left-w, 300px) 5px minmax(0, 1fr);
+  }
+
+  .cockpit-body.pc-sidebar-collapsed,
+  .cockpit-body.pc-sidebar-collapsed.right-panel-open {
+    grid-template-columns: 0px 0px minmax(0, 1fr);
+  }
+
+  .pane-resizer-right {
     display: none;
   }
 
+  .cockpit-body .right-pane,
+  .cockpit-body:not(.right-panel-open) .right-pane {
+    display: flex;
+    position: fixed;
+    top: var(--topbar-h);
+    right: 0;
+    bottom: 0;
+    width: min(var(--right-w, 480px), 56vw, calc(100vw - 48px));
+    z-index: 45;
+    box-shadow: var(--shadow-modal);
+    transform: translateX(104%);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+  }
+
+  .cockpit-body.right-panel-open .right-pane {
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  .cockpit-body.right-panel-open .drawer-backdrop {
+    display: block;
+    position: fixed;
+    top: var(--topbar-h);
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    background: rgba(0, 0, 0, 0.42);
+  }
+
+  .server-name {
+    max-width: clamp(110px, 16vw, 220px);
+  }
+
+  .topbar-actions {
+    gap: 5px;
+  }
+
+  .topbar .btn {
+    padding: 0 9px;
+  }
+
+  .detail-header {
+    padding: 8px 14px;
+  }
+
+  .detail-sub-cwd {
+    max-width: clamp(100px, 18vw, 240px);
+  }
+
+  .timeline-scroll {
+    padding: 18px 16px 16px;
+  }
+
+  .composer-wrap {
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .composer-telemetry {
+    max-width: clamp(108px, 18vw, 220px);
+  }
+}
+
+@media (min-width: 960px) and (max-width: 1039px) {
+  .server-name {
+    display: none;
+  }
+}
+
+/* =========================================================================
+   TIER 2: SMALL / PORTRAIT TABLET (640px - 959px)
+   Full-width Chat + Mutually Exclusive Slide-over Left & Right Drawers
+   ========================================================================= */
+@media (min-width: 640px) and (max-width: 959px) {
+  .brand-code,
+  .server-name,
   .pc-collapse-btn {
     display: none;
   }
@@ -2385,56 +2778,104 @@ button {
 
   .cockpit-body .session-pane {
     position: fixed;
-    top: calc(50px + env(safe-area-inset-top, 0px));
+    top: var(--topbar-h);
     left: 0;
     bottom: 0;
-    width: min(340px, 82vw);
+    width: min(360px, 84vw);
     z-index: 45;
     visibility: visible;
     border-right: 1px solid var(--border-strong);
     box-shadow: var(--shadow-modal);
     transform: translateX(-104%);
     transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
   }
 
   .cockpit-body.tablet-drawer-open .session-pane {
     transform: translateX(0);
+    pointer-events: auto;
   }
 
-  .cockpit-body .right-pane {
+  .cockpit-body .right-pane,
+  .cockpit-body:not(.right-panel-open) .right-pane {
     display: flex;
     position: fixed;
-    top: calc(50px + env(safe-area-inset-top, 0px));
+    top: var(--topbar-h);
     right: 0;
     bottom: 0;
-    width: min(440px, 88vw);
+    width: min(460px, 88vw);
     z-index: 45;
     box-shadow: var(--shadow-modal);
     transform: translateX(104%);
     transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
   }
 
   .cockpit-body.right-panel-open .right-pane {
     transform: translateX(0);
+    pointer-events: auto;
   }
 
   .cockpit-body.tablet-drawer-open .drawer-backdrop,
   .cockpit-body.right-panel-open .drawer-backdrop {
     display: block;
     position: fixed;
-    top: calc(50px + env(safe-area-inset-top, 0px));
+    top: var(--topbar-h);
     left: 0;
     right: 0;
     bottom: 0;
     z-index: 40;
     background: rgba(0, 0, 0, 0.44);
   }
+
+  .detail-header {
+    padding: 8px 14px;
+  }
+
+  .detail-sub-cwd {
+    max-width: clamp(90px, 22vw, 220px);
+  }
+
+  .timeline-scroll {
+    padding: 18px 16px 16px;
+  }
+
+  .composer-wrap {
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .composer-telemetry {
+    max-width: clamp(110px, 24vw, 220px);
+  }
+
+  .combo-popover {
+    max-width: min(320px, calc(100vw - 24px));
+  }
+
+  .skill-popover {
+    max-width: min(380px, calc(100vw - 32px));
+  }
+}
+
+@media (min-width: 640px) and (max-width: 759px) {
+  .topbar {
+    padding: env(safe-area-inset-top, 0px) 12px 0;
+  }
+
+  .topbar .btn-icon-mobile .btn-label-desktop {
+    display: none;
+  }
+
+  .topbar .btn-icon-mobile {
+    width: 34px;
+    padding: 0;
+  }
 }
 
 /* =========================================================================
-   PHONE BREAKPOINT (< 768px): Native App Master-Detail + VisualViewport
+   TIER 1: PHONE NARROW (<= 639px): Single-Column Master-Detail + VisualViewport
    ========================================================================= */
-@media (max-width: 767px) {
+@media (max-width: 639px) {
   .cockpit-shell {
     position: fixed;
     top: var(--app-vtop, 0px);
@@ -2444,8 +2885,9 @@ button {
   }
 
   .topbar {
-    padding: env(safe-area-inset-top, 0px) 12px 0;
     min-height: calc(48px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 0;
+    gap: 8px;
   }
 
   /* When inside a conversation on Phone, hide global topbar so chat header docks flush to top */
@@ -2458,6 +2900,10 @@ button {
   .pc-collapse-btn,
   .btn-label-desktop {
     display: none;
+  }
+
+  .brand-title {
+    font-size: 14.5px;
   }
 
   .topbar .btn {
@@ -2481,17 +2927,47 @@ button {
     display: none;
   }
 
-  .cockpit-body .right-pane {
+  .cockpit-body .right-pane,
+  .cockpit-body:not(.right-panel-open) .right-pane {
     display: flex;
     position: fixed;
     inset: 0;
     z-index: 50;
     transform: translateX(104%);
     transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
   }
 
   .cockpit-body.right-panel-open .right-pane {
     transform: translateX(0);
+    pointer-events: auto;
+  }
+
+  .right-pane-head {
+    min-height: calc(48px + env(safe-area-inset-top, 0px));
+    height: auto;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px;
+  }
+
+  .right-tab-btn {
+    height: 34px;
+    padding: 0 9px;
+  }
+
+  .wb-toolbar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .wb-scroll,
+  .wb-file-preview-pre,
+  .wb-file-editor {
+    padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .shell-input-form {
+    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
   }
 
   .cockpit-body.mobile-detail-open .session-pane {
@@ -2517,9 +2993,23 @@ button {
     gap: 6px;
   }
 
+  .detail-header-actions {
+    gap: 5px;
+  }
+
+  .detail-header-actions .btn {
+    height: 36px;
+  }
+
+  .detail-header-actions .btn-icon,
+  .detail-header-actions .btn-icon-mobile {
+    width: 36px;
+    padding: 0;
+  }
+
   .mobile-back-btn {
-    width: 38px;
-    height: 38px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     flex-shrink: 0;
   }
@@ -2537,12 +3027,39 @@ button {
   .field-select,
   .field-textarea,
   .search-input,
-  .composer-textarea {
+  .combo-search-input,
+  .composer-textarea,
+  .shell-cmd-input,
+  .wb-file-editor {
     font-size: 16px;
   }
 
   .search-input {
-    height: 38px;
+    height: 40px;
+  }
+
+  .combo-trigger {
+    height: 36px;
+  }
+
+  .project-add-btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  .combo-popover {
+    width: max(100%, 220px);
+    max-width: calc(100vw - 24px);
+  }
+
+  .filter-subrow {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .view-switch-btn {
+    height: 30px;
+    padding: 0 10px;
   }
 
   .tab-chip {
@@ -2563,7 +3080,7 @@ button {
   }
 
   .turn-user {
-    max-width: 90%;
+    max-width: 92%;
   }
 
   .turn-user-bubble {
@@ -2575,13 +3092,18 @@ button {
     padding: 6px 10px;
   }
 
+  .process-steps {
+    margin-left: 6px;
+    padding-left: 10px;
+  }
+
   .tool-row {
-    min-height: 35px;
+    min-height: 36px;
   }
 
   .tool-details,
   .thinking-body {
-    margin-left: 8px;
+    margin-left: 6px;
   }
 
   .composer-wrap {
@@ -2589,17 +3111,62 @@ button {
   }
 
   .composer-card {
-    padding: 6px 8px;
+    padding: 7px 9px;
+  }
+
+  .composer-bar {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
+  .composer-bar-left {
+    flex: 0 1 auto;
+    gap: 5px;
+  }
+
+  .composer-bar-right {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .composer-tool-btn {
+    height: 32px;
+    padding: 0 9px;
+  }
+
+  .composer-telemetry {
+    max-width: 150px;
   }
 
   .composer-send-btn {
     height: 36px;
-    padding: 0 13px;
+    padding: 0 14px;
+  }
+
+  .skill-popover {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: 100%;
   }
 
   .scroll-bottom-btn {
     right: 12px;
     bottom: 12px;
+  }
+
+  .permission-banner {
+    margin: 0 10px 8px;
+    padding: 10px 12px;
+  }
+
+  .auth-panel-head {
+    padding: 10px 16px;
+  }
+
+  .auth-panel-body {
+    padding: 18px 16px;
   }
 
   /* Bottom-sheet modals on Phone for thumb reach */
@@ -2610,16 +3177,95 @@ button {
 
   .modal-card {
     max-width: 100%;
-    max-height: 88dvh;
+    max-height: 90dvh;
     border-left: 0;
     border-right: 0;
     border-bottom: 0;
+  }
+
+  .modal-head-left {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .modal-title {
+    width: 100%;
+  }
+
+  .modal-foot .btn {
+    height: 38px;
+    padding: 0 14px;
+  }
+
+  .lang-seg-btn {
+    padding: 0 7px;
   }
 
   .toast-stack {
     left: 12px;
     right: 12px;
     bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 440px) {
+  .brand-title-suffix {
+    display: none;
+  }
+}
+
+/* =========================================================================
+   LANDSCAPE SHORT-HEIGHT GUARD (<= 540px height)
+   Keeps header, composer & modals usable on landscape phones / small splits
+   ========================================================================= */
+@media (max-height: 540px) {
+  :root {
+    --topbar-h: calc(42px + env(safe-area-inset-top, 0px));
+  }
+
+  .topbar {
+    min-height: var(--topbar-h);
+  }
+
+  .detail-header {
+    min-height: 44px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .composer-wrap {
+    padding-top: 6px;
+    padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .composer-textarea {
+    min-height: 32px;
+    max-height: 88px;
+  }
+
+  .modal-card {
+    max-height: 94dvh;
+  }
+
+  .modal-head,
+  .modal-foot {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .modal-body {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .auth-screen {
+    align-items: flex-start;
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .auth-panel-body {
+    padding: 14px 16px;
   }
 }
 
@@ -2863,6 +3509,8 @@ button {
   font-family: var(--font-mono);
   font-size: 13px;
   color: var(--muted);
+  min-width: 0;
+  flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2912,15 +3560,32 @@ button {
 }
 
 /* ACP Permission Request Banner */
+#permission-region {
+  padding: 0 20px;
+  flex-shrink: 0;
+}
+
+#permission-region:empty {
+  display: none;
+}
+
 .permission-banner {
-  margin: 0 18px 10px;
+  max-width: calc(var(--chat-col-max) + 16px);
+  width: 100%;
+  margin: 0 auto 10px;
   padding: 12px 14px;
   border: 1px solid var(--gold);
-  border-radius: 4px;
+  border-radius: 3px;
   background: var(--elevated);
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+@media (max-width: 639px) {
+  #permission-region {
+    padding: 0 10px;
+  }
 }
 
 .permission-head {
@@ -2931,12 +3596,14 @@ button {
 }
 
 .permission-tag {
+  font-family: var(--font-display);
   color: var(--gold);
   font-weight: 600;
   letter-spacing: 0.04em;
 }
 
 .permission-kind {
+  font-family: var(--font-mono);
   font-size: 13px;
   color: var(--muted);
   border: 1px solid var(--border-strong);
@@ -2948,6 +3615,7 @@ button {
   font-size: 14px;
   font-weight: 500;
   color: var(--fg);
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -2957,7 +3625,9 @@ button {
   border-radius: 2px;
   background: var(--rail);
   border: 1px solid var(--border);
+  font-family: var(--font-mono);
   font-size: 13px;
+  line-height: 1.5;
   color: var(--fg);
   white-space: pre-wrap;
   word-break: break-all;

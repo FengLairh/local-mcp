@@ -318,7 +318,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         ...SECURITY_HEADERS,
         "Content-Type": contentType,
         "Content-Security-Policy":
-          "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+          "default-src 'self'; img-src 'self' data: blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
       });
       res.end(content);
     } catch {
@@ -348,6 +348,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         serveStaticAsset(res, "markdown.js", "application/javascript; charset=utf-8");
         return true;
       }
+      if (pathname === "/ui/syntax-highlight.js") {
+        serveStaticAsset(res, "syntax-highlight.js", "application/javascript; charset=utf-8");
+        return true;
+      }
       if (pathname === "/ui/copy.js") {
         res.writeHead(200, {
           ...SECURITY_HEADERS,
@@ -364,7 +368,16 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir }) {
         serveStaticAsset(res, "icon.svg", "image/svg+xml; charset=utf-8");
         return true;
       }
-      if (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json)$/i.test(pathname)) {
+      if (
+        pathname === "/ui/fonts/chakra-petch-500.woff2" ||
+        pathname === "/ui/fonts/chakra-petch-600.woff2" ||
+        pathname === "/ui/fonts/chakra-petch-700.woff2"
+      ) {
+        const fontFile = pathname.slice("/ui/".length);
+        serveStaticAsset(res, fontFile, "font/woff2");
+        return true;
+      }
+      if (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname)) {
         serveStaticAsset(res, "index.html", "text/html; charset=utf-8");
         return true;
       }
