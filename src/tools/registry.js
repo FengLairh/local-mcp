@@ -1,4 +1,5 @@
 import Ajv from "ajv";
+import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -40,8 +41,14 @@ function stripControlPinFromSchema(schema) {
   return { ...schema, properties: restProps };
 }
 
-export function createToolRegistry({ config, auth, audit, agentHub, portProxy }) {
-  const systemTools = createSystemTools({ config, auth });
+export function createToolRegistry({ config, auth, audit, agentHub, portProxy, onToolsChanged }) {
+  let getToolMetaImpl = () => ({ toolCount: 0, toolsHash: "" });
+  const systemTools = createSystemTools({
+    config,
+    auth,
+    getToolMeta: (authContext) => getToolMetaImpl(authContext),
+    onToolsChanged,
+  });
   const diagTools = createDiagnosticsTools({ config, auth });
   const fsTools = createFilesystemTools({ config, auth });
   const guiTools = createWindowsGuiTools({ config, auth });
@@ -152,11 +159,24 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
     return text;
   }
 
+  function computeToolsHash(authContext) {
+    const list = descriptorsFor(authContext);
+    return createHash("sha256").update(JSON.stringify(list)).digest("hex").slice(0, 16);
+  }
+
+  getToolMetaImpl = (authContext) => {
+    const list = descriptorsFor(authContext);
+    return {
+      toolCount: list.length,
+      toolsHash: createHash("sha256").update(JSON.stringify(list)).digest("hex").slice(0, 16),
+    };
+  };
+
   function createStatelessMcpServer(authContext, { includeInstructions = true } = {}) {
     const server = new Server(
       { name: config.state.serverName, version: config.state.version },
       {
-        capabilities: { tools: {} },
+        capabilities: { tools: { listChanged: true } },
         ...(includeInstructions ? { instructions: getInstructions() } : {}),
       }
     );
@@ -209,6 +229,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy })
     callTool,
     descriptors,
     descriptorsFor,
+    computeToolsHash,
     getInstructions,
     createStatelessMcpServer,
   };

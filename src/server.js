@@ -9,6 +9,7 @@ import { invalidateDiscoveryCache } from "./core/context-discovery.js";
 import { warmFastSearchIndex } from "./core/fast-search.js";
 import { createPortProxy } from "./core/port-proxy.js";
 import { corsHeaders, handleClassicStatelessRpc, handleModernRpc, readRpcBody, sendJson } from "./core/protocol.js";
+import { consumePendingReloadNotification } from "./core/updater-client.js";
 import { createToolRegistry } from "./tools/registry.js";
 import { createUiRouter } from "./ui/api.js";
 
@@ -25,7 +26,53 @@ const agentHub = createAgentHub({
 });
 
 const portProxy = createPortProxy({ config });
-const registry = createToolRegistry({ config, auth, audit, agentHub, portProxy });
+const mcpSseClients = new Set();
+
+function writeSseNotification(res, method, params = undefined) {
+  const msg = {
+    jsonrpc: "2.0",
+    method,
+    ...(params !== undefined ? { params } : {}),
+  };
+  res.write(`event: message\ndata: ${JSON.stringify(msg)}\n\n`);
+}
+
+function broadcastToolsListChanged() {
+  let sent = 0;
+  for (const client of mcpSseClients) {
+    try {
+      if (!client.res.writableEnded) {
+        writeSseNotification(client.res, "notifications/tools/list_changed");
+        sent += 1;
+      }
+    } catch {
+      mcpSseClients.delete(client);
+    }
+  }
+  return sent;
+}
+
+const mcpSseKeepAliveTimer = setInterval(() => {
+  for (const client of mcpSseClients) {
+    try {
+      if (!client.res.writableEnded) {
+        client.res.write(": ping\n\n");
+      }
+    } catch {
+      mcpSseClients.delete(client);
+    }
+  }
+}, 25000);
+mcpSseKeepAliveTimer.unref?.();
+
+const registry = createToolRegistry({
+  config,
+  auth,
+  audit,
+  agentHub,
+  portProxy,
+  onToolsChanged: () => broadcastToolsListChanged(),
+});
 const uiRouter = createUiRouter({ config, auth, audit, agentHub });
 
 function handleLocalAdmin(req, res, url) {
@@ -42,11 +89,24 @@ function handleLocalAdmin(req, res, url) {
   }
 
   if (req.method === "POST" && url.pathname === "/__local_admin/reload") {
+    const prevToolsHash = registry.computeToolsHash({ kind: "secret-key" });
+    const prevInstructions = registry.getInstructions();
     const reloaded = config.reload({ force: true });
     invalidateDiscoveryCache();
+    const nextToolsHash = registry.computeToolsHash({ kind: "secret-key" });
+    const nextInstructions = registry.getInstructions();
+    let notifiedToolsChanged = 0;
+    if (
+      nextToolsHash !== prevToolsHash ||
+      nextInstructions !== prevInstructions ||
+      url.searchParams.get("notify") === "1"
+    ) {
+      notifiedToolsChanged = broadcastToolsListChanged();
+    }
     sendJson(res, 200, {
       ok: true,
       reloaded,
+      notifiedToolsChanged,
       name: config.state.serverName,
       port: config.state.port,
       allowedRoots: config.state.allowedRoots,
@@ -54,6 +114,12 @@ function handleLocalAdmin(req, res, url) {
       quickTunnel: config.state.quickTunnel,
       capabilities: config.getCapabilities(),
     });
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/__local_admin/notify-tools-changed") {
+    const notifiedToolsChanged = broadcastToolsListChanged();
+    sendJson(res, 200, { ok: true, notifiedToolsChanged });
     return true;
   }
 
@@ -231,8 +297,34 @@ async function route(req, res) {
       return;
     }
 
-    // Stateless MCP 2026-07-28: reject standalone GET SSE stream immediately with 405
     if (req.method === "GET") {
+      const mcpSessionId = String(req.headers["mcp-session-id"] || "").trim();
+      const acceptHeader = String(req.headers.accept || "").toLowerCase();
+      const sessionEntry = mcpSessionId ? auth.lookupMcpSession(mcpSessionId) : null;
+      if (sessionEntry && acceptHeader.includes("text/event-stream")) {
+        res.writeHead(200, {
+          ...corsHeaders(),
+          "content-type": "text/event-stream; charset=utf-8",
+          "cache-control": "no-cache",
+          connection: "keep-alive",
+          "Mcp-Session-Id": mcpSessionId,
+        });
+        res.write(": connected\n\n");
+        const clientEntry = { res, sessionId: mcpSessionId, authContext };
+        mcpSseClients.add(clientEntry);
+        if (consumePendingReloadNotification(config.state.artifactDir, mcpSessionId, sessionEntry.createdAt)) {
+          try {
+            writeSseNotification(res, "notifications/tools/list_changed");
+          } catch {}
+        }
+        const cleanup = () => {
+          mcpSseClients.delete(clientEntry);
+        };
+        req.on("close", cleanup);
+        res.on("close", cleanup);
+        return;
+      }
+
       sendJson(
         res,
         405,
@@ -240,12 +332,27 @@ async function route(req, res) {
           jsonrpc: "2.0",
           error: {
             code: -32000,
-            message: "Method Not Allowed: LocalMCP runs in stateless JSON POST mode and does not expose GET SSE streams.",
+            message:
+              "Method Not Allowed: provide a valid Mcp-Session-Id with Accept: text/event-stream for SSE notifications, or use stateless POST.",
           },
           id: null,
         },
         { Allow: "POST, DELETE, OPTIONS" }
       );
+      return;
+    }
+
+    if (req.method === "DELETE") {
+      const mcpSessionId = String(req.headers["mcp-session-id"] || "").trim();
+      if (mcpSessionId) {
+        for (const client of mcpSseClients) {
+          if (client.sessionId === mcpSessionId) {
+            mcpSseClients.delete(client);
+            try { client.res.end(); } catch {}
+          }
+        }
+      }
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -309,6 +416,11 @@ httpServer.listen(config.state.port, config.state.host, () => {
 });
 
 const shutdown = () => {
+  clearInterval(mcpSseKeepAliveTimer);
+  for (const client of mcpSseClients) {
+    try { client.res.end(); } catch {}
+  }
+  mcpSseClients.clear();
   portProxy.dispose();
   uiRouter.close();
   httpServer.close(() => process.exit(0));

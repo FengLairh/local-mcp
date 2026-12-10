@@ -769,6 +769,10 @@ export function createAuthService({ config }) {
     oauthCodes.clear();
     oauthTokens.clear();
     mcpSessions.clear();
+    const sessionsPath = getSessionsStorePath();
+    if (sessionsPath) {
+      try { fs.rmSync(sessionsPath, { force: true }); } catch {}
+    }
   });
 
   function getClientsStorePath() {
@@ -807,7 +811,56 @@ export function createAuthService({ config }) {
     } catch {}
   }
 
+  function getSessionsStorePath() {
+    const dir = config?.state?.artifactDir;
+    return dir ? path.join(dir, "mcp-sessions.json") : "";
+  }
+
+  function loadPersistedMcpSessions() {
+    const storePath = getSessionsStorePath();
+    if (!storePath || !fs.existsSync(storePath)) return;
+    const now = Date.now();
+    try {
+      const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
+      if (parsed?.authFingerprint && parsed.authFingerprint !== getAuthFingerprint()) {
+        return;
+      }
+      if (Array.isArray(parsed?.sessions)) {
+        for (const item of parsed.sessions) {
+          if (item?.sessionId && Number(item.expiresAt) > now) {
+            mcpSessions.set(String(item.sessionId), {
+              sessionId: String(item.sessionId),
+              clientName: String(item.clientName || "").slice(0, 80),
+              clientVersion: String(item.clientVersion || "").slice(0, 40),
+              clientSessionId: String(item.clientSessionId || "").slice(0, 120),
+              createdAt: Number(item.createdAt) || now,
+              lastSeenAt: Number(item.lastSeenAt) || now,
+              expiresAt: Number(item.expiresAt),
+            });
+          }
+        }
+      }
+    } catch {}
+  }
+
+  function savePersistedMcpSessions() {
+    const storePath = getSessionsStorePath();
+    if (!storePath) return;
+    try {
+      fs.mkdirSync(path.dirname(storePath), { recursive: true });
+      const all = Array.from(mcpSessions.values()).slice(-MAX_MCP_SESSIONS);
+      const tmp = `${storePath}.${randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify({ authFingerprint: getAuthFingerprint(), sessions: all }, null, 2) + "\n",
+        "utf8"
+      );
+      fs.renameSync(tmp, storePath);
+    } catch {}
+  }
+
   loadPersistedClients();
+  loadPersistedMcpSessions();
 
   function getTokenSigningKey(kind = "access") {
     const base = String(config?.state?.secretKey || "");
@@ -995,6 +1048,7 @@ export function createAuthService({ config }) {
       lastSeenAt: now,
       expiresAt: now + MCP_SESSION_TTL_MS,
     });
+    savePersistedMcpSessions();
     return sid;
   }
 

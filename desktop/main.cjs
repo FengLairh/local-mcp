@@ -163,6 +163,7 @@ class McpDesktopApplication {
     this.quitting = false;
     this.disposedDone = false;
     this.startedAtMs = Date.now();
+    this.initialUpdatePollTimer = null;
     this.updatePollTimer = null;
     this.idleUpdateTimer = null;
     this.overrideRendererIndex = "";
@@ -296,44 +297,7 @@ class McpDesktopApplication {
       if (this.runtime.settings.autoConnect || shouldReconnect) {
         void this.runtime.startSession();
       }
-      const pollAndStage = async () => {
-        if (this.quitting || this.runtime.settings.autoUpdate === false) return;
-        try {
-          const info = await this.runtime.checkForUpdates({ silent: true });
-          if (info?.hasUpdate && this.runtime.settings.autoUpdate !== false && !info.readyToApply) {
-            await this.runtime.stageHotUpdateIfCompatible({ silent: true });
-          }
-        } catch {}
-      };
-      setTimeout(() => {
-        void pollAndStage();
-      }, 4000);
-      this.updatePollTimer = setInterval(() => {
-        void pollAndStage();
-      }, 90 * 60 * 1000);
-      this.updatePollTimer.unref?.();
-
-      this.idleUpdateTimer = setInterval(() => {
-        if (this.quitting || this.runtime.settings.autoUpdate === false) return;
-        if (!this.runtime.updateInfo?.readyToApply) return;
-        const isWindowActive = Boolean(
-          this.win && !this.win.isDestroyed() && this.win.isVisible() && this.win.isFocused()
-        );
-        const check = isSafeIdleWindow({
-          dataDir: this.runtimePaths.dataDir,
-          startedAtMs: this.startedAtMs,
-          isWindowActive,
-        });
-        if (check.safe) {
-          const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
-          this.runtime.writeAppLog(
-            "info",
-            `Auto-applying staged hot-update v${this.runtime.updateInfo.latestVersion} during idle window`
-          );
-          void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible });
-        }
-      }, 3 * 60 * 1000);
-      this.idleUpdateTimer.unref?.();
+      this.syncAutoUpdateTimers({ runInitial: true });
     }
 
     nativeTheme.on("updated", () => {
@@ -1101,6 +1065,9 @@ async function doOpenDir(){
         this.win.webContents.send("mcp-desktop:log-line", entry);
       }
     });
+    this.runtime.on("auto-update-changed", () => {
+      this.syncAutoUpdateTimers({ runInitial: false });
+    });
     this.runtime.on("request-hot-apply", () => {
       const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
       void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible }).catch((err) => {
@@ -1230,11 +1197,109 @@ async function doOpenDir(){
     return { ok: true, inPlace: false, version: activated.version };
   }
 
+  clearAutoUpdateTimers() {
+    if (this.initialUpdatePollTimer) {
+      clearTimeout(this.initialUpdatePollTimer);
+      this.initialUpdatePollTimer = null;
+    }
+    if (this.updatePollTimer) {
+      clearInterval(this.updatePollTimer);
+      this.updatePollTimer = null;
+    }
+    if (this.idleUpdateTimer) {
+      clearInterval(this.idleUpdateTimer);
+      this.idleUpdateTimer = null;
+    }
+  }
+
+  syncAutoUpdateTimers({ runInitial = false } = {}) {
+    if (IS_SMOKE_TEST || this.quitting) {
+      this.clearAutoUpdateTimers();
+      return;
+    }
+    this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
+    if (this.runtime.settings.autoUpdate === false) {
+      this.clearAutoUpdateTimers();
+      return;
+    }
+
+    const pollAndStage = async () => {
+      this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
+      if (
+        this.quitting ||
+        this.runtime.settings.autoUpdate === false ||
+        !this.runtime.isBundled ||
+        this.runtime.mode === "dev" ||
+        this.runtime.hasLocalCodeChanges()
+      ) {
+        return;
+      }
+      try {
+        const info = await this.runtime.checkForUpdates({ silent: true });
+        if (
+          info?.hasUpdate &&
+          this.runtime.settings.autoUpdate !== false &&
+          !this.runtime.hasLocalCodeChanges() &&
+          !info.readyToApply
+        ) {
+          await this.runtime.stageHotUpdateIfCompatible({ silent: true });
+        }
+      } catch {}
+    };
+
+    if (runInitial && !this.initialUpdatePollTimer) {
+      this.initialUpdatePollTimer = setTimeout(() => {
+        this.initialUpdatePollTimer = null;
+        void pollAndStage();
+      }, 4000);
+      this.initialUpdatePollTimer.unref?.();
+    }
+
+    if (!this.updatePollTimer) {
+      this.updatePollTimer = setInterval(() => {
+        void pollAndStage();
+      }, 90 * 60 * 1000);
+      this.updatePollTimer.unref?.();
+    }
+
+    if (!this.idleUpdateTimer) {
+      this.idleUpdateTimer = setInterval(() => {
+        this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
+        if (
+          this.quitting ||
+          this.runtime.settings.autoUpdate === false ||
+          !this.runtime.isBundled ||
+          this.runtime.mode === "dev" ||
+          this.runtime.hasLocalCodeChanges()
+        ) {
+          return;
+        }
+        if (!this.runtime.updateInfo?.readyToApply) return;
+        const isWindowActive = Boolean(
+          this.win && !this.win.isDestroyed() && this.win.isVisible() && this.win.isFocused()
+        );
+        const check = isSafeIdleWindow({
+          dataDir: this.runtimePaths.dataDir,
+          startedAtMs: this.startedAtMs,
+          isWindowActive,
+        });
+        if (check.safe) {
+          const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
+          this.runtime.writeAppLog(
+            "info",
+            `Auto-applying staged hot-update v${this.runtime.updateInfo.latestVersion} during idle window`
+          );
+          void this.applyOrRelaunchHotUpdate({ forceSilent: !wasVisible });
+        }
+      }, 3 * 60 * 1000);
+      this.idleUpdateTimer.unref?.();
+    }
+  }
+
   async performAppRelaunch({ relaunchArgs = [] } = {}) {
     this.quitting = true;
     this.disposedDone = true;
-    clearInterval(this.updatePollTimer);
-    clearInterval(this.idleUpdateTimer);
+    this.clearAutoUpdateTimers();
     this.rendererWatcher?.close?.();
     await this.runtime.dispose().catch(() => {});
     try { app.releaseSingleInstanceLock(); } catch {}
@@ -1261,6 +1326,7 @@ async function doOpenDir(){
       switch (action) {
         case "getState":
           this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
+          this.syncAutoUpdateTimers({ runInitial: false });
           return this.runtime.getSnapshot();
         case "winMinimize":
           this.win?.minimize();
@@ -1339,6 +1405,9 @@ async function doOpenDir(){
         case "updateDesktopSettings": {
           const updated = this.runtime.saveSettings(payload);
           await this.runtime.waitForPendingReload();
+          if (payload.autoUpdate !== undefined) {
+            this.syncAutoUpdateTimers({ runInitial: false });
+          }
           if (payload.launchAtStartup !== undefined || payload.silentStartup !== undefined) {
             this.applyAutoLaunchSetting(updated.launchAtStartup, updated.silentStartup);
           }

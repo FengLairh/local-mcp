@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +10,44 @@ import { getStandardSkillCandidates } from "./context-discovery.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
+
+export function computeSrcCodeHash(rootDir = PROJECT_ROOT) {
+  const srcDir = path.join(String(rootDir || PROJECT_ROOT), "src");
+  if (!existsSync(srcDir)) return "";
+  const relFiles = [];
+  const walk = (dirPath, prefix = "") => {
+    let entries = [];
+    try {
+      entries = readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const name = entry.name;
+      if (!name || name === ".DS_Store" || name === "Thumbs.db" || name.endsWith(".tmp") || name.endsWith(".bak")) {
+        continue;
+      }
+      const fullPath = path.join(dirPath, name);
+      const relPosix = prefix ? `${prefix}/${name}` : name;
+      if (entry.isDirectory()) {
+        walk(fullPath, relPosix);
+      } else if (entry.isFile()) {
+        relFiles.push({ relPosix, fullPath });
+      }
+    }
+  };
+  walk(srcDir);
+  if (relFiles.length === 0) return "";
+  const hash = createHash("sha256");
+  for (const item of relFiles) {
+    hash.update(item.relPosix);
+    hash.update("\0");
+    hash.update(readFileSync(item.fullPath));
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
+}
 
 export function parseMacAppleLanguagesOutput(rawOutput) {
   const text = String(rawOutput || "");
@@ -132,7 +170,7 @@ export function isQuickTunnelMode(rawMode) {
   return mode === "cloudflare" || mode === "cloudflare_quick" || mode === "tunnl_gg" || mode === "localhost_run";
 }
 
-export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } = {}) {
+export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, codeRootDir = "" } = {}) {
   const platform = process.platform;
   const envFilePath = env.DOTENV_CONFIG_PATH
     ? path.resolve(cwd, env.DOTENV_CONFIG_PATH)
@@ -146,6 +184,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
   const artifactDir = path.join(runtimeDir, ".mcp-artifacts");
   const auditDir = path.join(runtimeDir, ".mcp-audit");
   const guideFilePath = String(env.MCP_GUIDE_FILE || "").trim() || path.join(cwd, "GUIDE.md");
+  const resolvedCodeRoot = codeRootDir ? path.resolve(cwd, codeRootDir) : PROJECT_ROOT;
+  const loadedCodeHash = computeSrcCodeHash(resolvedCodeRoot);
   const version = readPackageVersion();
 
   const resolveOrCreateSecretKey = () => {
@@ -179,6 +219,8 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env } =
 
   const state = {
     cwd,
+    codeRootDir: resolvedCodeRoot,
+    loadedCodeHash,
     platform,
     version,
     startedAt: new Date(),

@@ -4094,7 +4094,7 @@ export default function App() {
                             {dCopy.settings.needsFullHint}
                           </div>
                         )}
-                        {state.updateInfo?.hasUpdate && localizedNotes.length > 0 && (
+                        {localizedNotes.length > 0 && (
                           <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
                             {localizedNotes.map((line, i) => (
                               <div key={i}>- {line}</div>

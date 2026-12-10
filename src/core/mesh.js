@@ -1513,6 +1513,10 @@ export function autoSyncMesh(dir = "", home = os.homedir(), detectedEngines = ne
           }
         } else if (linkStat) {
           if (owned(link)) {
+            if (linkStat.isDirectory()) {
+              const renderedFiles = buildMeshSkillFiles(locale, { skillDir: link, runtimeSummary });
+              writeManagedMeshFiles(link, renderedFiles, null, true);
+            }
             linkedIds.push(entry.id);
           }
           continue;

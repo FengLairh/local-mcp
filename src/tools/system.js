@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { childEnvironment, platformLabel } from "../core/config.js";
 import { buildDefaultHints, discoverLocalSkills, loadGuideState } from "../core/context-discovery.js";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../core/protocol.js";
-import { invokeSelfUpdate } from "../core/updater-client.js";
+import { buildMcpRuntimeInfo, getCachedUpgradeSummary, invokeSelfUpdate } from "../core/updater-client.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -227,7 +227,17 @@ export async function runPosixShell(script, { config, cwd, timeoutMs, env = {} }
   };
 }
 
-export function createSystemTools({ config, auth }) {
+export function createSystemTools({ config, auth, getToolMeta = null, onToolsChanged = null }) {
+  const buildRuntime = (authContext) => {
+    const meta = typeof getToolMeta === "function" ? getToolMeta(authContext) : { toolCount: 0, toolsHash: "" };
+    return buildMcpRuntimeInfo({
+      config,
+      toolCount: meta?.toolCount || 0,
+      toolsHash: meta?.toolsHash || "",
+      authContext,
+    });
+  };
+
   return [
     {
       name: "computer_status",
@@ -265,6 +275,8 @@ export function createSystemTools({ config, auth }) {
             : rawSkills.skills.map((s) => s.name),
           mostRecentSkill: rawSkills.mostRecentSkill,
         };
+        const mcpRuntime = buildRuntime(authContext);
+        const upgradeSummary = getCachedUpgradeSummary({ config });
         const payload = {
           name: config.state.serverName,
           version: config.state.version,
@@ -281,6 +293,16 @@ export function createSystemTools({ config, auth }) {
             rules: guide.rules,
           },
           localSkills,
+          mcpRuntime,
+          update: {
+            autoUpdate: upgradeSummary.autoUpdate,
+            currentVersion: upgradeSummary.currentVersion,
+            latestVersion: upgradeSummary.latestVersion,
+            hasUpdate: upgradeSummary.hasUpdate,
+            updateMode: upgradeSummary.updateMode,
+            notes: upgradeSummary.notes,
+            checkedAt: upgradeSummary.checkedAt,
+          },
           caller: authContext?.caller || null,
           hints: buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto"),
           uptimeSeconds: Math.round(process.uptime()),
@@ -291,16 +313,23 @@ export function createSystemTools({ config, auth }) {
     {
       name: "self_update",
       title: "Self update LocalMCP",
-      description: "Check or apply an in-place zero-drop hot-update without disconnecting active tunnels.",
+      description: "Inspect runtime/update state, toggle auto_update, check/apply updates, or reload in-place.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
-            enum: ["check", "apply"],
-            description: "'check' queries latest version; 'apply' verifies SHA-256 & ABI and hot-swaps in ~300ms.",
+            enum: ["status", "check", "apply", "reload", "configure"],
+            description: "status (default), check, apply, reload, or configure.",
           },
-          force: { type: "boolean" },
+          auto_update: {
+            type: "boolean",
+            description: "Toggle auto-updates.",
+          },
+          force: {
+            type: "boolean",
+            description: "Force apply despite guard.",
+          },
           control_pin: { type: "string" },
         },
         additionalProperties: false,
@@ -308,15 +337,51 @@ export function createSystemTools({ config, auth }) {
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true, idempotentHint: true },
       _meta: toolMeta("Managing LocalMCP self-update", "LocalMCP self-update handled", CONTROL_SECURITY_SCHEMES),
       async handler(args, { authContext }) {
-        const action = args.action === "apply" ? "apply" : "check";
-        if (action === "apply") {
+        const action = typeof args?.action === "string" ? args.action : "status";
+        const hasAutoUpdateArg = typeof args?.auto_update === "boolean";
+        if (action === "apply" || action === "reload" || action === "configure" || hasAutoUpdateArg) {
           auth.requireControlAuth(args.control_pin, authContext);
         } else {
           auth.requireReadAuth(authContext);
         }
+        const mcpRuntime = buildRuntime(authContext);
         const payload = await invokeSelfUpdate(action, {
           currentVersion: config.state.version,
-          force: Boolean(args.force),
+          config,
+          mcpRuntime,
+          autoUpdateArg: hasAutoUpdateArg ? args.auto_update : undefined,
+          force: Boolean(args?.force),
+          onToolsChanged,
+          onMeshRefresh: async () => {
+            const { autoSyncMesh } = await import("../core/mesh.js");
+            const { createDefaultProviders } = await import("../agents/providers.js");
+            const detectedEngines = new Set(
+              Array.from(createDefaultProviders().values(), (p) => p.probe())
+                .filter((a) => a.installed || a.running)
+                .map((a) => a.engine)
+            );
+            const res = autoSyncMesh(
+              config.state.primarySkillDir,
+              os.homedir(),
+              detectedEngines,
+              config.state.uiLanguage || "auto",
+              {
+                version: config.state.version,
+                localPort: config.state.port,
+                platform: config.state.platform,
+                permissions: {
+                  ALLOW_WRITES: config.state.allowWrites,
+                  ALLOW_SHELL: config.state.allowShell,
+                  ALLOW_SCREENSHOT: config.state.allowScreenshot,
+                  ALLOW_OPEN: config.state.allowOpen,
+                  ALLOW_GUI: config.state.allowGui,
+                  ALLOW_APPLESCRIPT: config.state.allowAppleScript,
+                  ALLOW_AGENTS: config.state.allowAgents,
+                },
+              }
+            );
+            return Boolean(res?.ok);
+          },
         });
         return okResult(JSON.stringify(payload), payload);
       },

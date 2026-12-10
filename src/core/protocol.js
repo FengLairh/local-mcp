@@ -113,7 +113,7 @@ export async function handleModernRpc(req, res, body, registry, authContext, sta
   let result;
   switch (body.method) {
     case "server/discover":
-      result = { supportedVersions, capabilities: { tools: {} }, instructions: registry.getInstructions() };
+      result = { supportedVersions, capabilities: { tools: { listChanged: true } }, instructions: registry.getInstructions() };
       break;
     case "tools/list":
       result = { tools: registry.descriptorsFor ? registry.descriptorsFor(authContext) : registry.descriptors };
@@ -161,7 +161,7 @@ export async function handleClassicStatelessRpc(req, res, body, registry, authCo
           id: body.id,
           result: {
             protocolVersion,
-            capabilities: { tools: {} },
+            capabilities: { tools: { listChanged: true } },
             serverInfo: { name: state.serverName, version: state.version },
             instructions: registry.getInstructions(),
           },

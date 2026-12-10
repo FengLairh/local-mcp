@@ -274,10 +274,78 @@ function adoptDownloadedCloudflareCert({
   }
 }
 
+function computeSrcCodeHash(rootDir) {
+  const srcDir = path.join(String(rootDir || ""), "src");
+  if (!fs.existsSync(srcDir)) return "";
+  const relFiles = [];
+  const walk = (dirPath, prefix = "") => {
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const name = entry.name;
+      if (!name || name === ".DS_Store" || name === "Thumbs.db" || name.endsWith(".tmp") || name.endsWith(".bak")) {
+        continue;
+      }
+      const fullPath = path.join(dirPath, name);
+      const relPosix = prefix ? `${prefix}/${name}` : name;
+      if (entry.isDirectory()) {
+        walk(fullPath, relPosix);
+      } else if (entry.isFile()) {
+        relFiles.push({ relPosix, fullPath });
+      }
+    }
+  };
+  walk(srcDir);
+  if (relFiles.length === 0) return "";
+  const hash = crypto.createHash("sha256");
+  for (const item of relFiles) {
+    hash.update(item.relPosix);
+    hash.update("\0");
+    hash.update(fs.readFileSync(item.fullPath));
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+function resolveLangCodeSync(pref = "auto") {
+  const clean = String(pref || "auto").trim().toLowerCase();
+  if (clean === "zh" || clean === "en" || clean === "ja") return clean;
+  let sys = String(process.env.LOCAL_MCP_SYSTEM_LOCALE || process.env.LC_ALL || process.env.LANG || "").trim();
+  if (!sys) {
+    try {
+      sys = Intl.DateTimeFormat().resolvedOptions().locale || "zh";
+    } catch {
+      sys = "zh";
+    }
+  }
+  const low = sys.toLowerCase();
+  if (low.startsWith("ja")) return "ja";
+  if (low.startsWith("zh")) return "zh";
+  return "en";
+}
+
+function pickNotesSync(info, pref = "auto") {
+  if (!info || typeof info !== "object") return [];
+  const code = resolveLangCodeSync(pref);
+  const map = info.notesI18n;
+  if (map && typeof map === "object") {
+    if (Array.isArray(map[code]) && map[code].length > 0) return map[code].map(String);
+    if (code !== "zh" && Array.isArray(map.en) && map.en.length > 0) return map.en.map(String);
+    if (Array.isArray(map.zh) && map.zh.length > 0) return map.zh.map(String);
+  }
+  return Array.isArray(info.notes) ? info.notes.map(String) : [];
+}
+
 class RuntimeManager extends EventEmitter {
   constructor(rootDir, options = {}) {
     super();
     this.rootDir = rootDir;
+    this.homedir = options.homedir || os.homedir();
     this.bundledAppDir = options.bundledAppDir || process.env.LOCAL_MCP_BUNDLED_APP_DIR || rootDir;
     this.dataDir = options.dataDir || rootDir;
     this.binDir = options.binDir || "";
@@ -326,6 +394,7 @@ class RuntimeManager extends EventEmitter {
     this.sessionEnvPath = path.join(this.artifactDir, "quick-session.env");
     this.settingsPath = path.join(this.artifactDir, "desktop-settings.json");
     this.settingsBackupPath = `${this.settingsPath}.bak`;
+    this.updateCachePath = path.join(this.artifactDir, "update-state.json");
     this.mainLogPath = path.join(this.logDir, "desktop-main.log");
     this.serverLogPath = path.join(this.logDir, "quick-server.log");
     this.tunnelLogPath = path.join(this.logDir, "quick-tunnel.log");
@@ -343,12 +412,15 @@ class RuntimeManager extends EventEmitter {
 
     this.disposed = false;
     this.nodeBinary = this.resolveNodeBinary();
+    this.bootSrcHash = computeSrcCodeHash(this.rootDir);
+    this.backendLoadedCodeHash = "";
     this.settingsDiskMtimeMs = 0;
     this.settingsDiskSize = 0;
     this.settings = this.loadSettings();
     const diskStat = this.readSettingsDiskStat();
     this.settingsDiskMtimeMs = diskStat.mtimeMs;
     this.settingsDiskSize = diskStat.size;
+    this.loadCachedUpdateState();
     const historyCalls = this.countAuditToolCalls();
     if (historyCalls > (Number(this.settings.totalToolCalls) || 0)) {
       this.settings.totalToolCalls = historyCalls;
@@ -368,6 +440,8 @@ class RuntimeManager extends EventEmitter {
     this.backendHotSwapping = false;
     this.hotSwapTimer = null;
     this.activeHotSwapPromise = null;
+    this.reloadTimer = null;
+    this.activeReloadPromise = null;
     this.tunnelChild = null;
     this.trackedTunnelChildren = new Set();
     this.cfAuthChild = null;
@@ -393,6 +467,111 @@ class RuntimeManager extends EventEmitter {
 
   importAppModule(...segments) {
     return import(pathToFileURL(path.join(this.rootDir, ...segments)).href);
+  }
+
+  computeCurrentSrcHash() {
+    return computeSrcCodeHash(this.rootDir);
+  }
+
+  hasLocalCodeChanges(mcpRuntime = null) {
+    if (mcpRuntime && typeof mcpRuntime.reloadRequired === "boolean" && mcpRuntime.reloadRequired) {
+      return true;
+    }
+    if (
+      mcpRuntime?.loadedCodeHash &&
+      mcpRuntime?.diskCodeHash &&
+      mcpRuntime.loadedCodeHash !== mcpRuntime.diskCodeHash
+    ) {
+      return true;
+    }
+    const diskHash = this.computeCurrentSrcHash();
+    if (this.bootSrcHash && diskHash && diskHash !== this.bootSrcHash) {
+      return true;
+    }
+    if (this.backendLoadedCodeHash && diskHash && diskHash !== this.backendLoadedCodeHash) {
+      return true;
+    }
+    return false;
+  }
+
+  loadCachedUpdateState() {
+    if (!this.updateCachePath || !fs.existsSync(this.updateCachePath)) return;
+    try {
+      const cached = JSON.parse(fs.readFileSync(this.updateCachePath, "utf8"));
+      if (!cached || typeof cached !== "object") return;
+      const latestVersion = String(cached.latestVersion || this.appVersion).trim() || this.appVersion;
+      const hasUpdate = compareSemver(latestVersion, this.appVersion) > 0;
+      const readyToApply = hasUpdate && this.hasStagedHotVersion(latestVersion);
+      const notesI18n = {};
+      if (cached.notesI18n && typeof cached.notesI18n === "object") {
+        for (const k of ["zh", "en", "ja"]) {
+          if (Array.isArray(cached.notesI18n[k]) && cached.notesI18n[k].length > 0) {
+            notesI18n[k] = cached.notesI18n[k].map(String);
+          }
+        }
+      }
+      this.updateInfo = {
+        ...this.updateInfo,
+        currentVersion: this.appVersion,
+        latestVersion: hasUpdate ? latestVersion : this.appVersion,
+        hasUpdate,
+        readyToApply,
+        updateMode: hasUpdate ? String(cached.updateMode || "") : "",
+        expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
+        notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
+        notesI18n,
+        releasePage: String(cached.releasePage || this.updateInfo.releasePage),
+        downloadUrl: String(cached.downloadUrl || ""),
+        patchUrl: String(cached.patchUrl || ""),
+        patchManifestUrl: String(cached.patchManifestUrl || ""),
+        checkedAt: String(cached.checkedAt || ""),
+      };
+    } catch {}
+  }
+
+  saveCachedUpdateState() {
+    if (!this.updateCachePath) return;
+    try {
+      const payload = {
+        currentVersion: this.appVersion,
+        latestVersion: this.updateInfo.latestVersion || this.appVersion,
+        hasUpdate: Boolean(this.updateInfo.hasUpdate),
+        readyToApply: Boolean(this.updateInfo.readyToApply),
+        updateMode: String(this.updateInfo.updateMode || ""),
+        expectedBytes: Number(this.updateInfo.expectedBytes) || 0,
+        notes: Array.isArray(this.updateInfo.notes) ? this.updateInfo.notes : [],
+        notesI18n: this.updateInfo.notesI18n || {},
+        releasePage: this.updateInfo.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest",
+        downloadUrl: this.updateInfo.downloadUrl || "",
+        patchUrl: this.updateInfo.patchUrl || "",
+        patchManifestUrl: this.updateInfo.patchManifestUrl || "",
+        checkedAt: this.updateInfo.checkedAt || "",
+        error: this.updateInfo.error || "",
+        autoUpdate: this.settings.autoUpdate !== false,
+      };
+      const tmp = `${this.updateCachePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
+      fs.renameSync(tmp, this.updateCachePath);
+    } catch {}
+  }
+
+  buildUpgradeInfoSnapshot(langPref = "") {
+    const pref = langPref || this.settings.language || "auto";
+    const localizedNotes = pickNotesSync(this.updateInfo, pref);
+    return {
+      currentVersion: this.appVersion,
+      latestVersion: this.updateInfo.latestVersion || this.appVersion,
+      hasUpdate: Boolean(this.updateInfo.hasUpdate),
+      autoUpdate: this.settings.autoUpdate !== false,
+      readyToApply: Boolean(this.updateInfo.readyToApply),
+      updateMode: String(this.updateInfo.updateMode || ""),
+      expectedBytes: Number(this.updateInfo.expectedBytes) || 0,
+      notes: localizedNotes,
+      notesI18n: this.updateInfo.notesI18n || {},
+      releasePage: this.updateInfo.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest",
+      checkedAt: String(this.updateInfo.checkedAt || ""),
+      ...(this.updateInfo.error ? { error: this.updateInfo.error } : {}),
+    };
   }
 
   getRuntimeAbi() {
@@ -637,6 +816,7 @@ class RuntimeManager extends EventEmitter {
         checkedAt: new Date().toISOString(),
         error: "",
       };
+      this.saveCachedUpdateState();
       this.emitState();
       return this.updateInfo;
     }
@@ -647,6 +827,7 @@ class RuntimeManager extends EventEmitter {
       checkedAt: new Date().toISOString(),
       error: silent ? "" : `检查失败: ${lastErr || "网络不可达"}`,
     };
+    this.saveCachedUpdateState();
     this.emitState();
     return this.updateInfo;
   }
@@ -832,9 +1013,18 @@ class RuntimeManager extends EventEmitter {
     throw lastErr || new Error("Network error");
   }
 
-  async stageHotUpdateIfCompatible({ silent = false } = {}) {
+  async stageHotUpdateIfCompatible({ silent = false, force = false } = {}) {
     if (!this.isBundled || this.mode === "dev") {
       return { mode: "full", reason: "dev_mode" };
+    }
+    if (silent && !force) {
+      this.syncSettingsFromDiskIfChanged({ emit: false });
+      if (this.settings.autoUpdate === false) {
+        return { mode: "skipped", reason: "auto_update_disabled" };
+      }
+      if (this.hasLocalCodeChanges()) {
+        return { mode: "skipped", reason: "local_code_modified" };
+      }
     }
     if (!this.allowLoopbackPatchForTests && !this.hasBundledCuaDriver()) {
       return { mode: "full", reason: "missing_cua_driver_binary" };
@@ -850,6 +1040,7 @@ class RuntimeManager extends EventEmitter {
     }
     if (this.hasStagedHotVersion(this.updateInfo.latestVersion)) {
       this.updateInfo = { ...this.updateInfo, readyToApply: true };
+      this.saveCachedUpdateState();
       this.emitState();
       return { mode: "hot", alreadyStaged: true };
     }
@@ -931,6 +1122,7 @@ class RuntimeManager extends EventEmitter {
         readyToApply: true,
         error: "",
       };
+      this.saveCachedUpdateState();
       this.writeAppLog("info", `Staged lightweight hot-update v${staged.version} (${zipBuffer.length} bytes)`);
       this.emitState();
       return { mode: "hot", staged };
@@ -1917,6 +2109,7 @@ class RuntimeManager extends EventEmitter {
       rest.preferredLocalPort = normalizePreferredLocalPort(rest.preferredLocalPort);
     }
 
+    const prevAutoUpdate = this.settings.autoUpdate !== false;
     this.settings = {
       ...this.settings,
       ...rest,
@@ -1925,6 +2118,11 @@ class RuntimeManager extends EventEmitter {
       allowedRoots: nextRoots,
     };
     this.writeSettingsAtomic(this.settings);
+    const nextAutoUpdate = this.settings.autoUpdate !== false;
+    if (prevAutoUpdate !== nextAutoUpdate) {
+      this.saveCachedUpdateState();
+      this.emit("auto-update-changed", nextAutoUpdate);
+    }
 
     if (
       (partial.customSecretKey !== undefined || partial.randomizeSecretKey) &&
@@ -2986,22 +3184,104 @@ class RuntimeManager extends EventEmitter {
     };
 
     try {
-      const action = msg.action === "apply" ? "apply" : "check";
+      this.syncSettingsFromDiskIfChanged({ emit: false });
+      if (msg.mcpRuntime?.loadedCodeHash) {
+        this.backendLoadedCodeHash = String(msg.mcpRuntime.loadedCodeHash);
+      }
+
+      const rawAction = String(msg.action || "status").trim().toLowerCase();
+      const action = ["status", "check", "apply", "reload", "configure"].includes(rawAction)
+        ? rawAction
+        : "status";
+      const hasAutoUpdateArg = typeof msg.autoUpdate === "boolean";
+      const langPref = String(msg.uiLanguage || this.settings.language || "auto");
+      const liveHotSwapSupported = Boolean(this.isBundled && this.mode !== "dev");
+
+      let configured = false;
+      if (hasAutoUpdateArg) {
+        this.saveSettings({ autoUpdate: Boolean(msg.autoUpdate) });
+        configured = true;
+        this.emitState();
+      }
+
+      if (action === "configure") {
+        const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
+        reply(true, {
+          ok: true,
+          configured: true,
+          autoUpdate: upgradeInfo.autoUpdate,
+          mode: "desktop-ipc",
+          liveHotSwapSupported,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
+          message: `已持久化桌面自动更新策略：autoUpdate=${upgradeInfo.autoUpdate}。`,
+        });
+        return;
+      }
+
+      if (action === "status") {
+        const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
+        reply(true, {
+          ok: true,
+          mode: "desktop-ipc",
+          liveHotSwapSupported,
+          ...(configured ? { configured: true } : {}),
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
+        });
+        return;
+      }
+
+      if (action === "reload") {
+        const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
+        const tunnelPreserved = this.phase === "connected";
+        reply(true, {
+          ok: true,
+          reloading: true,
+          mode: "desktop-ipc-reload",
+          version: this.appVersion,
+          port: this.sessionPort,
+          tunnelPreserved,
+          connectorUrlUnchanged: true,
+          swapDelayMs: 200,
+          autoUpdate: upgradeInfo.autoUpdate,
+          skillsRefreshed: true,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
+          message: `正在原地平滑重载 MCP 后端子进程（端口 ${this.sessionPort || "local"} 与外层隧道保持不断连），200ms 后完成切换。`,
+        });
+
+        clearTimeout(this.reloadTimer);
+        this.reloadTimer = setTimeout(() => {
+          this.reloadTimer = null;
+          if (this.disposed) return;
+          const reloadPromise = this.reloadBackendInPlace().catch((err) => {
+            this.writeAppLog("error", `In-place reloadBackendInPlace failed: ${err?.message || err}`);
+          });
+          this.activeReloadPromise = reloadPromise;
+          reloadPromise.finally(() => {
+            if (this.activeReloadPromise === reloadPromise) {
+              this.activeReloadPromise = null;
+            }
+          });
+        }, 200);
+        this.reloadTimer.unref?.();
+        return;
+      }
+
       const info = await this.checkForUpdates({ silent: false });
+      const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
+
       if (action === "check") {
         reply(true, {
           ok: !info.error,
           mode: "desktop-ipc",
-          liveHotSwapSupported: Boolean(this.isBundled && this.mode !== "dev"),
-          currentVersion: this.appVersion,
-          latestVersion: info.latestVersion || this.appVersion,
-          hasUpdate: Boolean(info.hasUpdate),
-          readyToApply: Boolean(info.readyToApply),
-          notes: info.notes || [],
-          notesI18n: info.notesI18n || {},
-          releasePage: info.releasePage,
-          checkedAt: info.checkedAt,
-          ...(info.error ? { error: info.error } : {}),
+          liveHotSwapSupported,
+          ...(configured ? { configured: true } : {}),
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
         });
         return;
       }
@@ -3012,22 +3292,58 @@ class RuntimeManager extends EventEmitter {
           updated: false,
           alreadyLatest: true,
           mode: "desktop-ipc",
-          currentVersion: this.appVersion,
-          latestVersion: info.latestVersion || this.appVersion,
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
         });
         return;
       }
 
-      const stageRes = await this.stageHotUpdateIfCompatible({ silent: false });
-      if (stageRes?.mode === "error") {
+      if (!msg.force) {
+        if (this.hasLocalCodeChanges(msg.mcpRuntime)) {
+          reply(true, {
+            ok: false,
+            updated: false,
+            blocked: true,
+            requiresForce: true,
+            reason: "local_code_modified_reload_required",
+            mode: "desktop-ipc",
+            ...upgradeInfo,
+            mcpRuntime: msg.mcpRuntime || null,
+            upgradeInfo,
+            message:
+              "检测到磁盘 src/ 存在未重载的本地代码改动（reloadRequired=true）。为防止覆盖本地定制代码，已拦截覆盖升级；如需重载本地代码请调用 action='reload'，确需强制覆盖远端版本请传入 force=true。",
+          });
+          return;
+        }
+        if (this.settings.autoUpdate === false) {
+          reply(true, {
+            ok: false,
+            updated: false,
+            blocked: true,
+            requiresForce: true,
+            reason: "auto_update_disabled",
+            mode: "desktop-ipc",
+            ...upgradeInfo,
+            mcpRuntime: msg.mcpRuntime || null,
+            upgradeInfo,
+            message:
+              "当前已禁用自动更新（autoUpdate=false）。为防止意外覆盖本地配置或改动，未直接执行升级；如确认要应用远端更新，请传入 force=true 调用 action='apply'。",
+          });
+          return;
+        }
+      }
+
+      const stageRes = await this.stageHotUpdateIfCompatible({ silent: false, force: Boolean(msg.force) });
+      if (stageRes?.mode === "error" || stageRes?.mode === "skipped") {
         reply(true, {
           ok: false,
           updated: false,
-          retryable: true,
+          retryable: stageRes?.mode === "error",
           reason: stageRes?.reason || "hot_patch_download_failed",
-          currentVersion: this.appVersion,
-          latestVersion: info.latestVersion,
-          releasePage: info.releasePage,
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
           message: `增量更新包下载或校验未成功 (${stageRes?.reason || "network_error"})，请稍后重试。`,
         });
         return;
@@ -3038,10 +3354,10 @@ class RuntimeManager extends EventEmitter {
           updated: false,
           requiresFullInstaller: true,
           reason: stageRes?.reason || "full_installer_required",
-          currentVersion: this.appVersion,
-          latestVersion: info.latestVersion,
           downloadUrl: info.downloadUrl,
-          releasePage: info.releasePage,
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
           message: "该版本涉及底层运行时变更，无法增量热替换，请在桌面端或发布页下载完整安装包更新。",
         });
         return;
@@ -3061,7 +3377,9 @@ class RuntimeManager extends EventEmitter {
         swapDelayMs: 300,
         tunnelPreserved,
         connectorUrlUnchanged: true,
-        notes: info.notes || [],
+        ...upgradeInfo,
+        mcpRuntime: msg.mcpRuntime || null,
+        upgradeInfo,
         message: `已校验 v${targetVersion} 增量包，将在 300ms 后无损热切换后端（隧道域名与连接密钥保持不变）。`,
       });
 
@@ -3096,6 +3414,54 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
+  async reloadBackendInPlace() {
+    if (this.disposed) return this.getSnapshot();
+    this.syncSettingsFromDiskIfChanged({ emit: false });
+    this.appVersion = this.readCurrentVersion();
+    this.bootSrcHash = this.computeCurrentSrcHash();
+    this.backendLoadedCodeHash = this.bootSrcHash;
+
+    await this.discoverLocalTools({ autoSync: true, forceReloadMeshModule: true }).catch(() => {});
+
+    if (this.phase === "connected" && this.sessionPort && this.sessionSecret && !this.disposed) {
+      const swapGen = this.generation;
+      this.backendHotSwapping = true;
+      try {
+        this.stopBackendSse();
+        const oldChild = this.backendChild;
+        const oldPid = oldChild?.pid;
+        this.backendChild = null;
+        try {
+          if (oldChild?.connected) oldChild.disconnect();
+        } catch {}
+        if (oldPid) {
+          await this.killProcessTree(oldPid);
+          if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        if (this.disposed || this.generation !== swapGen) return this.getSnapshot();
+        this.writeSessionEnvFile(this.sessionPort, this.sessionSecret);
+        await this.spawnBackend(swapGen, this.sessionPort);
+        if (this.disposed || this.generation !== swapGen) {
+          await this.cleanupChildrenOnly();
+          return this.getSnapshot();
+        }
+        this.ensureBackendSse(this.sessionPort, this.sessionSecret);
+        this.writeAppLog(
+          "info",
+          `In-place reloaded MCP backend v${this.appVersion} on port ${this.sessionPort} preserving tunnel ${this.publicOrigin || "local"}`
+        );
+      } finally {
+        this.backendHotSwapping = false;
+      }
+    }
+
+    if (!this.disposed) {
+      this.emitState();
+    }
+    return this.getSnapshot();
+  }
+
   async hotSwapBackendAndVersion(activated) {
     if (this.disposed) return this.getSnapshot();
     const prevRootDir = this.rootDir;
@@ -3106,6 +3472,8 @@ class RuntimeManager extends EventEmitter {
 
     this.rootDir = activated.appDir;
     this.appVersion = activated.version;
+    this.bootSrcHash = this.computeCurrentSrcHash();
+    this.backendLoadedCodeHash = this.bootSrcHash;
     this.updateInfo = {
       ...this.updateInfo,
       currentVersion: activated.version,
@@ -3115,6 +3483,7 @@ class RuntimeManager extends EventEmitter {
       downloading: false,
       error: "",
     };
+    this.saveCachedUpdateState();
 
     try {
       const nextModulePath = path.join(activated.appDir, "desktop", "runtime-manager.cjs");
@@ -4648,11 +5017,14 @@ class RuntimeManager extends EventEmitter {
     return await this.discoverLocalTools({ autoSync: false, homedir });
   }
 
-  async discoverLocalTools({ autoSync = true, homedir = os.homedir() } = {}) {
+  async discoverLocalTools({ autoSync = true, homedir = this.homedir, forceReloadMeshModule = false } = {}) {
     const { discoverLocalSkills } = await this.importAppModule("src", "core", "context-discovery.js");
     const { TOOL_CATALOG, resolveCatalogParentDir, resolveCatalogSkillDir } = await this.importAppModule("src", "core", "tool-catalog.js");
     const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
-    const { autoSyncMesh, meshInstalled } = await this.importAppModule("src", "core", "mesh.js");
+    const meshModuleUrl = pathToFileURL(path.join(this.rootDir, "src", "core", "mesh.js")).href;
+    const { autoSyncMesh, meshInstalled } = await import(
+      forceReloadMeshModule ? `${meshModuleUrl}?reload=${Date.now()}` : meshModuleUrl
+    );
     const { listSkillPacks, syncEnabledSkillPacks } = await this.importAppModule("src", "core", "skill-packs.js");
 
     const agents = Array.from(createDefaultProviders().values(), (provider) => provider.probe());
@@ -4966,18 +5338,24 @@ class RuntimeManager extends EventEmitter {
       clearTimeout(this.hotSwapTimer);
       this.hotSwapTimer = null;
     }
+    if (this.reloadTimer) {
+      clearTimeout(this.reloadTimer);
+      this.reloadTimer = null;
+    }
     if (this.agentDiscoveryTimer) {
       clearInterval(this.agentDiscoveryTimer);
       this.agentDiscoveryTimer = null;
     }
     this.generation += 1;
     await this.cleanupChildrenOnly();
-    if (this.activeHotSwapPromise) {
-      await Promise.race([
-        this.activeHotSwapPromise.catch(() => {}),
-        new Promise((r) => setTimeout(r, 3000)),
-      ]);
-      await this.cleanupChildrenOnly();
+    for (const pending of [this.activeHotSwapPromise, this.activeReloadPromise]) {
+      if (pending) {
+        await Promise.race([
+          pending.catch(() => {}),
+          new Promise((r) => setTimeout(r, 3000)),
+        ]);
+        await this.cleanupChildrenOnly();
+      }
     }
   }
 }

@@ -6,7 +6,7 @@ import { randomUUID, createHash, createHmac } from "node:crypto";
 import { once } from "node:events";
 import { get as httpGet, createServer as createHttpServer } from "node:http";
 import { existsSync, writeFileSync } from "node:fs";
-import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import os from "node:os";
@@ -9747,5 +9747,411 @@ test("agent_project MCP tool, agent_dispatch create_project, /api/ui/projects/cr
   assert.equal(rpcCalls.at(-1).arguments.create_project, true);
   assert.equal(rpcCalls.at(-1).arguments.git_init, false);
 });
+
+test("self_update & computer_status expose mcpRuntime code hashes, reloadRequired, upgradeInfo, and auto_update policy guards", async (t) => {
+  const tempRoot = await temporary(t);
+  const appCopy = path.join(tempRoot, "app");
+  const dataDir = path.join(tempRoot, "data");
+  await mkdir(dataDir, { recursive: true });
+  await cp(path.join(root, "src"), path.join(appCopy, "src"), { recursive: true });
+  await cp(path.join(root, "package.json"), path.join(appCopy, "package.json"));
+
+  const config = createRuntimeConfig({
+    cwd: dataDir,
+    codeRootDir: appCopy,
+    env: { SECRET_KEY: "self-update-policy-test-key", CONNECTION_MODE: "local", UI_LANGUAGE: "en" },
+  });
+  const auth = createAuthService({ config });
+  const registry = createToolRegistry({
+    config,
+    auth,
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dataDir, "tasks"), defaultCwd: dataDir, providers: new Map() }),
+  });
+
+  // 1. Initial mcpRuntime has matching loadedCodeHash & diskCodeHash, reloadRequired === false
+  const authCtx = { kind: "secret-key", caller: { id: "codex:unit-test", clientName: "codex" } };
+  const status0 = (await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)).structuredContent;
+  assert.ok(status0.mcpRuntime);
+  assert.equal(status0.mcpRuntime.version, config.state.version);
+  assert.ok(status0.mcpRuntime.loadedAt);
+  assert.ok(status0.mcpRuntime.loadedCodeHash.length === 16);
+  assert.equal(status0.mcpRuntime.diskCodeHash, status0.mcpRuntime.loadedCodeHash);
+  assert.equal(status0.mcpRuntime.reloadRequired, false);
+  assert.ok(status0.mcpRuntime.toolCount >= 23);
+  assert.ok(status0.mcpRuntime.toolsHash.length === 16);
+  assert.equal(status0.update.autoUpdate, true);
+  assert.equal(status0.update.hasUpdate, false);
+
+  // 2. Default self_update action="status" returns mcpRuntime + upgradeInfo without network
+  const selfStatus0 = (await registry.callTool({ params: { name: "self_update", arguments: {} } }, authCtx)).structuredContent;
+  assert.equal(selfStatus0.action, "status");
+  assert.equal(selfStatus0.mcpRuntime.reloadRequired, false);
+  assert.equal(selfStatus0.upgradeInfo.autoUpdate, true);
+  assert.equal(selfStatus0.upgradeInfo.currentVersion, config.state.version);
+
+  // 3. Modifying src/ on disk flips diskCodeHash & reloadRequired === true immediately
+  await writeFile(
+    path.join(appCopy, "src", "core", "protocol.js"),
+    (await readFile(path.join(appCopy, "src", "core", "protocol.js"), "utf8")) + "\n// disk modification marker\n"
+  );
+  const statusDirty = (await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)).structuredContent;
+  assert.notEqual(statusDirty.mcpRuntime.diskCodeHash, statusDirty.mcpRuntime.loadedCodeHash);
+  assert.equal(statusDirty.mcpRuntime.reloadRequired, true);
+
+  // 4. Persisting auto_update=false in standalone mode survives status & computer_status
+  const cfgRes = (
+    await registry.callTool({ params: { name: "self_update", arguments: { action: "configure", auto_update: false } } }, authCtx)
+  ).structuredContent;
+  assert.equal(cfgRes.ok, true);
+  assert.equal(cfgRes.configured, true);
+  assert.equal(cfgRes.autoUpdate, false);
+  assert.equal(cfgRes.upgradeInfo.autoUpdate, false);
+
+  const statusAfterDisable = (await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)).structuredContent;
+  assert.equal(statusAfterDisable.update.autoUpdate, false);
+
+  // 5. Desktop Supervisor IPC: check surfaces i18n notes & hot mode/bytes, configure persists desktop-settings.json, and guards block silent/unforced apply
+  const { patchPath, manifest } = buildHotPatchBundle({ outDir: path.join(tempRoot, "patch-out") });
+  const zipBytes = await readFile(patchPath);
+  const zipSha = createHash("sha256").update(zipBytes).digest("hex");
+
+  let mockOrigin = "";
+  const mockSrv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.8.7",
+          notes: ["中文更新说明"],
+          notesI18n: {
+            zh: ["中文更新说明"],
+            en: ["English release notes"],
+            ja: ["日本語リリースノート"],
+          },
+          releasePage: `${mockOrigin}/release`,
+          downloads: {
+            patch: `${mockOrigin}/patch.zip`,
+            patchManifest: `${mockOrigin}/patch-manifest.json`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/patch-manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.8.7",
+          runtimeAbi: manifest.runtimeAbi,
+          patchFile: "patch.zip",
+          patchSize: zipBytes.length,
+          patchSha256: zipSha,
+        })
+      );
+      return;
+    }
+    if (req.url === "/patch.zip") {
+      res.writeHead(200, { "content-type": "application/zip" });
+      res.end(zipBytes);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => mockSrv.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    mockSrv.closeAllConnections?.();
+    mockSrv.close();
+  });
+  mockOrigin = `http://127.0.0.1:${mockSrv.address().port}`;
+
+  const desktopDataDir = path.join(tempRoot, "desktop-data");
+  const fakeHome = path.join(tempRoot, "home");
+  await mkdir(fakeHome, { recursive: true });
+  const manager = new RuntimeManager(appCopy, {
+    dataDir: desktopDataDir,
+    homedir: fakeHome,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${mockOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+  });
+  await symlink(path.join(root, "node_modules"), path.join(appCopy, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "local", language: "en", allowedRoots: [desktopDataDir] });
+
+  const autoUpdateEvents = [];
+  manager.on("auto-update-changed", (val) => autoUpdateEvents.push(val));
+
+  try {
+    const state = await manager.startSession();
+    assert.equal(state.phase, "connected", state.errorMessage);
+    const mcpUrl = `http://127.0.0.1:${state.sessionPort}/mcp`;
+    const postMcp = async (method, params = {}) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      assert.equal(res.status, 200);
+      return await res.json();
+    };
+
+    const checkBody = (await postMcp("tools/call", { name: "self_update", arguments: { action: "check" } })).result.structuredContent;
+    assert.equal(checkBody.upgradeInfo.latestVersion, "9.8.7");
+    assert.equal(checkBody.upgradeInfo.hasUpdate, true);
+    assert.equal(checkBody.upgradeInfo.updateMode, "hot");
+    assert.equal(checkBody.upgradeInfo.expectedBytes, zipBytes.length);
+    assert.deepEqual(checkBody.upgradeInfo.notes, ["English release notes"]);
+    assert.deepEqual(checkBody.upgradeInfo.notesI18n.ja, ["日本語リリースノート"]);
+    assert.equal(checkBody.upgradeInfo.autoUpdate, true);
+
+    // Non-blocking status & computer_status reflect cached update without hitting mockSrv again
+    const cachedStatus = (await postMcp("tools/call", { name: "self_update", arguments: {} })).result.structuredContent;
+    assert.equal(cachedStatus.action, "status");
+    assert.equal(cachedStatus.upgradeInfo.latestVersion, "9.8.7");
+    const csCached = (await postMcp("tools/call", { name: "computer_status", arguments: {} })).result.structuredContent;
+    assert.equal(csCached.update.hasUpdate, true);
+    assert.equal(csCached.update.latestVersion, "9.8.7");
+    assert.deepEqual(csCached.update.notes, ["English release notes"]);
+
+    // Disable auto_update via self_update(configure)
+    const disableRes = (
+      await postMcp("tools/call", { name: "self_update", arguments: { action: "configure", auto_update: false } })
+    ).result.structuredContent;
+    assert.equal(disableRes.configured, true);
+    assert.equal(disableRes.autoUpdate, false);
+    assert.equal(manager.settings.autoUpdate, false);
+    assert.deepEqual(autoUpdateEvents, [false]);
+    const persistedSettings = JSON.parse(await readFile(manager.settingsPath, "utf8"));
+    assert.equal(persistedSettings.autoUpdate, false);
+
+    // Silent background stage is skipped when autoUpdate=false
+    const silentSkip = await manager.stageHotUpdateIfCompatible({ silent: true });
+    assert.equal(silentSkip.mode, "skipped");
+    assert.equal(silentSkip.reason, "auto_update_disabled");
+
+    // Unforced apply is blocked when autoUpdate=false
+    const blockedApply = (
+      await postMcp("tools/call", { name: "self_update", arguments: { action: "apply" } })
+    ).result.structuredContent;
+    assert.equal(blockedApply.ok, false);
+    assert.equal(blockedApply.blocked, true);
+    assert.equal(blockedApply.requiresForce, true);
+    assert.equal(blockedApply.reason, "auto_update_disabled");
+
+    // Re-enable auto_update, then modify disk src/ -> silent stage & unforced apply are blocked by local_code_modified guard
+    await postMcp("tools/call", { name: "self_update", arguments: { action: "configure", auto_update: true } });
+    assert.equal(manager.settings.autoUpdate, true);
+    await writeFile(
+      path.join(appCopy, "src", "core", "protocol.js"),
+      (await readFile(path.join(appCopy, "src", "core", "protocol.js"), "utf8")) + "\n// local custom patch\n"
+    );
+    const silentLocalSkip = await manager.stageHotUpdateIfCompatible({ silent: true });
+    assert.equal(silentLocalSkip.mode, "skipped");
+    assert.equal(silentLocalSkip.reason, "local_code_modified");
+
+    const blockedLocalApply = (
+      await postMcp("tools/call", { name: "self_update", arguments: { action: "apply" } })
+    ).result.structuredContent;
+    assert.equal(blockedLocalApply.ok, false);
+    assert.equal(blockedLocalApply.blocked, true);
+    assert.equal(blockedLocalApply.requiresForce, true);
+    assert.equal(blockedLocalApply.reason, "local_code_modified_reload_required");
+  } finally {
+    await manager.dispose();
+  }
+});
+
+test("self_update(action='reload') preserves tunnel & port, refreshes localmcp-mesh, declares tools.listChanged, and pushes SSE notification", async (t) => {
+  const tempRoot = await temporary(t);
+  const appCopy = path.join(tempRoot, "app");
+  const dataDir = path.join(tempRoot, "data");
+  const fakeHome = path.join(tempRoot, "home");
+  await mkdir(dataDir, { recursive: true });
+  await mkdir(path.join(fakeHome, ".codex"), { recursive: true });
+  await cp(path.join(root, "src"), path.join(appCopy, "src"), { recursive: true });
+  await cp(path.join(root, "package.json"), path.join(appCopy, "package.json"));
+  await symlink(path.join(root, "node_modules"), path.join(appCopy, "node_modules"), process.platform === "win32" ? "junction" : "dir");
+
+  const manager = new RuntimeManager(appCopy, {
+    dataDir,
+    homedir: fakeHome,
+    isBundled: true,
+    mode: "installed",
+  });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({
+    connectionMode: "tunnel",
+    language: "zh",
+    primarySkillDir: path.join(fakeHome, ".agents", "skills"),
+    allowedRoots: [dataDir],
+  });
+  const port = await manager.pickFreePort();
+  manager.sessionPort = port;
+  manager.sessionSecret = manager.settings.persistedSecretKey;
+  manager.publicOrigin = "https://reload-tunnel-preserved.trycloudflare.com";
+  manager.phase = "connected";
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+
+  try {
+    await manager.spawnBackend(manager.generation, port);
+    const oldPid = manager.backendChild?.pid;
+    assert.ok(oldPid);
+    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+    const baseHeaders = {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+
+    // 1. initialize declares capabilities.tools.listChanged: true and returns Mcp-Session-Id
+    const initRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: baseHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-11-25",
+          capabilities: {},
+          clientInfo: { name: "ReloadTester", version: "1.0.0", sessionId: "reload-sse-1" },
+        },
+      }),
+    });
+    assert.equal(initRes.status, 200);
+    const sid = initRes.headers.get("mcp-session-id");
+    assert.ok(sid);
+    const initJson = await initRes.json();
+    assert.equal(initJson.result.capabilities?.tools?.listChanged, true);
+
+    // Also verify modern server/discover declares listChanged: true
+    const discoverRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        ...baseHeaders,
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "server/discover",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "server/discover",
+        params: { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } },
+      }),
+    });
+    assert.equal(discoverRes.status, 200);
+    assert.equal((await discoverRes.json()).result.capabilities?.tools?.listChanged, true);
+
+    // 2. GET /mcp without Mcp-Session-Id still returns 405; with valid Mcp-Session-Id opens SSE stream
+    assert.equal((await fetch(mcpUrl, { headers: baseHeaders })).status, 405);
+    const sseCtrl = new AbortController();
+    t.after(() => sseCtrl.abort());
+    const sseRes = await fetch(mcpUrl, {
+      method: "GET",
+      headers: {
+        "x-secret-key": manager.sessionSecret,
+        accept: "text/event-stream",
+        "mcp-session-id": sid,
+      },
+      signal: sseCtrl.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    assert.ok(String(sseRes.headers.get("content-type") || "").includes("text/event-stream"));
+
+    const sseNotifications = [];
+    const sseReader = sseRes.body.pipeThrough(new TextDecoderStream()).getReader();
+    const readSseLoop = (async () => {
+      let buf = "";
+      try {
+        while (true) {
+          const { value, done } = await sseReader.read();
+          if (done) break;
+          buf += value;
+          const frames = buf.split(/\r?\n\r?\n/);
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            for (const line of frame.split(/\r?\n/)) {
+              if (line.startsWith("data:")) {
+                try {
+                  sseNotifications.push(JSON.parse(line.slice(5).trim()));
+                } catch {}
+              }
+            }
+          }
+        }
+      } catch {}
+    })();
+
+    // 3. Modify disk src/ -> reloadRequired becomes true
+    await writeFile(
+      path.join(appCopy, "src", "tools", "system.js"),
+      (await readFile(path.join(appCopy, "src", "tools", "system.js"), "utf8")) + "\n// hot reload marker\n"
+    );
+    const preReloadRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { ...baseHeaders, "mcp-session-id": sid },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "self_update", arguments: { action: "status" } } }),
+    });
+    const preReload = (await preReloadRes.json()).result.structuredContent;
+    assert.equal(preReload.mcpRuntime.reloadRequired, true);
+    assert.equal(preReload.mcpRuntime.callerIdentity.id, "ReloadTester:reload-sse-1");
+
+    // 4. Call self_update(action="reload") -> returns reloading: true immediately, sends notifications/tools/list_changed, restarts child on same port & tunnel, refreshes localmcp-mesh
+    const reloadCallRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { ...baseHeaders, "mcp-session-id": sid },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "self_update", arguments: { action: "reload" } } }),
+    });
+    assert.equal(reloadCallRes.status, 200);
+    const reloadBody = (await reloadCallRes.json()).result.structuredContent;
+    assert.equal(reloadBody.ok, true);
+    assert.equal(reloadBody.reloading, true);
+    assert.equal(reloadBody.tunnelPreserved, true);
+    assert.equal(reloadBody.connectorUrlUnchanged, true);
+    assert.equal(reloadBody.port, port);
+
+    // Wait for SSE notification and child process swap
+    const deadline = Date.now() + 10000;
+    let postReload = null;
+    while (Date.now() < deadline) {
+      await delay(150);
+      if (manager.backendChild?.pid && manager.backendChild.pid !== oldPid && !manager.backendHotSwapping) {
+        try {
+          const r = await fetch(mcpUrl, {
+            method: "POST",
+            headers: { ...baseHeaders, "mcp-session-id": sid },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "self_update", arguments: { action: "status" } } }),
+          });
+          if (r.ok) {
+            postReload = (await r.json()).result.structuredContent;
+            if (postReload?.mcpRuntime?.reloadRequired === false) break;
+          }
+        } catch {}
+      }
+    }
+
+    assert.ok(sseNotifications.some((n) => n.method === "notifications/tools/list_changed"), "SSE stream must receive notifications/tools/list_changed");
+    assert.ok(postReload, "New backend should be reachable on the same port after reload");
+    assert.notEqual(manager.backendChild?.pid, oldPid);
+    assert.equal(postReload.mcpRuntime.reloadRequired, false);
+    assert.equal(postReload.mcpRuntime.callerIdentity.id, "ReloadTester:reload-sse-1");
+    assert.equal(manager.sessionPort, port);
+    assert.equal(manager.publicOrigin, "https://reload-tunnel-preserved.trycloudflare.com");
+
+    // Verify localmcp-mesh SKILL.md & agents/openai.yaml were refreshed
+    const meshSkillMd = await readFile(path.join(fakeHome, ".agents", "skills", "localmcp-mesh", "SKILL.md"), "utf8");
+    const meshYaml = await readFile(path.join(fakeHome, ".agents", "skills", "localmcp-mesh", "agents", "openai.yaml"), "utf8");
+    assert.ok(meshSkillMd.includes("localmcp-mesh"));
+    assert.ok(meshYaml.includes(`http://127.0.0.1:${port}/mcp`));
+
+    sseCtrl.abort();
+    await readSseLoop;
+  } finally {
+    await manager.dispose();
+  }
+});
+
 
 
