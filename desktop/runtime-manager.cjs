@@ -5664,7 +5664,7 @@ class RuntimeManager extends EventEmitter {
       const parentExists = skillDirExists || fs.existsSync(parentDir);
       const installedProgram = Boolean(agentRecord?.installed || agentRecord?.running || acpSupported);
       const detected = Boolean(isPrimary || dirRecord || parentExists || installedProgram);
-      const executable = agentRecord?.executable || acpRecord?.commandPath || "";
+      const executable = agentRecord?.executable || acpRecord?.acpBin || acpRecord?.commandPath || "";
       const openTargetPath = skillDirExists
         ? skillDir
         : fs.existsSync(parentDir)
@@ -5708,7 +5708,7 @@ class RuntimeManager extends EventEmitter {
     for (const acp of acpDetected) {
       const engineKey = String(acp.engine || "").toLowerCase();
       if (!acp.acpSupported || !engineKey || catalogEngines.has(engineKey)) continue;
-      const executable = acp.commandPath || "";
+      const executable = acp.acpBin || acp.commandPath || "";
       const openTargetPath = executable && fs.existsSync(executable) ? path.dirname(executable) : "";
       catalogRows.push({
         id: `acp-${engineKey}`,
