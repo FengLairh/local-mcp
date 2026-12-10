@@ -623,44 +623,47 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--muted);
-  color: var(--muted-foreground);
+  height: 100%;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: inherit;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   white-space: nowrap;
-  transition: border-color 120ms ease, color 120ms ease;
+  transition: color 120ms ease;
 }
 
 .hg-fps-hud:hover {
-  border-color: var(--border-strong);
   color: var(--foreground);
 }
 
 .hg-fps-dot {
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: 9999px;
   flex-shrink: 0;
   background: var(--muted-foreground);
+  opacity: 0.6;
 }
 
 .hg-fps-dot[data-level="good"] {
   background: var(--hg-ok);
+  opacity: 1;
 }
 
 .hg-fps-dot[data-level="warn"] {
   background: var(--hg-warn);
+  opacity: 1;
 }
 
 .hg-fps-dot[data-level="bad"] {
   background: var(--hg-err);
+  opacity: 1;
 }
 
 .hg-view-enter {

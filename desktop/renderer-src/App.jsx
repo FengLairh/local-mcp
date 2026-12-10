@@ -163,6 +163,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
     const scratch = new Float64Array(capacity);
     let count = 0;
     let cursor = 0;
+    let warmup = 10;
     let rafId = 0;
     let lastFrameTs = 0;
     let lastPaintTs = 0;
@@ -171,6 +172,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
     const resetSamples = () => {
       count = 0;
       cursor = 0;
+      warmup = 4;
       lastFrameTs = 0;
       lastPaintTs = 0;
     };
@@ -185,7 +187,9 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
       if (!active) return;
       if (lastFrameTs > 0) {
         const dt = now - lastFrameTs;
-        if (dt > 0.5 && dt < 500) {
+        if (warmup > 0) {
+          warmup -= 1;
+        } else if (dt > 0.5 && dt < 500) {
           samples[cursor] = dt;
           cursor = (cursor + 1) % capacity;
           if (count < capacity) count += 1;
@@ -210,7 +214,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
         const avgFps = Math.max(1, Math.min(999, Math.round(1000 / Math.max(0.5, avgDt))));
         const lowFps = Math.max(1, Math.min(avgFps, Math.round(1000 / Math.max(0.5, p99Dt))));
         if (textRef.current) {
-          textRef.current.textContent = `${avgFps} FPS · Low ${lowFps} · ${p50Dt.toFixed(1)}ms`;
+          textRef.current.textContent = `${avgFps} FPS · LOW ${lowFps} · ${p50Dt.toFixed(1)}ms`;
         }
         if (dotRef.current) {
           dotRef.current.dataset.level = lowFps >= 45 ? "good" : lowFps >= 25 ? "warn" : "bad";
@@ -269,7 +273,7 @@ const PerfHud = React.memo(function PerfHud({ resetHint }) {
       onClick={() => resetFnRef.current?.()}
     >
       <span ref={dotRef} className="hg-fps-dot" data-level="idle" aria-hidden="true" />
-      <span ref={textRef}>-- FPS · Low -- · --ms</span>
+      <span ref={textRef}>-- FPS · LOW -- · --ms</span>
     </button>
   );
 });
@@ -5071,7 +5075,7 @@ export default function App() {
               )}
           </div>
 
-          <footer className="grid h-7 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
+          <footer className="grid h-6 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
             <span ref={coordRef} className="truncate">
               {liteEffective ? "LITE // MCP.LOCAL" : "X:000 Y:000 // MCP.LOCAL"}
             </span>
