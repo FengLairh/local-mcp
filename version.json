@@ -1,38 +1,38 @@
 {
-  "version": "0.2.5",
+  "version": "0.2.6",
   "releasedAt": "2026-12-10",
   "releasePage": "https://github.com/ssesweb/local-mcp/releases/latest",
   "notes": [
-    "强制要求 Node.js >= 24.0.0（原生支持 node:sqlite），统一采用强 SHA-256 校验全量包更新（Windows MSI / Portable ZIP / macOS ZIP）并废除旁路热补丁，启动早期安全解绑清理历史 hot-update 目录联接",
-    "全面升级 self_update 与 MCP 运行态自省（mcpRuntime / reloadRequired 代码指纹、upgradeInfo 更新日志透出、auto_update 防覆盖门禁、不断隧道原地 reload 热重载及 notifications/tools/list_changed 推送）",
-    "实现跨 10 大智能体工程统一纳管（agent_project / mesh projects）、按指定项目新建会话并优先调用 Antigravity ConversationService/CreateConversation 绑定 projectId 与默认模型（含 last_selected_agent_model 解析与防无模型裸调兜底），同步加固 TUN 回连健康复核及 localhost.run 多级子域匹配",
-    "Electron 45 桌面端架构升级：切换原生 DWM 隐藏标题栏、恢复硬件合成与低配零占用优化、新增底栏实时 FPS 与 1% Low 指示器、持久化窗口尺寸与最大化态并修复重复快捷方式"
+    "桌面端信息架构与栅格精修：拆分独立「更新 / 关于」页并迁入维护与卸载面板，「通用设置」精简为 5 组纯配置，全页右侧控件统一 262px 零误差栅格对齐，更新 Workflow / Radar 机能侧栏图标、Cloudflare 配置指引通知及 mailto 邮件拉起",
+    "隧道与多智能体稳定性加固：新增公网隧道活性 Watchdog 与休眠唤醒自愈、Windows MSI 静默升级 REINSTALLMODE=amus 覆盖保护，以及跨会话短 ID 全源解析与 Fail-Fast 护栏",
+    "CLI 交互与多语言升级：已有运行实例时交互菜单新增第 3 项一键断开连接，全面补齐日语（ja）三语界面与三语 CLI 使用指南（docs/CLI*.md）",
+    "发布链路升级：npm 发版切换至 OIDC Trusted Publishing（免短期令牌过期）并启用 GitHub 到 Gitee 自动镜像同步"
   ],
   "notesI18n": {
     "zh": [
-      "强制要求 Node.js >= 24.0.0（原生支持 node:sqlite），统一采用强 SHA-256 校验全量包更新（Windows MSI / Portable ZIP / macOS ZIP）并废除旁路热补丁，启动早期安全解绑清理历史 hot-update 目录联接",
-      "全面升级 self_update 与 MCP 运行态自省（mcpRuntime / reloadRequired 代码指纹、upgradeInfo 更新日志透出、auto_update 防覆盖门禁、不断隧道原地 reload 热重载及 notifications/tools/list_changed 推送）",
-      "实现跨 10 大智能体工程统一纳管（agent_project / mesh projects）、按指定项目新建会话并优先调用 Antigravity ConversationService/CreateConversation 绑定 projectId 与默认模型（含 last_selected_agent_model 解析与防无模型裸调兜底），同步加固 TUN 回连健康复核及 localhost.run 多级子域匹配",
-      "Electron 45 桌面端架构升级：切换原生 DWM 隐藏标题栏、恢复硬件合成与低配零占用优化、新增底栏实时 FPS 与 1% Low 指示器、持久化窗口尺寸与最大化态并修复重复快捷方式"
+      "桌面端信息架构与栅格精修：拆分独立「更新 / 关于」页并迁入维护与卸载面板，「通用设置」精简为 5 组纯配置，全页右侧控件统一 262px 零误差栅格对齐，更新 Workflow / Radar 机能侧栏图标、Cloudflare 配置指引通知及 mailto 邮件拉起",
+      "隧道与多智能体稳定性加固：新增公网隧道活性 Watchdog 与休眠唤醒自愈、Windows MSI 静默升级 REINSTALLMODE=amus 覆盖保护，以及跨会话短 ID 全源解析与 Fail-Fast 护栏",
+      "CLI 交互与多语言升级：已有运行实例时交互菜单新增第 3 项一键断开连接，全面补齐日语（ja）三语界面与三语 CLI 使用指南（docs/CLI*.md）",
+      "发布链路升级：npm 发版切换至 OIDC Trusted Publishing（免短期令牌过期）并启用 GitHub 到 Gitee 自动镜像同步"
     ],
     "en": [
-      "Enforced Node.js >= 24.0.0 (unflagged node:sqlite support), converged exclusively to SHA-256-verified full installers (Windows MSI, Portable ZIP, macOS ZIP), retired side-loaded app-patch overrides, and safely unlinked legacy hot-update junctions on early startup",
-      "Upgraded self_update with runtime code introspection (mcpRuntime & reloadRequired), structured multi-locale upgrade notes, auto_update overwrite guards, tunnel-preserving in-place backend reload, and notifications/tools/list_changed push support",
-      "Added cross-engine project management across all 10 AI coding agents (agent_project / mesh projects), project-scoped session binding via Antigravity ConversationService/CreateConversation with projectId and model defaults (plus last_selected_agent_model & no-model guardrails), TUN reconnect verification, and multi-label localhost.run matching",
-      "Electron 45 desktop polish: switched to native DWM borderless frame with smooth dragging, restored hardware compositing and lightweight idle optimizations, added live FPS & 1% Low telemetry, persisted window bounds/maximized state, and deduplicated desktop shortcuts"
+      "Desktop IA & precision grid polish: split out a dedicated Update / About page housing Hero updates, Community links, and Maintenance & Uninstall; streamlined General settings to 5 pure config sections with zero-drift 262px right-column alignment, Workflow/Radar sidebar icons, Cloudflare inline toast guidance, and strict mailto support",
+      "Tunnel & agent reliability: added tiered public-tunnel liveness Watchdog with sleep/wake self-healing, Windows MSI REINSTALLMODE=amus overwrite safeguard, and full-source short session ID resolution with fail-fast guardrails",
+      "CLI UX & localization: added option 3 to disconnect an active instance directly from the interactive menu, full Japanese (ja) CLI localization, and trilingual CLI guides (docs/CLI*.md)",
+      "Release pipeline: migrated npm publishing to OIDC Trusted Publishing (--provenance) and added automated GitHub-to-Gitee mirroring"
     ],
     "ja": [
-      "Node.js >= 24.0.0 を必須化（node:sqlite 標準対応）し、SHA-256 検証付きフルインストーラ更新（Windows MSI / Portable ZIP / macOS ZIP）へ一本化、旧ホットパッチを廃止して起動時に残留ジャンクションを安全解除・清掃",
-      "self_update を全面強化：実行時コード指紋自己診断（mcpRuntime / reloadRequired）、多言語リリースノート開示、auto_update 上書き防止ガード、トンネル維持のインプレース reload および notifications/tools/list_changed 通知に対応",
-      "主要 10 エージェント横断のプロジェクト管理（agent_project / mesh projects）と新規セッション連携、Antigravity ConversationService/CreateConversation による projectId・モデル既定値バインド（last_selected_agent_model 補完・モデル未指定防止）、TUN 再接続検証および多階層 localhost.run サブドメイン一致を実装",
-      "Electron 45 デスクトップ改善：ネイティブ DWM 枠なしウィンドウとスムーズなドラッグ、ハードウェア合成と軽量アイドル最適化、リアルタイム FPS / 1% Low 表示、ウィンドウサイズ・最大化状態の永続化および重複ショートカット整理を実施"
+      "デスクトップ UI 情報設計と高精度グリッド統一：独立した「更新 / 概要」ページを新設してメンテナンス・アンインストールを統合、「一般設定」を純粋な 5 セクションへ整理し、右側コントロールを 262px 基準で厳密整列。Workflow / Radar アイコン、Cloudflare 設定ガイド通知、mailto 起動に対応",
+      "トンネル・エージェント安定性強化：公開トンネル活性 Watchdog とスリープ復帰自動修復、Windows MSI 上書き保護（REINSTALLMODE=amus）、短縮セッション ID 全ソース解決と Fail-Fast ガードを追加",
+      "CLI 操作性と多言語強化：稼働中インスタンスがある場合にメニュー番号 3 で即切断できる機能を追加し、CLI の日本語（ja）対応と 3 言語 CLI ガイド（docs/CLI*.md）を整備",
+      "リリース基盤強化：npm 公開を OIDC Trusted Publishing（--provenance）へ移行し、GitHub から Gitee への自動ミラー同期を導入"
     ]
   },
   "downloads": {
-    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.5/LocalMCP-0.2.5-win-x64.msi",
-    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.5/LocalMCP-0.2.5-win-x64-portable.zip",
-    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.5/LocalMCP-0.2.5-mac-arm64.zip",
-    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.5/LocalMCP-0.2.5-mac-arm64.dmg",
-    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.5/SHA256SUMS.txt"
+    "winSetup": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-win-x64.msi",
+    "winPortable": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-win-x64-portable.zip",
+    "macZip": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-mac-arm64.zip",
+    "macDmg": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/LocalMCP-0.2.6-mac-arm64.dmg",
+    "checksums": "https://github.com/ssesweb/local-mcp/releases/download/v0.2.6/SHA256SUMS.txt"
   }
 }
