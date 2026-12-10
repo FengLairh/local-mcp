@@ -37,6 +37,13 @@ function isSafeExternalUrl(rawUrl) {
         parsed.hostname === "[::1]"
       );
     }
+    if (parsed.protocol === "mailto:") {
+      return (
+        !parsed.search &&
+        !parsed.hash &&
+        /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(parsed.pathname)
+      );
+    }
     return false;
   } catch {
     return false;

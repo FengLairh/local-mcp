@@ -3,7 +3,7 @@ import {
   ArrowDownUp,
   ArrowUpRight,
   BookOpen,
-  Bot,
+  Workflow,
   Check,
   ChevronDown,
   ChevronRight,
@@ -14,7 +14,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  Info,
+  Radar,
   Layers,
   Minus,
   Monitor,
@@ -1577,12 +1577,12 @@ export default function App() {
     };
   }, [hasState, view, liteEffective]);
 
-  const pushToast = (message, isError = false) => {
+  const pushToast = (message, isError = false, durationMs = 2200) => {
     const id = `${Date.now()}-${Math.random()}`;
     setToasts((prev) => [...prev, { id, message, isError }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 2200);
+    }, durationMs);
   };
 
   const langPref = state?.settings?.language || "auto";
@@ -2244,7 +2244,7 @@ export default function App() {
     { id: "connect", code: "01", label: dCopy.nav.connect, icon: Power },
     { id: "perms", code: "02", label: dCopy.nav.perms, icon: Shield },
     { id: "dirs", code: "03", label: dCopy.nav.dirs, icon: Folder },
-    { id: "agents", code: "04", label: dCopy.nav.agents, icon: Bot },
+    { id: "agents", code: "04", label: dCopy.nav.agents, icon: Workflow },
     { id: "guide", code: "05", label: dCopy.nav.guide, icon: FileText },
     { id: "skills", code: "06", label: dCopy.nav.skills, icon: Package },
     { id: "packs", code: "07", label: dCopy.nav.packs, icon: Layers },
@@ -2392,7 +2392,7 @@ export default function App() {
                   <span className="absolute inset-y-0 left-0 w-[3px] bg-[#e0ac42] dark:bg-[#dfb053]" />
                 </span>
               )}
-              <Info
+              <Radar
                 size={ICON_SIZE.md}
                 strokeWidth={ICON_STROKE}
                 className={`relative z-10 ${ICON_CLS.md}`}
@@ -3346,11 +3346,11 @@ export default function App() {
                                   className="flex max-h-[min(320px,calc(100vh-190px))] w-[430px] flex-col p-1.5"
                                 >
                                   <div className="mb-1 flex shrink-0 items-center justify-between gap-2 border-b border-border pb-1.5">
-                                    <div className="inline-flex h-8 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                                    <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                                       <Button
                                         type="button"
                                         size="xs"
-                                        className="h-full"
+                                        className="h-full w-full px-1.5"
                                         variant={srcMode === "auto" ? "default" : "ghost"}
                                         onClick={() => void applySource("auto")}
                                       >
@@ -3359,7 +3359,7 @@ export default function App() {
                                       <Button
                                         type="button"
                                         size="xs"
-                                        className="h-full"
+                                        className="h-full w-full px-1.5"
                                         variant={srcMode === "none" ? "default" : "ghost"}
                                         onClick={() => void applySource("none")}
                                       >
@@ -3911,7 +3911,7 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.languageLabel}</span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[66px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.lang.auto },
                             { id: "zh", label: UI_COPY.lang.zh },
@@ -3933,7 +3933,7 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.appearanceLabel}</span>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[66px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: UI_COPY.theme.auto },
                             { id: "light", label: UI_COPY.theme.light },
@@ -3967,7 +3967,7 @@ export default function App() {
                             </span>
                           )}
                         </div>
-                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[66px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[64px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                           {[
                             { id: "auto", label: dCopy.settings.liteUiAuto },
                             { id: "on", label: dCopy.settings.liteUiOn },
@@ -4046,7 +4046,7 @@ export default function App() {
                           <div className="relative">
                             <Input
                               type={showKeyInput ? "text" : "password"}
-                              className={`h-8 w-[196px] pr-8 text-[13.5px] ${
+                              className={`h-8 w-[192px] pr-8 text-[13.5px] ${
                                 showKeyInput ? "font-mono" : "font-sans tracking-wider"
                               }`}
                               placeholder={dCopy.settings.fixedKeyPlaceholder}
@@ -4076,7 +4076,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="h-8 shrink-0"
+                            className="h-8 w-[64px] shrink-0 px-0"
                             onClick={async () => {
                               const ok = await updateSetting({ randomizeSecretKey: true });
                               if (ok) pushToast(dCopy.connect.keyRandomizedToast);
@@ -4116,6 +4116,7 @@ export default function App() {
                             type="button"
                             variant="default"
                             size="xs"
+                            className="w-[128px] px-2"
                             onClick={() =>
                               api.invoke("openExternalUrl", {
                                 url: state.settings.cfAuthLoginUrl,
@@ -4135,21 +4136,34 @@ export default function App() {
                             type="button"
                             variant="ghost"
                             size="xs"
+                            className="w-[128px] px-2"
                             onClick={() => void api.invoke("cancelCloudflareAuth")}
                           >
                             {dCopy.connect.cancelBtn}
                           </Button>
                         ) : (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            onClick={() =>
-                              void startCfAuth(Boolean(state.settings.cfAuthAuthorized))
-                            }
-                          >
-                            {state.settings.cfAuthAuthorized ? dCopy.settings.cfReauthBtn : dCopy.settings.cfGoAuthBtn}
-                          </Button>
+                          <>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="w-[128px] px-2"
+                              onClick={() => pushToast(dCopy.settings.cfGuideSteps, false, 5000)}
+                            >
+                              {dCopy.settings.cfGuideBtn}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="w-[128px] px-2"
+                              onClick={() =>
+                                void startCfAuth(Boolean(state.settings.cfAuthAuthorized))
+                              }
+                            >
+                              {state.settings.cfAuthAuthorized ? dCopy.settings.cfReauthBtn : dCopy.settings.cfGoAuthBtn}
+                            </Button>
+                          </>
                         )}
                       </div>
                     </div>
@@ -4160,13 +4174,20 @@ export default function App() {
                     )}
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
-                        <span className="text-[14px] text-foreground">
-                          {dCopy.settings.cfPrefixLabel}
-                        </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <span className="shrink-0 text-[14px] text-foreground">
+                            {dCopy.settings.cfPrefixLabel}
+                          </span>
+                          {state.settings.cfAuthZoneName && (
+                            <span className="truncate font-mono text-[13px] text-muted-foreground">
+                              .{state.settings.cfAuthZoneName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex w-[262px] shrink-0 items-center gap-1.5">
                           <Input
                             type="text"
-                            className="h-8 w-[180px] font-mono text-[13.5px]"
+                            className="h-8 w-[192px] font-mono text-[13.5px]"
                             placeholder={state.settings.defaultCfAuthPrefix || "mcp-device"}
                             value={cfPrefixDraft}
                             onChange={(e) => setCfPrefixDraft(e.target.value)}
@@ -4181,16 +4202,11 @@ export default function App() {
                               if (e.key === "Enter") e.currentTarget.blur();
                             }}
                           />
-                          {state.settings.cfAuthZoneName && (
-                            <span className="font-mono text-[13.5px] text-muted-foreground">
-                              .{state.settings.cfAuthZoneName}
-                            </span>
-                          )}
                           <Button
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="h-8 shrink-0"
+                            className="h-8 w-[64px] shrink-0 px-0"
                             onClick={() => void randomizeCfPrefix()}
                           >
                             {dCopy.connect.randomBtn}
@@ -4204,7 +4220,7 @@ export default function App() {
                           </span>
                           <Input
                             type="text"
-                            className="h-8 w-[220px] font-mono text-[13.5px]"
+                            className="h-8 w-[262px] font-mono text-[13.5px]"
                             placeholder={dCopy.settings.cfManualHostPlaceholder}
                             value={cfHostDraft}
                             onChange={(e) => setCfHostDraft(e.target.value)}
@@ -4237,6 +4253,7 @@ export default function App() {
                           type="button"
                           variant="outline"
                           size="xs"
+                          className="w-[128px] px-2"
                           onClick={() => void copyFrpAgentPrompt()}
                         >
                           {dCopy.settings.frpCopyAgentPromptBtn}
@@ -4245,6 +4262,7 @@ export default function App() {
                           type="button"
                           variant="outline"
                           size="xs"
+                          className="w-[128px] px-2"
                           disabled={frpTesting}
                           onClick={async () => {
                             setFrpTesting(true);
@@ -4271,6 +4289,7 @@ export default function App() {
                           type="button"
                           variant="outline"
                           size="xs"
+                          className="w-[128px] px-2"
                           onClick={async () => {
                             try {
                               const found = await api.invoke("importFrpConfigFile");
@@ -4287,7 +4306,7 @@ export default function App() {
                     <div className="flex flex-col divide-y divide-border px-4">
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpAddrPortLabel}</span>
-                        <div className="flex w-[256px] items-center gap-1.5">
+                        <div className="flex w-[262px] items-center gap-1.5">
                           <Input
                             type="text"
                             className="h-8 min-w-0 flex-1 font-mono text-[13.5px]"
@@ -4306,7 +4325,7 @@ export default function App() {
                           />
                           <Input
                             type="text"
-                            className="h-8 w-[72px] shrink-0 font-mono text-[13.5px]"
+                            className="h-8 w-[64px] shrink-0 font-mono text-[13.5px]"
                             placeholder="7000"
                             value={frpDraft.frpServerPort}
                             onChange={(e) =>
@@ -4324,7 +4343,7 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpTokenLabel}</span>
-                        <div className="relative flex w-[256px] items-center">
+                        <div className="relative flex w-[262px] items-center">
                           <Input
                             type={showFrpToken ? "text" : "password"}
                             className={`h-8 w-full pr-8 text-[13.5px] ${
@@ -4359,8 +4378,8 @@ export default function App() {
                       </div>
                       <div className="flex h-12 items-center justify-between gap-3">
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpProtoPortLabel}</span>
-                        <div className="flex w-[256px] items-center gap-1.5">
-                          <div className="inline-flex h-8 shrink-0 items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                        <div className="flex w-[262px] items-center gap-1.5">
+                          <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[48px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
                             {[
                               { id: "http", label: "HTTP" },
                               { id: "tcp", label: "TCP" },
@@ -4370,7 +4389,7 @@ export default function App() {
                                 type="button"
                                 variant={frpDraft.frpProxyType === m.id ? "default" : "ghost"}
                                 size="xs"
-                                className="h-full"
+                                className="h-full w-full px-1"
                                 onClick={() => {
                                   setFrpDraft((p) => ({ ...p, frpProxyType: m.id }));
                                   void updateSetting({ frpProxyType: m.id });
@@ -4421,7 +4440,7 @@ export default function App() {
                         <span className="text-[14px] text-foreground">{dCopy.settings.frpPublicUrlLabel}</span>
                         <Input
                           type="text"
-                          className="h-8 w-[256px] font-mono text-[13.5px]"
+                          className="h-8 w-[262px] font-mono text-[13.5px]"
                           placeholder="mcp.example.com"
                           value={frpDraft.frpPublicUrl}
                           onChange={(e) =>
@@ -4439,11 +4458,418 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Block 06: Maintenance, Reset & Uninstall */}
+                </section>
+              )}
+
+              {view === "about" && (
+                <section
+                  key="about"
+                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-3.5 overflow-y-auto"
+                >
+                  <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
+                    <span className="font-mono text-[13px] text-muted-foreground">
+                      [ SYS // ABOUT ]
+                    </span>
+                    <h2 className="text-[16px] font-semibold">{dCopy.about.heading}</h2>
+                  </div>
+
+                  {/* Block 1 & 2: Brand Hero + Update Controls & Dynamic Release Notes */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
+                    <div className="flex items-start justify-between gap-4 px-5 py-3.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-4">
+                        <span className="hg-accent-chip inline-flex size-12 shrink-0 items-center justify-center rounded-[3px] border border-foreground/15">
+                          <Terminal size={24} strokeWidth={ICON_STROKE_BRAND} />
+                        </span>
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <div className="flex flex-wrap items-baseline gap-2">
+                            <span className="font-sans text-[18px] font-bold tracking-tight text-foreground">
+                              {UI_COPY.brand.name}
+                            </span>
+                            {UI_COPY.brand.name !== "LocalMCP" && (
+                              <span className="font-mono text-[14px] font-semibold tracking-tight text-muted-foreground">
+                                LocalMCP
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-[13.5px] text-muted-foreground">
+                            {dCopy.about.tagline}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2 font-mono text-[13px] text-muted-foreground">
+                            <span
+                              className="select-text"
+                              title={
+                                state.updateInfo?.baseVersion &&
+                                state.updateInfo.baseVersion !== state.updateInfo.currentVersion
+                                  ? `v${state.updateInfo.currentVersion}${dCopy.about.baseVersionPrefix}${state.updateInfo.baseVersion}`
+                                  : undefined
+                              }
+                            >
+                              v{state.updateInfo?.currentVersion || "0.2.5"} · {state.platform || "win32"} {state.arch || api?.arch || "x64"} · Apache-2.0
+                            </span>
+                            {state.updateInfo?.hasUpdate && (
+                              <span className="hg-accent-chip rounded-[2px] px-1.5 py-0.5 text-[13px] leading-none font-semibold">
+                                {dCopy.about.newVersionPrefix}{state.updateInfo.latestVersion}
+                              </span>
+                            )}
+                            {state.updateInfo?.hasUpdate &&
+                              (state.updateInfo.updateMode === "hot" ||
+                                state.updateInfo.updateMode === "full") && (
+                                <span
+                                  className={cn(
+                                    "rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none",
+                                    state.updateInfo.updateMode === "hot"
+                                      ? "border-[#dfb053]/50 bg-[#dfb053]/10 text-foreground"
+                                      : "border-border bg-muted/50 text-muted-foreground"
+                                  )}
+                                >
+                                  {(() => {
+                                    const sizeText = formatUpdateBadgeMb(state.updateInfo.expectedBytes);
+                                    if (state.updateInfo.updateMode === "hot") {
+                                      return sizeText
+                                        ? dCopy.about.updateModeHotWithSize.replace("{size}", sizeText)
+                                        : dCopy.about.updateModeHot;
+                                    }
+                                    return sizeText
+                                      ? dCopy.about.updateModeFullWithSize.replace("{size}", sizeText)
+                                      : dCopy.about.updateModeFull;
+                                  })()}
+                                </span>
+                              )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        {state.updateInfo?.hasUpdate ||
+                        state.updateInfo?.needsFullInstaller ||
+                        state.updateInfo?.downloading ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={Boolean(state.updateInfo?.downloading)}
+                            className="hg-accent-chip w-[128px] border border-foreground/15 px-2 font-semibold hover:opacity-90"
+                            onClick={async () => {
+                              try {
+                                const res = await api.invoke("installUpdate", {
+                                  forceFull: Boolean(
+                                    !state.updateInfo?.hasUpdate &&
+                                      state.updateInfo?.needsFullInstaller
+                                  ),
+                                });
+                                if (res?.inPlace) {
+                                  pushToast(dCopy.about.inPlaceUpdatedToast.replace("{ver}", res.version));
+                                } else if (res?.hotApplied) {
+                                  pushToast(dCopy.about.restartingToast);
+                                } else if (res?.launchedInstaller) {
+                                  pushToast(
+                                    res?.silent
+                                      ? dCopy.about.silentInstallingToast
+                                      : dCopy.about.autoInstallingToast
+                                  );
+                                } else {
+                                  pushToast(dCopy.about.openedInstallerToast);
+                                }
+                              } catch (err) {
+                                pushToast(err?.message || String(err), true);
+                              }
+                            }}
+                          >
+                            {state.updateInfo?.downloading ? (
+                              <RefreshCw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} animate-spin`} />
+                            ) : (
+                              <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                            )}
+                            <span>
+                              {state.updateInfo?.downloading
+                                ? state.updateInfo.retrying
+                                  ? `${dCopy.about.retryingPrefix}${state.updateInfo.downloadProgress || 0}%...`
+                                  : `${dCopy.about.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
+                                : state.updateInfo?.hasUpdate
+                                ? state.updateInfo?.readyToApply
+                                  ? dCopy.about.applyReadyBtn
+                                  : dCopy.about.updateNowBtn
+                                : dCopy.about.repairInstallerBtn}
+                            </span>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="w-[128px] px-2"
+                            disabled={Boolean(state.updateInfo?.checking)}
+                            onClick={async () => {
+                              const info = await api.invoke("checkUpdates");
+                              if (info?.error) {
+                                pushToast(info.error, true);
+                              } else if (info?.hasUpdate) {
+                                pushToast(dCopy.about.foundUpdateToast.replace("{ver}", info.latestVersion));
+                              } else {
+                                pushToast(dCopy.about.upToDateToast);
+                              }
+                            }}
+                          >
+                            <RefreshCw
+                              size={ICON_SIZE.sm}
+                              strokeWidth={ICON_STROKE}
+                              className={cn(ICON_CLS.sm, state.updateInfo?.checking && "animate-spin")}
+                            />
+                            <span>
+                              {state.updateInfo?.checking ? dCopy.about.checkingBtn : dCopy.about.checkBtn}
+                            </span>
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-[128px] px-2"
+                          onClick={async () => {
+                            const ver = state.updateInfo?.currentVersion || "0.2.5";
+                            const baseVer = state.updateInfo?.baseVersion;
+                            const verStr =
+                              baseVer && baseVer !== ver ? `v${ver} (base v${baseVer})` : `v${ver}`;
+                            const plat = state.platform || "unknown";
+                            const arch = state.arch || api?.arch || "unknown";
+                            const mode = state.mode || "unknown";
+                            const infoText = `LocalMCP ${verStr}\nPlatform: ${plat} ${arch}\nMode: ${mode}`;
+                            await api.invoke("copyText", { text: infoText });
+                            setCopiedInfoFlag(true);
+                            pushToast(dCopy.about.copiedInfoToast);
+                            setTimeout(() => setCopiedInfoFlag(false), 1600);
+                          }}
+                        >
+                          {copiedInfoFlag ? (
+                            <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={ICON_CLS.sm} />
+                          ) : (
+                            <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                          )}
+                          <span>{copiedInfoFlag ? dCopy.about.copiedInfoBtn : dCopy.about.copyInfoBtn}</span>
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col divide-y divide-border border-t border-border px-5">
+                      <div className="flex h-11 items-center justify-between">
+                        <span className="text-[14px] text-foreground">{dCopy.about.autoUpdateLabel}</span>
+                        <Switch
+                          checked={state.settings.autoUpdate !== false}
+                          onCheckedChange={(checked) => {
+                            void updateSetting({ autoUpdate: checked });
+                            pushToast(checked ? dCopy.about.autoUpdateOnToast : dCopy.about.autoUpdateOffToast);
+                          }}
+                        />
+                      </div>
+                      {state.updateInfo?.downloading && (
+                        <div className="flex flex-col gap-2 py-3">
+                          <div className="flex items-center justify-between gap-3 text-[13px]">
+                            <span className="font-mono text-foreground">
+                              {state.updateInfo.retrying
+                                ? dCopy.about.retryingStatus
+                                : dCopy.about.downloadingStatus}
+                            </span>
+                            <span className="font-mono text-muted-foreground tabular-nums">
+                              {Number(state.updateInfo.totalBytes) > 0
+                                ? `${state.updateInfo.downloadProgress || 0}% (${formatUpdateMbValue(
+                                    state.updateInfo.downloadedBytes
+                                  )} / ${formatUpdateMbValue(state.updateInfo.totalBytes)} MB)`
+                                : `${state.updateInfo.downloadProgress || 0}%`}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full overflow-hidden rounded-[1px] bg-muted">
+                            <div
+                              className="h-full bg-[var(--hg-accent)] transition-[width] duration-150"
+                              style={{
+                                width: `${Math.max(0, Math.min(100, Number(state.updateInfo.downloadProgress) || 0))}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {state.updateInfo?.needsFullInstaller && (
+                        <div className="py-3">
+                          <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                            {dCopy.about.needsFullHint}
+                          </div>
+                        </div>
+                      )}
+                      {state.updateInfo?.hasUpdate && localizedNotes.length > 0 && (
+                        <div className="py-3">
+                          <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                            <div className="mb-1 font-mono text-[13px] text-foreground/85">
+                              v{state.updateInfo.latestVersion}
+                            </div>
+                            {localizedNotes.map((line, i) => (
+                              <div key={i}>- {line}</div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Block 3: Links & Community */}
+                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
+                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+                      <div className="flex min-w-0 items-baseline gap-2">
+                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
+                          [ COMMUNITY ]
+                        </span>
+                        <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-foreground/85">
+                          Tong Li (QuietPhoenix) · Apache-2.0
+                        </span>
+                      </div>
+                      <div className="inline-grid shrink-0 grid-flow-col auto-cols-[72px] items-center gap-1.5">
+                        {[
+                          {
+                            key: "github",
+                            label: "GitHub",
+                            url: "https://github.com/ssesweb/local-mcp",
+                            title: dCopy.about.githubRepoTitle,
+                            star: false,
+                          },
+                          {
+                            key: "star",
+                            label: "Star",
+                            url: "https://github.com/ssesweb/local-mcp",
+                            star: true,
+                          },
+                          {
+                            key: "blog",
+                            label: dCopy.about.blogBtn,
+                            url: "https://www.quietphoenix.top",
+                            star: false,
+                          },
+                          {
+                            key: "x",
+                            label: "X",
+                            url: AUTHOR_X_URL,
+                            star: false,
+                          },
+                        ].map((link) => (
+                          <Button
+                            key={link.key}
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="w-full gap-1 px-1.5 text-muted-foreground hover:text-foreground"
+                            title={link.title}
+                            onClick={() => api.invoke("openExternalUrl", { url: link.url })}
+                          >
+                            {link.star && (
+                              <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                            )}
+                            <span>{link.label}</span>
+                            <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex flex-col divide-y divide-border px-4">
+                      {[
+                        {
+                          key: "qq",
+                          label: dCopy.about.qqGroupLabel,
+                          value: AUTHOR_QQ_GROUP,
+                          scanLabel: dCopy.about.scanJoinBtn,
+                          onScan: () => {
+                            setCommunityQrTab("qq");
+                            setManualCommunityOpen(true);
+                          },
+                          copyText: AUTHOR_QQ_GROUP,
+                          copyToast: dCopy.about.copiedQqToast.replace("{val}", AUTHOR_QQ_GROUP),
+                        },
+                        {
+                          key: "wechatAuthor",
+                          label: dCopy.about.wechatLabel,
+                          value: AUTHOR_WECHAT,
+                          scanLabel: dCopy.about.scanWechatBtn,
+                          onScan: () => {
+                            setCommunityQrTab("wechatAuthor");
+                            setManualCommunityOpen(true);
+                          },
+                          copyText: AUTHOR_WECHAT,
+                          copyToast: dCopy.about.copiedWechatToast.replace("{val}", AUTHOR_WECHAT),
+                        },
+                        {
+                          key: "wechatGroup",
+                          label: dCopy.about.wechatGroupLabel,
+                          value: WECHAT_GROUP_NAME,
+                          scanLabel: dCopy.about.scanJoinBtn,
+                          onScan: () => {
+                            setWechatQrSourceIdx((idx) =>
+                              idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx
+                            );
+                            setCommunityQrTab("wechat");
+                            setManualCommunityOpen(true);
+                          },
+                          copyText: "",
+                          copyToast: "",
+                        },
+                        {
+                          key: "email",
+                          label: dCopy.about.emailLabel,
+                          value: getAuthorEmail(),
+                          scanLabel: dCopy.about.sendEmailBtn,
+                          onScan: async () => {
+                            try {
+                              await api.invoke("openExternalUrl", {
+                                url: `mailto:${getAuthorEmail()}`,
+                              });
+                            } catch (err) {
+                              pushToast(err?.message || String(err), true);
+                            }
+                          },
+                          copyText: getAuthorEmail(),
+                          copyToast: dCopy.about.copiedEmailToast,
+                        },
+                      ].map((row) => (
+                        <div
+                          key={row.key}
+                          className="grid h-11 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3"
+                        >
+                          <span className="truncate text-[14px] text-foreground">{row.label}</span>
+                          <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
+                            {row.value}
+                          </span>
+                          <div className="grid shrink-0 grid-cols-[72px_72px] items-center gap-1.5">
+                            {row.onScan && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className={row.copyText ? "w-full px-0" : "col-span-2 w-full px-0"}
+                                onClick={row.onScan}
+                              >
+                                {row.scanLabel}
+                              </Button>
+                            )}
+                            {row.copyText && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className={row.onScan ? "w-full px-0" : "col-span-2 w-full px-0"}
+                                onClick={async () => {
+                                  await api.invoke("copyText", { text: row.copyText });
+                                  pushToast(row.copyToast);
+                                }}
+                              >
+                                {dCopy.about.copyBtn}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Block 4: Maintenance, Reset & Uninstall */}
                   <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
                     <div className="hg-hatch flex items-center justify-between gap-3 border-b border-border px-4 py-2">
                       <div className="flex items-baseline gap-2.5">
-                        <span className="font-mono text-[13px] text-muted-foreground">[ 06 // MAINTENANCE ]</span>
+                        <span className="font-mono text-[13px] text-muted-foreground">[ MAINTENANCE ]</span>
                         <span className="text-[14px] font-semibold text-foreground">
                           {dCopy.settings.secMaintenance}
                         </span>
@@ -4457,7 +4883,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="min-w-[84px]"
+                            className="w-[128px] px-2"
                             disabled={restartingApp || cleaningCache || resettingFactory || uninstallingApp}
                             onClick={async () => {
                               if (api) {
@@ -4473,7 +4899,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="min-w-[104px]"
+                            className="w-[128px] px-2"
                             disabled={restartingApp || cleaningCache || resettingFactory || uninstallingApp}
                             onClick={async () => {
                               if (!api) {
@@ -4506,7 +4932,7 @@ export default function App() {
                           type="button"
                           variant="outline"
                           size="xs"
-                          className="min-w-[104px]"
+                          className="w-[128px] px-2"
                           disabled={cleaningCache || resettingFactory || uninstallingApp}
                           onClick={async () => {
                             setCleaningCache(true);
@@ -4535,7 +4961,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="min-w-[104px]"
+                            className="w-[128px] px-2"
                             disabled={resettingFactory || uninstallingApp}
                             onClick={() => {
                               setUninstallConfirmOpen(false);
@@ -4632,7 +5058,7 @@ export default function App() {
                             type="button"
                             variant="outline"
                             size="xs"
-                            className="min-w-[104px] hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive"
+                            className="w-[128px] px-2 hover:border-destructive/60 hover:bg-destructive/10 hover:text-destructive"
                             disabled={resettingFactory || uninstallingApp}
                             onClick={() => {
                               if (state.mode === "dev") {
@@ -4723,415 +5149,6 @@ export default function App() {
                           </div>
                         )}
                       </div>
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {view === "about" && (
-                <section
-                  key="about"
-                  className="hg-view-enter hg-page-flow flex h-full flex-col gap-3.5 overflow-y-auto"
-                >
-                  <div className="flex shrink-0 items-baseline gap-2.5 border-b border-border pb-2.5">
-                    <span className="font-mono text-[13px] text-muted-foreground">
-                      [ SYS // ABOUT ]
-                    </span>
-                    <h2 className="text-[16px] font-semibold">{dCopy.about.heading}</h2>
-                  </div>
-
-                  {/* Block 1 & 2: Brand Hero + Update Controls & Dynamic Release Notes */}
-                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
-                    <span className="block h-[2px] w-full bg-[var(--hg-accent)]" />
-                    <div className="flex items-start justify-between gap-4 px-5 py-3.5">
-                      <div className="flex min-w-0 flex-1 items-center gap-4">
-                        <span className="hg-accent-chip inline-flex size-12 shrink-0 items-center justify-center rounded-[3px] border border-foreground/15">
-                          <Terminal size={24} strokeWidth={ICON_STROKE_BRAND} />
-                        </span>
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <div className="flex flex-wrap items-baseline gap-2">
-                            <span className="font-sans text-[18px] font-bold tracking-tight text-foreground">
-                              {UI_COPY.brand.name}
-                            </span>
-                            {UI_COPY.brand.name !== "LocalMCP" && (
-                              <span className="font-mono text-[14px] font-semibold tracking-tight text-muted-foreground">
-                                LocalMCP
-                              </span>
-                            )}
-                          </div>
-                          <p className="truncate text-[13.5px] text-muted-foreground">
-                            {dCopy.about.tagline}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 font-mono text-[13px] text-muted-foreground">
-                            <span
-                              className="select-text"
-                              title={
-                                state.updateInfo?.baseVersion &&
-                                state.updateInfo.baseVersion !== state.updateInfo.currentVersion
-                                  ? `v${state.updateInfo.currentVersion}${dCopy.about.baseVersionPrefix}${state.updateInfo.baseVersion}`
-                                  : undefined
-                              }
-                            >
-                              v{state.updateInfo?.currentVersion || "0.2.5"} · {state.platform || "win32"} {state.arch || api?.arch || "x64"} · Apache-2.0
-                            </span>
-                            {state.updateInfo?.hasUpdate && (
-                              <span className="hg-accent-chip rounded-[2px] px-1.5 py-0.5 text-[13px] leading-none font-semibold">
-                                {dCopy.about.newVersionPrefix}{state.updateInfo.latestVersion}
-                              </span>
-                            )}
-                            {state.updateInfo?.hasUpdate &&
-                              (state.updateInfo.updateMode === "hot" ||
-                                state.updateInfo.updateMode === "full") && (
-                                <span
-                                  className={cn(
-                                    "rounded-[2px] border px-1.5 py-0.5 text-[13px] leading-none",
-                                    state.updateInfo.updateMode === "hot"
-                                      ? "border-[#dfb053]/50 bg-[#dfb053]/10 text-foreground"
-                                      : "border-border bg-muted/50 text-muted-foreground"
-                                  )}
-                                >
-                                  {(() => {
-                                    const sizeText = formatUpdateBadgeMb(state.updateInfo.expectedBytes);
-                                    if (state.updateInfo.updateMode === "hot") {
-                                      return sizeText
-                                        ? dCopy.about.updateModeHotWithSize.replace("{size}", sizeText)
-                                        : dCopy.about.updateModeHot;
-                                    }
-                                    return sizeText
-                                      ? dCopy.about.updateModeFullWithSize.replace("{size}", sizeText)
-                                      : dCopy.about.updateModeFull;
-                                  })()}
-                                </span>
-                              )}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        {state.updateInfo?.hasUpdate ||
-                        state.updateInfo?.needsFullInstaller ||
-                        state.updateInfo?.downloading ? (
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={Boolean(state.updateInfo?.downloading)}
-                            className="hg-accent-chip border border-foreground/15 font-semibold hover:opacity-90"
-                            onClick={async () => {
-                              try {
-                                const res = await api.invoke("installUpdate", {
-                                  forceFull: Boolean(
-                                    !state.updateInfo?.hasUpdate &&
-                                      state.updateInfo?.needsFullInstaller
-                                  ),
-                                });
-                                if (res?.inPlace) {
-                                  pushToast(dCopy.about.inPlaceUpdatedToast.replace("{ver}", res.version));
-                                } else if (res?.hotApplied) {
-                                  pushToast(dCopy.about.restartingToast);
-                                } else if (res?.launchedInstaller) {
-                                  pushToast(
-                                    res?.silent
-                                      ? dCopy.about.silentInstallingToast
-                                      : dCopy.about.autoInstallingToast
-                                  );
-                                } else {
-                                  pushToast(dCopy.about.openedInstallerToast);
-                                }
-                              } catch (err) {
-                                pushToast(err?.message || String(err), true);
-                              }
-                            }}
-                          >
-                            {state.updateInfo?.downloading ? (
-                              <RefreshCw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} animate-spin`} />
-                            ) : (
-                              <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                            )}
-                            <span>
-                              {state.updateInfo?.downloading
-                                ? state.updateInfo.retrying
-                                  ? `${dCopy.about.retryingPrefix}${state.updateInfo.downloadProgress || 0}%...`
-                                  : `${dCopy.about.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
-                                : state.updateInfo?.hasUpdate
-                                ? state.updateInfo?.readyToApply
-                                  ? dCopy.about.applyReadyBtn
-                                  : dCopy.about.updateNowBtn
-                                : dCopy.about.repairInstallerBtn}
-                            </span>
-                          </Button>
-                        ) : (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={Boolean(state.updateInfo?.checking)}
-                            onClick={async () => {
-                              const info = await api.invoke("checkUpdates");
-                              if (info?.error) {
-                                pushToast(info.error, true);
-                              } else if (info?.hasUpdate) {
-                                pushToast(dCopy.about.foundUpdateToast.replace("{ver}", info.latestVersion));
-                              } else {
-                                pushToast(dCopy.about.upToDateToast);
-                              }
-                            }}
-                          >
-                            <RefreshCw
-                              size={ICON_SIZE.sm}
-                              strokeWidth={ICON_STROKE}
-                              className={cn(ICON_CLS.sm, state.updateInfo?.checking && "animate-spin")}
-                            />
-                            <span>
-                              {state.updateInfo?.checking ? dCopy.about.checkingBtn : dCopy.about.checkBtn}
-                            </span>
-                          </Button>
-                        )}
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={async () => {
-                            const ver = state.updateInfo?.currentVersion || "0.2.5";
-                            const baseVer = state.updateInfo?.baseVersion;
-                            const verStr =
-                              baseVer && baseVer !== ver ? `v${ver} (base v${baseVer})` : `v${ver}`;
-                            const plat = state.platform || "unknown";
-                            const arch = state.arch || api?.arch || "unknown";
-                            const mode = state.mode || "unknown";
-                            const infoText = `LocalMCP ${verStr}\nPlatform: ${plat} ${arch}\nMode: ${mode}`;
-                            await api.invoke("copyText", { text: infoText });
-                            setCopiedInfoFlag(true);
-                            pushToast(dCopy.about.copiedInfoToast);
-                            setTimeout(() => setCopiedInfoFlag(false), 1600);
-                          }}
-                        >
-                          {copiedInfoFlag ? (
-                            <Check size={ICON_SIZE.sm} strokeWidth={ICON_STROKE_CHECK} className={ICON_CLS.sm} />
-                          ) : (
-                            <Copy size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                          )}
-                          <span>{copiedInfoFlag ? dCopy.about.copiedInfoBtn : dCopy.about.copyInfoBtn}</span>
-                        </Button>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col divide-y divide-border border-t border-border px-5">
-                      <div className="flex h-11 items-center justify-between">
-                        <span className="text-[14px] text-foreground">{dCopy.about.autoUpdateLabel}</span>
-                        <Switch
-                          checked={state.settings.autoUpdate !== false}
-                          onCheckedChange={(checked) => {
-                            void updateSetting({ autoUpdate: checked });
-                            pushToast(checked ? dCopy.about.autoUpdateOnToast : dCopy.about.autoUpdateOffToast);
-                          }}
-                        />
-                      </div>
-                      {state.updateInfo?.downloading && (
-                        <div className="flex flex-col gap-2 py-3">
-                          <div className="flex items-center justify-between gap-3 text-[13px]">
-                            <span className="font-mono text-foreground">
-                              {state.updateInfo.retrying
-                                ? dCopy.about.retryingStatus
-                                : dCopy.about.downloadingStatus}
-                            </span>
-                            <span className="font-mono text-muted-foreground tabular-nums">
-                              {Number(state.updateInfo.totalBytes) > 0
-                                ? `${state.updateInfo.downloadProgress || 0}% (${formatUpdateMbValue(
-                                    state.updateInfo.downloadedBytes
-                                  )} / ${formatUpdateMbValue(state.updateInfo.totalBytes)} MB)`
-                                : `${state.updateInfo.downloadProgress || 0}%`}
-                            </span>
-                          </div>
-                          <div className="h-1.5 w-full overflow-hidden rounded-[1px] bg-muted">
-                            <div
-                              className="h-full bg-[var(--hg-accent)] transition-[width] duration-150"
-                              style={{
-                                width: `${Math.max(0, Math.min(100, Number(state.updateInfo.downloadProgress) || 0))}%`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      )}
-                      {state.updateInfo?.needsFullInstaller && (
-                        <div className="py-3">
-                          <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                            {dCopy.about.needsFullHint}
-                          </div>
-                        </div>
-                      )}
-                      {localizedNotes.length > 0 && (
-                        <div className="py-3">
-                          <div
-                            className={cn(
-                              "border-l-2 pl-3 text-[13.5px] leading-relaxed text-muted-foreground",
-                              state.updateInfo?.hasUpdate && localizedNotes.length > 0
-                                ? "border-[var(--hg-accent)]"
-                                : "border-border"
-                            )}
-                          >
-                            <div className="mb-1 font-mono text-[13px] text-foreground/85">
-                              v{state.updateInfo?.hasUpdate
-                                ? state.updateInfo.latestVersion
-                                : state.updateInfo?.currentVersion}
-                            </div>
-                            {localizedNotes.map((line, i) => (
-                              <div key={i}>- {line}</div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Block 3: Links & Community */}
-                  <div className="hg-panel flex shrink-0 flex-col overflow-hidden rounded-[3px]">
-                    <div className="hg-hatch flex items-center justify-between gap-2 border-b border-border px-4 py-2">
-                      <div className="flex min-w-0 items-baseline gap-2">
-                        <span className="shrink-0 whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                          [ COMMUNITY ]
-                        </span>
-                        <span className="min-w-0 truncate whitespace-nowrap font-mono text-[13px] text-foreground/85">
-                          Tong Li (QuietPhoenix) · Apache-2.0
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {[
-                          {
-                            key: "github",
-                            label: "GitHub",
-                            url: "https://github.com/ssesweb/local-mcp",
-                            title: dCopy.about.githubRepoTitle,
-                            star: false,
-                          },
-                          {
-                            key: "star",
-                            label: "Star",
-                            url: "https://github.com/ssesweb/local-mcp",
-                            star: true,
-                          },
-                          {
-                            key: "blog",
-                            label: dCopy.about.blogBtn,
-                            url: "https://www.quietphoenix.top",
-                            star: false,
-                          },
-                          {
-                            key: "x",
-                            label: "X",
-                            url: AUTHOR_X_URL,
-                            star: false,
-                          },
-                        ].map((link) => (
-                          <Button
-                            key={link.key}
-                            type="button"
-                            variant="outline"
-                            size="xs"
-                            className="gap-1 px-2 text-muted-foreground hover:text-foreground"
-                            title={link.title}
-                            onClick={() => api.invoke("openExternalUrl", { url: link.url })}
-                          >
-                            {link.star && (
-                              <Star size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                            )}
-                            <span>{link.label}</span>
-                            <ArrowUpRight size={ICON_SIZE.xs} strokeWidth={ICON_STROKE} className={ICON_CLS.xs} />
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                    <div className="flex flex-col divide-y divide-border px-5">
-                      {[
-                        {
-                          key: "qq",
-                          label: dCopy.about.qqGroupLabel,
-                          value: AUTHOR_QQ_GROUP,
-                          scanLabel: dCopy.about.scanJoinBtn,
-                          onScan: () => {
-                            setCommunityQrTab("qq");
-                            setManualCommunityOpen(true);
-                          },
-                          copyText: AUTHOR_QQ_GROUP,
-                          copyToast: dCopy.about.copiedQqToast.replace("{val}", AUTHOR_QQ_GROUP),
-                        },
-                        {
-                          key: "wechatAuthor",
-                          label: dCopy.about.wechatLabel,
-                          value: AUTHOR_WECHAT,
-                          scanLabel: dCopy.about.scanWechatBtn,
-                          onScan: () => {
-                            setCommunityQrTab("wechatAuthor");
-                            setManualCommunityOpen(true);
-                          },
-                          copyText: AUTHOR_WECHAT,
-                          copyToast: dCopy.about.copiedWechatToast.replace("{val}", AUTHOR_WECHAT),
-                        },
-                        {
-                          key: "wechatGroup",
-                          label: dCopy.about.wechatGroupLabel,
-                          value: WECHAT_GROUP_NAME,
-                          scanLabel: dCopy.about.scanJoinBtn,
-                          onScan: () => {
-                            setWechatQrSourceIdx((idx) =>
-                              idx >= WECHAT_GROUP_QR_URLS.length ? 0 : idx
-                            );
-                            setCommunityQrTab("wechat");
-                            setManualCommunityOpen(true);
-                          },
-                          copyText: "",
-                          copyToast: "",
-                        },
-                        {
-                          key: "email",
-                          label: dCopy.about.emailLabel,
-                          value: getAuthorEmail(),
-                          scanLabel: "",
-                          onScan: null,
-                          copyText: getAuthorEmail(),
-                          copyToast: dCopy.about.copiedEmailToast,
-                        },
-                      ].map((row) => (
-                        <div
-                          key={row.key}
-                          className="grid h-11 grid-cols-[120px_minmax(0,1fr)_auto] items-center gap-3"
-                        >
-                          <span className="truncate text-[14px] text-foreground">{row.label}</span>
-                          <span className="min-w-0 truncate font-mono text-[13.5px] text-muted-foreground select-text">
-                            {row.value}
-                          </span>
-                          <div className="grid shrink-0 grid-cols-[76px_56px] items-center gap-1.5">
-                            {row.onScan ? (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className="w-full px-0"
-                                onClick={row.onScan}
-                              >
-                                {row.scanLabel}
-                              </Button>
-                            ) : (
-                              <span aria-hidden="true" />
-                            )}
-                            {row.copyText ? (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="xs"
-                                className="w-full px-0"
-                                onClick={async () => {
-                                  await api.invoke("copyText", { text: row.copyText });
-                                  pushToast(row.copyToast);
-                                }}
-                              >
-                                {dCopy.about.copyBtn}
-                              </Button>
-                            ) : (
-                              <span aria-hidden="true" />
-                            )}
-                          </div>
-                        </div>
-                      ))}
                     </div>
                   </div>
                 </section>
@@ -5691,7 +5708,7 @@ export default function App() {
                   <Button
                     type="button"
                     size="sm"
-                    className={`min-w-[116px] ${communityQrTab === "x" ? "gap-1" : ""}`}
+                    className={`min-w-[128px] ${communityQrTab === "x" ? "gap-1" : ""}`}
                     onClick={async () => {
                       if (communityQrTab === "x") {
                         await api.invoke("openExternalUrl", { url: AUTHOR_X_URL });

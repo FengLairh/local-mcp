@@ -1278,12 +1278,12 @@ test("multi-language copy, localized release notes, and release-asset readiness 
   assert.equal(resolveUiLocale("auto", "fr-FR"), "en");
   assert.equal(resolveUiLocale("ja", "zh-CN"), "ja");
 
-  assert.equal(getUiCopy("zh").desktop.nav.settings, "设置");
-  assert.equal(getUiCopy("zh").desktop.nav.about, "关于");
-  assert.equal(getUiCopy("en").desktop.nav.settings, "Settings");
-  assert.equal(getUiCopy("en").desktop.nav.about, "About");
-  assert.equal(getUiCopy("ja").desktop.nav.settings, "設定");
-  assert.equal(getUiCopy("ja").desktop.nav.about, "概要");
+  assert.equal(getUiCopy("zh").desktop.nav.settings, "通用设置");
+  assert.equal(getUiCopy("zh").desktop.nav.about, "更新 / 关于");
+  assert.equal(getUiCopy("en").desktop.nav.settings, "General");
+  assert.equal(getUiCopy("en").desktop.nav.about, "Update / About");
+  assert.equal(getUiCopy("ja").desktop.nav.settings, "一般設定");
+  assert.equal(getUiCopy("ja").desktop.nav.about, "更新 / 概要");
   assert.equal(getUiCopy("zh").desktop.settings.secDisplay, "界面与语言");
   assert.equal(getUiCopy("en").desktop.settings.secDisplay, "Display & Language");
   assert.equal(getUiCopy("ja").desktop.settings.secDisplay, "表示と言語");
@@ -1738,7 +1738,7 @@ test("RuntimeManager constructor safely cleans legacy hot-update junctions and d
     await manager.dispose();
   }
 
-  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 6 settings blocks + 2 about blocks carry shrink-0
+  // Verify App.jsx does not reference undefined uiLocale={uiLocale} and all 5 settings blocks + 3 about blocks carry shrink-0
   const appJsx = await readFile(path.join(root, "desktop", "renderer-src", "App.jsx"), "utf8");
   assert.equal(appJsx.includes("uiLocale={uiLocale}"), false);
   assert.equal(appJsx.includes("uiLocale={resolvedLang}"), true);
@@ -1747,13 +1747,13 @@ test("RuntimeManager constructor safely cleans legacy hot-update junctions and d
   assert.ok(configStart > 0 && aboutStart > configStart);
   const settingsSlice = appJsx.slice(configStart, aboutStart);
   const settingsPanels = settingsSlice.match(/className="hg-panel[^"]*"/g) || [];
-  assert.equal(settingsPanels.length, 6);
+  assert.equal(settingsPanels.length, 5);
   for (const panel of settingsPanels) {
     assert.ok(panel.includes("shrink-0"), `Settings panel missing shrink-0: ${panel}`);
   }
   const aboutSlice = appJsx.slice(aboutStart, appJsx.indexOf("</section>", aboutStart));
   const aboutPanels = aboutSlice.match(/className="hg-panel[^"]*"/g) || [];
-  assert.equal(aboutPanels.length, 2);
+  assert.equal(aboutPanels.length, 3);
   for (const panel of aboutPanels) {
     assert.ok(panel.includes("shrink-0"), `About panel missing shrink-0: ${panel}`);
   }
