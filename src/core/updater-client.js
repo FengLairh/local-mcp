@@ -6,9 +6,9 @@ import { computeSrcCodeHash } from "./config.js";
 import { invalidateDiscoveryCache } from "./context-discovery.js";
 
 const DEFAULT_UPDATE_SOURCES = [
-  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
-  "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
+  "https://raw.githubusercontent.com/ssesweb/local-mcp/main/version.json",
+  "https://cdn.jsdelivr.net/gh/ssesweb/local-mcp@main/version.json",
 ];
 
 function readJsonSafe(filePath) {
@@ -430,7 +430,7 @@ export async function invokeSelfUpdate(
     force = false,
     onToolsChanged = null,
     onMeshRefresh = null,
-    timeoutMs = 45000,
+    timeoutMs = 180000,
   } = {}
 ) {
   const resolvedAction = normalizeAction(action);

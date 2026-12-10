@@ -31,7 +31,44 @@ env:
   RELEASE_FORCE_PINNED_BINS: "1"
 
 jobs:
+  preflight:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
+    name: Verify Tag & Version Consistency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Assert git tag matches package.json and version.json
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          VJ_VER="$(node -p "require('./version.json').version")"
+          if [ "$PKG_VER" != "$VJ_VER" ]; then
+            echo "Version drift: package.json ($PKG_VER) != version.json ($VJ_VER)" >&2
+            exit 1
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            EXPECTED_TAG="v${PKG_VER}"
+            if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+              echo "Tag mismatch: pushed tag '${GITHUB_REF_NAME}' != expected '${EXPECTED_TAG}'" >&2
+              exit 1
+            fi
+          elif [ "${DRY_RUN}" = "false" ] && [ -n "${INPUT_TAG}" ]; then
+            EXPECTED_TAG="v${PKG_VER}"
+            if [ "${INPUT_TAG}" != "${EXPECTED_TAG}" ]; then
+              echo "Input tag mismatch: '${INPUT_TAG}' != expected '${EXPECTED_TAG}'" >&2
+              exit 1
+            fi
+          fi
+          echo "Preflight version consistency OK: v${PKG_VER}"
+
   pack-npm:
+    needs: [preflight]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Pack & Verify npm CLI
     runs-on: ubuntu-latest
@@ -48,12 +85,19 @@ jobs:
       - name: Prepare CLI package
         id: cli
         run: echo "dir=$(node scripts/pack-npm.js)" >> "$GITHUB_OUTPUT"
-      - name: Create verified CLI tarball
+      - name: Create & smoke-test verified CLI tarball
         working-directory: ${{ steps.cli.outputs.dir }}
         run: |
+          set -euo pipefail
           npm pack --dry-run
           mkdir -p "$GITHUB_WORKSPACE/npm-out"
           npm pack --pack-destination "$GITHUB_WORKSPACE/npm-out"
+          TGZ_FILE="$(ls "$GITHUB_WORKSPACE/npm-out"/*.tgz | head -n 1)"
+          TEST_PREFIX="$(mktemp -d)"
+          npm install --prefix "$TEST_PREFIX" --no-audit --no-fund "$TGZ_FILE"
+          "$TEST_PREFIX/node_modules/.bin/localmcp" --version
+          "$TEST_PREFIX/node_modules/.bin/localmcp" --help >/dev/null
+          rm -rf "$TEST_PREFIX"
       - name: Upload packed CLI tarball
         uses: actions/upload-artifact@v4
         with:
@@ -63,6 +107,7 @@ jobs:
           if-no-files-found: error
 
   build-windows:
+    needs: [preflight]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify Windows x64 (MSI & Portable)
     runs-on: windows-latest
@@ -172,6 +217,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    needs: [preflight]
     if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.aliases_only == true) }}
     name: Build & E2E-Verify macOS arm64 (DMG & ZIP)
     runs-on: macos-latest
@@ -310,8 +356,16 @@ jobs:
             | tr -d '\r' \
             | awk 'NF >= 2 && !seen[$2]++ { print $1 "  " $2 }' \
             | sort -k2 > publish-assets/SHA256SUMS.txt
-          rm -f publish-assets/SHA256SUMS-win.txt
+          rm -f publish-assets/SHA256SUMS-win.txt publish-assets/SHA256SUMS-mac.txt
           cat publish-assets/SHA256SUMS.txt
+
+          (
+            cd publish-assets
+            sha256sum -c SHA256SUMS.txt
+            for f in LocalMCP-*; do
+              grep -Eq "^[0-9a-f]{64}  ${f}$" SHA256SUMS.txt || { echo "Missing checksum entry for $f" >&2; exit 1; }
+            done
+          )
 
           node scripts/format-release-notes.mjs \
             --tag "$TAG_NAME" \

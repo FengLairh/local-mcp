@@ -23,9 +23,14 @@ const {
 } = require("./frp-helper.cjs");
 const {
   cleanupLegacyHotUpdateArtifacts,
+  compareSemver: compareSemverStrict,
   computeRuntimeAbi,
+  evaluateRolloutGate,
   isLegacyProgramFilesInstall,
+  isUpdateBlockedByCircuit,
+  recordUpdateApplyFailure,
   safeRemoveDirSync,
+  validateSafeDataDir,
 } = require("./hot-updater.cjs");
 const {
   detectHardwareProfile,
@@ -372,6 +377,13 @@ class RuntimeManager extends EventEmitter {
     this.mode = options.mode || "dev";
     this.updateSources = Array.isArray(options.updateSources) && options.updateSources.length > 0 ? options.updateSources : UPDATE_SOURCES;
     this.allowLoopbackPatchForTests = Boolean(options.allowLoopbackPatchForTests);
+    this.updateBucketSeed =
+      String(options.updateBucketSeed || "").trim() ||
+      crypto
+        .createHash("sha256")
+        .update(`${this.dataDir}|${os.hostname()}`)
+        .digest("hex")
+        .slice(0, 16);
     this.downloadRetryDelaysMs = Array.isArray(options.downloadRetryDelaysMs)
       ? options.downloadRetryDelaysMs
       : [1000, 2000, 4000, 6000, 8000];
@@ -397,6 +409,11 @@ class RuntimeManager extends EventEmitter {
       sha256Map: {},
       stagedInstallerPath: "",
       verifiedSha256: "",
+      killSwitch: false,
+      rolloutAllowed: true,
+      rolloutReason: "",
+      circuitBlocked: false,
+      circuitReason: "",
       checking: false,
       downloading: false,
       retrying: false,
@@ -586,10 +603,27 @@ class RuntimeManager extends EventEmitter {
     try {
       const cached = JSON.parse(fs.readFileSync(this.updateCachePath, "utf8"));
       if (!cached || typeof cached !== "object") return;
-      const latestVersion = String(cached.latestVersion || this.appVersion).trim() || this.appVersion;
-      const hasUpdate = compareSemver(latestVersion, this.appVersion) > 0;
+      const rawLatest = String(cached.latestVersion || this.appVersion).trim() || this.appVersion;
+      const killSwitch = Boolean(cached.killSwitch);
+      const blockedVersions = Array.isArray(cached.blockedVersions) ? cached.blockedVersions : [];
+      const rolloutGate = evaluateRolloutGate({
+        targetVersion: rawLatest,
+        rolloutPercent: cached.rolloutPercent,
+        killSwitch,
+        blockedVersions,
+        bucketSeed: this.updateBucketSeed,
+        isManual: false,
+      });
+      const circuit = isUpdateBlockedByCircuit(this.dataDir, rawLatest);
+      const versionAllowed = !killSwitch && !blockedVersions.includes(rawLatest);
+      const hasUpdate = versionAllowed && compareSemver(rawLatest, this.appVersion) > 0;
+      const latestVersion = hasUpdate ? rawLatest : this.appVersion;
       const downloadUrl = String(cached.downloadUrl || "");
-      const readyToApply = hasUpdate && this.hasVerifiedFullInstaller(latestVersion, downloadUrl);
+      const readyToApply =
+        hasUpdate &&
+        rolloutGate.allowed &&
+        !circuit.blocked &&
+        this.hasVerifiedFullInstaller(latestVersion, downloadUrl, cached.sha256Map);
       const notesI18n = {};
       if (cached.notesI18n && typeof cached.notesI18n === "object") {
         for (const k of ["zh", "en", "ja"]) {
@@ -601,7 +635,7 @@ class RuntimeManager extends EventEmitter {
       this.updateInfo = {
         ...this.updateInfo,
         currentVersion: this.appVersion,
-        latestVersion: hasUpdate ? latestVersion : this.appVersion,
+        latestVersion,
         hasUpdate,
         readyToApply,
         updateMode: hasUpdate ? "full" : "",
@@ -612,6 +646,11 @@ class RuntimeManager extends EventEmitter {
         downloadUrl,
         checksumsUrl: String(cached.checksumsUrl || ""),
         sha256Map: cached.sha256Map && typeof cached.sha256Map === "object" ? cached.sha256Map : {},
+        killSwitch,
+        rolloutAllowed: rolloutGate.allowed,
+        rolloutReason: rolloutGate.reason,
+        circuitBlocked: Boolean(circuit.blocked),
+        circuitReason: circuit.reason || "",
         checkedAt: String(cached.checkedAt || ""),
       };
     } catch {}
@@ -633,6 +672,7 @@ class RuntimeManager extends EventEmitter {
         downloadUrl: this.updateInfo.downloadUrl || "",
         checksumsUrl: this.updateInfo.checksumsUrl || "",
         sha256Map: this.updateInfo.sha256Map || {},
+        killSwitch: Boolean(this.updateInfo.killSwitch),
         checkedAt: this.updateInfo.checkedAt || "",
         error: this.updateInfo.error || "",
         autoUpdate: this.settings.autoUpdate !== false,
@@ -684,7 +724,7 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  hasVerifiedFullInstaller(targetVer, downloadUrl) {
+  hasVerifiedFullInstaller(targetVer, downloadUrl, sha256Map = this.updateInfo?.sha256Map) {
     try {
       const rawUrl = String(downloadUrl || "").trim();
       if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return false;
@@ -695,12 +735,18 @@ class RuntimeManager extends EventEmitter {
       if (!fs.existsSync(destPath) || !fs.existsSync(verifiedPath)) return false;
       const meta = JSON.parse(fs.readFileSync(verifiedPath, "utf8"));
       const st = fs.statSync(destPath);
+      const actualMetaSha = String(meta?.sha256 || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(actualMetaSha)) return false;
+      if (meta.expectedShaVerified !== true) return false;
+      const mapExpected = String(sha256Map?.[baseName] || "").trim().toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(mapExpected) && actualMetaSha !== mapExpected) {
+        return false;
+      }
       return Boolean(
         meta &&
           meta.version === targetVer &&
           meta.url === rawUrl &&
-          Number(meta.bytes) === st.size &&
-          /^[0-9a-f]{64}$/i.test(String(meta.sha256 || ""))
+          Number(meta.bytes) === st.size
       );
     } catch {
       return false;
@@ -709,9 +755,12 @@ class RuntimeManager extends EventEmitter {
 
   pickPlatformDownloadUrl(downloads, fallbackPage) {
     if (!downloads || typeof downloads !== "object") return fallbackPage;
-    if (process.platform === "darwin") return downloads.macZip || downloads.macDmg || fallbackPage;
-    if (this.mode === "portable") return downloads.winPortable || downloads.winSetup || fallbackPage;
-    return downloads.winSetup || downloads.winPortable || fallbackPage;
+    if (process.platform === "darwin") {
+      if (process.arch !== "arm64") return fallbackPage;
+      return downloads.macZip || downloads.macDmg || fallbackPage;
+    }
+    if (this.mode === "portable") return downloads.winPortable || fallbackPage;
+    return downloads.winSetup || fallbackPage;
   }
 
   async fetchSingleUpdateSource(url) {
@@ -740,9 +789,19 @@ class RuntimeManager extends EventEmitter {
       let expectedBytes = 0;
       let hasManifestDownloads = false;
       let sourceKind = "manifest";
+      let killSwitch = false;
+      let rolloutPercent = 100;
+      let blockedVersions = [];
 
       if (data?.version) {
         latestVersion = String(data.version).replace(/^v/i, "").trim();
+        killSwitch = Boolean(data.killSwitch || data.autoUpdateHalted);
+        if (data.rolloutPercent !== undefined && data.rolloutPercent !== null && data.rolloutPercent !== "") {
+          rolloutPercent = Number(data.rolloutPercent);
+        }
+        if (Array.isArray(data.blockedVersions)) {
+          blockedVersions = data.blockedVersions.map((v) => String(v || "").replace(/^v/i, "").trim()).filter(Boolean);
+        }
         if (data.notesI18n && typeof data.notesI18n === "object") {
           for (const k of ["zh", "en", "ja"]) {
             if (Array.isArray(data.notesI18n[k]) && data.notesI18n[k].length > 0) {
@@ -815,6 +874,9 @@ class RuntimeManager extends EventEmitter {
         expectedBytes,
         hasManifestDownloads,
         sourceKind,
+        killSwitch,
+        rolloutPercent,
+        blockedVersions,
       };
     } finally {
       clearTimeout(timer);
@@ -824,7 +886,7 @@ class RuntimeManager extends EventEmitter {
   async verifyReleaseAssetsPublished(cand) {
     if (!cand || cand.sourceKind === "github_release") return true;
     const probeUrl = cand.downloadUrl;
-    if (!probeUrl || probeUrl === cand.releasePage) return true;
+    if (!probeUrl || probeUrl === cand.releasePage) return false;
     try {
       const res = await fetch(probeUrl, {
         method: "HEAD",
@@ -832,9 +894,9 @@ class RuntimeManager extends EventEmitter {
         signal: AbortSignal.timeout(4000),
         headers: { "User-Agent": `LocalMCP/${this.appVersion}` },
       });
-      return res.status !== 404;
+      return Boolean(res.ok);
     } catch {
-      return true;
+      return false;
     }
   }
 
@@ -856,7 +918,10 @@ class RuntimeManager extends EventEmitter {
       valid.push(item.value);
     }
 
-    // Group by version so version.json notesI18n enriches github_release of the same version
+    const globalKillSwitch = valid.some((v) => Boolean(v.killSwitch));
+    const globalBlocked = Array.from(new Set(valid.flatMap((v) => (Array.isArray(v.blockedVersions) ? v.blockedVersions : []))));
+
+    // Group by version so version.json notesI18n enriches github_release of the same version without wiping sha256Map
     const byVersion = new Map();
     for (const cand of valid) {
       const prev = byVersion.get(cand.latestVersion);
@@ -864,11 +929,21 @@ class RuntimeManager extends EventEmitter {
         byVersion.set(cand.latestVersion, { ...cand });
         continue;
       }
+      const mergedShaMap = { ...(prev.sha256Map || {}), ...(cand.sha256Map || {}) };
       byVersion.set(cand.latestVersion, {
         ...prev,
         ...(cand.hasManifestDownloads ? cand : {}),
+        sha256Map: mergedShaMap,
+        checksumsUrl: cand.checksumsUrl || prev.checksumsUrl || "",
+        expectedBytes: Number(cand.expectedBytes) || Number(prev.expectedBytes) || 0,
         notes: cand.notes?.length ? cand.notes : prev.notes,
         notesI18n: Object.keys(cand.notesI18n || {}).length ? cand.notesI18n : prev.notesI18n,
+        killSwitch: Boolean(prev.killSwitch || cand.killSwitch),
+        rolloutPercent:
+          cand.sourceKind === "manifest" && cand.rolloutPercent !== undefined
+            ? cand.rolloutPercent
+            : prev.rolloutPercent,
+        blockedVersions: Array.from(new Set([...(prev.blockedVersions || []), ...(cand.blockedVersions || [])])),
         sourceKind: prev.sourceKind === "github_release" || cand.sourceKind === "github_release" ? "github_release" : prev.sourceKind,
       });
     }
@@ -876,6 +951,9 @@ class RuntimeManager extends EventEmitter {
     const sorted = Array.from(byVersion.values()).sort((a, b) => compareSemver(b.latestVersion, a.latestVersion));
     let best = null;
     for (const cand of sorted) {
+      if (globalKillSwitch || cand.killSwitch || globalBlocked.includes(cand.latestVersion)) {
+        continue;
+      }
       if (compareSemver(cand.latestVersion, this.appVersion) > 0) {
         const published = await this.verifyReleaseAssetsPublished(cand);
         if (!published) continue;
@@ -884,12 +962,50 @@ class RuntimeManager extends EventEmitter {
       break;
     }
     if (!best && sorted.length > 0) {
-      best = sorted[sorted.length - 1];
+      best = sorted.find((c) => compareSemver(c.latestVersion, this.appVersion) <= 0) || null;
+    }
+
+    if (globalKillSwitch) {
+      this.updateInfo = {
+        ...this.updateInfo,
+        currentVersion: this.appVersion,
+        latestVersion: this.appVersion,
+        hasUpdate: false,
+        readyToApply: false,
+        updateMode: "",
+        expectedBytes: 0,
+        stagedInstallerPath: "",
+        verifiedSha256: "",
+        killSwitch: true,
+        rolloutAllowed: false,
+        rolloutReason: "kill_switch_active",
+        checking: false,
+        downloading: false,
+        retrying: false,
+        checkedAt: new Date().toISOString(),
+        error: "",
+      };
+      this.saveCachedUpdateState();
+      this.emitState();
+      return this.updateInfo;
     }
 
     if (best) {
       const hasUpdate = compareSemver(best.latestVersion, this.appVersion) > 0;
-      const readyToApply = hasUpdate && this.hasVerifiedFullInstaller(best.latestVersion, best.downloadUrl);
+      const rolloutGate = evaluateRolloutGate({
+        targetVersion: best.latestVersion,
+        rolloutPercent: best.rolloutPercent,
+        killSwitch: best.killSwitch,
+        blockedVersions: [...globalBlocked, ...(best.blockedVersions || [])],
+        bucketSeed: this.updateBucketSeed,
+        isManual: false,
+      });
+      const circuit = hasUpdate ? isUpdateBlockedByCircuit(this.dataDir, best.latestVersion) : { blocked: false, reason: "" };
+      const readyToApply =
+        hasUpdate &&
+        rolloutGate.allowed &&
+        !circuit.blocked &&
+        this.hasVerifiedFullInstaller(best.latestVersion, best.downloadUrl, best.sha256Map);
       let updateMode = "";
       let expectedBytes = 0;
       if (hasUpdate) {
@@ -900,7 +1016,7 @@ class RuntimeManager extends EventEmitter {
       this.updateInfo = {
         ...this.updateInfo,
         currentVersion: this.appVersion,
-        latestVersion: best.latestVersion,
+        latestVersion: hasUpdate ? best.latestVersion : this.appVersion,
         hasUpdate,
         readyToApply,
         updateMode,
@@ -911,6 +1027,13 @@ class RuntimeManager extends EventEmitter {
         downloadUrl: best.downloadUrl,
         checksumsUrl: best.checksumsUrl || "",
         sha256Map: best.sha256Map || {},
+        stagedInstallerPath: readyToApply ? this.updateInfo.stagedInstallerPath : "",
+        verifiedSha256: readyToApply ? this.updateInfo.verifiedSha256 : "",
+        killSwitch: false,
+        rolloutAllowed: rolloutGate.allowed,
+        rolloutReason: rolloutGate.reason,
+        circuitBlocked: Boolean(circuit.blocked),
+        circuitReason: circuit.reason || "",
         checking: false,
         downloading: false,
         retrying: false,
@@ -924,6 +1047,7 @@ class RuntimeManager extends EventEmitter {
 
     this.updateInfo = {
       ...this.updateInfo,
+      ...(valid.length > 0 ? { hasUpdate: false, readyToApply: false, latestVersion: this.appVersion, stagedInstallerPath: "" } : {}),
       checking: false,
       checkedAt: new Date().toISOString(),
       error: silent ? "" : `检查失败: ${lastErr || "网络不可达"}`,
@@ -1063,10 +1187,10 @@ class RuntimeManager extends EventEmitter {
         const isOutdatedVersion = Boolean(fileVer && compareSemver(fileVer, this.appVersion) <= 0);
         const isExpired = ageMs > maxAgeMs;
         const isOrphanMeta = isMeta && !entryNames.has(`${baseName}.part`);
-        const isFinishedUnversionedOrNonPart =
-          !isPart && !isMeta && (!fileVer || path.resolve(dir) !== path.resolve(this.downloadsDir));
+        const isFinishedUnversionedOrWrongDir =
+          !isPart && !isMeta && (!fileVer && path.resolve(dir) !== path.resolve(this.downloadsDir));
 
-        if (isOutdatedVersion || isExpired || isOrphanMeta || isFinishedUnversionedOrNonPart) {
+        if (isOutdatedVersion || isExpired || isOrphanMeta || isFinishedUnversionedOrWrongDir) {
           try {
             fs.rmSync(fullPath, { force: true });
             removed.push(fullPath);
@@ -1149,11 +1273,31 @@ class RuntimeManager extends EventEmitter {
     if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
       await this.checkForUpdates({ silent });
     }
-    if (!this.updateInfo.hasUpdate) {
+    if (!this.updateInfo.hasUpdate || this.updateInfo.killSwitch) {
       return { mode: "none" };
     }
-    const prep = await this.downloadAndPrepareUpdate();
-    return { mode: "full", prep };
+    if (silent && !force) {
+      if (this.updateInfo.rolloutAllowed === false) {
+        return { mode: "skipped", reason: this.updateInfo.rolloutReason || "outside_rollout_cohort" };
+      }
+      const circuit = isUpdateBlockedByCircuit(this.dataDir, this.updateInfo.latestVersion);
+      if (circuit.blocked) {
+        return { mode: "skipped", reason: circuit.reason || "circuit_blocked" };
+      }
+    }
+    try {
+      const prep = await this.downloadAndPrepareUpdate();
+      return { mode: "full", prep };
+    } catch (err) {
+      if (silent && !force && this.updateInfo.latestVersion) {
+        recordUpdateApplyFailure(
+          this.dataDir,
+          this.updateInfo.latestVersion,
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+      throw err;
+    }
   }
 
   async downloadAndPrepareUpdate() {
@@ -1162,6 +1306,9 @@ class RuntimeManager extends EventEmitter {
     }
     if (!this.updateInfo.downloadUrl) {
       await this.checkForUpdates({ silent: false });
+    }
+    if (this.updateInfo.killSwitch) {
+      throw new Error("远程更新通道已临时暂停（killSwitch）");
     }
     const rawUrl = String(this.updateInfo.downloadUrl || "").trim();
     const trustedHostRe = this.getTrustedReleaseHostRegex();
@@ -1174,6 +1321,21 @@ class RuntimeManager extends EventEmitter {
     const ext = path.extname(baseName).toLowerCase();
     if (![".exe", ".dmg", ".zip", ".msi"].includes(ext)) {
       throw new Error("当前更新链接为网页地址，请在浏览器打开下载");
+    }
+    if (process.platform === "darwin") {
+      if (process.arch !== "arm64") {
+        throw new Error("当前 macOS 架构不支持自动更新，请前往下载页手动获取对应版本");
+      }
+      if (ext !== ".zip" && ext !== ".dmg") {
+        throw new Error("macOS 更新包格式不匹配，已拒绝下载");
+      }
+    } else if (process.platform === "win32") {
+      if (this.mode === "portable" && ext !== ".zip") {
+        throw new Error("便携版仅支持 portable ZIP 更新包，已拒绝下载安装版");
+      }
+      if (this.mode === "installed" && ext === ".zip") {
+        throw new Error("安装版仅支持 MSI/EXE 安装包，已拒绝下载便携 ZIP");
+      }
     }
 
     fs.mkdirSync(this.downloadsDir, { recursive: true });
@@ -1227,7 +1389,14 @@ class RuntimeManager extends EventEmitter {
       if (destSize > 0 && knownTotal > 0 && destSize === knownTotal) {
         const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
         const actualSha = await this.computeFileSha256(destPath);
-        if (expectedSha && actualSha !== expectedSha) {
+        if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
+          fs.rmSync(destPath, { force: true });
+          fs.rmSync(verifiedPath, { force: true });
+          fs.rmSync(partPath, { force: true });
+          fs.rmSync(metaPath, { force: true });
+          throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝复用未校验安装包");
+        }
+        if (actualSha !== expectedSha) {
           fs.rmSync(destPath, { force: true });
           fs.rmSync(verifiedPath, { force: true });
           fs.rmSync(partPath, { force: true });
@@ -1243,6 +1412,7 @@ class RuntimeManager extends EventEmitter {
                 url: rawUrl,
                 bytes: destSize,
                 sha256: actualSha,
+                expectedShaVerified: true,
                 verifiedAt: new Date().toISOString(),
               }),
               "utf8"
@@ -1524,7 +1694,12 @@ class RuntimeManager extends EventEmitter {
 
       const actualSha = await this.computeFileSha256(destPath);
       const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
-      if (expectedSha && actualSha !== expectedSha) {
+      if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
+        fs.rmSync(destPath, { force: true });
+        fs.rmSync(verifiedPath, { force: true });
+        throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝应用未校验安装包");
+      }
+      if (actualSha !== expectedSha) {
         fs.rmSync(destPath, { force: true });
         fs.rmSync(verifiedPath, { force: true });
         throw new Error(
@@ -1540,6 +1715,7 @@ class RuntimeManager extends EventEmitter {
             url: rawUrl,
             bytes: finalSize,
             sha256: actualSha,
+            expectedShaVerified: true,
             verifiedAt: new Date().toISOString(),
           }),
           "utf8"
@@ -2467,6 +2643,12 @@ class RuntimeManager extends EventEmitter {
     if (this.mode === "dev") {
       throw new Error("当前运行在源码开发目录，不支持应用内卸载，请手动清理开发目录。");
     }
+    if (purgeAllData) {
+      const safeData = validateSafeDataDir(this.dataDir, { homedir });
+      if (!safeData.ok) {
+        throw new Error(`数据目录未通过安全校验，已拦截清除操作 (${safeData.reason})。`);
+      }
+    }
     this.cancelCloudflareAuth();
     if (this.phase !== "idle" || this.backendChild || this.tunnelChild) {
       await this.stopSession();
@@ -3367,6 +3549,21 @@ class RuntimeManager extends EventEmitter {
         return;
       }
 
+      if (info.killSwitch) {
+        reply(true, {
+          ok: false,
+          updated: false,
+          blocked: true,
+          reason: "kill_switch_active",
+          mode: "desktop-ipc",
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          upgradeInfo,
+          message: "远端更新通道当前处于安全熔断状态（killSwitch），已阻止自动更新。",
+        });
+        return;
+      }
+
       if (!msg.force) {
         if (this.hasLocalCodeChanges(msg.mcpRuntime)) {
           reply(true, {
@@ -3397,6 +3594,22 @@ class RuntimeManager extends EventEmitter {
             upgradeInfo,
             message:
               "当前已禁用自动更新（autoUpdate=false）。为防止意外覆盖本地配置或改动，未直接执行升级；如确认要应用远端更新，请传入 force=true 调用 action='apply'。",
+          });
+          return;
+        }
+        const circuit = isUpdateBlockedByCircuit(this.dataDir, info.latestVersion);
+        if (circuit.blocked) {
+          reply(true, {
+            ok: false,
+            updated: false,
+            blocked: true,
+            requiresForce: true,
+            reason: circuit.reason || "circuit_blocked",
+            mode: "desktop-ipc",
+            ...upgradeInfo,
+            mcpRuntime: msg.mcpRuntime || null,
+            upgradeInfo,
+            message: `版本 v${info.latestVersion} 近期升级多次失败已触发退避熔断（${circuit.reason}）；如确需重试请传入 force=true。`,
           });
           return;
         }

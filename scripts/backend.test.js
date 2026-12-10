@@ -1366,6 +1366,11 @@ test("multi-language copy, localized release notes, and release-asset readiness 
       res.end(JSON.stringify({ version: "98.0.0" }));
       return;
     }
+    if (req.url === "/ready-98-setup.exe" || req.url === "/ready-98-mac.zip") {
+      res.writeHead(200, { "content-length": "1024" });
+      res.end();
+      return;
+    }
     res.writeHead(404).end();
   });
   await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
@@ -2277,8 +2282,12 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   t.after(() => probeManager.dispose());
   const currentAbi = probeManager.getRuntimeAbi();
 
+  const payloadSha = createHash("sha256").update(payload).digest("hex");
+  const resumeAssetName = process.platform === "darwin" ? "LocalMCP-99.2.0-mac-arm64.zip" : "LocalMCP-99.2.0-win-x64.msi";
+  const resumeExt = process.platform === "darwin" ? ".zip" : ".msi";
+
   const srv = createHttpServer((req, res) => {
-    if (req.url === "/LocalMCP-99.2.0-win-x64.msi") {
+    if (req.url === `/${resumeAssetName}`) {
       if (req.method === "HEAD") {
         res.writeHead(200, {
           "content-length": String(payload.length),
@@ -2328,6 +2337,12 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
       return;
     }
 
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${payloadSha}  ${resumeAssetName}\n`);
+      return;
+    }
+
     if (req.url === "/full-version.json") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
@@ -2367,18 +2382,20 @@ test("update downloader resumes via HTTP Range 206 after disconnects, prunes sta
   assert.equal(fullUpd.updateMode, "full");
   assert.equal(fullUpd.expectedBytes, 155189248);
 
-  // 3. downloadAndPrepareUpdate resumes across two disconnects via HTTP Range 206
+  // 3. downloadAndPrepareUpdate resumes across two disconnects via HTTP Range 206 and verifies SHA-256 fail-closed
   const sawRetrying = [];
   probeManager.on("state", (snap) => {
     if (snap?.updateInfo?.retrying) sawRetrying.push(snap.updateInfo.downloadedBytes);
   });
-  probeManager.updateInfo.downloadUrl = srvOrigin + "/LocalMCP-99.2.0-win-x64.msi";
+  probeManager.updateInfo.downloadUrl = `${srvOrigin}/${resumeAssetName}`;
+  probeManager.updateInfo.checksumsUrl = `${srvOrigin}/SHA256SUMS.txt`;
   probeManager.updateInfo.updateMode = "full";
   probeManager.updateInfo.expectedBytes = payload.length;
 
   const dlRes = await probeManager.downloadAndPrepareUpdate();
   assert.equal(dlRes.ok, true);
-  assert.equal(dlRes.ext, ".msi");
+  assert.equal(dlRes.ext, resumeExt);
+  assert.equal(dlRes.sha256, payloadSha);
   assert.equal(path.dirname(dlRes.installerPath), probeManager.downloadsDir);
   assert.equal(getCount, 3);
   assert.equal(observedRanges[0], "");
@@ -2827,7 +2844,10 @@ test("Windows portable updater script preserves data and portable.flag, and macO
   const outDir = await temporary(t);
   const psScript = hotUpdater.buildWindowsPortableUpdateScript();
   assert.ok(psScript.includes("portable.flag"));
-  assert.ok(psScript.includes("ZipFile]::ExtractToDirectory"));
+  assert.ok(psScript.includes("ZipFile]::OpenRead"));
+  assert.ok(psScript.includes("Zip Slip"));
+  assert.ok(psScript.includes("Invoke-SmokeTestExe"));
+  assert.ok(psScript.includes("LOCAL_MCP_SMOKE_DATA_DIR"));
   assert.ok(psScript.includes("__MCP_UPD_INSTALL_DIR"));
   const zipPath = path.join(outDir, "LocalMCP-0.2.5-win-x64-portable.zip");
   const installDir = path.join(outDir, "LocalMCP-Portable");
@@ -11315,6 +11335,437 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   const mdHtml = renderMarkdown("```python\ndef hi():\n    return 1\n```");
   assert.match(mdHtml, /<span class="sh-kw">def<\/span>/);
   assert.match(mdHtml, /<span class="sh-num">1<\/span>/);
+});
+
+function buildRawTestZipBuffer(entries) {
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const item of entries) {
+    const nameBuf = Buffer.from(item.name, "utf8");
+    const dataBuf = Buffer.isBuffer(item.data) ? item.data : Buffer.from(String(item.data || ""), "utf8");
+    const crc = crc32(dataBuf);
+    const localHdr = Buffer.alloc(30);
+    localHdr.writeUInt32LE(0x04034b50, 0);
+    localHdr.writeUInt16LE(20, 4);
+    localHdr.writeUInt16LE(0x0800, 6);
+    localHdr.writeUInt16LE(0, 8);
+    localHdr.writeUInt32LE(crc, 14);
+    localHdr.writeUInt32LE(dataBuf.length, 18);
+    localHdr.writeUInt32LE(dataBuf.length, 22);
+    localHdr.writeUInt16LE(nameBuf.length, 26);
+    locals.push(localHdr, nameBuf, dataBuf);
+
+    const cenHdr = Buffer.alloc(46);
+    cenHdr.writeUInt32LE(0x02014b50, 0);
+    cenHdr.writeUInt16LE(0x031e, 4);
+    cenHdr.writeUInt16LE(20, 6);
+    cenHdr.writeUInt16LE(0x0800, 8);
+    cenHdr.writeUInt16LE(0, 10);
+    cenHdr.writeUInt32LE(crc, 16);
+    cenHdr.writeUInt32LE(dataBuf.length, 20);
+    cenHdr.writeUInt32LE(dataBuf.length, 24);
+    cenHdr.writeUInt16LE(nameBuf.length, 28);
+    cenHdr.writeUInt32LE(item.externalAttributes || 0, 38);
+    cenHdr.writeUInt32LE(offset, 42);
+    centrals.push(cenHdr, nameBuf);
+    offset += localHdr.length + nameBuf.length + dataBuf.length;
+  }
+  const centralBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, centralBuf, eocd]);
+}
+
+test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, rollout/killSwitch/circuit, and LKG rollback", async t => {
+  const dir = await temporary(t);
+  const { verifyBinaryHeader } = await import("../desktop/build/release-bins.cjs").then((m) => m.default || m);
+
+  // 1. Path guards block roots, shallow paths, user Downloads/Desktop/AppData, and symlink dirs
+  const fakeHome = path.join(dir, "Users", "alice");
+  const fakeDownloads = path.join(fakeHome, "Downloads");
+  const fakeDesktop = path.join(fakeHome, "Desktop");
+  const fakeAppData = path.join(fakeHome, "AppData", "Roaming");
+  await mkdir(fakeDownloads, { recursive: true });
+  await mkdir(fakeDesktop, { recursive: true });
+  await mkdir(fakeAppData, { recursive: true });
+
+  assert.equal(hotUpdater.isProtectedSystemOrUserRoot("C:\\", { platform: "win32", homedir: fakeHome }), true);
+  assert.equal(hotUpdater.isProtectedSystemOrUserRoot("/", { platform: "darwin", homedir: "/Users/alice" }), true);
+  assert.equal(hotUpdater.isProtectedSystemOrUserRoot("/Applications", { platform: "darwin", homedir: "/Users/alice" }), true);
+  assert.equal(hotUpdater.isProtectedSystemOrUserRoot(fakeDownloads, { platform: "win32", homedir: fakeHome }), true);
+  assert.equal(hotUpdater.isProtectedSystemOrUserRoot(fakeDesktop, { platform: "win32", homedir: fakeHome }), true);
+  assert.equal(hotUpdater.isProtectedSystemOrUserRoot(fakeAppData, { platform: "win32", homedir: fakeHome }), true);
+
+  assert.equal(
+    hotUpdater.validateSafeInstallDir(fakeDownloads, { expectedMode: "portable", platform: "win32", homedir: fakeHome }).ok,
+    false
+  );
+  const badPortableDir = path.join(dir, "RandomUserProject");
+  await mkdir(badPortableDir, { recursive: true });
+  assert.equal(
+    hotUpdater.validateSafeInstallDir(badPortableDir, {
+      expectedMode: "portable",
+      requireExistingMarkers: true,
+      platform: "win32",
+      homedir: fakeHome,
+    }).ok,
+    false
+  );
+  const goodPortableDir = path.join(dir, "Apps", "LocalMCP-Portable");
+  await mkdir(path.join(goodPortableDir, "resources", "app"), { recursive: true });
+  await writeFile(path.join(goodPortableDir, "portable.flag"), "portable=1\n");
+  await writeFile(path.join(goodPortableDir, "LocalMCP.exe"), "MZ");
+  await writeFile(path.join(goodPortableDir, "resources", "app", "package.json"), "{}");
+  assert.equal(
+    hotUpdater.validateSafeInstallDir(goodPortableDir, {
+      expectedMode: "portable",
+      requireExistingMarkers: true,
+      platform: "win32",
+      homedir: fakeHome,
+    }).ok,
+    true
+  );
+
+  assert.equal(hotUpdater.validateSafeDataDir(fakeAppData, { platform: "win32", homedir: fakeHome }).ok, false);
+  assert.equal(hotUpdater.validateSafeDataDir(path.join(dir, "MyRepo"), { platform: "win32", homedir: fakeHome }).ok, false);
+  assert.equal(
+    hotUpdater.validateSafeDataDir(path.join(fakeAppData, "local-mcp"), { platform: "win32", homedir: fakeHome }).ok,
+    true
+  );
+  assert.equal(hotUpdater.validateSafeMacAppBundle("/Applications", { homedir: "/Users/alice" }).ok, false);
+  assert.equal(hotUpdater.validateSafeMacAppBundle("/Applications/LocalMCP.app", { homedir: "/Users/alice" }).ok, true);
+
+  assert.throws(
+    () =>
+      hotUpdater.launchWindowsPortableUpdater({
+        zipPath: path.join(dir, "u.zip"),
+        installDir: fakeDownloads,
+        env: { USERPROFILE: fakeHome },
+        spawnFn: () => ({ unref() {} }),
+        tmpDir: dir,
+      }),
+    /unsafe portable installDir/i
+  );
+  assert.throws(
+    () =>
+      hotUpdater.launchWindowsUninstallScript({
+        installDir: goodPortableDir,
+        dataDir: fakeAppData,
+        purgeAllData: true,
+        env: { USERPROFILE: fakeHome, APPDATA: fakeAppData },
+        spawnFn: () => ({ unref() {} }),
+        tmpDir: dir,
+      }),
+    /unsafe uninstall dataDir/i
+  );
+  assert.throws(
+    () =>
+      hotUpdater.launchMacUninstallScript({
+        appBundlePath: "/Applications",
+        dataDir: "/Users/alice",
+        purgeAllData: true,
+        spawnFn: () => ({ unref() {} }),
+        tmpDir: dir,
+      }),
+    /unsafe macOS uninstall appBundlePath/i
+  );
+
+  // 2. Zip Slip & absolute/drive entry validation
+  const stageRoot = path.join(dir, "stage");
+  assert.equal(hotUpdater.validateArchiveEntryPath("../../evil.txt", stageRoot).ok, false);
+  assert.equal(hotUpdater.validateArchiveEntryPath("sub/../../evil.txt", stageRoot).ok, false);
+  assert.equal(hotUpdater.validateArchiveEntryPath("/etc/passwd", stageRoot).ok, false);
+  assert.equal(hotUpdater.validateArchiveEntryPath("C:\\Windows\\system.ini", stageRoot).ok, false);
+  assert.equal(hotUpdater.validateArchiveEntryPath("a\0b.txt", stageRoot).ok, false);
+  assert.equal(hotUpdater.validateArchiveEntryPath("LocalMCP/resources/app/package.json", stageRoot).ok, true);
+
+  // 3. Fail-closed SHA-256 verification, sha256Map preservation across sources, rollout & killSwitch, circuit breaker
+  const payload = Buffer.alloc(64 * 1024, 0x5a);
+  const validSha = createHash("sha256").update(payload).digest("hex");
+  const platAsset = process.platform === "darwin" ? "LocalMCP-8.8.8-mac-arm64.zip" : "LocalMCP-8.8.8-win-x64.msi";
+  let mode = "no_sums";
+  let srvOrigin = "";
+  const srv = createHttpServer((req, res) => {
+    if (req.url === "/gh-release") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tag_name: "v8.8.8",
+          html_url: srvOrigin + "/release",
+          body: "- release note",
+          assets: [
+            {
+              name: platAsset,
+              browser_download_url: `${srvOrigin}/${platAsset}`,
+              size: payload.length,
+              digest: `sha256:${validSha}`,
+            },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.url === "/manifest.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "8.8.8",
+          ...(mode === "kill_switch" ? { killSwitch: true } : {}),
+          ...(mode === "rollout_zero" ? { rolloutPercent: 0 } : {}),
+          ...(mode === "blocked_ver" ? { blockedVersions: ["8.8.8"] } : {}),
+          notesI18n: { zh: ["中文"], en: ["EN"], ja: ["JA"] },
+          releasePage: srvOrigin + "/release",
+          downloads: {
+            winSetup: `${srvOrigin}/LocalMCP-8.8.8-win-x64.msi`,
+            macZip: `${srvOrigin}/LocalMCP-8.8.8-mac-arm64.zip`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === `/${platAsset}`) {
+      if (req.method === "HEAD") {
+        res.writeHead(200, { "content-length": String(payload.length) }).end();
+        return;
+      }
+      res.writeHead(200, { "content-length": String(payload.length) }).end(payload);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    srv.close();
+  });
+  srvOrigin = `http://127.0.0.1:${srv.address().port}`;
+
+  const failClosedDir = path.join(dir, "fail-closed-data");
+  const mgrNoSums = new RuntimeManager(root, {
+    dataDir: failClosedDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [srvOrigin + "/manifest.json"],
+    allowLoopbackPatchForTests: true,
+  });
+  t.after(() => mgrNoSums.dispose());
+  await mgrNoSums.checkForUpdates({ silent: false });
+  await assert.rejects(() => mgrNoSums.downloadAndPrepareUpdate(), /SHA-256/);
+  assert.equal(existsSync(path.join(mgrNoSums.downloadsDir, platAsset)), false);
+
+  // When GitHub release + manifest.json merge, sha256Map from gh-release must NOT be wiped by manifest.json
+  mgrNoSums.updateSources = [srvOrigin + "/gh-release", srvOrigin + "/manifest.json"];
+  const mergedUpd = await mgrNoSums.checkForUpdates({ silent: false });
+  assert.equal(mergedUpd.sha256Map[platAsset], validSha);
+  const dlOk = await mgrNoSums.downloadAndPrepareUpdate();
+  assert.equal(dlOk.sha256, validSha);
+
+  // Stale .verified.json lacking expectedShaVerified: true must be rejected by hasVerifiedFullInstaller
+  const verifiedJsonPath = path.join(mgrNoSums.downloadsDir, `${platAsset}.verified.json`);
+  const parsedV = JSON.parse(await readFile(verifiedJsonPath, "utf8"));
+  delete parsedV.expectedShaVerified;
+  await writeFile(verifiedJsonPath, JSON.stringify(parsedV), "utf8");
+  assert.equal(mgrNoSums.hasVerifiedFullInstaller("8.8.8", `${srvOrigin}/${platAsset}`, mergedUpd.sha256Map), false);
+
+  // Kill Switch & rollout & circuit breaker gates
+  mode = "kill_switch";
+  const killed = await mgrNoSums.checkForUpdates({ silent: false });
+  assert.equal(killed.killSwitch, true);
+  assert.equal(killed.hasUpdate, false);
+  assert.equal(killed.readyToApply, false);
+
+  mode = "rollout_zero";
+  const zeroRoll = await mgrNoSums.checkForUpdates({ silent: false });
+  assert.equal(zeroRoll.hasUpdate, true);
+  assert.equal(zeroRoll.rolloutAllowed, false);
+  const skippedRoll = await mgrNoSums.prepareFullUpdateIfCompatible({ silent: true });
+  assert.equal(skippedRoll.mode, "skipped");
+
+  mode = "blocked_ver";
+  const blockedVer = await mgrNoSums.checkForUpdates({ silent: false });
+  assert.equal(blockedVer.hasUpdate, false);
+
+  // Circuit breaker backoff & 3-strike open
+  const circuitDir = path.join(dir, "circuit-data");
+  assert.equal(hotUpdater.isUpdateBlockedByCircuit(circuitDir, "9.0.0").blocked, false);
+  const f1 = hotUpdater.recordUpdateApplyFailure(circuitDir, "9.0.0", "err1", { nowMs: 1_000_000 });
+  assert.equal(f1.circuitOpen, false);
+  assert.equal(hotUpdater.isUpdateBlockedByCircuit(circuitDir, "9.0.0", { nowMs: 1_001_000 }).blocked, true);
+  hotUpdater.recordUpdateApplyFailure(circuitDir, "9.0.0", "err2", { nowMs: 2_000_000 });
+  const f3 = hotUpdater.recordUpdateApplyFailure(circuitDir, "9.0.0", "err3", { nowMs: 3_000_000 });
+  assert.equal(f3.circuitOpen, true);
+  assert.equal(hotUpdater.isUpdateBlockedByCircuit(circuitDir, "9.0.0", { nowMs: 9_999_999_999 }).circuitOpen, true);
+  hotUpdater.recordUpdateApplySuccess(circuitDir, "9.0.0");
+  assert.equal(hotUpdater.isUpdateBlockedByCircuit(circuitDir, "9.0.0").blocked, false);
+
+  // Binary format header validator rejects junk/HTML payloads and accepts PE x64
+  const badBin = path.join(dir, "bad.exe");
+  await writeFile(badBin, "<html>502 Bad Gateway</html>");
+  assert.equal(verifyBinaryHeader(badBin, "win32", "x64"), false);
+  const peHeader = Buffer.alloc(128, 0);
+  peHeader[0] = 0x4d;
+  peHeader[1] = 0x5a;
+  peHeader.writeUInt32LE(64, 0x3c);
+  peHeader.write("PE\0\0", 64, "ascii");
+  peHeader.writeUInt16LE(0x8664, 68);
+  const goodPe = path.join(dir, "good.exe");
+  await writeFile(goodPe, peHeader);
+  assert.equal(verifyBinaryHeader(goodPe, "win32", "x64"), true);
+  assert.equal(verifyBinaryHeader(goodPe, "win32", "arm64"), false);
+
+  // 4. Windows fault-injection tests: AST check, Zip Slip rejection, Junction safety, & LKG rollback simulation
+  if (process.platform === "win32") {
+    const astCmd = "$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:F,[ref]$null,[ref]$e);if($e.Count -gt 0){$e|ForEach-Object{Write-Error ($_.Message)};exit 1}";
+    for (const [name, src] of [
+      ["winSilent", hotUpdater.buildWindowsSilentUpdateScript()],
+      ["winPortable", hotUpdater.buildWindowsPortableUpdateScript()],
+      ["winUninstall", hotUpdater.buildWindowsUninstallScript()],
+    ]) {
+      const f = path.join(dir, `ast-${name}.ps1`);
+      await writeFile(f, "\uFEFF" + src + "\r\n", "utf8");
+      execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", astCmd], {
+        env: { ...process.env, F: f },
+      });
+    }
+
+    // Fault-injection A: Real PowerShell Zip Slip detection blocks ../../evil.txt
+    const zipSlipFile = path.join(dir, "slip.zip");
+    const escapeSentinel = path.join(dir, "escaped-sentinel.txt");
+    await writeFile(
+      zipSlipFile,
+      buildRawTestZipBuffer([
+        { name: "../../escaped-sentinel.txt", data: "PWNED" },
+        { name: "LocalMCP.exe", data: "MZ" },
+      ])
+    );
+    const slipStage = path.join(dir, "slip-stage");
+    const slipScript = [
+      "$ErrorActionPreference = 'Stop'",
+      "Add-Type -AssemblyName System.IO.Compression.FileSystem",
+      `$stageDir = '${slipStage.replace(/'/g, "''")}'`,
+      `$zipPath = '${zipSlipFile.replace(/'/g, "''")}'`,
+      "New-Item -ItemType Directory -Force -Path $stageDir | Out-Null",
+      "$stagePrefix = [System.IO.Path]::GetFullPath($stageDir).TrimEnd('\\') + '\\'",
+      "$zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)",
+      "try {",
+      "  foreach ($entry in $zip.Entries) {",
+      "    $rawName = [string]$entry.FullName",
+      "    if ($rawName.Contains('..') -or $rawName.StartsWith('/') -or $rawName.StartsWith('\\') -or ($rawName -match '^[A-Za-z]:')) { throw \"ZIP_SLIP_BLOCKED:$rawName\" }",
+      "    $destFile = [System.IO.Path]::GetFullPath((Join-Path $stageDir ($rawName.Replace('/', '\\').TrimStart('\\'))))",
+      "    if (-not $destFile.StartsWith($stagePrefix, [StringComparison]::OrdinalIgnoreCase)) { throw \"ZIP_SLIP_BLOCKED:$rawName\" }",
+      "  }",
+      "} finally { $zip.Dispose() }",
+    ].join("\r\n");
+    const slipPs1 = path.join(dir, "slip-check.ps1");
+    await writeFile(slipPs1, "\uFEFF" + slipScript + "\r\n", "utf8");
+    assert.throws(
+      () => execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", slipPs1], { stdio: "pipe" }),
+      /ZIP_SLIP_BLOCKED/
+    );
+    assert.equal(existsSync(escapeSentinel), false);
+
+    // Fault-injection B: win-uninstall-cleanup.ps1 Remove-SafeDirectoryTree preserves junction targets
+    const jTarget = path.join(dir, "junction-target");
+    const jDataRoot = path.join(dir, "fake-appdata", "local-mcp");
+    const jHotDir = path.join(jDataRoot, ".mcp-artifacts", "hot-update", "v0.1.0");
+    await mkdir(jTarget, { recursive: true });
+    await writeFile(path.join(jTarget, "important.txt"), "MUST_SURVIVE", "utf8");
+    await mkdir(jHotDir, { recursive: true });
+    await symlink(jTarget, path.join(jHotDir, "node_modules"), "junction");
+
+    const cleanupSrc = await readFile(path.join(root, "desktop", "win-uninstall-cleanup.ps1"), "utf8");
+    const funcExtract = cleanupSrc.slice(
+      cleanupSrc.indexOf("function Remove-ReparseDir"),
+      cleanupSrc.indexOf("$appData = [Environment]")
+    );
+    const jTestPs1 = path.join(dir, "jtest.ps1");
+    await writeFile(
+      jTestPs1,
+      "\uFEFF" +
+        funcExtract +
+        `\r\nRemove-SafeDirectoryTree -TargetPath '${path.join(jDataRoot, ".mcp-artifacts", "hot-update").replace(/'/g, "''")}' -ExpectedParent '${jDataRoot.replace(/'/g, "''")}'\r\n`,
+      "utf8"
+    );
+    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", jTestPs1]);
+    assert.equal(existsSync(path.join(jDataRoot, ".mcp-artifacts", "hot-update")), false);
+    assert.equal(await readFile(path.join(jTarget, "important.txt"), "utf8"), "MUST_SURVIVE");
+
+    // Fault-injection C: Portable LKG rollback restores working app when staged LocalMCP.exe fails --smoke-test
+    const portDir = path.join(dir, "InstalledPortable", "LocalMCP");
+    await mkdir(path.join(portDir, "resources", "app", "desktop"), { recursive: true });
+    await mkdir(path.join(portDir, "data", ".mcp-artifacts"), { recursive: true });
+    await writeFile(path.join(portDir, "portable.flag"), "portable=1\n");
+    await writeFile(path.join(portDir, "resources", "app", "package.json"), JSON.stringify({ version: "0.2.6" }));
+    await writeFile(path.join(portDir, "resources", "app", "desktop", "main.cjs"), "// LKG");
+    await writeFile(path.join(portDir, "data", "user-note.txt"), "KEEP_USER_DATA");
+    await writeFile(path.join(portDir, "LocalMCP.exe"), "LKG_BINARY_CONTENT");
+    const badZipPath = path.join(dir, "bad-portable.zip");
+    const nodeExeBytes = await readFile(process.execPath);
+    await writeFile(
+      badZipPath,
+      buildRawTestZipBuffer([
+        { name: "LocalMCP.exe", data: nodeExeBytes },
+        { name: "portable.flag", data: "portable=1\n" },
+        { name: "resources/app/package.json", data: '{"version":"9.9.9"}' },
+        { name: "resources/app/desktop/main.cjs", data: "throw new Error('broken');" },
+      ])
+    );
+    const portUpdPs1 = path.join(dir, "run-port-lkg.ps1");
+    await writeFile(portUpdPs1, "\uFEFF" + hotUpdater.buildWindowsPortableUpdateScript() + "\r\n", "utf8");
+    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", portUpdPs1], {
+      env: {
+        ...process.env,
+        __MCP_UPD_PID: "0",
+        __MCP_UPD_ZIP: badZipPath,
+        __MCP_UPD_INSTALL_DIR: portDir,
+        __MCP_UPD_VERSION: "9.9.9",
+        __MCP_UPD_ARGS_JSON: "[]",
+        __MCP_UPD_SKIP_RELAUNCH: "1",
+      },
+    });
+    assert.equal(await readFile(path.join(portDir, "LocalMCP.exe"), "utf8"), "LKG_BINARY_CONTENT");
+    assert.equal(await readFile(path.join(portDir, "data", "user-note.txt"), "utf8"), "KEEP_USER_DATA");
+    const circAfterLkg = hotUpdater.readUpdateCircuitState(path.join(portDir, "data"));
+    assert.equal(circAfterLkg.versions["9.0.0"]?.failedAttempts || 0, 0);
+    assert.equal(circAfterLkg.versions["9.9.9"]?.failedAttempts, 1);
+
+    // Fault-injection D: Portable updater refuses to wipe a directory missing portable.flag (e.g., flat Downloads extraction)
+    const unsafeUserDir = path.join(dir, "FlatUserFolder", "ExtractedHere");
+    await mkdir(path.join(unsafeUserDir, "resources", "app"), { recursive: true });
+    await writeFile(path.join(unsafeUserDir, "LocalMCP.exe"), "EXE");
+    await writeFile(path.join(unsafeUserDir, "resources", "app", "package.json"), "{}");
+    await writeFile(path.join(unsafeUserDir, "important-tax-return.pdf"), "USER_PERSONAL_FILE");
+    await writeFile(badZipPath, buildRawTestZipBuffer([{ name: "LocalMCP.exe", data: nodeExeBytes }]));
+    await writeFile(portUpdPs1, "\uFEFF" + hotUpdater.buildWindowsPortableUpdateScript() + "\r\n", "utf8");
+    execFileSync("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-File", portUpdPs1], {
+      env: {
+        ...process.env,
+        __MCP_UPD_PID: "0",
+        __MCP_UPD_ZIP: badZipPath,
+        __MCP_UPD_INSTALL_DIR: unsafeUserDir,
+        __MCP_UPD_VERSION: "9.9.10",
+        __MCP_UPD_ARGS_JSON: "[]",
+        __MCP_UPD_SKIP_RELAUNCH: "1",
+      },
+    });
+    assert.equal(await readFile(path.join(unsafeUserDir, "important-tax-return.pdf"), "utf8"), "USER_PERSONAL_FILE");
+  }
 });
 
 

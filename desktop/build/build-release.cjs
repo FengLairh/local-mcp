@@ -37,7 +37,7 @@ const WIX_UNINSTALL_SEQUENCE_ITEM =
   '<Custom Action="cleanupOnUninstall" After="InstallInitialize"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>';
 
 const WIX_CLOSE_APP_CUSTOM_ACTION =
-  '<CustomAction Id="closeRunningApp" Directory="TARGETDIR" ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;Get-Process LocalMCP,cloudflared,frpc,cua-driver -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 600&quot;" Execute="immediate" Impersonate="yes" Return="ignore"/>';
+  '<CustomAction Id="closeRunningApp" Directory="APPLICATIONFOLDER" ExeCommand="powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;$raw=&apos;[APPLICATIONFOLDER]&apos;.Trim(); if(-not $raw -or $raw -match &apos;^\[.*\]$&apos;){$la=[Environment]::GetFolderPath(&apos;LocalApplicationData&apos;); if($la){$raw=Join-Path $la &apos;Programs\LocalMCP&apos;}}; if($raw){$d=$raw.TrimEnd(&apos;\&apos;).ToLowerInvariant()+&apos;\&apos;; foreach($n in @(&apos;LocalMCP&apos;,&apos;cloudflared&apos;,&apos;frpc&apos;,&apos;Everything&apos;,&apos;cua-driver&apos;,&apos;node&apos;)){Get-Process -Name $n -ErrorAction SilentlyContinue|ForEach-Object{$p=&apos;&apos;;try{$p=[string]$_.Path}catch{};if($p -and $p.ToLowerInvariant().StartsWith($d)){Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue}}}}; Start-Sleep -Milliseconds 600&quot;" Execute="immediate" Impersonate="yes" Return="ignore"/>';
 
 const WIX_CLOSE_APP_SEQUENCE_ITEM =
   '<Custom Action="closeRunningApp" Before="InstallValidate">1</Custom>';

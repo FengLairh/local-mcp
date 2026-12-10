@@ -54,12 +54,14 @@ const {
   cleanupLegacyHotUpdateArtifacts,
   cleanupLegacyNsisUserInstall,
   cleanupLegacyProgramFilesInstall,
+  compareSemver,
   consumePostUpdateMarker,
   consumeReconnectMarker,
   ejectMountedLocalMcpDmgs,
   healWindowsInstalledShortcuts,
   isRunningFromMacDmgVolume,
   isSafeIdleWindow,
+  isUpdateBlockedByCircuit,
   launchMacAppRelaunch,
   launchMacDmgMoveToApplications,
   launchMacSilentInstaller,
@@ -67,6 +69,10 @@ const {
   launchWindowsPortableUpdater,
   launchWindowsSilentInstaller,
   launchWindowsUninstallScript,
+  markBootHealthy,
+  recordBootAttempt,
+  recordUpdateApplyFailure,
+  recordUpdateApplySuccess,
   resolveMacAppBundlePath,
   resolveMacDmgVolumePath,
   writePostUpdateMarker,
@@ -98,9 +104,22 @@ const IS_HOT_RELAUNCH = process.argv.includes("--hot-relaunch");
 const IS_RECONNECT_ONCE = process.argv.includes("--reconnect-once");
 const IS_SHOW_WINDOW = process.argv.includes("--show-window");
 
-// Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp).
+// Fix userData to a pure-ASCII, space-free directory (%APPDATA%\local-mcp / ~/Library/Application Support/local-mcp),
+// and isolate --smoke-test into a disposable temp folder so smoke runs never collide with a live desktop instance.
 app.setName(APP_DISPLAY_NAME);
-const FIXED_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
+const DEFAULT_USER_DATA_DIR = path.join(app.getPath("appData"), "local-mcp");
+let SMOKE_EPHEMERAL_DIR = "";
+let FIXED_USER_DATA_DIR = DEFAULT_USER_DATA_DIR;
+if (IS_SMOKE_TEST) {
+  const customSmokeDir = String(process.env.LOCAL_MCP_SMOKE_DATA_DIR || "").trim();
+  if (customSmokeDir) {
+    FIXED_USER_DATA_DIR = path.resolve(customSmokeDir);
+    fs.mkdirSync(FIXED_USER_DATA_DIR, { recursive: true });
+  } else {
+    SMOKE_EPHEMERAL_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-smoke-"));
+    FIXED_USER_DATA_DIR = SMOKE_EPHEMERAL_DIR;
+  }
+}
 app.setPath("userData", FIXED_USER_DATA_DIR);
 const STARTUP_PERF = applyChromiumStartupSwitches(app, { userDataDir: FIXED_USER_DATA_DIR });
 if (process.platform === "win32") {
@@ -109,7 +128,7 @@ if (process.platform === "win32") {
 
 function resolveRuntimePaths() {
   let migrationResult = null;
-  if (!IS_PORTABLE_MODE && !IS_DEV_REPO) {
+  if (!IS_PORTABLE_MODE && !IS_DEV_REPO && !IS_SMOKE_TEST) {
     try {
       migrationResult = migrateLegacyUserData({
         appDataDir: app.getPath("appData"),
@@ -120,7 +139,9 @@ function resolveRuntimePaths() {
     }
   }
 
-  const dataDir = IS_PORTABLE_MODE
+  const dataDir = IS_SMOKE_TEST
+    ? FIXED_USER_DATA_DIR
+    : IS_PORTABLE_MODE
     ? path.join(EXE_DIR, "data")
     : IS_DEV_REPO
     ? APP_DIR
@@ -142,27 +163,42 @@ function resolveRuntimePaths() {
 }
 
 let activeRuntimeForErrors = null;
+let bootCompleted = false;
+function handleStartupFatalError(kind, detail) {
+  activeRuntimeForErrors?.writeAppLog("error", `${kind}: ${detail}`);
+  if (!bootCompleted && !IS_SMOKE_TEST) {
+    try {
+      const dataDir = activeRuntimeForErrors?.dataDir || FIXED_USER_DATA_DIR;
+      const ver = activeRuntimeForErrors?.appVersion || "";
+      recordUpdateApplyFailure(dataDir, ver, `${kind}: ${String(detail).slice(0, 120)}`);
+    } catch {}
+    try {
+      app.releaseSingleInstanceLock();
+    } catch {}
+    app.exit(1);
+  }
+}
 process.on("uncaughtException", (err) => {
   const code = err && err.code ? String(err.code) : "";
   const msg = err && err.message ? String(err.message) : String(err);
   if (msg === "aborted" || code === "ECONNRESET" || code === "EPIPE") {
     return;
   }
-  activeRuntimeForErrors?.writeAppLog("error", `uncaughtException: ${err?.stack || msg}`);
+  handleStartupFatalError("uncaughtException", err?.stack || msg);
 });
 process.on("unhandledRejection", (reason) => {
   const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
   if (msg === "aborted" || msg.includes("AbortError")) {
     return;
   }
-  activeRuntimeForErrors?.writeAppLog("error", `unhandledRejection: ${msg}`);
+  handleStartupFatalError("unhandledRejection", msg);
 });
 
 let gotSingleInstanceLock = IS_SMOKE_TEST ? true : app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock && IS_HOT_RELAUNCH) {
   const waitBuf = new Int32Array(new SharedArrayBuffer(4));
-  for (let i = 0; i < 20 && !gotSingleInstanceLock; i += 1) {
-    Atomics.wait(waitBuf, 0, 0, 150);
+  for (let i = 0; i < 60 && !gotSingleInstanceLock; i += 1) {
+    Atomics.wait(waitBuf, 0, 0, 200);
     gotSingleInstanceLock = app.requestSingleInstanceLock();
   }
 }
@@ -433,6 +469,11 @@ class McpDesktopApplication {
     } catch {}
     this.registerIpcHandlers();
     this.bindRuntimeEvents();
+    if (!IS_SMOKE_TEST) {
+      recordBootAttempt(this.runtimePaths.dataDir, this.runtime.appVersion, {
+        isHotRelaunch: IS_HOT_RELAUNCH,
+      });
+    }
     const postUpdate = consumePostUpdateMarker(this.runtimePaths.dataDir);
     const forceVisible =
       IS_SHOW_WINDOW ||
@@ -446,6 +487,7 @@ class McpDesktopApplication {
       app.dock?.hide();
     }
     this.createTray();
+    bootCompleted = true;
     if (IS_DEV_REPO) {
       this.watchRendererFiles();
     }
@@ -461,6 +503,13 @@ class McpDesktopApplication {
     await this.runtime.initialize();
     this.updateTray(this.runtime.getSnapshot());
     if (!IS_SMOKE_TEST) {
+      const healthyTimer = setTimeout(() => {
+        if (!this.quitting) {
+          markBootHealthy(this.runtimePaths.dataDir, this.runtime.appVersion);
+          recordUpdateApplySuccess(this.runtimePaths.dataDir, this.runtime.appVersion);
+        }
+      }, 15_000);
+      healthyTimer.unref?.();
       if (this.runtimePaths.mode === "installed") {
         if (this.runtime.settings.launchAtStartup) {
           this.applyAutoLaunchSetting(true, this.runtime.settings.silentStartup);
@@ -504,17 +553,29 @@ class McpDesktopApplication {
         void this.runtime.startSession();
       }
       if (postUpdate) {
-        const ver = this.runtime.appVersion || postUpdate.targetVersion || "";
-        const copy = this.getTrayCopy(this.runtime.getSnapshot());
-        const notice = copy?.desktop?.updateSystemNotice || {
-          completedTitle: "已更新至 v{ver}",
-          completedBody: "应用已自动重启，点击通知打开主窗口。",
-        };
-        this.showSystemNotice({
-          title: String(notice.completedTitle || "").replace(/\{ver\}/g, ver),
-          body: String(notice.completedBody || "").replace(/\{ver\}/g, ver),
-          onClick: () => this.showMainWindow(),
-        });
+        const expectedVer = String(postUpdate.targetVersion || "").trim();
+        const curVer = String(this.runtime.appVersion || "").trim();
+        const versionApplied = !expectedVer || (curVer && compareSemver(curVer, expectedVer) >= 0);
+        if (versionApplied) {
+          const ver = curVer || expectedVer;
+          recordUpdateApplySuccess(this.runtimePaths.dataDir, ver);
+          const copy = this.getTrayCopy(this.runtime.getSnapshot());
+          const notice = copy?.desktop?.updateSystemNotice || {
+            completedTitle: "已更新至 v{ver}",
+            completedBody: "应用已自动重启，点击通知打开主窗口。",
+          };
+          this.showSystemNotice({
+            title: String(notice.completedTitle || "").replace(/\{ver\}/g, ver),
+            body: String(notice.completedBody || "").replace(/\{ver\}/g, ver),
+            onClick: () => this.showMainWindow(),
+          });
+        } else {
+          this.runtime.writeAppLog(
+            "warn",
+            `Update to v${expectedVer} did not take effect (still running v${curVer}); recording circuit backoff`
+          );
+          recordUpdateApplyFailure(this.runtimePaths.dataDir, expectedVer, "post_update_version_mismatch");
+        }
       }
       this.syncAutoUpdateTimers({ runInitial: true });
     }
@@ -543,6 +604,11 @@ class McpDesktopApplication {
         this.closeCfAuthOverlay();
         this.rendererWatcher?.close?.();
         await this.runtime.dispose();
+        if (SMOKE_EPHEMERAL_DIR) {
+          try {
+            fs.rmSync(SMOKE_EPHEMERAL_DIR, { recursive: true, force: true });
+          } catch {}
+        }
         app.exit(0);
       }, 900);
     }
@@ -1133,10 +1199,10 @@ class McpDesktopApplication {
 
   buildCliRepairCommand() {
     if (process.platform === "darwin") {
-      return 'curl -fSL "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-mac-arm64.zip" -o /tmp/LocalMCP.zip && rm -rf /tmp/LocalMCP-fix && ditto -x -k /tmp/LocalMCP.zip /tmp/LocalMCP-fix && rm -rf /Applications/LocalMCP.app "/Applications/本地智控.app" && mv /tmp/LocalMCP-fix/*.app /Applications/LocalMCP.app && xattr -cr /Applications/LocalMCP.app && open -a /Applications/LocalMCP.app';
+      return "curl -fsSL https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.sh | bash";
     }
     if (process.platform === "win32") {
-      return '$f="$env:TEMP\\LocalMCP-latest.msi"; Invoke-WebRequest "https://github.com/ssesweb/local-mcp/releases/latest/download/LocalMCP-win-x64.msi" -OutFile $f; Start-Process msiexec -ArgumentList "/i `"$f`" /passive"';
+      return "irm https://raw.githubusercontent.com/ssesweb/local-mcp/main/scripts/install.ps1 | iex";
     }
     return "npx -y localmcp-cli@latest --ui";
   }
@@ -1616,15 +1682,30 @@ async function doOpenDir(){
     const targetVersion = String(
       prepared?.version || this.runtime.updateInfo?.latestVersion || ""
     ).trim();
-    const relaunchArgs = ["--hot-relaunch", forceSilent ? "--silent" : "--show-window"];
-    if (this.runtime.phase === "connected") {
-      relaunchArgs.push("--reconnect-once");
-      writeReconnectMarker(this.runtimePaths.dataDir);
+    if (!prepared?.installerPath || !fs.existsSync(prepared.installerPath)) {
+      throw new Error("未找到已校验的安装包文件");
     }
-    writePostUpdateMarker(this.runtimePaths.dataDir, {
-      targetVersion,
-      showWindow: !forceSilent,
-    });
+    const baseName = path.basename(prepared.installerPath);
+    const expectedSha = await this.runtime.resolveExpectedSha256(baseName, this.runtime.updateInfo);
+    const actualSha = await this.runtime.computeFileSha256(prepared.installerPath);
+    if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha) || actualSha !== expectedSha) {
+      throw new Error("安装包二次 SHA-256 校验未通过，已中止应用更新");
+    }
+
+    const relaunchArgs = ["--hot-relaunch", forceSilent ? "--silent" : "--show-window"];
+    const markConnected = this.runtime.phase === "connected";
+    if (markConnected) {
+      relaunchArgs.push("--reconnect-once");
+    }
+    const prepareMarkers = () => {
+      if (markConnected) {
+        writeReconnectMarker(this.runtimePaths.dataDir);
+      }
+      writePostUpdateMarker(this.runtimePaths.dataDir, {
+        targetVersion,
+        showWindow: !forceSilent,
+      });
+    };
     const notifyUpdateStart = () => {
       if (!targetVersion) return;
       const copy = this.getTrayCopy(this.runtime.getSnapshot());
@@ -1644,11 +1725,14 @@ async function doOpenDir(){
       (prepared.ext === ".exe" || prepared.ext === ".msi") &&
       this.runtimePaths.mode === "installed"
     ) {
+      prepareMarkers();
       notifyUpdateStart();
       launchWindowsSilentInstaller({
         installerPath: prepared.installerPath,
         currentPid: process.pid,
         relaunchArgs,
+        targetVersion,
+        dataDir: this.runtimePaths.dataDir,
       });
       setTimeout(() => {
         this.quitting = true;
@@ -1662,12 +1746,14 @@ async function doOpenDir(){
       prepared.ext === ".zip" &&
       this.runtimePaths.mode === "portable"
     ) {
+      prepareMarkers();
       notifyUpdateStart();
       launchWindowsPortableUpdater({
         zipPath: prepared.installerPath,
         currentPid: process.pid,
         installDir: EXE_DIR,
         relaunchArgs,
+        targetVersion,
       });
       setTimeout(() => {
         this.quitting = true;
@@ -1685,12 +1771,15 @@ async function doOpenDir(){
     if (process.platform === "darwin" && prepared.ext === ".zip") {
       const appBundlePath = resolveMacAppBundlePath(process.execPath);
       if (appBundlePath) {
+        prepareMarkers();
         notifyUpdateStart();
         launchMacSilentInstaller({
           zipPath: prepared.installerPath,
           currentPid: process.pid,
           appBundlePath,
           relaunchArgs,
+          targetVersion,
+          dataDir: this.runtimePaths.dataDir,
         });
         setTimeout(() => {
           this.quitting = true;
@@ -1745,6 +1834,9 @@ async function doOpenDir(){
         const info = await this.runtime.checkForUpdates({ silent: true });
         if (
           info?.hasUpdate &&
+          !info.killSwitch &&
+          info.rolloutAllowed !== false &&
+          !info.circuitBlocked &&
           this.runtime.settings.autoUpdate !== false &&
           !this.runtime.hasLocalCodeChanges() &&
           !info.readyToApply
@@ -1781,7 +1873,10 @@ async function doOpenDir(){
         ) {
           return;
         }
-        if (!this.runtime.updateInfo?.readyToApply) return;
+        const upd = this.runtime.updateInfo;
+        if (!upd?.readyToApply || upd.killSwitch || upd.rolloutAllowed === false) return;
+        const circuit = isUpdateBlockedByCircuit(this.runtimePaths.dataDir, upd.latestVersion);
+        if (circuit.blocked) return;
         const isWindowActive = Boolean(
           this.win && !this.win.isDestroyed() && this.win.isVisible() && this.win.isFocused()
         );
@@ -1794,10 +1889,12 @@ async function doOpenDir(){
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
           this.runtime.writeAppLog(
             "info",
-            `Auto-applying verified full update v${this.runtime.updateInfo.latestVersion} during idle window`
+            `Auto-applying verified full update v${upd.latestVersion} during idle window`
           );
           void this.launchPreparedFullUpdate({ forceSilent: !wasVisible }).catch((err) => {
-            this.runtime.writeAppLog("error", `Auto full-update failed: ${err?.message || err}`);
+            const msg = err?.message || String(err);
+            recordUpdateApplyFailure(this.runtimePaths.dataDir, upd.latestVersion, msg);
+            this.runtime.writeAppLog("error", `Auto full-update failed: ${msg}`);
           });
         }
       }, 3 * 60 * 1000);
@@ -2064,6 +2161,7 @@ async function doOpenDir(){
               currentPid: process.pid,
               installDir: EXE_DIR,
               dataDir: this.runtimePaths.dataDir,
+              mode: this.runtimePaths.mode,
               purgeAllData,
             });
           } else if (process.platform === "darwin") {

@@ -63,7 +63,15 @@ if [ -n "$EXPECTED_HASH" ]; then
     exit 1
   fi
 else
-  echo "[LocalMCP] Warning: SHA-256 entry for ${ZIP_NAME} not found in release checksums; continuing." >&2
+  echo "[LocalMCP] Refusing to install without official SHA-256 checksum for ${ZIP_NAME}." >&2
+  exit 1
+fi
+
+if command -v zipinfo >/dev/null 2>&1; then
+  if zipinfo -1 "$ZIP_PATH" | grep -Eq '(^|[\\/])\.\.([\\/]|$)|^/|\\|^[A-Za-z]:'; then
+    echo "[LocalMCP] Unsafe path detected inside archive ${ZIP_NAME}." >&2
+    exit 1
+  fi
 fi
 
 EXTRACT_DIR="${TMP_DIR}/extract"
@@ -71,13 +79,34 @@ mkdir -p "$EXTRACT_DIR"
 echo "[LocalMCP] Extracting app bundle..."
 /usr/bin/ditto -x -k "$ZIP_PATH" "$EXTRACT_DIR"
 
+if /usr/bin/perl -MCwd=abs_path -e '
+  my $root = abs_path($ARGV[0]);
+  exit 1 unless defined $root;
+  while (my $line = <STDIN>) {
+    chomp $line;
+    next unless length $line;
+    my $t = abs_path($line);
+    if (!defined $t || ($t ne $root && index($t, $root . "/") != 0)) {
+      exit 2;
+    }
+  }
+  exit 0;
+' "$EXTRACT_DIR" < <(find "$EXTRACT_DIR" -type l); then
+  :
+else
+  echo "[LocalMCP] Symlink escape detected in extracted bundle." >&2
+  exit 1
+fi
+
 SRC_APP="$(find "$EXTRACT_DIR" -maxdepth 2 -name '*.app' -type d | head -n 1)"
-if [ -z "$SRC_APP" ]; then
-  echo "[LocalMCP] No .app bundle found inside ${ZIP_NAME}." >&2
+if [ -z "$SRC_APP" ] || [ ! -d "$SRC_APP/Contents/MacOS" ] || [ ! -f "$SRC_APP/Contents/Resources/app/desktop/main.cjs" ]; then
+  echo "[LocalMCP] Invalid .app bundle inside ${ZIP_NAME}." >&2
   exit 1
 fi
 APP_BASENAME="$(basename "$SRC_APP")"
 TARGET_APP="/Applications/${APP_BASENAME}"
+STAGE_APP="${TARGET_APP}.staging.$$"
+BACKUP_APP="${TARGET_APP}.bak.$$"
 
 osascript -e 'tell application "本地智控" to quit' >/dev/null 2>&1 || true
 osascript -e 'tell application "LocalMCP" to quit' >/dev/null 2>&1 || true
@@ -85,13 +114,33 @@ sleep 1
 
 echo "[LocalMCP] Installing to ${TARGET_APP}..."
 if [ -w "/Applications" ]; then
-  rm -rf "$TARGET_APP"
-  /usr/bin/ditto "$SRC_APP" "$TARGET_APP"
-  /usr/bin/xattr -cr "$TARGET_APP" || true
+  rm -rf "$STAGE_APP" "$BACKUP_APP"
+  /usr/bin/ditto "$SRC_APP" "$STAGE_APP"
+  /usr/bin/xattr -cr "$STAGE_APP" || true
+  if [ -e "$TARGET_APP" ]; then
+    mv "$TARGET_APP" "$BACKUP_APP"
+  fi
+  if mv "$STAGE_APP" "$TARGET_APP"; then
+    rm -rf "$BACKUP_APP"
+  else
+    rm -rf "$TARGET_APP" "$STAGE_APP"
+    if [ -d "$BACKUP_APP" ]; then mv "$BACKUP_APP" "$TARGET_APP"; fi
+    exit 1
+  fi
 else
-  sudo rm -rf "$TARGET_APP"
-  sudo /usr/bin/ditto "$SRC_APP" "$TARGET_APP"
-  sudo /usr/bin/xattr -cr "$TARGET_APP" || true
+  sudo rm -rf "$STAGE_APP" "$BACKUP_APP"
+  sudo /usr/bin/ditto "$SRC_APP" "$STAGE_APP"
+  sudo /usr/bin/xattr -cr "$STAGE_APP" || true
+  if [ -e "$TARGET_APP" ]; then
+    sudo mv "$TARGET_APP" "$BACKUP_APP"
+  fi
+  if sudo mv "$STAGE_APP" "$TARGET_APP"; then
+    sudo rm -rf "$BACKUP_APP"
+  else
+    sudo rm -rf "$TARGET_APP" "$STAGE_APP"
+    if [ -d "$BACKUP_APP" ]; then sudo mv "$BACKUP_APP" "$TARGET_APP"; fi
+    exit 1
+  fi
 fi
 
 for vol in /Volumes/本地智控* /Volumes/LocalMCP*; do

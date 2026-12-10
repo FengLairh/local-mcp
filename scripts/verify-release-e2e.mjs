@@ -151,6 +151,67 @@ export async function verifyPackagedServerBoot({ exePath, appDir, expectedVersio
   }
 }
 
+export async function verifyPackagedDesktopSmoke({ exePath, label = "packaged-desktop" }) {
+  assert.ok(fs.existsSync(exePath), `[${label}] Missing desktop executable: ${exePath}`);
+  const tmpSmokeDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-desktop-smoke-"));
+  const childEnv = {
+    ...process.env,
+    LOCAL_MCP_SMOKE_DATA_DIR: tmpSmokeDir,
+  };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  delete childEnv.LOCAL_MCP_HOT_OVERRIDE_ACTIVE;
+  delete childEnv.LOCAL_MCP_BUNDLED_APP_DIR;
+
+  let stdoutBuf = "";
+  let stderrBuf = "";
+  try {
+    const exitCode = await new Promise((resolve, reject) => {
+      const child = spawn(exePath, ["--smoke-test"], {
+        cwd: path.dirname(exePath),
+        env: childEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      const timer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        reject(new Error(`[${label}] Desktop --smoke-test timed out after 25s.\nstdout:\n${stdoutBuf}\nstderr:\n${stderrBuf}`));
+      }, 25000);
+      child.stdout?.on("data", (chunk) => {
+        stdoutBuf += String(chunk);
+      });
+      child.stderr?.on("data", (chunk) => {
+        stderrBuf += String(chunk);
+      });
+      child.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child.once("exit", (code) => {
+        clearTimeout(timer);
+        resolve(code ?? 1);
+      });
+    });
+    assert.equal(
+      exitCode,
+      0,
+      `[${label}] Desktop --smoke-test exited with code ${exitCode}.\nstdout:\n${stdoutBuf}\nstderr:\n${stderrBuf}`
+    );
+    const match = stdoutBuf.match(/MCP_DESKTOP_SMOKE_OK:(\{[^\r\n]+\})/);
+    assert.ok(match, `[${label}] Missing MCP_DESKTOP_SMOKE_OK marker.\nstdout:\n${stdoutBuf}\nstderr:\n${stderrBuf}`);
+    const payload = JSON.parse(match[1]);
+    assert.equal(payload.hasTray, true, `[${label}] Expected desktop smoke hasTray=true`);
+    assert.equal(payload.hasWindow, true, `[${label}] Expected desktop smoke hasWindow=true`);
+    assert.equal(payload.hasBundledCloudflared, true, `[${label}] Expected bundled cloudflared in packaged desktop smoke`);
+    console.log(`[verify-e2e] OK ${label} real Electron --smoke-test (${path.basename(exePath)})`);
+  } finally {
+    try {
+      fs.rmSync(tmpSmokeDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
 export function verifyLegacyHotUpdateCleanupSafety(bundledAppDir) {
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-clean-"));
   const targetDir = fs.mkdtempSync(path.join(os.tmpdir(), "localmcp-e2e-target-"));
@@ -383,6 +444,10 @@ async function main() {
       appDir: opts.appDir,
       expectedVersion,
       label: `${opts.platform}-packaged`,
+    });
+    await verifyPackagedDesktopSmoke({
+      exePath: opts.exe,
+      label: `${opts.platform}-desktop`,
     });
   }
   if (opts.platform === "win32") {
