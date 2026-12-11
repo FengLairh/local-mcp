@@ -259,14 +259,26 @@ function splitAntigravityModelFamily(modelId) {
 }
 
 function sortAntigravityModels(models) {
-  if (!Array.isArray(models) || models.length <= 1) return models || [];
+  if (!Array.isArray(models) || models.length === 0) return models || [];
   const familyOrder = new Map();
+  const familyTiers = new Map();
+  for (const m of models) {
+    const { family, tier } = splitAntigravityModelFamily(m.id);
+    if (!familyOrder.has(family)) familyOrder.set(family, familyOrder.size);
+    if (tier) {
+      if (!familyTiers.has(family)) familyTiers.set(family, new Set());
+      familyTiers.get(family).add(tier);
+    }
+  }
+  const TIER_ORDER_ASC = ["none", "low", "medium", "high", "xhigh", "max"];
   return models
     .map((m, idx) => {
       const { family, tier } = splitAntigravityModelFamily(m.id);
-      if (!familyOrder.has(family)) familyOrder.set(family, familyOrder.size);
       const tierRank = TIER_RANK_DESC.has(tier) ? TIER_RANK_DESC.get(tier) : 99;
-      return { m, idx, famRank: familyOrder.get(family), tierRank };
+      const tiersSet = familyTiers.get(family);
+      const modelEfforts = tiersSet ? TIER_ORDER_ASC.filter((t) => tiersSet.has(t)) : [];
+      const enriched = modelEfforts.length > 0 ? { ...m, efforts: modelEfforts } : m;
+      return { m: enriched, idx, famRank: familyOrder.get(family), tierRank };
     })
     .sort((a, b) => a.famRank - b.famRank || a.tierRank - b.tierRank || a.idx - b.idx)
     .map((x) => x.m);

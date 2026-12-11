@@ -675,12 +675,14 @@ function resolveComposerModelState(detail) {
   const rawSavedEff = getSavedEffortPref(eng);
   const curEffort = rawSavedEff && efforts.includes(rawSavedEff) ? rawSavedEff : "";
   const impliedEff = extractEffortFromModelId(activeModelId);
-  const catalogDefaultEff = cat?.defaultEffort && efforts.includes(cat.defaultEffort) ? cat.defaultEffort : "";
+  const validImpliedEff = impliedEff && efforts.includes(impliedEff) ? impliedEff : "";
+  const catalogDefaultEff = validImpliedEff || (cat?.defaultEffort && efforts.includes(cat.defaultEffort) ? cat.defaultEffort : "");
   const effectiveEffort = showEffort
-    ? curEffort || (impliedEff && efforts.includes(impliedEff) ? impliedEff : "") || catalogDefaultEff
+    ? curEffort || validImpliedEff || catalogDefaultEff
     : "";
   const effortShort = effectiveEffort ? effortDisplayLabel(effectiveEffort, { short: true }) : "";
-  const triggerText = effortShort ? `${activeModelLabel} · ${effortShort}` : activeModelLabel;
+  const labelAlreadyHasTier = Boolean(validImpliedEff && (!curEffort || curEffort === validImpliedEff) && /\((low|medium|high|xhigh|max|none)\)\s*$/i.test(activeModelLabel));
+  const triggerText = effortShort && !labelAlreadyHasTier ? `${activeModelLabel} · ${effortShort}` : activeModelLabel;
   const hasModels = models.length > 0 || Boolean(catalogDefault) || Boolean(observedModel);
   return {
     eng,
@@ -7424,6 +7426,7 @@ document.addEventListener("click", async (e) => {
     const eng = state.activeDetail.engine;
     const nextModel = actionEl.dataset.model || "";
     setSavedModelPref(eng, nextModel);
+    if (eng === "antigravity") setSavedEffortPref(eng, "");
     const efforts = resolveEffortOptionsForEngine(eng, nextModel);
     const curEff = getSavedEffortPref(eng);
     if (curEff && !efforts.includes(curEff)) {
@@ -7438,7 +7441,19 @@ document.addEventListener("click", async (e) => {
   if (action === "pick-composer-effort" && state.activeDetail) {
     const eng = state.activeDetail.engine;
     const nextEff = actionEl.dataset.effort || "";
-    setSavedEffortPref(eng, nextEff);
+    if (eng === "antigravity" && nextEff) {
+      const ms = resolveComposerModelState(state.activeDetail);
+      const baseId = String(ms.activeModelId || "").replace(/-(max|xhigh|high|medium|low|none)$/i, "");
+      const sibling = ms.models.find((m) => m.id === `${baseId}-${nextEff}`);
+      if (sibling) {
+        setSavedModelPref(eng, sibling.id);
+        setSavedEffortPref(eng, "");
+      } else {
+        setSavedEffortPref(eng, nextEff);
+      }
+    } else {
+      setSavedEffortPref(eng, nextEff);
+    }
     const pop = document.querySelector('[data-combo-popover="composer-model"]');
     if (pop) {
       const effWrap = pop.querySelector(".composer-effort-section");

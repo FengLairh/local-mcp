@@ -931,6 +931,7 @@ test("Antigravity M535 default model mapping, tier ordering, and dropdown defaul
   const ms = mUi.resolveComposerModelState(state.activeDetail);
   assert.equal(ms.activeModelLabel, "Gemini 4 Neon (XHigh)");
   assert.equal(ms.effectiveEffort, "xhigh");
+  assert.equal(ms.triggerText, "Gemini 4 Neon (XHigh)");
 
   const comboHtml = mUi.renderComboListMarkup("composer-model");
   assert.match(comboHtml, /默认模型 · Gemini 4 Neon \(XHigh\)/);
