@@ -69,6 +69,7 @@ const ZH_COPY = Object.freeze({
     searchPlaceholder: "搜索会话标题、目录或内容...",
     clearSearch: "清空搜索",
     scrollToBottom: "回到底部",
+    portalHome: "返回服务门户",
   },
   engines: {
     all: "全部",
@@ -1116,6 +1117,7 @@ const EN_COPY = Object.freeze({
     searchPlaceholder: "Search title, folder, or message...",
     clearSearch: "Clear search",
     scrollToBottom: "Latest",
+    portalHome: "Back to Service Portal",
   },
   engines: {
     all: "All",
@@ -2163,6 +2165,7 @@ const JA_COPY = Object.freeze({
     searchPlaceholder: "タイトル・フォルダ・内容を検索...",
     clearSearch: "検索をクリア",
     scrollToBottom: "最新へ移動",
+    portalHome: "サービスポータルへ",
   },
   engines: {
     all: "すべて",

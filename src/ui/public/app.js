@@ -278,6 +278,7 @@ const state = {
   langPref: localStorage.getItem("lmcp_ui_lang") || "",
   serverLanguage: "auto",
   serverName: "",
+  deviceId: "",
   connectionMode: "tunnel",
   allowedRoots: [],
   capabilities: {},
@@ -1093,9 +1094,9 @@ function formatTokensCompact(n) {
 
 function parseRouteFromPathname(pathname) {
   const clean = String(pathname || "").replace(/\/+$/, "");
-  let m = clean.match(/^\/ui\/([^/]+)\/session\/([^/]+)$/i);
+  let m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session\/([^/]+)$/i);
   if (!m) {
-    m = clean.match(/^\/ui\/([^/]+)\/session([^/]+)$/i);
+    m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session([^/]+)$/i);
   }
   if (!m) return null;
   try {
@@ -1109,12 +1110,12 @@ function parseRouteFromPathname(pathname) {
 }
 
 function buildSessionUrl(session) {
-  if (!session?.id) return "/ui";
+  if (!session?.id) return "/remote/chat";
   const engine = String(session.engine || "").trim() || "session";
   let rawId = String(session.sessionId || session.id || "").trim();
   const prefix = `${engine}:`;
   if (rawId.startsWith(prefix)) rawId = rawId.slice(prefix.length);
-  return `/ui/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;
+  return `/remote/chat/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;
 }
 
 function syncSessionUrl(session, { replace = false } = {}) {
@@ -1359,6 +1360,7 @@ async function bootstrap() {
 
   const check = await apiFetch("/api/ui/session-check");
   state.serverName = check.data?.serverName || "";
+  state.deviceId = check.data?.deviceId || "";
   state.connectionMode = check.data?.connectionMode || "tunnel";
   if (check.data?.language) {
     state.serverLanguage = check.data.language;
@@ -6124,10 +6126,12 @@ function render() {
             data-action="toggle-pc-sidebar"
             title="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
           >${ICONS.sidebar}</button>
-          <span class="brand-mark">${ICONS.terminal}</span>
-          <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
+          <a class="brand-home-link" href="/" title="${esc(UI_COPY.nav.portalHome || "Service Portal")}" aria-label="${esc(UI_COPY.nav.portalHome || "Service Portal")}">
+            <span class="brand-mark">${ICONS.terminal}</span>
+            <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
+          </a>
           <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
-          ${state.serverName ? `<span class="server-name">· ${esc(state.serverName)}</span>` : ""}
+          ${state.serverName ? `<span class="server-name"${state.deviceId ? ` title="${esc(state.deviceId)}"` : ""}>· ${esc(state.serverName)}</span>` : ""}
           ${(() => {
             const upd = state.updateStatus;
             const info = upd?.updateInfo;
@@ -7201,8 +7205,8 @@ document.addEventListener("click", async (e) => {
     state.mobileDetailOpen = false;
     if (window.history.state?.lmcpFromList) {
       try { window.history.back(); } catch {}
-    } else if (window.location.pathname !== "/ui") {
-      try { window.history.replaceState({ lmcpList: true }, "", "/ui"); } catch {}
+    } else if (window.location.pathname !== "/remote/chat") {
+      try { window.history.replaceState({ lmcpList: true }, "", "/remote/chat"); } catch {}
     }
     render();
     return;

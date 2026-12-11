@@ -104,6 +104,12 @@ function sanitizeCfPrefixInput(raw, maxLength = CF_PREFIX_MAX_LENGTH) {
   return normalized.slice(0, limit).replace(/-+$/g, "");
 }
 
+function toRemoteChatUrl(rawUrl) {
+  const value = String(rawUrl || "").trim();
+  if (!value) return "";
+  return value.replace(/(\/\/[^/?#]+)\/ui(?=$|[?#])/i, "$1/remote/chat");
+}
+
 function formatDuration(isoStart) {
   if (!isoStart) return "00:00";
   const startMs = new Date(isoStart).getTime();
@@ -2507,15 +2513,21 @@ export default function App() {
     logScrollHeightRef.current = el.scrollHeight;
   }, [displayedLogs, followTail, logNewestFirst, view]);
 
+  const remoteChatUrl = useMemo(() => toRemoteChatUrl(state?.webUiUrl), [state?.webUiUrl]);
+  const remoteChatUrlMasked = useMemo(
+    () => toRemoteChatUrl(state?.webUiUrlMasked || state?.webUiUrl),
+    [state?.webUiUrlMasked, state?.webUiUrl]
+  );
+
   const remoteQrDataUri = useMemo(() => {
-    if (!remoteQrOpen || !state?.webUiUrl) return "";
+    if (!remoteQrOpen || !remoteChatUrl) return "";
     try {
-      const svg = renderQrSvg(state.webUiUrl, { size: 176 });
+      const svg = renderQrSvg(remoteChatUrl, { size: 176 });
       return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
     } catch {
       return "";
     }
-  }, [remoteQrOpen, state?.webUiUrl]);
+  }, [remoteQrOpen, remoteChatUrl]);
 
   const xQrDataUri = useMemo(() => {
     try {
@@ -3457,8 +3469,8 @@ export default function App() {
                             disabled={state.phase !== "connected"}
                             className="shrink-0 gap-1.5 font-medium"
                             onClick={() => {
-                              if (local && state.webUiUrl) {
-                                void api.invoke("openExternalUrl", { url: state.webUiUrl });
+                              if (local && remoteChatUrl) {
+                                void api.invoke("openExternalUrl", { url: remoteChatUrl });
                               } else {
                                 setRemoteQrOpen(true);
                               }
@@ -6237,7 +6249,7 @@ export default function App() {
           setTimeout(() => setCopiedFlag(false), 1600);
         }}
       />
-      {remoteQrOpen && state.webUiUrl && (
+      {remoteQrOpen && remoteChatUrl && (
         <div
           className="hg-modal-backdrop fixed inset-0 z-40 flex items-center justify-center bg-black/65 p-4"
           onClick={() => setRemoteQrOpen(false)}
@@ -6286,7 +6298,7 @@ export default function App() {
                     {local ? UI_COPY.remoteModal.hintLocal : UI_COPY.remoteModal.hintTunnel}
                   </p>
                   <div className="rounded-[3px] border border-border bg-muted/45 px-3 py-2 font-mono text-[13px] break-all text-foreground select-text">
-                    {state.webUiUrlMasked || state.webUiUrl}
+                    {remoteChatUrlMasked || remoteChatUrl}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <Button
@@ -6294,7 +6306,7 @@ export default function App() {
                       size="sm"
                       className="hg-accent-btn flex-1 font-semibold"
                       onClick={async () => {
-                        await api.invoke("copyText", { text: state.webUiUrl });
+                        await api.invoke("copyText", { text: remoteChatUrl });
                         setCopiedUiFlag(true);
                         pushToast(UI_COPY.remoteModal.copiedLink);
                         setTimeout(() => setCopiedUiFlag(false), 1600);
@@ -6307,7 +6319,7 @@ export default function App() {
                       variant="outline"
                       size="sm"
                       onClick={() =>
-                        api.invoke("openExternalUrl", { url: state.webUiUrl })
+                        api.invoke("openExternalUrl", { url: remoteChatUrl })
                       }
                     >
                       {UI_COPY.remoteModal.openBrowser}

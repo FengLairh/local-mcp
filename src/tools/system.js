@@ -344,6 +344,7 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
         const shellInfo = resolveActiveShellInfo(config.state);
         const payload = {
           name: config.state.serverName,
+          deviceId: config.state.deviceId || "",
           version: config.state.version,
           platform: config.state.platform,
           platformLabel: platformLabel(config.state.platform),

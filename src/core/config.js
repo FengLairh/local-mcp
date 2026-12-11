@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { getStandardSkillCandidates } from "./context-discovery.js";
+import { resolveOrCreateDeviceId } from "./device-id.js";
 import { normalizeDefaultShell } from "./shell-resolve.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -218,11 +219,14 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     return new Set(source.map((item) => item.trim()).filter(Boolean));
   };
 
+  const deviceIdentity = resolveOrCreateDeviceId({ artifactDir, platform });
+
   const state = {
     cwd,
     codeRootDir: resolvedCodeRoot,
     loadedCodeHash,
     platform,
+    deviceId: deviceIdentity.deviceId,
     version,
     startedAt: new Date(),
     envFilePath,

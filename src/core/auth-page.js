@@ -69,6 +69,7 @@ const OAUTH_I18N = {
     errorKey: "连接密钥不匹配，请打开本机「本地智控」客户端核对当前密钥后重试。",
     errorPin: "控制授权码不匹配，请核对本机设置后重试。",
     targetLabel: "目标设备",
+    deviceIdLabel: "设备 ID",
     step1Pre: "打开本地智控「01 接入」，点击",
     step1Chip: "复制连接地址",
     step2Text: "回到此页点击下方「粘贴」并确认授权",
@@ -91,6 +92,7 @@ const OAUTH_I18N = {
     errorKey: "Incorrect connection key. Check the active key in your LocalMCP desktop app and try again.",
     errorPin: "Incorrect Control PIN. Verify your LocalMCP settings and try again.",
     targetLabel: "Target host",
+    deviceIdLabel: "Device ID",
     step1Pre: "Open LocalMCP \"01 Connect\" and click",
     step1Chip: "Copy Connector URL",
     step2Text: "Return here, click Paste below, and authorize",
@@ -113,6 +115,7 @@ const OAUTH_I18N = {
     errorKey: "接続キーが一致しません。LocalMCP アプリで現在のキーを確認して再試行してください。",
     errorPin: "制御 PIN が一致しません。設定を確認して再試行してください。",
     targetLabel: "接続先ホスト",
+    deviceIdLabel: "デバイス ID",
     step1Pre: "LocalMCP の「01 接続」を開き、クリック：",
     step1Chip: "接続URLをコピー",
     step2Text: "下の「貼付」を押して認証を完了",
@@ -138,6 +141,7 @@ const UI_I18N = {
     errorKey: "密钥不正确，请核对后重试",
     errorPin: "密钥不正确，请核对后重试",
     targetLabel: "目标设备",
+    deviceIdLabel: "设备 ID",
     step1Pre: "打开本地智控「01 接入」，点击",
     step1Chip: "复制连接地址",
     step2Text: "回到此页点击下方「粘贴」并进入工作台",
@@ -170,6 +174,7 @@ const UI_I18N = {
     errorKey: "Invalid secret key, please check and try again",
     errorPin: "Invalid secret key, please check and try again",
     targetLabel: "Target host",
+    deviceIdLabel: "Device ID",
     step1Pre: "Open LocalMCP \"01 Connect\" and click",
     step1Chip: "Copy Connector URL",
     step2Text: "Return here, click Paste below, and open Cockpit",
@@ -202,6 +207,7 @@ const UI_I18N = {
     errorKey: "アクセスキーが正しくありません。確認して再試行してください",
     errorPin: "アクセスキーが正しくありません。確認して再試行してください",
     targetLabel: "接続先ホスト",
+    deviceIdLabel: "デバイス ID",
     step1Pre: "LocalMCP の「01 接続」を開き、クリック：",
     step1Chip: "接続URLをコピー",
     step2Text: "下の「貼付」を押して作業台を開く",
@@ -254,6 +260,7 @@ export function renderAuthPageHtml({
   clientName = "MCP Client",
   serverName = "LocalMCP",
   hostDisplay = "",
+  deviceId = "",
   hiddenFields = {},
   formAction = "/oauth/authorize",
 }) {
@@ -602,14 +609,19 @@ export function renderAuthPageHtml({
       line-height: 1.55;
       color: var(--muted-fg);
     }
+    .host-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 0 14px;
+      margin-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
     .host-row {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
       gap: 12px;
-      padding: 8px 0 16px;
-      margin-bottom: 16px;
-      border-bottom: 1px solid var(--border);
       font-size: 13px;
     }
     .host-label {
@@ -827,7 +839,7 @@ export function renderAuthPageHtml({
             <span id="js-step2-text">${htmlEscape(t.step2Text)}</span>
           </div>
         </div>` : ""}
-        ${effectiveHostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(effectiveHostDisplay)}</span></div>` : ""}
+        ${effectiveHostDisplay || deviceId ? `<div class="host-meta">${effectiveHostDisplay ? `<div class="host-row"><span class="host-label" id="js-host-label">${htmlEscape(t.targetLabel)}</span><span class="host-val">${htmlEscape(effectiveHostDisplay)}</span></div>` : ""}${deviceId ? `<div class="host-row"><span class="host-label" id="js-device-id-label">${htmlEscape(t.deviceIdLabel)}</span><span class="host-val" id="js-device-id-val">${htmlEscape(deviceId)}</span></div>` : ""}</div>` : ""}
         <form ${formAttrs}>
       ${hiddenInputs}
           <input type="hidden" name="lang" id="js-lang-input" value="${htmlEscape(resolvedLang)}" />
@@ -991,6 +1003,8 @@ export function renderAuthPageHtml({
         if (descEl) descEl.textContent = (META.usePin ? d.descPinTpl : d.descKeyTpl).replace("{server}", META.serverName);
         var hostLbl = document.getElementById("js-host-label");
         if (hostLbl) hostLbl.textContent = d.targetLabel;
+        var devLbl = document.getElementById("js-device-id-label");
+        if (devLbl) devLbl.textContent = d.deviceIdLabel;
         var fLbl = document.getElementById("js-field-label");
         if (fLbl) fLbl.textContent = META.usePin ? d.fieldPinLabel : d.fieldKeyLabel;
         if (input) input.placeholder = META.usePin ? d.placeholderPin : d.placeholderKey;

@@ -13456,6 +13456,137 @@ test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes 
   assert.match(cssSrc, /\.right-pane-head\s*\{[^}]*var\(--edge-x\)/s);
 });
 
+test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pass-through", async (t) => {
+  const { DEVICE_ID_REGEX, isValidDeviceId } = await import("../src/core/device-id.js");
+  const dir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir: dir });
+  manager.nodeBinary = process.execPath;
+  manager.settings.connectionMode = "tunnel";
+  manager.settings.allowedRoots = [dir];
+  manager.sessionSecret = randomUUID();
+  const port = await manager.pickFreePort();
+  manager.writeSessionEnvFile(port, manager.sessionSecret);
+  t.after(async () => {
+    try {
+      await manager.dispose();
+    } catch {}
+  });
+
+  await manager.spawnBackend(manager.generation, port);
+  const origin = `http://127.0.0.1:${port}`;
+
+  // 1. /health exposes valid deviceId
+  const healthRes = await fetch(`${origin}/health`);
+  assert.equal(healthRes.status, 200);
+  const health = await healthRes.json();
+  assert.equal(health.ok, true);
+  assert.match(health.deviceId, DEVICE_ID_REGEX);
+  assert.equal(isValidDeviceId(health.deviceId, process.platform), true);
+
+  // 2. GET / preferring JSON keeps probe compatibility and adds deviceId
+  const anonJsonRoot = await fetch(`${origin}/`, {
+    headers: { Accept: "application/json", "x-forwarded-for": "203.0.113.42" },
+    redirect: "manual",
+  });
+  assert.equal(anonJsonRoot.status, 401);
+
+  const authJsonRoot = await fetch(`${origin}/`, {
+    headers: { Accept: "application/json", "x-secret-key": manager.sessionSecret },
+    redirect: "manual",
+  });
+  assert.equal(authJsonRoot.status, 200);
+  const rootMeta = await authJsonRoot.json();
+  assert.equal(rootMeta.ok, true);
+  assert.equal(rootMeta.deviceId, health.deviceId);
+  assert.equal(rootMeta.mcp, "/mcp");
+
+  // 3. computer_status exposes matching deviceId
+  const rpcRes = await fetch(`${origin}/mcp`, {
+    method: "POST",
+    headers: {
+      "x-secret-key": manager.sessionSecret,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "computer_status", arguments: {} },
+    }),
+  });
+  assert.equal(rpcRes.status, 200);
+  const rpcJson = await rpcRes.json();
+  assert.equal(rpcJson.result.structuredContent.deviceId, health.deviceId);
+
+  // 4. Unauthenticated browser GET / and /remote/chat/* return 200 auth page (zero redirect) with deviceId
+  for (const routePath of ["/", "/remote/chat", "/remote/chat/antigravity/session/demo-123"]) {
+    const res = await fetch(`${origin}${routePath}`, {
+      headers: { Accept: "text/html,application/xhtml+xml" },
+      redirect: "manual",
+    });
+    assert.equal(res.status, 200, `Expected 200 zero-redirect for ${routePath}`);
+    assert.equal(res.headers.get("location"), null);
+    const html = await res.text();
+    assert.ok(html.includes('id="js-auth-form"'));
+    assert.ok(html.includes(health.deviceId));
+    assert.ok(!html.includes("/ui/app.js"));
+  }
+
+  // 5. Authenticate via /api/ui/login and verify session-check, /api/ui/qr, GET /, and /remote/chat/*
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: manager.sessionSecret }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+  assert.ok(cookiePair.startsWith("lmcp_ui_sess="));
+
+  const checkRes = await fetch(`${origin}/api/ui/session-check`, { headers: { Cookie: cookiePair } });
+  assert.equal(checkRes.status, 200);
+  const checkJson = await checkRes.json();
+  assert.equal(checkJson.authenticated, true);
+  assert.equal(checkJson.deviceId, health.deviceId);
+
+  const qrRes = await fetch(`${origin}/api/ui/qr`, { headers: { Cookie: cookiePair } });
+  assert.equal(qrRes.status, 200);
+  const qrJson = await qrRes.json();
+  assert.ok(qrJson.url.includes("/remote/chat#k="));
+
+  const portalRes = await fetch(`${origin}/`, {
+    headers: { Accept: "text/html,application/xhtml+xml", Cookie: cookiePair },
+    redirect: "manual",
+  });
+  assert.equal(portalRes.status, 200);
+  assert.equal(portalRes.headers.get("location"), null);
+  const portalHtml = await portalRes.text();
+  assert.ok(portalHtml.includes('href="/remote/chat"'));
+  assert.ok(portalHtml.includes("Remote Chat"));
+  assert.ok(portalHtml.includes(health.deviceId));
+  assert.ok(portalHtml.includes("ZENITH"));
+  assert.ok(portalHtml.includes("ECLIPSE"));
+  assert.ok(portalHtml.includes('id="js-logout-btn"'));
+
+  for (const chatPath of ["/remote/chat", "/remote/chat/antigravity/session/demo-123"]) {
+    const chatRes = await fetch(`${origin}${chatPath}`, {
+      headers: { Accept: "text/html,application/xhtml+xml", Cookie: cookiePair },
+      redirect: "manual",
+    });
+    assert.equal(chatRes.status, 200);
+    assert.equal(chatRes.headers.get("location"), null);
+    const chatHtml = await chatRes.text();
+    assert.ok(chatHtml.includes("/ui/app.js"));
+    assert.ok(!chatHtml.includes('id="js-auth-form"'));
+  }
+
+  // 6. Frontend app.js routes and brand portal link
+  const appSrc = await readFile(path.join(root, "src", "ui", "public", "app.js"), "utf8");
+  assert.ok(appSrc.includes('return `/remote/chat/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;'));
+  assert.ok(appSrc.includes('class="brand-home-link" href="/"'));
+});
+
+
 
 
 

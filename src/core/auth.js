@@ -595,6 +595,7 @@ export function createAuthService({ config }) {
           clientName: client.clientName,
           serverName: config.state.serverName || "LocalMCP",
           hostDisplay,
+          deviceId: config.state.deviceId || "",
           hiddenFields,
         });
         res.writeHead(403, { "content-type": "text/html; charset=utf-8" }).end(errHtml);
@@ -627,6 +628,7 @@ export function createAuthService({ config }) {
       clientName: client.clientName,
       serverName: config.state.serverName || "LocalMCP",
       hostDisplay,
+      deviceId: config.state.deviceId || "",
       hiddenFields,
     });
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html);

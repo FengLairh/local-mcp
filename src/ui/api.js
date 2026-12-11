@@ -13,6 +13,7 @@ import {
 } from "../core/auth-page.js";
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
+import { renderPortalPageHtml } from "../core/portal-page.js";
 import { sendJson } from "../core/protocol.js";
 import { getUnifiedUpdateStatus } from "../core/updater-client.js";
 import {
@@ -450,12 +451,84 @@ export function createUiRouter({
     ["/ui/fonts/chakra-petch-700.woff2", "fonts/chakra-petch-700.woff2"],
   ]);
 
+  function sendSsrHtml(req, res, html) {
+    const buf = Buffer.from(html, "utf8");
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      "Content-Type": "text/html; charset=utf-8",
+      "Content-Length": String(buf.length),
+      "Cache-Control": "no-store",
+      Pragma: "no-cache",
+      "CDN-Cache-Control": "no-store",
+      "Cloudflare-CDN-Cache-Control": "no-store",
+    });
+    if (req.method === "HEAD") {
+      res.end();
+      return true;
+    }
+    res.end(buf);
+    return true;
+  }
+
+  function renderUnauthPage(req, url) {
+    const explicitLang = url?.searchParams?.get("lang") || "";
+    const { lang, hasExplicit } = detectAuthPageLanguage(
+      req,
+      explicitLang,
+      config.state.uiLanguage || "auto"
+    );
+    let hostDisplay = "";
+    try {
+      hostDisplay = new URL(auth.publicOrigin(req)).host;
+    } catch {}
+    return renderAuthPageHtml({
+      mode: "ui",
+      lang,
+      langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
+      hasExplicitLang: hasExplicit,
+      usePin: false,
+      hasError: false,
+      serverName: config.state.serverName || "LocalMCP",
+      hostDisplay: config.state.serverName || hostDisplay || "LocalMCP",
+      deviceId: config.state.deviceId || "",
+    });
+  }
+
   async function handle(req, res, url) {
     syncSecretRotationState();
     const pathname = url.pathname;
 
-    // 1. Static Web Workbench shell (/ui & /ui/* SPA deep-link routes)
+    // 1. Root portal (GET /) & Remote Chat / Web Workbench shell (/remote/chat & /ui)
     if (req.method === "GET" || req.method === "HEAD") {
+      if (pathname === "/") {
+        const accept = String(req.headers.accept || "");
+        if (!/(?:text\/html|application\/xhtml\+xml)/i.test(accept)) {
+          return false;
+        }
+        if (!isUiAuthenticated(req, url)) {
+          return sendSsrHtml(req, res, renderUnauthPage(req, url));
+        }
+        const explicitLang = url?.searchParams?.get("lang") || "";
+        const { lang, hasExplicit } = detectAuthPageLanguage(
+          req,
+          explicitLang,
+          config.state.uiLanguage || "auto"
+        );
+        return sendSsrHtml(
+          req,
+          res,
+          renderPortalPageHtml({
+            lang,
+            langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
+            hasExplicitLang: hasExplicit,
+            serverName: config.state.serverName || "LocalMCP",
+            deviceId: config.state.deviceId || "",
+            platform: config.state.platform || process.platform,
+            version: config.state.version || "",
+            connectionMode: config.state.connectionMode || "tunnel",
+          })
+        );
+      }
       if (pathname === "/ui/version.json") {
         staticAssets.serveVersionManifest(req, res, { securityHeaders: SECURITY_HEADERS });
         return true;
@@ -465,48 +538,17 @@ export function createUiRouter({
         staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
+      const isRemoteChatHtmlRoute =
+        pathname === "/remote/chat" ||
+        pathname === "/remote/chat/" ||
+        (pathname.startsWith("/remote/chat/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
       const isUiHtmlRoute =
         mappedRelFile === "index.html" ||
         pathname === "/ui/index.html" ||
         (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
-      if (isUiHtmlRoute) {
+      if (isRemoteChatHtmlRoute || isUiHtmlRoute) {
         if (!isUiAuthenticated(req, url)) {
-          const explicitLang = url?.searchParams?.get("lang") || "";
-          const { lang, hasExplicit } = detectAuthPageLanguage(
-            req,
-            explicitLang,
-            config.state.uiLanguage || "auto"
-          );
-          let hostDisplay = "";
-          try {
-            hostDisplay = new URL(auth.publicOrigin(req)).host;
-          } catch {}
-          const html = renderAuthPageHtml({
-            mode: "ui",
-            lang,
-            langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
-            hasExplicitLang: hasExplicit,
-            usePin: false,
-            hasError: false,
-            serverName: config.state.serverName || "LocalMCP",
-            hostDisplay: config.state.serverName || hostDisplay || "LocalMCP",
-          });
-          const buf = Buffer.from(html, "utf8");
-          res.writeHead(200, {
-            ...SECURITY_HEADERS,
-            "Content-Type": "text/html; charset=utf-8",
-            "Content-Length": String(buf.length),
-            "Cache-Control": "no-store",
-            Pragma: "no-cache",
-            "CDN-Cache-Control": "no-store",
-            "Cloudflare-CDN-Cache-Control": "no-store",
-          });
-          if (req.method === "HEAD") {
-            res.end();
-            return true;
-          }
-          res.end(buf);
-          return true;
+          return sendSsrHtml(req, res, renderUnauthPage(req, url));
         }
         staticAssets.serveAsset(req, res, url, "index.html", { securityHeaders: SECURITY_HEADERS });
         return true;
@@ -579,6 +621,7 @@ export function createUiRouter({
           authenticated: isUiAuthenticated(req, url),
           connectionMode: config.state.connectionMode,
           serverName: config.state.serverName,
+          deviceId: config.state.deviceId || "",
           language: config.state.uiLanguage || "auto",
         },
         SECURITY_HEADERS
@@ -601,6 +644,7 @@ export function createUiRouter({
         {
           ok: true,
           serverName: config.state.serverName,
+          deviceId: config.state.deviceId || "",
           version: config.state.version,
           connectionMode: config.state.connectionMode,
           language: config.state.uiLanguage || "auto",
@@ -1291,8 +1335,8 @@ export function createUiRouter({
       const origin = auth.publicOrigin(req);
       const isLocal = config.state.connectionMode === "local";
       const uiUrl = isLocal
-        ? `${origin}/ui`
-        : `${origin}/ui#k=${encodeURIComponent(config.state.secretKey)}`;
+        ? `${origin}/remote/chat`
+        : `${origin}/remote/chat#k=${encodeURIComponent(config.state.secretKey)}`;
       const svg = renderQrSvg(uiUrl, { size: 220 });
       sendJson(res, 200, { ok: true, url: uiUrl, isLocal, svg }, SECURITY_HEADERS);
       return true;

@@ -130,6 +130,7 @@ function handleLocalAdmin(req, res, url) {
       ok: true,
       pid: process.pid,
       name: config.state.serverName,
+      deviceId: config.state.deviceId || "",
       version: config.state.version,
       port: config.state.port,
       host: config.state.host,
@@ -197,7 +198,13 @@ async function route(req, res) {
       return sendJson(res, 403, { error: "Invalid origin" });
     }
     if (req.headers.origin !== undefined) {
-      const isUiRoute = url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/");
+      const isUiRoute =
+        url.pathname === "/" ||
+        url.pathname === "/remote/chat" ||
+        url.pathname.startsWith("/remote/chat/") ||
+        url.pathname === "/ui" ||
+        url.pathname.startsWith("/ui/") ||
+        url.pathname.startsWith("/api/ui/");
       const isPreviewRoute = url.pathname.startsWith("/p/") || url.pathname.startsWith("/r/");
       const originVal = String(req.headers.origin).trim().toLowerCase();
       const allowed = ["127.0.0.1", "localhost", "[::1]"].map(
@@ -219,7 +226,18 @@ async function route(req, res) {
     if (portProxy.handleHttp(req, res, url)) return;
   }
 
-  if (url.pathname === "/ui" || url.pathname.startsWith("/ui/") || url.pathname.startsWith("/api/ui/")) {
+  const isRootPortalBrowserRequest =
+    (req.method === "GET" || req.method === "HEAD") &&
+    url.pathname === "/" &&
+    /(?:text\/html|application\/xhtml\+xml)/i.test(String(req.headers.accept || ""));
+  if (
+    isRootPortalBrowserRequest ||
+    url.pathname === "/remote/chat" ||
+    url.pathname.startsWith("/remote/chat/") ||
+    url.pathname === "/ui" ||
+    url.pathname.startsWith("/ui/") ||
+    url.pathname.startsWith("/api/ui/")
+  ) {
     if (await uiRouter.handle(req, res, url)) return;
   }
 
@@ -245,6 +263,7 @@ async function route(req, res) {
     if (auth.authenticateRequest(req, url).kind === "anonymous") return sendJson(res, 401, { error: "Authorization required" });
     sendJson(res, 200, {
       name: config.state.serverName,
+      deviceId: config.state.deviceId || "",
       version: config.state.version,
       ok: true,
       mcp: mcpPath,
@@ -258,6 +277,7 @@ async function route(req, res) {
     sendJson(res, 200, {
       ok: true,
       name: config.state.serverName,
+      deviceId: config.state.deviceId || "",
       version: config.state.version,
       mcpPath,
 

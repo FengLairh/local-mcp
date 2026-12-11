@@ -1,8 +1,8 @@
 {
   "name": "本地智控 · 远程工作台",
   "short_name": "本地智控",
-  "start_url": "/ui",
-  "scope": "/ui",
+  "start_url": "/remote/chat",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#111110",
   "theme_color": "#151412",
