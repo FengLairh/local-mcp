@@ -1,0 +1,366 @@
+import { discoverAgentProjects } from "../../agents/projects.js";
+import { sanitizeSensitiveText } from "../../agents/store.js";
+import { buildSessionCollaborationContext } from "../collab-nodes.js";
+import { annotateSessionsWithProjects } from "../session-index.js";
+import { scanAntigravitySessions } from "./antigravity.js";
+import { scanClaudeSessions } from "./claude.js";
+import { scanCodexSessions } from "./codex.js";
+import {
+  attachReplyCapabilities,
+  getTasksGroupedBySession,
+  mergeCollabSummaries,
+  resolveSessionTaskCalibration,
+} from "./controller-helpers.js";
+import { scanDshSessions } from "./dsh.js";
+import { scanGeminiSessions } from "./gemini.js";
+import { ACTIVE_MTIME_WINDOW_MS, DAY_MS, summarizeTitle } from "./io-cache.js";
+import { scanOpenCodeSessions } from "./opencode.js";
+import { scanWorkBuddySessions } from "./workbuddy.js";
+import { scanZCodeSessions } from "./zcode.js";
+
+export function createSnapshotStore({
+  config,
+  agentHub,
+  homeDir,
+  uiDb,
+  followUpQueues,
+  discoveredCollabHints,
+  events,
+  scheduleTaskInspectReconcile,
+  isClosed,
+}) {
+  let snapshotCache = null;
+  let projectsCache = null;
+  let bgSyncTimer = null;
+  let bgSyncRunning = false;
+
+  function invalidateSnapshot({ includeProjects = false } = {}) {
+    snapshotCache = null;
+    if (includeProjects) projectsCache = null;
+  }
+
+  function getCachedProjects(sessionsList, { force = false } = {}) {
+    const roots = Array.isArray(config.state.allowedRoots) ? config.state.allowedRoots : [];
+    const rootsSig = roots.join("|");
+    const now = Date.now();
+    if (!force && projectsCache && projectsCache.rootsSig === rootsSig && now - projectsCache.at < 15_000) {
+      return projectsCache.projects;
+    }
+    const projects = discoverAgentProjects({
+      homeDir,
+      allowedRoots: roots,
+      sessions: sessionsList,
+      registryDir: agentHub.store?.baseDir || "",
+    });
+    projectsCache = { at: now, rootsSig, projects };
+    return projects;
+  }
+
+  function applyTasksOverlay(byKey, probeMap) {
+    const grouped = getTasksGroupedBySession(agentHub);
+    const touched = [];
+    const nowMs = Date.now();
+
+    for (const [key, tasksForKey] of grouped.entries()) {
+      const existing = byKey.get(key);
+      const auth = resolveSessionTaskCalibration(
+        agentHub,
+        scheduleTaskInspectReconcile,
+        tasksForKey,
+        probeMap.get(tasksForKey[0]?.engine),
+        existing,
+        nowMs
+      );
+      if (!auth) continue;
+      const { authTask, effStatus, canStop, pendingPermission, taskUpdatedMs } = auth;
+
+      if (existing) {
+        existing.activeTaskId = authTask.taskId;
+        if (authTask.transport) existing.transport = authTask.transport;
+        existing.status = effStatus;
+        existing.pendingPermission = pendingPermission;
+        existing.canStop = canStop;
+        if (
+          (effStatus === "running" || effStatus === "waiting" || (authTask.status === "completed" && taskUpdatedMs > (existing.mtimeMs || 0))) &&
+          taskUpdatedMs > (existing.mtimeMs || 0)
+        ) {
+          existing.mtimeMs = taskUpdatedMs;
+          existing.updatedAt = new Date(taskUpdatedMs).toISOString();
+        }
+        if (!existing.cwd && authTask.cwd) existing.cwd = authTask.cwd;
+        touched.push(existing);
+      } else {
+        const ts = taskUpdatedMs || Date.now();
+        const outPreview = sanitizeSensitiveText(authTask.result?.summary || authTask.statusMessage || "").slice(0, 140);
+        const probeForEngine = probeMap.get(authTask.engine);
+        const sid = authTask.sessionId || "";
+        const item = {
+          id: key,
+          sessionId: sid || authTask.taskId,
+          activeTaskId: authTask.taskId,
+          engine: authTask.engine || "custom",
+          title: summarizeTitle(
+            authTask.title && !authTask.title.startsWith("Task ") ? authTask.title : authTask.prompt,
+            `任务 ${authTask.taskId.slice(0, 8)}`
+          ),
+          cwd: authTask.cwd || "",
+          status: effStatus,
+          transport: authTask.transport || probeForEngine?.transport || "",
+          acpSupported: Boolean(probeForEngine?.acpSupported || authTask.transport === "acp"),
+          updatedAt: new Date(ts).toISOString(),
+          mtimeMs: ts,
+          preview: outPreview,
+          pendingPermission,
+          canReply: Boolean(
+            sid &&
+              (probeForEngine?.available || probeForEngine?.acpSupported || authTask.transport === "acp")
+          ),
+          canStop,
+        };
+        byKey.set(key, item);
+        touched.push(item);
+      }
+    }
+
+    for (const [id, session] of byKey.entries()) {
+      session.queuedCount = (followUpQueues.get(id) || []).length;
+      if (!grouped.has(id) && (session.status === "running" || session.status === "waiting")) {
+        const ageMs = nowMs - (Number(session.sourceMtimeMs || session.mtimeMs || 0) || 0);
+        const maxWin = session.engine === "workbuddy" ? 15 * 60_000 : session.status === "waiting" ? DAY_MS : ACTIVE_MTIME_WINDOW_MS;
+        if (ageMs >= maxWin || session._logTerminalDone) {
+          session.status = "ready";
+          session.canStop = false;
+          session.pendingPermission = null;
+          touched.push(session);
+        }
+      }
+    }
+    return touched;
+  }
+
+  function applyCollabSummariesToList(sortedList, registered) {
+    const tasks = agentHub.store.listTasks({ limit: 120 }).reverse();
+    const collabCtx = buildSessionCollaborationContext({
+      sessions: sortedList,
+      tasks,
+      registered,
+    });
+    for (const s of sortedList) {
+      const hubCollab = collabCtx.collabSummaryBySession.get(s.id) || null;
+      const hintCollab = discoveredCollabHints.get(s.id) || null;
+      const mergedCollab = mergeCollabSummaries(hubCollab, hintCollab);
+      if (mergedCollab) s.collabSummary = mergedCollab;
+    }
+    return collabCtx;
+  }
+
+  function scanDiskSessionsSnapshot({ forceProjects = false } = {}) {
+    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
+      .map((e) => String(e || "").trim().toLowerCase())
+      .filter(Boolean)
+      .sort();
+    const disabledSig = disabledList.join(",");
+    const disabledSet = new Set(disabledList);
+    const now = Date.now();
+    const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
+    const probeMap = new Map(probes.map((p) => [p.engine, p]));
+    const registered = agentHub.store.listRegistered({});
+
+    const rawList = [
+      ...(disabledSet.has("antigravity") ? [] : scanAntigravitySessions(homeDir, "")),
+      ...(disabledSet.has("codex") ? [] : scanCodexSessions(homeDir, "")),
+      ...(disabledSet.has("claude") ? [] : scanClaudeSessions(homeDir, "")),
+      ...(disabledSet.has("dsh") ? [] : scanDshSessions(homeDir, "")),
+      ...(disabledSet.has("opencode") ? [] : scanOpenCodeSessions(homeDir, "")),
+      ...(disabledSet.has("zcode") ? [] : scanZCodeSessions(homeDir, "")),
+      ...(disabledSet.has("workbuddy") ? [] : scanWorkBuddySessions(homeDir)),
+      ...(disabledSet.has("gemini") ? [] : scanGeminiSessions(homeDir)),
+      ...(agentHub.acpManager?.listKnownSessions?.() || []).filter(
+        (s) => !disabledSet.has(String(s.engine || "").toLowerCase())
+      ),
+    ];
+
+    attachReplyCapabilities(rawList, probeMap, registered);
+
+    const byKey = new Map();
+    for (const s of rawList) {
+      if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
+    }
+
+    applyTasksOverlay(byKey, probeMap);
+
+    const sortedList = Array.from(byKey.values())
+      .filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()))
+      .sort((a, b) => {
+        if (a.status === "running" && b.status !== "running") return -1;
+        if (b.status === "running" && a.status !== "running") return 1;
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+
+    const collabCtx = applyCollabSummariesToList(sortedList, registered);
+    const projectsRaw = getCachedProjects(sortedList, { force: forceProjects });
+    if (uiDb) {
+      const annotated = annotateSessionsWithProjects(sortedList, projectsRaw);
+      const prevFingerprints = uiDb.getSourceFingerprints();
+      let changed = prevFingerprints.size !== annotated.length;
+      if (!changed) {
+        for (const s of annotated) {
+          const prev = prevFingerprints.get(s.id);
+          if (
+            !prev ||
+            Math.abs((Number(s.sourceMtimeMs ?? s.mtimeMs) || 0) - prev.sourceMtimeMs) > 0.5 ||
+            (Number(s.sourceSize ?? s._dshMeta?.size) || 0) !== prev.sourceSize ||
+            Math.abs((Number(s.mtimeMs) || 0) - prev.mtimeMs) > 0.5
+          ) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      uiDb.upsertSessions(annotated, { pruneIds: true });
+      for (let i = 0; i < sortedList.length; i += 1) {
+        if (annotated[i]) {
+          sortedList[i].projectKey = annotated[i].projectKey;
+          sortedList[i].projectPath = annotated[i].projectPath;
+          if (annotated[i].projectName) sortedList[i].projectName = annotated[i].projectName;
+          if (annotated[i].isWorktree) sortedList[i].isWorktree = true;
+          if (annotated[i].worktreeName) sortedList[i].worktreeName = annotated[i].worktreeName;
+        }
+      }
+      snapshotCache = {
+        at: now,
+        disabledSig,
+        disabledSet,
+        probes,
+        probeMap,
+        registered,
+        byKey,
+        sortedList,
+        collabCtx,
+        changedDuringSync: changed,
+      };
+      return snapshotCache;
+    }
+
+    snapshotCache = {
+      at: now,
+      disabledSig,
+      disabledSet,
+      probes,
+      probeMap,
+      registered,
+      byKey,
+      sortedList,
+      collabCtx,
+      changedDuringSync: true,
+    };
+    return snapshotCache;
+  }
+
+  function scheduleBackgroundSync() {
+    if (isClosed() || !uiDb || bgSyncRunning || bgSyncTimer) return;
+    bgSyncTimer = setTimeout(() => {
+      bgSyncTimer = null;
+      if (isClosed() || bgSyncRunning) return;
+      bgSyncRunning = true;
+      try {
+        const res = scanDiskSessionsSnapshot({ forceProjects: false });
+        if (res?.changedDuringSync) {
+          events.emit("change", { type: "sessions_updated", source: "background_sync", time: new Date().toISOString() });
+        }
+      } catch {
+      } finally {
+        bgSyncRunning = false;
+      }
+    }, 15);
+    bgSyncTimer.unref?.();
+  }
+
+  function getSnapshot({ force = false } = {}) {
+    const disabledList = (Array.isArray(config.state.disabledSessionEngines) ? config.state.disabledSessionEngines : [])
+      .map((e) => String(e || "").trim().toLowerCase())
+      .filter(Boolean)
+      .sort();
+    const disabledSig = disabledList.join(",");
+    const now = Date.now();
+
+    if (!force && snapshotCache && snapshotCache.disabledSig === disabledSig && now - snapshotCache.at < 3000) {
+      for (const [id, session] of snapshotCache.byKey.entries()) {
+        session.queuedCount = (followUpQueues.get(id) || []).length;
+      }
+      return snapshotCache;
+    }
+
+    if (!force && !snapshotCache && uiDb && uiDb.countSessions() > 0) {
+      const disabledSet = new Set(disabledList);
+      const probes = agentHub.probeEngines().filter((p) => !disabledSet.has(String(p.engine || "").toLowerCase()));
+      const probeMap = new Map(probes.map((p) => [p.engine, p]));
+      const registered = agentHub.store.listRegistered({});
+      const cachedRows = uiDb.getAllSessions().filter((s) => !disabledSet.has(String(s.engine || "").toLowerCase()));
+
+      attachReplyCapabilities(cachedRows, probeMap, registered);
+      const byKey = new Map();
+      for (const s of cachedRows) {
+        if (s?.id && !byKey.has(s.id)) byKey.set(s.id, s);
+      }
+      const touchedTasks = applyTasksOverlay(byKey, probeMap);
+      const sortedList = Array.from(byKey.values()).sort((a, b) => {
+        if (a.status === "running" && b.status !== "running") return -1;
+        if (b.status === "running" && a.status !== "running") return 1;
+        return (b.mtimeMs || 0) - (a.mtimeMs || 0);
+      });
+      const collabCtx = applyCollabSummariesToList(sortedList, registered);
+      if (touchedTasks.length > 0) {
+        const projectsForTouched = getCachedProjects(cachedRows);
+        uiDb.upsertSessions(annotateSessionsWithProjects(touchedTasks, projectsForTouched), { pruneIds: false });
+      }
+      snapshotCache = {
+        at: now,
+        disabledSig,
+        disabledSet,
+        probes,
+        probeMap,
+        registered,
+        byKey,
+        sortedList,
+        collabCtx,
+        fromColdCache: true,
+      };
+      scheduleBackgroundSync();
+      return snapshotCache;
+    }
+
+    return scanDiskSessionsSnapshot({ forceProjects: force });
+  }
+
+  function hasSnapshotCache() {
+    return Boolean(snapshotCache);
+  }
+
+  function hasActiveSessions() {
+    if (!snapshotCache) {
+      for (const t of agentHub.store.listTasks({ limit: 40 })) {
+        if (t.status === "working" || t.status === "input_required") return true;
+      }
+      return false;
+    }
+    return Boolean(snapshotCache.sortedList?.some((s) => s.status === "running" || s.status === "waiting"));
+  }
+
+  function stopBackgroundSync() {
+    if (bgSyncTimer) {
+      clearTimeout(bgSyncTimer);
+      bgSyncTimer = null;
+    }
+  }
+
+  return {
+    invalidateSnapshot,
+    getCachedProjects,
+    getSnapshot,
+    scheduleBackgroundSync,
+    hasSnapshotCache,
+    hasActiveSessions,
+    stopBackgroundSync,
+  };
+}
