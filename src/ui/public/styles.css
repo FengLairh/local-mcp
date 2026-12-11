@@ -79,6 +79,8 @@
   --sh-regex: #0184bc;
   --sh-comment: #6e7781;
   --sh-heading: #cf222e;
+  --wb-gutter-fg: rgba(22, 21, 19, 0.42);
+  --wb-editor-selection: rgba(54, 110, 199, 0.22);
 }
 
 html[lang="en"] {
@@ -131,6 +133,8 @@ html.dark {
   --sh-regex: #56b6c2;
   --sh-comment: #7f848e;
   --sh-heading: #e06c75;
+  --wb-gutter-fg: rgba(242, 239, 233, 0.38);
+  --wb-editor-selection: rgba(110, 168, 254, 0.26);
 }
 
 *,
@@ -3106,7 +3110,20 @@ html.dark .sh-bool {
 
 .wb-code-line {
   display: inline-block;
+  vertical-align: top;
   min-width: 100%;
+}
+
+.wb-code-line:empty::after,
+.wb-code-eol::after {
+  content: "\200b";
+}
+
+.wb-code-eol {
+  display: inline-block;
+  width: 0;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .wb-code-line.is-target {
@@ -3187,38 +3204,184 @@ html.dark .sh-bool {
   flex-shrink: 0;
 }
 
+.wb-file-preview {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--code-bg);
+  --wb-code-font-size: 13px;
+  --wb-code-line-height: 21px;
+}
+
+.wb-file-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  min-width: calc(var(--wb-gutter-digits, 2) * 1ch + 20px);
+  padding: 10px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--wb-gutter-fg);
+  font-family: var(--font-mono);
+  font-size: var(--wb-code-font-size);
+  line-height: var(--wb-code-line-height);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-align: right;
+  white-space: pre;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
 .wb-file-preview-pre {
   margin: 0;
   padding: 10px 12px;
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.58;
+  font-size: var(--wb-code-font-size);
+  line-height: var(--wb-code-line-height);
   font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
   tab-size: 2;
   color: var(--fg);
   background: var(--code-bg);
   white-space: pre;
-  max-width: 100%;
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
+  flex: 1 0 auto;
+  min-width: 0;
+}
+
+.wb-file-preview-pre > code {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.wb-code-editor {
   flex: 1;
   min-height: 0;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  background: var(--code-bg);
+  --wb-code-font-size: 13px;
+  --wb-code-line-height: 21px;
+}
+
+.wb-code-gutter {
+  flex: 0 0 auto;
+  min-width: calc(var(--wb-gutter-digits, 2) * 1ch + 20px);
+  padding: 10px 10px 34px;
+  border-right: 1px solid var(--border);
+  background: var(--code-bg);
+  color: var(--wb-gutter-fg);
+  font-family: var(--font-mono);
+  font-size: var(--wb-code-font-size);
+  line-height: var(--wb-code-line-height);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-align: right;
+  white-space: pre;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+}
+
+.wb-code-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wb-code-highlight,
+.wb-file-editor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  font-family: var(--font-mono);
+  font-size: var(--wb-code-font-size);
+  line-height: var(--wb-code-line-height);
+  font-variant-numeric: tabular-nums;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  letter-spacing: 0;
+  word-spacing: 0;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.wb-code-highlight {
+  padding: 10px 36px 34px 12px;
+  color: var(--fg);
+  background: var(--code-bg);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.wb-code-highlight > code {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.wb-code-highlight .sh-kw,
+.wb-code-highlight .sh-prop,
+.wb-code-highlight .sh-bool,
+.wb-code-highlight .sh-head,
+.wb-code-highlight .sh-strong {
+  font-weight: inherit;
+}
+
+.wb-code-highlight .sh-cmt,
+.wb-code-highlight .sh-em {
+  font-style: inherit;
 }
 
 .wb-file-editor {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  border: 0;
   padding: 10px 12px;
-  background: var(--code-bg);
-  color: var(--fg);
-  font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.55;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--fg);
+  overflow: auto;
+  overscroll-behavior: contain;
   resize: none;
   outline: none;
-  tab-size: 2;
+}
+
+.wb-file-editor::selection {
+  background: var(--wb-editor-selection);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.wb-code-editor.is-plain-fallback .wb-code-highlight {
+  display: none;
+}
+
+.wb-code-editor.is-plain-fallback .wb-file-editor {
+  background: var(--code-bg);
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
+  caret-color: var(--fg);
+}
+
+.wb-code-editor.is-plain-fallback .wb-file-editor::selection {
+  background: var(--wb-editor-selection);
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
 }
 
 .wb-media-bar {
@@ -3861,8 +4024,12 @@ html:not(.dark) .wb-image-checker {
     max-width: min(640px, 78%);
   }
 
-  .wb-file-preview-pre,
-  .wb-file-editor,
+  .wb-file-preview,
+  .wb-code-editor {
+    --wb-code-font-size: 13.5px;
+    --wb-code-line-height: 22px;
+  }
+
   .tool-detail-pre,
   .shell-viewport {
     font-size: 13.5px;
@@ -4186,11 +4353,17 @@ html:not(.dark) .wb-image-checker {
   }
 
   .wb-scroll,
+  .wb-file-gutter,
   .wb-file-preview-pre,
   .wb-file-editor,
   .wb-image-wrap,
   .wb-media-stage {
     padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .wb-code-gutter,
+  .wb-code-highlight {
+    padding-bottom: calc(34px + env(safe-area-inset-bottom, 0px));
   }
 
   .wb-media-bar {
@@ -4265,9 +4438,13 @@ html:not(.dark) .wb-image-checker {
   .search-input,
   .combo-search-input,
   .composer-textarea,
-  .shell-cmd-input,
-  .wb-file-editor {
+  .shell-cmd-input {
     font-size: 16px;
+  }
+
+  .wb-code-editor {
+    --wb-code-font-size: 16px;
+    --wb-code-line-height: 24px;
   }
 
   .search-input {

@@ -138,7 +138,11 @@ test("ES module submodule imports and CSS font URLs carry synchronized ?v=<hash>
   assert.ok(appJs.includes(`from "/ui/media-preview.js?v=${version}"`));
   assert.ok(appJs.includes(`from "/ui/preview-routing.js?v=${version}"`));
   assert.ok(appJs.includes(`from "/ui/syntax-highlight.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/ui/code-editor-helpers.js?v=${version}"`));
   assert.ok(appJs.includes(`from "/ui/turn-timeline.js?v=${version}"`));
+
+  const editorHelpersJs = await (await fetch(`${origin}/ui/code-editor-helpers.js?v=${version}`)).text();
+  assert.ok(editorHelpersJs.includes(`from "/ui/syntax-highlight.js?v=${version}"`));
 
   const mdJs = await (await fetch(`${origin}/ui/markdown.js?v=${version}`)).text();
   assert.ok(mdJs.includes(`from "./markdown-parser.js?v=${version}"`));

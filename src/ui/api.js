@@ -428,6 +428,7 @@ export function createUiRouter({
     ["/ui/markdown-parser.js", "markdown-parser.js"],
     ["/ui/preview-routing.js", "preview-routing.js"],
     ["/ui/syntax-highlight.js", "syntax-highlight.js"],
+    ["/ui/code-editor-helpers.js", "code-editor-helpers.js"],
     ["/ui/turn-timeline.js", "turn-timeline.js"],
     ["/ui/composer-attachments.js", "composer-attachments.js"],
     ["/ui/toast-queue.js", "toast-queue.js"],

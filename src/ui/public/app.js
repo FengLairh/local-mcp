@@ -23,6 +23,7 @@ import {
   resolvePreviewRouteKind,
   supportsSourceEditingToggle,
 } from "/ui/preview-routing.js";
+import { applyEditorTabIndent, buildLineNumbersText, countCodeLines, getGutterDigitWidth, renderCodeEditorMarkup, renderCodePreviewMarkup, renderEditorHighlightHtml, EDITOR_HIGHLIGHT_DEBOUNCE_LINES, EDITOR_HIGHLIGHT_DEBOUNCE_MS } from "/ui/code-editor-helpers.js";
 import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
 import {
   enqueueToastItem,
@@ -2278,29 +2279,84 @@ function buildSvgDataUri(rawSvg) {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-function annotateHighlightedLines(html, startLine = 0, endLine = 0) {
-  const lines = String(html || "").split("\n");
-  const openTags = [];
-  const out = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const ln = i + 1;
-    const isTarget = startLine > 0 && ln >= startLine && ln <= (endLine >= startLine ? endLine : startLine);
-    const prefix = openTags.join("");
-    const lineBody = lines[i];
-    const tagRe = /<\/?span\b[^>]*>/gi;
-    let m;
-    while ((m = tagRe.exec(lineBody)) !== null) {
-      if (m[0].startsWith("</")) {
-        openTags.pop();
-      } else {
-        openTags.push(m[0]);
-      }
-    }
-    const suffix = openTags.map(() => "</span>").join("");
-    const cls = isTarget ? "wb-code-line is-target" : "wb-code-line";
-    out.push(`<span class="${cls}" data-line="${ln}">${prefix}${lineBody}${suffix}</span>`);
+function syncCodeEditorScroll(textarea) {
+  if (!textarea) return;
+  const editorEl = textarea.closest(".wb-code-editor");
+  if (!editorEl) return;
+  const gutterEl = editorEl.querySelector(".wb-code-gutter");
+  const highlightEl = editorEl.querySelector(".wb-code-highlight");
+  if (gutterEl) gutterEl.scrollTop = textarea.scrollTop;
+  if (highlightEl) {
+    highlightEl.scrollTop = textarea.scrollTop;
+    highlightEl.scrollLeft = textarea.scrollLeft;
   }
-  return out.join("\n");
+}
+
+function syncCodeEditorDirtyCrumb() {
+  const crumbEl = document.querySelector(".wb-toolbar .wb-path-crumb");
+  if (!crumbEl || !state.openFile) return;
+  const baseName = state.openFile.relPath || state.openFile.name || "";
+  const isDirty = state.fileEditing && state.fileDraft !== String(state.openFile.content || "");
+  const nextText = `${baseName}${isDirty ? " *" : ""}`;
+  if (crumbEl.textContent !== nextText) {
+    crumbEl.textContent = nextText;
+  }
+}
+
+let codeEditorHighlightTimer = 0;
+
+function applyCodeEditorHighlightNow(textarea) {
+  if (!textarea || !textarea.isConnected) return;
+  const editorEl = textarea.closest(".wb-code-editor");
+  if (!editorEl) return;
+  const value = textarea.value;
+  const filePath = state.openFile?.relPath || state.openFile?.name || state.openFile?.path || "";
+  const lang = editorEl.dataset.lang || resolveLanguageFromPath(filePath, value);
+  const next = renderEditorHighlightHtml(value, { lang, filePath });
+
+  editorEl.classList.toggle("is-plain-fallback", next.degraded);
+  editorEl.dataset.highlightMode = next.degraded ? "plain" : "syntax";
+  if (next.lang && editorEl.dataset.lang !== next.lang) {
+    editorEl.dataset.lang = next.lang;
+  }
+
+  const codeEl = editorEl.querySelector(".wb-code-highlight > code");
+  if (codeEl) {
+    if (next.degraded) {
+      if (codeEl.innerHTML !== "") codeEl.innerHTML = "";
+    } else {
+      codeEl.innerHTML = next.html;
+    }
+  }
+  syncCodeEditorScroll(textarea);
+}
+
+function syncCodeEditorPresentation(textarea, { immediate = false } = {}) {
+  if (!textarea) return;
+  const editorEl = textarea.closest(".wb-code-editor");
+  if (!editorEl) return;
+  const lineCount = countCodeLines(textarea.value);
+  const gutterEl = editorEl.querySelector(".wb-code-gutter");
+  const prevLines = Number(gutterEl?.dataset.lineCount || 0);
+  if (gutterEl && prevLines !== lineCount) {
+    gutterEl.dataset.lineCount = String(lineCount);
+    gutterEl.textContent = buildLineNumbersText(lineCount);
+    editorEl.style.setProperty("--wb-gutter-digits", String(getGutterDigitWidth(lineCount)));
+  }
+
+  if (codeEditorHighlightTimer) {
+    clearTimeout(codeEditorHighlightTimer);
+    codeEditorHighlightTimer = 0;
+  }
+  if (!immediate && lineCount > EDITOR_HIGHLIGHT_DEBOUNCE_LINES) {
+    syncCodeEditorScroll(textarea);
+    codeEditorHighlightTimer = setTimeout(() => {
+      codeEditorHighlightTimer = 0;
+      applyCodeEditorHighlightNow(textarea);
+    }, EDITOR_HIGHLIGHT_DEBOUNCE_MS);
+    return;
+  }
+  applyCodeEditorHighlightNow(textarea);
 }
 
 function scrollHighlightedFileLineIntoView() {
@@ -4626,7 +4682,12 @@ function renderRightFilesMarkup() {
     let bodyHtml = "";
     if (f.kind === "text") {
       if (state.fileEditing) {
-        bodyHtml = `<textarea id="file-editor-input" class="wb-file-editor" spellcheck="false">${esc(state.fileDraft)}</textarea>`;
+        const filePath = f.relPath || f.name || f.path;
+        const lang = resolveLanguageFromPath(filePath, state.fileDraft);
+        bodyHtml = renderCodeEditorMarkup(state.fileDraft, {
+          lang,
+          filePath,
+        }).markup;
       } else if (activeMode === "preview") {
         const text = String(f.content || "");
         if (routeKind === "markdown") {
@@ -4652,14 +4713,14 @@ function renderRightFilesMarkup() {
         }
       } else {
         const text = String(f.content || "");
-        const lang = resolveLanguageFromPath(f.relPath || f.name || f.path, text);
-        const rawHl = lang
-          ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path })
-          : esc(text.replace(/\r\n?/g, "\n"));
-        const hl = state.openFileHighlight?.line
-          ? annotateHighlightedLines(rawHl, state.openFileHighlight.line, state.openFileHighlight.endLine)
-          : rawHl;
-        bodyHtml = `<pre class="wb-file-preview-pre"><code>${hl}</code></pre>`;
+        const filePath = f.relPath || f.name || f.path;
+        const lang = resolveLanguageFromPath(filePath, text);
+        bodyHtml = renderCodePreviewMarkup(text, {
+          lang,
+          filePath,
+          highlightLine: state.openFileHighlight?.line || 0,
+          highlightEndLine: state.openFileHighlight?.endLine || 0,
+        }).markup;
       }
     } else if (isMediaView) {
       bodyHtml = renderWorkspaceMediaBody(f, { wb, icons: ICONS, formatBytes });
@@ -4971,6 +5032,30 @@ function bindRightPanePostRender() {
         wrap.innerHTML = `<div class="empty-hint">${esc(wbCopy().svgError || "Invalid SVG markup")}</div>`;
       }
     });
+  }
+  const editorInput = document.getElementById("file-editor-input");
+  if (editorInput) {
+    const editorEl = editorInput.closest(".wb-code-editor");
+    const gutterEl = editorEl?.querySelector(".wb-code-gutter");
+    if (gutterEl && !gutterEl.dataset.lineCount) {
+      gutterEl.dataset.lineCount = String(countCodeLines(editorInput.value));
+    }
+    if (editorInput.dataset.editorBound !== "1") {
+      editorInput.dataset.editorBound = "1";
+      editorInput.addEventListener("scroll", () => {
+        syncCodeEditorScroll(editorInput);
+      });
+      editorInput.addEventListener("compositionstart", () => {
+        editorInput.dataset.composing = "1";
+      });
+      editorInput.addEventListener("compositionend", () => {
+        delete editorInput.dataset.composing;
+        state.fileDraft = editorInput.value;
+        syncCodeEditorPresentation(editorInput, { immediate: true });
+        syncCodeEditorDirtyCrumb();
+      });
+    }
+    syncCodeEditorScroll(editorInput);
   }
   scrollHighlightedFileLineIntoView();
 }
@@ -7566,6 +7651,8 @@ document.addEventListener("input", async (e) => {
     }
   } else if (e.target.id === "file-editor-input") {
     state.fileDraft = e.target.value;
+    syncCodeEditorPresentation(e.target);
+    syncCodeEditorDirtyCrumb();
   } else if (e.target.id === "shell-cmd-input") {
     state.shellCmdDraft = e.target.value;
   } else if (e.target.id === "create-prompt") {
@@ -7586,11 +7673,33 @@ document.addEventListener("input", async (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.isComposing) return;
-  if (e.target.id === "file-editor-input" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
-    e.preventDefault();
-    void saveOpenWorkspaceFile();
-    return;
+  if (e.isComposing || e.keyCode === 229 || e.target?.dataset?.composing === "1") return;
+  if (e.target.id === "file-editor-input") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void saveOpenWorkspaceFile();
+      return;
+    }
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      const ta = e.target;
+      let inserted = false;
+      try {
+        inserted = typeof document.execCommand === "function" && document.execCommand("insertText", false, "  ");
+      } catch {
+        inserted = false;
+      }
+      if (!inserted) {
+        const res = applyEditorTabIndent(ta.value, ta.selectionStart, ta.selectionEnd);
+        ta.value = res.value;
+        ta.selectionStart = res.selectionStart;
+        ta.selectionEnd = res.selectionEnd;
+      }
+      state.fileDraft = ta.value;
+      syncCodeEditorPresentation(ta);
+      syncCodeEditorDirtyCrumb();
+      return;
+    }
   }
   if (e.target.id === "shell-cmd-input") {
     if (e.key === "ArrowUp" && state.shellHistory.length > 0) {
