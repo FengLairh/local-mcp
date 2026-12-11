@@ -230,6 +230,7 @@ class McpDesktopApplication {
     this.trayReclaimTimer = null;
     this.gpuHealthyTimer = null;
     this.winDragEndTimer = null;
+    this.winTopPulseTimer = null;
     this.powerResumeTimer = null;
     this.lastPowerCheckAtMs = 0;
     this._onPowerResume = null;
@@ -1031,9 +1032,7 @@ class McpDesktopApplication {
           }
         }
         if (process.platform === "win32" && forceShow) {
-          try {
-            win.setAlwaysOnTop(true);
-          } catch {}
+          this._startWinTopPulse(win);
         }
         if (shouldStartMaximized) {
           win.maximize();
@@ -1041,17 +1040,12 @@ class McpDesktopApplication {
         } else {
           win.show();
         }
-        win.focus();
         if (process.platform === "win32" && forceShow) {
-          const dropTop = setTimeout(() => {
-            if (!win.isDestroyed()) {
-              try {
-                win.setAlwaysOnTop(false);
-              } catch {}
-            }
-          }, 180);
-          dropTop.unref?.();
+          try {
+            win.moveTop?.();
+          } catch {}
         }
+        win.focus();
         this.syncAdaptiveZoom(win);
         this.emitWindowActivity({
           focused: win.isFocused(),
@@ -1325,20 +1319,50 @@ async function doOpenDir(){
     }
   }
 
+  _startWinTopPulse(win) {
+    if (process.platform !== "win32" || !win || win.isDestroyed()) return;
+    clearTimeout(this.winTopPulseTimer);
+    this.winTopPulseTimer = null;
+    try {
+      win.setAlwaysOnTop(true);
+    } catch {}
+    this.winTopPulseTimer = setTimeout(() => {
+      this.winTopPulseTimer = null;
+      if (!win.isDestroyed()) {
+        try {
+          win.setAlwaysOnTop(false);
+        } catch {}
+      }
+    }, 180);
+    this.winTopPulseTimer.unref?.();
+  }
+
   showMainWindow() {
     if (this.quitting) return;
     if (!this.win || this.win.isDestroyed()) {
       this.createMainWindow({ forceShow: true });
       return;
     }
+    const win = this.win;
     if (process.platform === "darwin") {
       app.dock?.show();
+      try {
+        app.focus({ steal: true });
+      } catch {}
     }
-    if (this.win.isMinimized()) {
-      this.win.restore();
+    if (process.platform === "win32") {
+      this._startWinTopPulse(win);
     }
-    this.win.show();
-    this.win.focus();
+    if (win.isMinimized()) {
+      win.restore();
+    }
+    win.show();
+    if (process.platform === "win32") {
+      try {
+        win.moveTop?.();
+      } catch {}
+    }
+    win.focus();
   }
 
   createTray() {
@@ -2372,6 +2396,7 @@ if (gotSingleInstanceLock) {
       desktopApp.cleanupPowerMonitorEvents?.();
       clearTimeout(desktopApp.gpuHealthyTimer);
       clearTimeout(desktopApp.winDragEndTimer);
+      clearTimeout(desktopApp.winTopPulseTimer);
       desktopApp.closeCfAuthOverlay?.();
       desktopApp.rendererWatcher?.close?.();
       void desktopApp.runtime.dispose().finally(() => {

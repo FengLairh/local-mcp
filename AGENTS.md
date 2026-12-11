@@ -61,6 +61,10 @@
   - **Windows 便携版 ZIP 原地替换模式**：校验 ZIP 后由脱离脚本替换除 `data/` 与 `portable.flag` 外的全部程序文件并重拉起。
   - **macOS 原地包替换模式**：下载 `.zip` 校验 SHA-256 后经 `ditto -x -k` 解压、`xattr -cr` 清除隔离属性，原子替换 `.app` 包（含备份回滚）并通过 `open -a` 自动重启。
 - **不断隧道原地 `reload`**：MCP `self_update(action="reload")` 仅原地平滑重拉 `server.js` 子进程并广播 `notifications/tools/list_changed`，外层 Electron 与公网隧道不断连。
+- **不断隧道分级同步规范**：
+  - **仅修改 `src/`（含 `/ui`、工具与后端）**：同步对应文件至运行目录后，调用 `self_update(action="reload")` 原地平滑重载后端，外层 Electron 与公网隧道全程保持在线不断连。
+  - **仅修改 `desktop/renderer-dist/`（桌面端静态界面产物）**：执行 `npm run desktop:ui` 构建并同步静态产物至运行目录，由主进程监听触发渲染层重载（`reloadIgnoringCache`），保持后端与公网隧道全程在线不断连。
+  - **修改 `desktop/*.cjs` 等主进程文件**：同步对应主进程文件至安装目录后重启 `LocalMCP.exe`，并以正常可见置顶窗口拉起，借助隧道偏好记忆与快速回退机制恢复公网连接。
 
 ## 4. 本地开发、配置目录、极速安装与 CLI 运维细则
 

@@ -7343,6 +7343,7 @@ test("PR #8 review: Cloudflare auto protocol falls back once to http2 on pre-reg
     assert.equal(await waitForPidDead(pidEntries1[1].pid), true);
 
     // 2. cloudflare_quick prints URL then stalls unregistered on QUIC -> verifyPublicEndpoint fails unregistered -> retries once with http2
+    manager.clearCloudflareProtocolPreference();
     await rm(pidLogPath, { force: true });
     process.env.__FAKE_CF_QUIC_MODE = "quick_quic_fail";
     manager.verifyPublicEndpoint = async (_gen, endpointUrl) => {
@@ -7360,6 +7361,7 @@ test("PR #8 review: Cloudflare auto protocol falls back once to http2 on pre-reg
     assert.equal(await waitForPidDead(pidEntries2[1].pid), true);
 
     // 3. cloudflare_quick rate limit (429) must NOT trigger http2 fallback retry
+    manager.clearCloudflareProtocolPreference();
     await rm(pidLogPath, { force: true });
     process.env.__FAKE_CF_QUIC_MODE = "quick_429";
     await assert.rejects(
@@ -7378,6 +7380,188 @@ test("PR #8 review: Cloudflare auto protocol falls back once to http2 on pre-reg
     if (prevMode === undefined) delete process.env.__FAKE_CF_QUIC_MODE;
     else process.env.__FAKE_CF_QUIC_MODE = prevMode;
     await manager.dispose();
+  }
+});
+
+test("Cloudflare QUIC fast pre-registration fallback probe, http2 preference memory (7d TTL), and bidirectional self-healing", async (t) => {
+  const dir = await temporary(t);
+  const manager1 = new RuntimeManager(root, { dataDir: dir, cfAutoProbeTimeoutMs: 180 });
+  try {
+    // 1. Fresh environment defaults to auto and exposes a 6-8s (7000ms) default fast probe window
+    const defaultProbeMgr = new RuntimeManager(root, { dataDir: await temporary(t) });
+    try {
+      assert.ok(
+        defaultProbeMgr.cfAutoProbeTimeoutMs >= 6000 && defaultProbeMgr.cfAutoProbeTimeoutMs <= 8000,
+        `Expected default cfAutoProbeTimeoutMs in [6000, 8000], got ${defaultProbeMgr.cfAutoProbeTimeoutMs}`
+      );
+      assert.equal(defaultProbeMgr.getPreferredCloudflareProtocol(), "auto");
+    } finally {
+      await defaultProbeMgr.dispose();
+    }
+
+    // 2. auto fails pre-registration with QUIC stall (using tightened registerTimeoutMs <= 180ms) -> falls back to http2 -> remembers http2 (7d TTL)
+    const attempts1 = [];
+    manager1.spawnTunnelByProvider = async (_provider, _gen, _port, opts = {}) => {
+      attempts1.push({ protocol: opts.protocol, registerTimeoutMs: opts.registerTimeoutMs });
+      if (opts.protocol === "auto") {
+        const err = new Error("Cloudflare 授权隧道注册超时");
+        err.cfTimeout = true;
+        err.cfQuicFailure = true;
+        err.cfTunnelRegistered = false;
+        throw err;
+      }
+      return "https://fast-http2.example.com";
+    };
+    manager1.verifyPublicEndpoint = async () => true;
+
+    const origin1 = await manager1.connectAndVerifyTunnel("cloudflare_auth", manager1.generation, 14201, "secret-1");
+    assert.equal(origin1, "https://fast-http2.example.com");
+    assert.equal(attempts1.length, 2);
+    assert.equal(attempts1[0].protocol, "auto");
+    assert.equal(attempts1[0].registerTimeoutMs, 180);
+    assert.equal(attempts1[1].protocol, "http2");
+    assert.equal(attempts1[1].registerTimeoutMs, undefined);
+
+    const savedState = JSON.parse(await readFile(manager1.tunnelStatePath, "utf8"));
+    assert.equal(savedState.preferredCloudflareProtocol, "http2");
+    assert.equal(savedState.expiresAt - savedState.updatedAt, 7 * 24 * 60 * 60 * 1000);
+    assert.equal(manager1.getPreferredCloudflareProtocol(savedState.updatedAt + 1000), "http2");
+    assert.equal(manager1.getPreferredCloudflareProtocol(savedState.expiresAt + 1), "auto");
+    // Expired read should self-clean stale state file
+    assert.equal(existsSync(manager1.tunnelStatePath), false);
+
+    // Re-seed preference to test fresh process restart reuse
+    assert.equal(manager1.rememberCloudflareProtocolPreference("http2", { reason: "test_restart" }), true);
+  } finally {
+    await manager1.dispose();
+  }
+
+  // 3. Restarted RuntimeManager remembers http2 and connects directly via http2 without auto probe delay
+  const manager2 = new RuntimeManager(root, { dataDir: dir, cfAutoProbeTimeoutMs: 180 });
+  try {
+    assert.equal(manager2.getPreferredCloudflareProtocol(), "http2");
+    const attempts2 = [];
+    manager2.spawnTunnelByProvider = async (_provider, _gen, _port, opts = {}) => {
+      attempts2.push({ protocol: opts.protocol, registerTimeoutMs: opts.registerTimeoutMs });
+      return "https://remembered-http2.example.com";
+    };
+    manager2.verifyPublicEndpoint = async () => true;
+
+    const origin2 = await manager2.connectAndVerifyTunnel("cloudflare_quick", manager2.generation, 14202, "secret-2");
+    assert.equal(origin2, "https://remembered-http2.example.com");
+    assert.deepEqual(attempts2.map((a) => a.protocol), ["http2"]);
+
+    // 4. Bidirectional self-healing: when remembered http2 itself fails, clear preference and fall back to auto
+    const attempts3 = [];
+    manager2.spawnTunnelByProvider = async (_provider, _gen, _port, opts = {}) => {
+      attempts3.push({ protocol: opts.protocol, registerTimeoutMs: opts.registerTimeoutMs });
+      if (opts.protocol === "http2") {
+        throw new Error("TLS handshake with edge error: EOF");
+      }
+      return "https://healed-auto.example.com";
+    };
+    const origin3 = await manager2.connectAndVerifyTunnel("cloudflare_auth", manager2.generation, 14203, "secret-3");
+    assert.equal(origin3, "https://healed-auto.example.com");
+    assert.deepEqual(attempts3.map((a) => a.protocol), ["http2", "auto"]);
+    assert.equal(attempts3[1].registerTimeoutMs, undefined, "Fallback from failed http2 to auto uses full register timeout");
+    assert.equal(existsSync(manager2.tunnelStatePath), false, "Failed http2 preference must be cleared");
+    assert.equal(manager2.getPreferredCloudflareProtocol(), "auto");
+
+    // 5. verifyPublicEndpoint aborts unregistered QUIC stall quickly, while preserving full deadline once registered
+    delete manager2.verifyPublicEndpoint;
+    let fakeProbeCalls = 0;
+    const mockTransportMod = {
+      StreamableHTTPClientTransport: class {
+        constructor() {}
+      },
+    };
+    const mockFailClientMod = {
+      Client: class {
+        async connect() {
+          fakeProbeCalls += 1;
+          throw new Error("530 Origin DNS Error");
+        }
+        async close() {}
+      },
+    };
+    const unregisteredChild = {
+      exitCode: null,
+      signalCode: null,
+      _tunnelRegistered: false,
+      _cfQuicFailure: true,
+    };
+    const fastStart = Date.now();
+    await assert.rejects(
+      () =>
+        manager2.verifyPublicEndpoint(manager2.generation, "https://unregistered-stall.trycloudflare.com/mcp", "s", {
+          tunActive: false,
+          localPort: 0,
+          tunnelChild: unregisteredChild,
+          tunnelStartedAt: fastStart - 250,
+          unregisteredProbeTimeoutMs: 200,
+          probeIntervalMs: 10,
+          maxDurationMs: 15000,
+          clientMod: mockFailClientMod,
+          transportMod: mockTransportMod,
+        }),
+      (err) => err?.cfTimeout === true && err?.cfQuicFailure === true && err?.cfTunnelRegistered === false
+    );
+    assert.ok(Date.now() - fastStart < 3000, "Unregistered QUIC failure should abort verifyPublicEndpoint immediately");
+    assert.equal(fakeProbeCalls, 1);
+
+    // Once _tunnelRegistered is true, verifyPublicEndpoint does not abort early via unregisteredProbeTimeoutMs
+    let registeredProbeCalls = 0;
+    const registeredChild = {
+      exitCode: null,
+      signalCode: null,
+      _tunnelRegistered: true,
+      _cfQuicFailure: false,
+    };
+    const ok = await manager2.verifyPublicEndpoint(
+      manager2.generation,
+      "https://registered-slow-dns.trycloudflare.com/mcp",
+      "s",
+      {
+        tunActive: false,
+        localPort: 0,
+        tunnelChild: registeredChild,
+        tunnelStartedAt: Date.now() - 1000,
+        unregisteredProbeTimeoutMs: 100,
+        probeIntervalMs: 10,
+        maxDurationMs: 3000,
+        clientMod: {
+          Client: class {
+            async connect() {
+              registeredProbeCalls += 1;
+              if (registeredProbeCalls < 2) throw new Error("530 temporary DNS");
+            }
+            async listTools() {
+              return { tools: [{ name: "computer_status" }] };
+            }
+            async close() {}
+          },
+        },
+        transportMod: mockTransportMod,
+      }
+    );
+    assert.equal(ok, true);
+    assert.equal(registeredProbeCalls, 2);
+
+    // 6. Verify desktop/main.cjs showMainWindow() applies Windows top-pulse sequence
+    const mainCjsSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
+    const showMainIdx = mainCjsSrc.indexOf("  showMainWindow() {");
+    assert.ok(showMainIdx > 0, "showMainWindow() definition must exist in desktop/main.cjs");
+    const showMainSnippet = mainCjsSrc.slice(showMainIdx, showMainIdx + 700);
+    assert.match(showMainSnippet, /_startWinTopPulse\(win\)/);
+    assert.match(showMainSnippet, /win\.moveTop\?\.\(\)/);
+    assert.match(showMainSnippet, /win\.focus\(\)/);
+    const pulseIdx = mainCjsSrc.indexOf("  _startWinTopPulse(win) {");
+    assert.ok(pulseIdx > 0, "_startWinTopPulse(win) definition must exist in desktop/main.cjs");
+    const pulseSnippet = mainCjsSrc.slice(pulseIdx, pulseIdx + 450);
+    assert.match(pulseSnippet, /setAlwaysOnTop\(true\)/);
+    assert.match(pulseSnippet, /setAlwaysOnTop\(false\)/);
+  } finally {
+    await manager2.dispose();
   }
 });
 

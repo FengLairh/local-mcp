@@ -61,6 +61,8 @@ const {
 
 const execFileAsync = promisify(execFile);
 const CLOUDFLARE_TUNNEL_PROTOCOL = "auto";
+const CLOUDFLARE_AUTO_PROBE_TIMEOUT_MS = 7000;
+const CLOUDFLARE_PROTOCOL_PREF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const UPDATE_SOURCES = [
   "https://api.github.com/repos/ssesweb/local-mcp/releases/latest",
@@ -467,6 +469,7 @@ class RuntimeManager extends EventEmitter {
     this.settingsPath = path.join(this.artifactDir, "desktop-settings.json");
     this.settingsBackupPath = `${this.settingsPath}.bak`;
     this.updateCachePath = path.join(this.artifactDir, "update-state.json");
+    this.tunnelStatePath = path.join(this.artifactDir, "tunnel-state.json");
     this.mainLogPath = path.join(this.logDir, "desktop-main.log");
     this.serverLogPath = path.join(this.logDir, "quick-server.log");
     this.tunnelLogPath = path.join(this.logDir, "quick-tunnel.log");
@@ -570,6 +573,14 @@ class RuntimeManager extends EventEmitter {
         ? Math.max(0, Math.min(0.5, Number(options.reconnectJitterRatio)))
         : 0.2;
     this.reconnectWaitSec = 0;
+    this.cfAutoProbeTimeoutMs =
+      Number(options.cfAutoProbeTimeoutMs) > 0
+        ? Number(options.cfAutoProbeTimeoutMs)
+        : CLOUDFLARE_AUTO_PROBE_TIMEOUT_MS;
+    this.cfProtocolPrefTtlMs =
+      Number(options.cfProtocolPrefTtlMs) > 0
+        ? Number(options.cfProtocolPrefTtlMs)
+        : CLOUDFLARE_PROTOCOL_PREF_TTL_MS;
     this._uiCopyMod = null;
     this.hasActiveTunInterfaceFn =
       typeof options.hasActiveTunInterface === "function" ? options.hasActiveTunInterface : hasActiveTunInterface;
@@ -4399,13 +4410,94 @@ class RuntimeManager extends EventEmitter {
     return map[id] || id;
   }
 
+  readTunnelRuntimeState() {
+    if (!this.tunnelStatePath || !fs.existsSync(this.tunnelStatePath)) return null;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.tunnelStatePath, "utf8").replace(/^\uFEFF/, ""));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  getPreferredCloudflareProtocol(now = Date.now()) {
+    const state = this.readTunnelRuntimeState();
+    if (!state) return CLOUDFLARE_TUNNEL_PROTOCOL;
+    const proto = String(state.preferredCloudflareProtocol || "").trim().toLowerCase();
+    const expiresAt = Number(state.expiresAt);
+    if (proto === "http2" && Number.isFinite(expiresAt) && expiresAt > now) {
+      return "http2";
+    }
+    if (proto) {
+      this.clearCloudflareProtocolPreference();
+    }
+    return CLOUDFLARE_TUNNEL_PROTOCOL;
+  }
+
+  rememberCloudflareProtocolPreference(
+    protocol,
+    { reason = "", ttlMs = this.cfProtocolPrefTtlMs, now = Date.now() } = {}
+  ) {
+    if (protocol !== "http2") {
+      this.clearCloudflareProtocolPreference();
+      return false;
+    }
+    if (!this.tunnelStatePath) return false;
+    const safeTtlMs =
+      Number.isFinite(Number(ttlMs)) && Number(ttlMs) > 0
+        ? Number(ttlMs)
+        : CLOUDFLARE_PROTOCOL_PREF_TTL_MS;
+    const payload = {
+      preferredCloudflareProtocol: "http2",
+      updatedAt: now,
+      expiresAt: now + safeTtlMs,
+      reason: String(reason || ""),
+    };
+    try {
+      fs.mkdirSync(path.dirname(this.tunnelStatePath), { recursive: true });
+      const tmp = `${this.tunnelStatePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
+      fs.renameSync(tmp, this.tunnelStatePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  clearCloudflareProtocolPreference() {
+    if (!this.tunnelStatePath) return false;
+    try {
+      fs.rmSync(this.tunnelStatePath, { force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async _connectSingleTunnelProvider(candidate, gen, port, secret, verifyDetail = "正在验证公网端到端握手") {
     const isCf = candidate === "cloudflare_auth" || candidate === "cloudflare_quick" || candidate === "cloudflare";
-    const attemptWithProtocol = async (protocol) => {
+    const autoProbeMs = Math.max(
+      100,
+      Number(this.cfAutoProbeTimeoutMs) > 0 ? Number(this.cfAutoProbeTimeoutMs) : CLOUDFLARE_AUTO_PROBE_TIMEOUT_MS
+    );
+
+    const attemptWithProtocol = async (protocol, attemptOpts = {}) => {
       let spawnedChild = null;
+      const tunnelStartedAt = Date.now();
+      const useFastAutoProbe = Boolean(isCf && protocol === "auto" && attemptOpts.fastAutoProbe !== false);
+      const baseTimeoutMs =
+        candidate === "cloudflare_auth"
+          ? this.cfAuthRegisterTimeoutMs || 25000
+          : this.cfQuickRegisterTimeoutMs || 35000;
+      const registerTimeoutMs = attemptOpts.registerTimeoutMs
+        ? attemptOpts.registerTimeoutMs
+        : useFastAutoProbe
+        ? Math.min(baseTimeoutMs, autoProbeMs)
+        : undefined;
       try {
         const origin = await this.spawnTunnelByProvider(candidate, gen, port, {
           protocol,
+          ...(registerTimeoutMs ? { registerTimeoutMs } : {}),
           onChild: (c) => {
             spawnedChild = c;
           },
@@ -4417,7 +4509,15 @@ class RuntimeManager extends EventEmitter {
         this.publicOrigin = origin;
         this.phaseDetail = verifyDetail;
         this.emitState();
-        await this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret);
+        const verifyOptions = useFastAutoProbe
+          ? {
+              tunnelStartedAt,
+              unregisteredProbeTimeoutMs: registerTimeoutMs || autoProbeMs,
+            }
+          : undefined;
+        await (verifyOptions
+          ? this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret, verifyOptions)
+          : this.verifyPublicEndpoint(gen, `${origin}/mcp`, secret));
         if (this.generation !== gen) {
           await this.killTunnelOnly();
           return "";
@@ -4431,16 +4531,45 @@ class RuntimeManager extends EventEmitter {
       }
     };
 
-    try {
+    if (!isCf) {
       return await attemptWithProtocol(CLOUDFLARE_TUNNEL_PROTOCOL);
+    }
+
+    const preferredProtocol = this.getPreferredCloudflareProtocol();
+    const initialProtocol = preferredProtocol === "http2" ? "http2" : CLOUDFLARE_TUNNEL_PROTOCOL;
+    if (initialProtocol === "http2") {
+      this.writeAppLog("info", `Cloudflare ${candidate} using remembered http2 protocol preference`);
+    }
+
+    try {
+      const origin = await attemptWithProtocol(initialProtocol, {
+        fastAutoProbe: initialProtocol === "auto",
+      });
+      if (initialProtocol === "auto" && origin && this.tunnelStatePath && fs.existsSync(this.tunnelStatePath)) {
+        this.clearCloudflareProtocolPreference();
+      }
+      return origin;
     } catch (err) {
       const msg = String(err instanceof Error ? err.message : err || "");
+      const isNonProtocolError = /429|限流|cert|凭证|绑定域名|未填写|授权登录|取消授权/i.test(msg);
+
+      if (initialProtocol === "http2") {
+        if (this.generation !== gen || isNonProtocolError) {
+          throw err;
+        }
+        this.clearCloudflareProtocolPreference();
+        this.writeAppLog(
+          "warn",
+          `Cloudflare ${candidate} failed on remembered http2 protocol (${msg}); cleared http2 preference and falling back to auto`
+        );
+        return await attemptWithProtocol("auto", { fastAutoProbe: false });
+      }
+
       const shouldFallbackHttp2 =
-        isCf &&
         CLOUDFLARE_TUNNEL_PROTOCOL === "auto" &&
         this.generation === gen &&
         !err?.cfTunnelRegistered &&
-        !/429|限流|cert|凭证|绑定域名/i.test(msg) &&
+        !isNonProtocolError &&
         (Boolean(err?.cfQuicFailure) || Boolean(err?.cfTimeout) || /注册超时|暂未就绪|quic|timeout|udp/i.test(msg));
       if (!shouldFallbackHttp2) {
         throw err;
@@ -4449,7 +4578,17 @@ class RuntimeManager extends EventEmitter {
         "warn",
         `Cloudflare ${candidate} stalled on auto protocol before registration (${msg}); retrying with http2`
       );
-      return await attemptWithProtocol("http2");
+      const origin = await attemptWithProtocol("http2");
+      if (origin && this.generation === gen) {
+        this.rememberCloudflareProtocolPreference("http2", {
+          reason: `auto_quic_fallback:${candidate}`,
+        });
+        this.writeAppLog(
+          "info",
+          `Remembered Cloudflare http2 protocol preference after pre-registration fallback succeeded (${candidate})`
+        );
+      }
+      return origin;
     }
   }
 
@@ -4891,6 +5030,16 @@ class RuntimeManager extends EventEmitter {
     const metricsPort = await this.pickFreeMetricsPort();
     if (this.generation !== gen) return "";
 
+    const defaultRegisterTimeoutMs =
+      protocol === "auto"
+        ? Math.min(
+            this.cfAuthRegisterTimeoutMs || 25000,
+            this.cfAutoProbeTimeoutMs || CLOUDFLARE_AUTO_PROBE_TIMEOUT_MS
+          )
+        : this.cfAuthRegisterTimeoutMs || 25000;
+    const registerTimeoutMs =
+      Number(options.registerTimeoutMs) > 0 ? Number(options.registerTimeoutMs) : defaultRegisterTimeoutMs;
+
     return await new Promise((resolve, reject) => {
       let settled = false;
       let child = null;
@@ -4904,7 +5053,7 @@ class RuntimeManager extends EventEmitter {
           timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
           reject(timeoutErr);
         }
-      }, this.cfAuthRegisterTimeoutMs || 25000);
+      }, registerTimeoutMs);
 
       child = spawn(
         cfBin,
@@ -5058,6 +5207,16 @@ class RuntimeManager extends EventEmitter {
     const metricsPort = await this.pickFreeMetricsPort();
     if (this.generation !== gen) return "";
 
+    const defaultRegisterTimeoutMs =
+      protocol === "auto"
+        ? Math.min(
+            this.cfQuickRegisterTimeoutMs || 35000,
+            this.cfAutoProbeTimeoutMs || CLOUDFLARE_AUTO_PROBE_TIMEOUT_MS
+          )
+        : this.cfQuickRegisterTimeoutMs || 35000;
+    const registerTimeoutMs =
+      Number(options.registerTimeoutMs) > 0 ? Number(options.registerTimeoutMs) : defaultRegisterTimeoutMs;
+
     return await new Promise((resolve, reject) => {
       let settled = false;
       let child = null;
@@ -5071,7 +5230,7 @@ class RuntimeManager extends EventEmitter {
           timeoutErr.cfTunnelRegistered = Boolean(child?._tunnelRegistered);
           reject(timeoutErr);
         }
-      }, 35000);
+      }, registerTimeoutMs);
 
       child = spawn(
         cfBin,
@@ -5737,6 +5896,10 @@ class RuntimeManager extends EventEmitter {
     const probeTimeoutMs = options.probeTimeoutMs || 5000;
     const probeIntervalMs = options.probeIntervalMs ?? 1500;
     const maxDurationMs = options.maxDurationMs || 30000;
+    const unregisteredProbeTimeoutMs =
+      Number(options.unregisteredProbeTimeoutMs) > 0 ? Number(options.unregisteredProbeTimeoutMs) : 0;
+    const tunnelStartedAt = Number(options.tunnelStartedAt) > 0 ? Number(options.tunnelStartedAt) : Date.now();
+    const unregisteredDeadline = unregisteredProbeTimeoutMs > 0 ? tunnelStartedAt + unregisteredProbeTimeoutMs : 0;
 
     let localHealthOk = await this.isLocalBackendHealthy(localPort);
     let consecutiveTunTransportErrors = 0;
@@ -5744,6 +5907,11 @@ class RuntimeManager extends EventEmitter {
     const deadline = Date.now() + maxDurationMs;
     let lastErr = null;
     while (Date.now() < deadline && this.generation === gen) {
+      const activeChild = options.tunnelChild !== undefined ? options.tunnelChild : this.tunnelChild;
+      const isUnregisteredProbe = Boolean(unregisteredDeadline > 0 && activeChild && !activeChild._tunnelRegistered);
+      const effectiveProbeTimeoutMs = isUnregisteredProbe
+        ? Math.max(500, Math.min(probeTimeoutMs, unregisteredDeadline - Date.now()))
+        : probeTimeoutMs;
       const client = new clientMod.Client({ name: "quick-mcp-verify", version: "1.0.0" });
       try {
         const urlObj = new URL(endpointUrl);
@@ -5755,7 +5923,7 @@ class RuntimeManager extends EventEmitter {
               ...init,
               signal: AbortSignal.any([
                 ...(init?.signal ? [init.signal] : []),
-                AbortSignal.timeout(probeTimeoutMs),
+                AbortSignal.timeout(effectiveProbeTimeoutMs),
               ]),
             }),
         });
@@ -5767,9 +5935,26 @@ class RuntimeManager extends EventEmitter {
         return true;
       } catch (err) {
         lastErr = err;
+        const currentChild = options.tunnelChild !== undefined ? options.tunnelChild : this.tunnelChild;
+        if (unregisteredDeadline > 0 && currentChild && !currentChild._tunnelRegistered) {
+          const elapsed = Date.now() - tunnelStartedAt;
+          const quicFastFailThreshold = Math.min(unregisteredProbeTimeoutMs, 3000);
+          if (Date.now() >= unregisteredDeadline || (currentChild._cfQuicFailure && elapsed >= quicFastFailThreshold)) {
+            const fastErr = new Error(
+              currentChild._cfQuicFailure
+                ? "Cloudflare QUIC 建连失败（未注册），触发快速回退"
+                : "Cloudflare 边缘注册探测超时（未注册），触发快速回退"
+            );
+            fastErr.cfTimeout = true;
+            fastErr.cfQuicFailure = Boolean(currentChild._cfQuicFailure);
+            fastErr.cfTunnelRegistered = false;
+            fastErr.cause = err;
+            throw fastErr;
+          }
+        }
         if (tunActive && isTunnelTransportError(err)) {
           consecutiveTunTransportErrors += 1;
-          const child = options.tunnelChild !== undefined ? options.tunnelChild : this.tunnelChild;
+          const child = currentChild;
           const childAlive = Boolean(child && child.exitCode === null && child.signalCode === null);
           const childRegistered = Boolean(child?._tunnelRegistered);
           if (consecutiveTunTransportErrors >= 3 && childAlive && childRegistered) {
