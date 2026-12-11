@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { getStandardSkillCandidates } from "./context-discovery.js";
+import { normalizeDefaultShell } from "./shell-resolve.js";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(MODULE_DIR, "..", "..");
@@ -253,6 +254,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
     quickTunnel: env.CONNECTION_MODE !== "local" && isQuickTunnelMode(env.TUNNEL_MODE),
     serverName: resolveServerName(env.MCP_SERVER_NAME, platform),
     uiLanguage: String(env.UI_LANGUAGE || "auto").trim().toLowerCase() || "auto",
+    defaultShell: normalizeDefaultShell(env.DEFAULT_SHELL),
     guideSourceMode: String(env.GUIDE_SOURCE_MODE || "").trim().toLowerCase(),
     guideSourceFile: expandHome(String(env.GUIDE_SOURCE_FILE || "").trim()),
     allowedRoots: parseRoots(env.LOCAL_CONTROL_ROOTS),
@@ -332,6 +334,7 @@ export function createRuntimeConfig({ cwd = process.cwd(), env = process.env, co
       state.quickTunnel = state.connectionMode !== "local" && isQuickTunnelMode(pick("TUNNEL_MODE"));
       state.serverName = resolveServerName(pick("MCP_SERVER_NAME"), platform);
       state.uiLanguage = String(pick("UI_LANGUAGE") || "auto").trim().toLowerCase() || "auto";
+      state.defaultShell = normalizeDefaultShell(pick("DEFAULT_SHELL"));
       state.guideSourceMode = String(pick("GUIDE_SOURCE_MODE") || "").trim().toLowerCase();
       state.guideSourceFile = expandHome(String(pick("GUIDE_SOURCE_FILE") || "").trim());
 

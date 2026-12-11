@@ -15,58 +15,25 @@ import {
   invokeSelfUpdate,
 } from "../core/updater-client.js";
 
+import {
+  normalizeDefaultShell,
+  resetShellDetectionCache,
+  resolveActiveShellInfo,
+  resolveCmdBinary,
+  resolveGitBashBinary,
+  resolvePosixShellBinary,
+  resolvePowerShellBinary,
+} from "../core/shell-resolve.js";
+
 const execFileAsync = promisify(execFile);
 
-let cachedPwshBinary = null;
-
-function resolvePowerShellBinary() {
-  if (cachedPwshBinary) return cachedPwshBinary;
-  const candidates = [
-    path.join(process.env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe"),
-    process.env.LOCALAPPDATA
-      ? path.join(process.env.LOCALAPPDATA, "Microsoft", "WindowsApps", "pwsh.exe")
-      : "",
-  ].filter(Boolean);
-
-  for (const bin of candidates) {
-    if (existsSync(bin)) {
-      const check = spawnSync(bin, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"], {
-        timeout: 3000,
-        windowsHide: true,
-        stdio: "ignore",
-      });
-      if (check.status === 0) {
-        cachedPwshBinary = { bin, edition: "pwsh" };
-        return cachedPwshBinary;
-      }
-    }
-  }
-
-  const wherePwsh = spawnSync("where.exe", ["pwsh.exe"], {
-    timeout: 2000,
-    windowsHide: true,
-    encoding: "utf8",
-  });
-  if (wherePwsh.status === 0 && wherePwsh.stdout) {
-    const first = wherePwsh.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-    if (first && existsSync(first)) {
-      cachedPwshBinary = { bin: first, edition: "pwsh" };
-      return cachedPwshBinary;
-    }
-  }
-
-  cachedPwshBinary = { bin: "powershell.exe", edition: "powershell" };
-  return cachedPwshBinary;
-}
-
-function resolvePosixShellBinary() {
-  for (const candidate of ["/bin/bash", "/usr/bin/bash", "/bin/zsh", "/bin/sh"]) {
-    if (existsSync(candidate)) {
-      return { bin: candidate, shell: path.basename(candidate) };
-    }
-  }
-  return { bin: "sh", shell: "sh" };
-}
+export {
+  resetShellDetectionCache,
+  resolveActiveShellInfo,
+  resolveCmdBinary,
+  resolveGitBashBinary,
+  resolvePowerShellBinary,
+};
 
 function killSpawnedTree(child, platform) {
   const pid = child?.pid;
@@ -148,13 +115,24 @@ function spawnCollected(bin, args, { cwd, env, timeoutMs, maxOutputChars, platfo
   });
 }
 
-export async function runPowerShell(script, { config, cwd, timeoutMs, env = {}, sta = false } = {}) {
+export async function runPowerShell(
+  script,
+  { config, cwd, timeoutMs, env = {}, sta = false, edition = "auto" } = {}
+) {
   if (config.state.platform !== "win32") {
     throw new Error("PowerShell automation is only supported on Windows. Use run_shell on macOS/Linux.");
   }
   const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 120000);
   const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
-  const { bin, edition } = resolvePowerShellBinary();
+  const prefer = edition === "powershell" ? "powershell" : edition === "pwsh" ? "pwsh" : "auto";
+  const psInfo = resolvePowerShellBinary({ prefer });
+  if (!psInfo.available || !psInfo.bin) {
+    throw new Error(
+      prefer === "pwsh"
+        ? "PowerShell 7 (pwsh.exe) is not available on this machine."
+        : "PowerShell binary is not available on this machine."
+    );
+  }
 
   const mergedEnv = {
     ...childEnvironment(),
@@ -163,14 +141,15 @@ export async function runPowerShell(script, { config, cwd, timeoutMs, env = {}, 
   };
 
   // Write script to a temporary UTF-8 BOM .ps1 file so both pwsh 7 and powershell 5.1 parse Unicode/Chinese
-  // losslessly without command-line length limits, quote mangling, or premature $variable expansion.
+  // losslessly while console stdout/stderr remains BOM-less UTF-8 and cmdlets default to utf8 encoding.
   const tempScriptPath = path.join(os.tmpdir(), `local-mcp-ps-${randomUUID()}.ps1`);
   mergedEnv.__LOCAL_MCP_PS1 = tempScriptPath;
   const bomScript = `\uFEFF${String(script ?? "")}\r\n`;
   await writeFile(tempScriptPath, bomScript, "utf8");
 
   const bootstrap =
-    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.Encoding]::UTF8; " +
+    "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); " +
+    "$PSDefaultParameterValues['*:Encoding'] = 'utf8'; " +
     "$global:LASTEXITCODE = 0; " +
     "& $env:__LOCAL_MCP_PS1; " +
     "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }";
@@ -187,7 +166,7 @@ export async function runPowerShell(script, { config, cwd, timeoutMs, env = {}, 
   ];
 
   try {
-    const res = await spawnCollected(bin, args, {
+    const res = await spawnCollected(psInfo.bin, args, {
       cwd: workDir,
       env: mergedEnv,
       timeoutMs: effectiveTimeout,
@@ -195,7 +174,85 @@ export async function runPowerShell(script, { config, cwd, timeoutMs, env = {}, 
       platform: "win32",
     });
     return {
-      shell: edition,
+      shell: psInfo.edition,
+      cwd: workDir,
+      ...res,
+    };
+  } finally {
+    await rm(tempScriptPath, { force: true }).catch(() => {});
+  }
+}
+
+export async function runCmdShell(script, { config, cwd, timeoutMs, env = {} } = {}) {
+  if (config.state.platform !== "win32") {
+    throw new Error("CMD shell is only supported on Windows.");
+  }
+  const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 120000);
+  const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
+  const cmdInfo = resolveCmdBinary();
+  const mergedEnv = {
+    ...childEnvironment(),
+    PYTHONIOENCODING: "utf-8",
+    ...env,
+  };
+
+  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-cmd-${randomUUID()}.cmd`);
+  const body = String(script ?? "").replace(/\r?\n/g, "\r\n");
+  await writeFile(tempScriptPath, `@echo off\r\nchcp 65001 >nul\r\n${body}\r\n`, "utf8");
+
+  try {
+    const res = await spawnCollected(cmdInfo.bin, ["/d", "/c", tempScriptPath], {
+      cwd: workDir,
+      env: mergedEnv,
+      timeoutMs: effectiveTimeout,
+      maxOutputChars: config.state.maxCommandOutputChars,
+      platform: "win32",
+    });
+    return {
+      shell: "cmd",
+      cwd: workDir,
+      ...res,
+    };
+  } finally {
+    await rm(tempScriptPath, { force: true }).catch(() => {});
+  }
+}
+
+export async function runGitBashShell(script, { config, cwd, timeoutMs, env = {} } = {}) {
+  if (config.state.platform !== "win32") {
+    throw new Error("Git Bash shell override is only supported on Windows.");
+  }
+  const effectiveTimeout = Math.min(Math.max(Number(timeoutMs ?? config.state.commandTimeoutMs) || 15000, 1000), 120000);
+  const workDir = cwd || config.state.allowedRoots[0] || config.state.cwd;
+  const gbInfo = resolveGitBashBinary();
+  if (!gbInfo.available || !gbInfo.bin) {
+    throw new Error("Git Bash (bash.exe) was not found. Install Git for Windows or choose another default shell.");
+  }
+
+  const baseEnv = childEnvironment();
+  const mergedEnv = {
+    ...baseEnv,
+    LANG: baseEnv.LANG || "en_US.UTF-8",
+    PYTHONIOENCODING: "utf-8",
+    LOCAL_MCP_WORKDIR: workDir,
+    ...env,
+  };
+
+  // Run as a non-login UTF-8 script file to avoid Windows CreateProcess quote mangling and /etc/post-install warnings.
+  const tempScriptPath = path.join(os.tmpdir(), `local-mcp-sh-${randomUUID()}.sh`);
+  const body = String(script ?? "").replace(/\r\n/g, "\n");
+  await writeFile(tempScriptPath, `cd "$LOCAL_MCP_WORKDIR" || exit 1\n${body}\n`, "utf8");
+
+  try {
+    const res = await spawnCollected(gbInfo.bin, [tempScriptPath], {
+      cwd: workDir,
+      env: mergedEnv,
+      timeoutMs: effectiveTimeout,
+      maxOutputChars: config.state.maxCommandOutputChars,
+      platform: "win32",
+    });
+    return {
+      shell: "gitbash",
       cwd: workDir,
       ...res,
     };
@@ -284,6 +341,7 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
         const unifiedUpdate = getUnifiedUpdateStatus({ config, agentHub });
         const upgradeSummary = unifiedUpdate.updateInfo;
         const justUpdated = consumeJustUpdatedForMcp({ config });
+        const shellInfo = resolveActiveShellInfo(config.state);
         const payload = {
           name: config.state.serverName,
           version: config.state.version,
@@ -293,6 +351,9 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
           hostname: os.hostname(),
           cwd: config.state.cwd,
           allowedRoots: config.state.allowedRoots,
+          defaultShell: shellInfo.defaultShell,
+          activeShell: shellInfo.activeShell,
+          shellVersion: shellInfo.shellVersion,
           capabilities: config.getCapabilities(),
           guide: {
             path: guide.path,
@@ -325,7 +386,7 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
             checkedAt: upgradeSummary.checkedAt,
           },
           caller: authContext?.caller || null,
-          hints: buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto"),
+          hints: buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto", shellInfo),
           uptimeSeconds: Math.round(process.uptime()),
         };
         return okResult(JSON.stringify(payload), payload);
@@ -346,7 +407,6 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
           policy: {
             type: "string",
             enum: ["auto_hot_notify_restart", "notify_only", "disabled"],
-            description: "auto_hot_notify_restart|notify_only|disabled",
           },
           notify_agent_on_update: {
             type: "boolean",
@@ -434,13 +494,17 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
     {
       name: "run_shell",
       title: "Run shell",
-      description: "Run shell script in allowed roots (bash/zsh or PowerShell).",
+      description: "Run shell script in allowed roots.",
       inputSchema: {
         type: "object",
         properties: {
           command: { type: "string", minLength: 1 },
           cwd: { type: "string" },
-          workdir: { type: "string", description: "Alias for cwd." },
+          workdir: { type: "string", description: "cwd alias." },
+          shell: {
+            type: "string",
+            enum: ["auto", "pwsh", "powershell", "cmd", "gitbash"],
+          },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
           control_pin: { type: "string" },
         },
@@ -458,10 +522,36 @@ export function createSystemTools({ config, auth, agentHub = null, getToolMeta =
         );
         const rawCwd = args.cwd || args.workdir || config.state.allowedRoots[0] || ".";
         const workDir = await config.resolveAllowedPath(rawCwd, { mustExist: true });
-        const payload =
-          config.state.platform === "win32"
-            ? await runPowerShell(String(args.command || ""), { config, cwd: workDir, timeoutMs: args.timeoutMs })
-            : await runPosixShell(String(args.command || ""), { config, cwd: workDir, timeoutMs: args.timeoutMs });
+        const script = String(args.command || "");
+        const requestedShell = args.shell !== undefined
+          ? normalizeDefaultShell(args.shell)
+          : normalizeDefaultShell(config.state.defaultShell);
+
+        let payload;
+        if (config.state.platform !== "win32") {
+          if (args.shell !== undefined && requestedShell !== "auto") {
+            throw new Error(`Shell "${requestedShell}" is only supported on Windows.`);
+          }
+          payload = await runPosixShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs });
+        } else if (requestedShell === "gitbash") {
+          payload = await runGitBashShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs });
+        } else if (requestedShell === "cmd") {
+          payload = await runCmdShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs });
+        } else if (requestedShell === "powershell" || requestedShell === "pwsh") {
+          payload = await runPowerShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs, edition: requestedShell });
+        } else {
+          const active = resolveActiveShellInfo(config.state, { shellOverride: "auto" });
+          if (active.activeShell === "cmd") {
+            payload = await runCmdShell(script, { config, cwd: workDir, timeoutMs: args.timeoutMs });
+          } else {
+            payload = await runPowerShell(script, {
+              config,
+              cwd: workDir,
+              timeoutMs: args.timeoutMs,
+              edition: active.activeShell === "powershell" ? "powershell" : "pwsh",
+            });
+          }
+        }
         return okResult(JSON.stringify(payload), payload);
       },
     },

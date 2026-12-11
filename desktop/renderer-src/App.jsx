@@ -38,6 +38,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
@@ -4727,6 +4728,29 @@ export default function App() {
                           }
                         />
                       </div>
+                      {state.platform === "win32" && (
+                        <div className="flex h-12 items-center justify-between gap-3">
+                          <span className="text-[14px] text-foreground">{dCopy.settings.defaultShellLabel}</span>
+                          <Select
+                            value={state.settings.defaultShell || "auto"}
+                            onValueChange={(value) => updateSetting({ defaultShell: value })}
+                          >
+                            <SelectTrigger
+                              size="default"
+                              className="h-8 w-[224px] shrink-0 rounded-[2px] font-mono text-[13.5px]"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent align="end" className="rounded-[2px]">
+                              <SelectItem value="auto">{dCopy.settings.defaultShellAuto}</SelectItem>
+                              <SelectItem value="pwsh">{dCopy.settings.defaultShellPwsh}</SelectItem>
+                              <SelectItem value="powershell">{dCopy.settings.defaultShellPowershell}</SelectItem>
+                              <SelectItem value="cmd">{dCopy.settings.defaultShellCmd}</SelectItem>
+                              <SelectItem value="gitbash">{dCopy.settings.defaultShellGitbash}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      )}
                     </div>
                   </div>
 

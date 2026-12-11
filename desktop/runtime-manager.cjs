@@ -78,6 +78,13 @@ function isExcludedStickyPort(port) {
   return port === 22083 || (port >= 20241 && port <= 20249);
 }
 
+const VALID_DEFAULT_SHELLS = new Set(["auto", "pwsh", "powershell", "cmd", "gitbash"]);
+
+function normalizeDefaultShell(value) {
+  const clean = String(value ?? "").trim().toLowerCase();
+  return VALID_DEFAULT_SHELLS.has(clean) ? clean : "auto";
+}
+
 function normalizePreferredLocalPort(value) {
   if (value === null || value === undefined || value === "" || value === 0) return null;
   const num = Number(value);
@@ -2149,6 +2156,7 @@ class RuntimeManager extends EventEmitter {
       guideSourceFile: "",
       theme: "auto",
       language: "auto",
+      defaultShell: normalizeDefaultShell(seed.DEFAULT_SHELL || "auto"),
       liteUiMode: "auto",
       tunnelProvider: "auto",
       preferredLocalPort: null,
@@ -2264,6 +2272,7 @@ class RuntimeManager extends EventEmitter {
         return {
           ...defaults,
           ...saved,
+          defaultShell: normalizeDefaultShell(saved.defaultShell),
           liteUiMode: normalizeLiteUiMode(saved.liteUiMode),
           windowMaximized: Boolean(saved.windowMaximized),
           windowBounds: normalizeWindowBounds(saved.windowBounds),
@@ -2431,6 +2440,9 @@ class RuntimeManager extends EventEmitter {
     if (has("liteUiMode")) {
       next.liteUiMode = normalizeLiteUiMode(diskObj.liteUiMode);
     }
+    if (has("defaultShell")) {
+      next.defaultShell = normalizeDefaultShell(diskObj.defaultShell);
+    }
     for (const boolKey of [
       "autoConnect",
       "autoUpdate",
@@ -2518,6 +2530,8 @@ class RuntimeManager extends EventEmitter {
     }
 
     const prevSecret = this.settings.persistedSecretKey;
+    const prevDefaultShell = this.settings.defaultShell;
+    const prevLanguage = this.settings.language;
     if (JSON.stringify(next) === JSON.stringify(this.settings)) {
       return false;
     }
@@ -2529,6 +2543,13 @@ class RuntimeManager extends EventEmitter {
       !next.rotateKeyEachSession
     ) {
       this.sessionSecret = next.persistedSecretKey;
+      void this._triggerActiveBackendReload();
+    } else if (
+      (prevDefaultShell !== next.defaultShell || prevLanguage !== next.language) &&
+      this.phase === "connected" &&
+      this.sessionPort &&
+      this.sessionSecret
+    ) {
       void this._triggerActiveBackendReload();
     }
     if (emit) {
@@ -2589,6 +2610,9 @@ class RuntimeManager extends EventEmitter {
     if (rest.language !== undefined) {
       const cleanLang = String(rest.language || "auto").trim().toLowerCase();
       rest.language = ["auto", "zh", "en", "ja"].includes(cleanLang) ? cleanLang : "auto";
+    }
+    if (rest.defaultShell !== undefined) {
+      rest.defaultShell = normalizeDefaultShell(rest.defaultShell);
     }
     if (rest.liteUiMode !== undefined) {
       rest.liteUiMode = normalizeLiteUiMode(rest.liteUiMode);
@@ -2691,6 +2715,7 @@ class RuntimeManager extends EventEmitter {
     } else if (
       (partial.deviceName !== undefined ||
         partial.language !== undefined ||
+        partial.defaultShell !== undefined ||
         partial.disabledSessionEngines !== undefined ||
         partial.guideSourceMode !== undefined ||
         partial.guideSourceFile !== undefined) &&
@@ -3119,6 +3144,7 @@ class RuntimeManager extends EventEmitter {
         guideSourceFile: this.settings.guideSourceFile || "",
         theme: this.settings.theme,
         language: this.settings.language || "auto",
+        defaultShell: normalizeDefaultShell(this.settings.defaultShell),
         liteUiMode: normalizeLiteUiMode(this.settings.liteUiMode),
         tunnelProvider: this.settings.tunnelProvider || "auto",
         preferredLocalPort: normalizePreferredLocalPort(this.settings.preferredLocalPort),
@@ -3313,6 +3339,7 @@ class RuntimeManager extends EventEmitter {
       `SECRET_KEY=${secret}`,
       `MCP_SERVER_NAME=${String(this.settings.deviceName || "").trim()}`,
       `UI_LANGUAGE=${String(this.settings.language || "auto").trim()}`,
+      `DEFAULT_SHELL=${normalizeDefaultShell(this.settings.defaultShell)}`,
       `GUIDE_SOURCE_MODE=${String(this.settings.guideSourceMode || "auto").trim()}`,
       `GUIDE_SOURCE_FILE=${JSON.stringify(this.settings.guideSourceFile || "")}`,
       `LOCAL_CONTROL_ROOTS=${this.settings.allowedRoots.join(path.delimiter)}`,
@@ -3658,6 +3685,7 @@ class RuntimeManager extends EventEmitter {
       SECRET_KEY: this.sessionSecret,
       MCP_SERVER_NAME: String(this.settings.deviceName || "").trim(),
       UI_LANGUAGE: String(this.settings.language || "auto").trim(),
+      DEFAULT_SHELL: normalizeDefaultShell(this.settings.defaultShell),
       LOCAL_CONTROL_ROOTS: this.settings.allowedRoots.join(path.delimiter),
       ALLOW_WRITES: this.settings.permissions.ALLOW_WRITES ? "1" : "0",
       ALLOW_SHELL: this.settings.permissions.ALLOW_SHELL ? "1" : "0",

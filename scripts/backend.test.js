@@ -12756,6 +12756,315 @@ test("unified update state machine, compact release digest, emit-once agent noti
   }
 });
 
+test("pwsh probe timeout does not poison cache, gitbash avoids System32 WSL stub, and Windows PowerShell hint gate is strictly scoped", async (t) => {
+  const {
+    resetShellDetectionCache,
+    resolvePowerShellBinary,
+    resolveGitBashBinary,
+    resolveActiveShellInfo,
+    normalizeDefaultShell,
+  } = await import("../src/core/shell-resolve.js");
+  const { buildDefaultHints, buildServerInstructions } = await import("../src/core/context-discovery.js");
+  const { getUiCopy } = await import("../src/ui/copy.js");
+
+  resetShellDetectionCache();
+  t.after(() => resetShellDetectionCache());
+
+  assert.equal(normalizeDefaultShell("PWSH"), "pwsh");
+  assert.equal(normalizeDefaultShell("unknown"), "auto");
+
+  // 1. Simulate WindowsApps\pwsh.exe first-launch >3000ms timeout -> fallback to powershell.exe WITHOUT caching fallback,
+  //    then succeed on the next probe and cache pwsh 7.
+  const winAppsPwsh = "C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\pwsh.exe";
+  const sysPs51 = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  const mockEnv = {
+    ProgramFiles: "C:\\Program Files",
+    LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local",
+    SystemRoot: "C:\\Windows",
+  };
+  const mockExists = (p) => [winAppsPwsh.toLowerCase(), sysPs51.toLowerCase()].includes(String(p).toLowerCase());
+  let pwshAttempts = 0;
+  const mockSpawnSync = (bin, args) => {
+    const low = String(bin).toLowerCase();
+    if (low === "where.exe") {
+      return args[0] === "pwsh.exe" ? { status: 0, stdout: `${winAppsPwsh}\r\n` } : { status: 1, stdout: "" };
+    }
+    if (low === winAppsPwsh.toLowerCase()) {
+      pwshAttempts += 1;
+      if (pwshAttempts === 1) {
+        return { status: null, error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }), stdout: "" };
+      }
+      return { status: 0, stdout: "7.7.1\r\n" };
+    }
+    if (low === sysPs51.toLowerCase() || low === "powershell.exe") {
+      return { status: 0, stdout: "5.1.26100.9818\r\n" };
+    }
+    return { status: 1, stdout: "" };
+  };
+
+  const firstProbe = resolvePowerShellBinary({
+    prefer: "auto",
+    env: mockEnv,
+    existsFn: mockExists,
+    spawnSyncFn: mockSpawnSync,
+  });
+  assert.equal(firstProbe.edition, "powershell");
+  assert.equal(pwshAttempts, 1);
+
+  const secondProbe = resolvePowerShellBinary({
+    prefer: "auto",
+    env: mockEnv,
+    existsFn: mockExists,
+    spawnSyncFn: mockSpawnSync,
+  });
+  assert.equal(secondProbe.edition, "pwsh");
+  assert.equal(secondProbe.version, "7.7.1");
+  assert.equal(secondProbe.bin, winAppsPwsh);
+  assert.equal(pwshAttempts, 2);
+
+  // Cached hit on third call does not re-spawn pwsh
+  const thirdProbe = resolvePowerShellBinary({
+    prefer: "auto",
+    env: mockEnv,
+    existsFn: mockExists,
+    spawnSyncFn: mockSpawnSync,
+  });
+  assert.equal(thirdProbe.edition, "pwsh");
+  assert.equal(pwshAttempts, 2);
+
+  // 2. Git Bash resolution strictly skips System32\bash.exe & WindowsApps\bash.exe
+  resetShellDetectionCache();
+  const gitBashPath = "C:\\Program Files\\Git\\bin\\bash.exe";
+  const wslStub1 = "C:\\Windows\\System32\\bash.exe";
+  const wslStub2 = "C:\\Users\\demo\\AppData\\Local\\Microsoft\\WindowsApps\\bash.exe";
+  const probedBins = [];
+  const gbResolved = resolveGitBashBinary({
+    env: mockEnv,
+    existsFn: (p) => [gitBashPath.toLowerCase(), wslStub1.toLowerCase(), wslStub2.toLowerCase()].includes(String(p).toLowerCase()),
+    spawnSyncFn: (bin, args) => {
+      const low = String(bin).toLowerCase();
+      if (low === "where.exe") {
+        if (args[0] === "bash.exe") return { status: 0, stdout: `${wslStub1}\r\n${wslStub2}\r\n${gitBashPath}\r\n` };
+        return { status: 1, stdout: "" };
+      }
+      probedBins.push(bin);
+      if (low === gitBashPath.toLowerCase()) {
+        return { status: 0, stdout: "GNU bash, version 5.3.15(2)-release (x86_64-pc-cygwin)\n" };
+      }
+      return { status: 1, stdout: "" };
+    },
+  });
+  assert.equal(gbResolved.available, true);
+  assert.equal(gbResolved.bin, gitBashPath);
+  assert.equal(gbResolved.version, "5.3.15");
+  assert.ok(!probedBins.some((b) => /system32|windowsapps/i.test(b)), "Must skip WSL stub bash.exe paths");
+
+  // 3. Conditional 4-line hint gate: ONLY win32 + (pwsh | powershell) receives PowerShell rules
+  const winPwshHints = buildDefaultHints("win32", "zh", { activeShell: "pwsh", shellVersion: "pwsh 7.7.1", available: true });
+  assert.equal(winPwshHints.length, 5);
+  assert.ok(winPwshHints[1].includes("pwsh 7.7.1"));
+  assert.ok(winPwshHints.some((h) => h.includes("powershell-windows")));
+
+  const winPs51Hints = buildDefaultHints("win32", "en", { activeShell: "powershell", shellVersion: "powershell 5.1", available: true });
+  assert.equal(winPs51Hints.length, 5);
+  assert.ok(winPs51Hints[1].includes("powershell 5.1"));
+  assert.ok(winPs51Hints.some((h) => h.includes("powershell-windows")));
+
+  for (const excluded of [
+    buildDefaultHints("win32", "zh", { activeShell: "gitbash", shellVersion: "gitbash 5.3", available: true }),
+    buildDefaultHints("win32", "zh", { activeShell: "cmd", shellVersion: "cmd 10.0", available: true }),
+    buildDefaultHints("darwin", "zh", { activeShell: "zsh", shellVersion: "zsh", available: true }),
+    buildDefaultHints("linux", "en", { activeShell: "bash", shellVersion: "bash", available: true }),
+  ]) {
+    const joined = excluded.join("\n");
+    assert.ok(!joined.includes("powershell -Command"), `Unexpected PS hint in: ${joined}`);
+    assert.ok(!joined.includes("powershell-windows"), `Unexpected PS skill hint in: ${joined}`);
+    assert.ok(!joined.includes("<<'EOF'"), `Unexpected heredoc hint in: ${joined}`);
+  }
+
+  // Non-Windows instructions must not contain Windows PowerShell rules even if defaultShell is set
+  const dir = await temporary(t);
+  const darwinCfg = createRuntimeConfig({ cwd: dir, env: { SECRET_KEY: randomUUID(), DEFAULT_SHELL: "pwsh" } });
+  darwinCfg.state.platform = "darwin";
+  const darwinInstr = buildServerInstructions({ config: darwinCfg });
+  assert.ok(!darwinInstr.includes("powershell-windows"));
+
+  // Check UI copy locales for defaultShell
+  for (const lang of ["zh", "en", "ja"]) {
+    const settingsCopy = getUiCopy(lang).desktop.settings;
+    assert.ok(settingsCopy.defaultShellLabel);
+    assert.ok(settingsCopy.defaultShellAuto);
+    assert.ok(settingsCopy.defaultShellPwsh);
+    assert.ok(settingsCopy.defaultShellPowershell);
+    assert.ok(settingsCopy.defaultShellCmd);
+    assert.ok(settingsCopy.defaultShellGitbash);
+  }
+
+  // Verify resolveActiveShellInfo honors mocked darwin platform cleanly
+  const darwinShellInfo = resolveActiveShellInfo({ platform: "darwin", defaultShell: "pwsh" });
+  assert.notEqual(darwinShellInfo.activeShell, "pwsh");
+});
+
+test("Windows multi-shell execution (auto/pwsh/powershell/cmd/gitbash), PS 5.1 UTF-8 read, RuntimeManager sync, and hint gate", async (t) => {
+  if (process.platform !== "win32") return;
+
+  const { resetShellDetectionCache } = await import("../src/core/shell-resolve.js");
+  resetShellDetectionCache();
+  t.after(() => resetShellDetectionCache());
+
+  const dir = await temporary(t);
+  const utf8File = path.join(dir, "utf8-cn.txt");
+  await writeFile(utf8File, "中文无BOM读取验证-第一行\n", "utf8");
+
+  const config = createRuntimeConfig({
+    cwd: dir,
+    env: {
+      SECRET_KEY: randomUUID(),
+      ALLOW_SHELL: "1",
+      ALLOW_UNSAFE_SHELL: "1",
+      DEFAULT_SHELL: "auto",
+      UI_LANGUAGE: "zh",
+    },
+  });
+  const registry = createToolRegistry({
+    config,
+    auth: createAuthService({ config }),
+    audit: createAuditLogger({ auditDir: config.state.auditDir }),
+    agentHub: createAgentHub({ baseDir: path.join(dir, "tasks"), defaultCwd: dir, providers: new Map() }),
+  });
+  const authCtx = { kind: "secret-key" };
+
+  // Keep tools/list compact (< 16KB)
+  const descriptors = registry.descriptorsFor(authCtx);
+  assert.ok(JSON.stringify(descriptors).length < 16000, "tools/list must stay < 16KB");
+
+  // 1. computer_status in auto mode (should hit pwsh on this host) + PowerShell hint present
+  const statusAuto = (
+    await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)
+  ).structuredContent;
+  assert.equal(statusAuto.defaultShell, "auto");
+  assert.ok(["pwsh", "powershell"].includes(statusAuto.activeShell));
+  assert.ok(statusAuto.shellVersion.startsWith(statusAuto.activeShell));
+  assert.ok(statusAuto.hints.some((h) => h.includes("powershell-windows")));
+
+  // 2. auto execution
+  const autoRes = (
+    await registry.callTool(
+      { params: { name: "run_shell", arguments: { command: "Write-Output \"AUTO:$($PSVersionTable.PSEdition)\"" } } },
+      authCtx
+    )
+  ).structuredContent;
+  assert.equal(autoRes.exitCode, 0);
+  assert.ok(autoRes.stdout.text.includes("AUTO:"));
+
+  // 3. explicit powershell (5.1) reading UTF-8 no-BOM Chinese file + BOM-less console stdout + non-zero exit
+  const ps51Res = (
+    await registry.callTool(
+      {
+        params: {
+          name: "run_shell",
+          arguments: {
+            shell: "powershell",
+            command: `$c = Get-Content -LiteralPath '${utf8File}' -Raw; Write-Output "PS51:$($PSVersionTable.PSVersion.Major).$($PSVersionTable.PSVersion.Minor)|$($c.Trim())"; exit 5`,
+          },
+        },
+      },
+      authCtx
+    )
+  ).structuredContent;
+  assert.equal(ps51Res.shell, "powershell");
+  assert.equal(ps51Res.exitCode, 5);
+  assert.ok(!ps51Res.stdout.text.startsWith("\uFEFF"), "PS 5.1 stdout must not start with UTF-8 BOM");
+  assert.ok(ps51Res.stdout.text.includes("PS51:5.1|中文无BOM读取验证-第一行"), ps51Res.stdout.text);
+
+  // 4. explicit pwsh (if installed on machine)
+  if (statusAuto.activeShell === "pwsh") {
+    const pwshRes = (
+      await registry.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: "pwsh",
+              command: "Write-Output \"PWSH:$($PSVersionTable.PSVersion.ToString())\"; exit 3",
+            },
+          },
+        },
+        authCtx
+      )
+    ).structuredContent;
+    assert.equal(pwshRes.shell, "pwsh");
+    assert.equal(pwshRes.exitCode, 3);
+    assert.ok(pwshRes.stdout.text.includes("PWSH:7."));
+  }
+
+  // 5. explicit cmd
+  const cmdRes = (
+    await registry.callTool(
+      {
+        params: {
+          name: "run_shell",
+          arguments: {
+            shell: "cmd",
+            command: "echo CMD中文UTF8\r\nexit /b 7",
+          },
+        },
+      },
+      authCtx
+    )
+  ).structuredContent;
+  assert.equal(cmdRes.shell, "cmd");
+  assert.equal(cmdRes.exitCode, 7);
+  assert.ok(cmdRes.stdout.text.includes("CMD中文UTF8"));
+
+  // 6. explicit gitbash (if installed)
+  if (existsSync("C:\\Program Files\\Git\\bin\\bash.exe")) {
+    const gbRes = (
+      await registry.callTool(
+        {
+          params: {
+            name: "run_shell",
+            arguments: {
+              shell: "gitbash",
+              command: 'printf "GB中文|%s\\n" "$(pwd)"; exit 9',
+            },
+          },
+        },
+        authCtx
+      )
+    ).structuredContent;
+    assert.equal(gbRes.shell, "gitbash");
+    assert.equal(gbRes.exitCode, 9);
+    assert.ok(gbRes.stdout.text.includes("GB中文|"), gbRes.stdout.text);
+  }
+
+  // 7. Config change to cmd / gitbash suppresses PowerShell 4-line hints in computer_status & instructions
+  config.state.defaultShell = "cmd";
+  const statusCmd = (
+    await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx)
+  ).structuredContent;
+  assert.equal(statusCmd.defaultShell, "cmd");
+  assert.equal(statusCmd.activeShell, "cmd");
+  assert.ok(!statusCmd.hints.join("\n").includes("powershell-windows"));
+  assert.ok(!registry.getInstructions().includes("powershell-windows"));
+
+  // 8. RuntimeManager persists defaultShell to desktop-settings.json and session.env
+  const dataDir = await temporary(t);
+  const manager = new RuntimeManager(root, { dataDir });
+  try {
+    manager.saveSettings({ defaultShell: "gitbash" });
+    assert.equal(manager.getSnapshot().settings.defaultShell, "gitbash");
+    manager.writeSessionEnvFile(28799, "test-secret");
+    const envRaw = await readFile(manager.sessionEnvPath, "utf8");
+    assert.ok(envRaw.includes("DEFAULT_SHELL=gitbash"));
+    const settingsRaw = JSON.parse(await readFile(manager.settingsPath, "utf8"));
+    assert.equal(settingsRaw.defaultShell, "gitbash");
+  } finally {
+    await manager.dispose();
+  }
+});
+
+
 
 
 

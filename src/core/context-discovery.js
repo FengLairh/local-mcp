@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { platformLabel } from "./config.js";
 import { resolveRuntimeLocale } from "../ui/copy.js";
+import { resolveActiveShellInfo } from "./shell-resolve.js";
 import { TOOL_CATALOG, resolveCatalogSkillDir } from "./tool-catalog.js";
 
 const SKILLS_CACHE_TTL_MS = 5000;
@@ -454,30 +455,86 @@ export function loadGuideState(guideFilePath) {
   }
 }
 
-export function buildDefaultHints(platform = process.platform, localePref = "auto") {
-  const locale = resolveRuntimeLocale(localePref);
+function isWindowsPowerShellActive(platform, shellInfo) {
+  if (platform !== "win32" || !shellInfo || shellInfo.available === false) return false;
+  return shellInfo.activeShell === "pwsh" || shellInfo.activeShell === "powershell";
+}
+
+function buildWindowsPowerShellRules(locale, shellVersion) {
+  const ver = shellVersion || "PowerShell";
   if (locale === "en") {
     return [
-      "Prefer edit_file or apply_patch over full-file write_file overwrites; use search_files for indexed filename lookup and read_file offset/limit for large files.",
-      platform === "win32"
-        ? "Use run_shell or run_powershell (UTF-8 .ps1, @'...'@ here-strings, -LiteralPath); move deleted files to Recycle Bin."
-        : "Use run_shell (bash/zsh -lc); move deleted files to Trash.",
+      `Active shell is ${ver}; run_shell auto-runs UTF-8 .ps1, no cmd /c or nested powershell -Command.`,
+      "Use single-quoted @'...'@ piped to node - / python - or temp files for multiline/quoted code.",
+      "Avoid <<'EOF' heredoc; add .exe for ls/cat/rm/grep conflicts or use shell: \"gitbash\".",
+      "Read powershell-windows Skill on demand for complex scripts or troubleshooting.",
     ];
   }
   if (locale === "ja") {
     return [
-      "既存ファイルの変更には edit_file または apply_patch を優先し、search_files と read_file (offset/limit) を活用してください。",
-      platform === "win32"
-        ? "スクリプト実行には run_shell / run_powershell（UTF-8 .ps1・@'...'@・-LiteralPath）を使用し、削除時はゴミ箱へ移動してください。"
-        : "シェル実行には run_shell（bash/zsh -lc）を使用し、削除時はゴミ箱へ移動してください。",
+      `現在 ${ver} で稼働中（UTF-8 .ps1 自動実行）。cmd /c や powershell -Command の入れ子不要。`,
+      "複数行・引用符付きコードは @'...'@ を node - / python - へパイプするか一時ファイルを使用。",
+      "<<'EOF' は避け、ls/cat/rm/grep 競合時は .exe 付与または shell: \"gitbash\" を指定。",
+      "複雑なスクリプトや不具合対応時は必要に応じて powershell-windows Skill を参照。",
     ];
   }
   return [
-    "改代码优先用 edit_file 或 apply_patch；找文件用 search_files 毫秒索引，读大文件用 read_file 分页。",
-    platform === "win32"
-      ? "终端执行用 run_shell 或 run_powershell（UTF-8 .ps1、@'...'@ 单引号块、-LiteralPath）；删文件优先移入回收站。"
-      : "终端执行用 run_shell（原生 bash/zsh -lc）；删文件优先移入废纸篓。",
+    `当前已运行在 ${ver}，已自动经临时 UTF-8 .ps1 执行，无需套 cmd /c 或 powershell -Command。`,
+    "多行或含引号内联代码用 @'...'@ 管道喂给 node -/python - 或写临时文件。",
+    "避免 <<'EOF' heredoc；遇 ls/cat/rm/grep 别名冲突加 .exe 或改用 shell: \"gitbash\"。",
+    "复杂脚本与排障按需读取 powershell-windows Skill。",
   ];
+}
+
+export function buildDefaultHints(platform = process.platform, localePref = "auto", shellInfo = null) {
+  const locale = resolveRuntimeLocale(localePref);
+  const editHint =
+    locale === "en"
+      ? "Prefer edit_file or apply_patch over full-file write_file overwrites; use search_files for indexed filename lookup and read_file offset/limit for large files."
+      : locale === "ja"
+      ? "既存ファイルの変更には edit_file または apply_patch を優先し、search_files と read_file (offset/limit) を活用してください。"
+      : "改代码优先用 edit_file 或 apply_patch；找文件用 search_files 毫秒索引，读大文件用 read_file 分页。";
+
+  if (isWindowsPowerShellActive(platform, shellInfo)) {
+    return [editHint, ...buildWindowsPowerShellRules(locale, shellInfo.shellVersion)];
+  }
+
+  if (platform === "win32") {
+    const active = shellInfo?.activeShell;
+    if (locale === "en") {
+      const shellLine =
+        active === "gitbash"
+          ? "Default shell is Git Bash (use run_powershell or shell: \"pwsh\" for PowerShell); move deleted files to Recycle Bin."
+          : active === "cmd"
+          ? "Default shell is CMD (use run_powershell or shell: \"pwsh\" for PowerShell); move deleted files to Recycle Bin."
+          : "Use run_shell or run_powershell; move deleted files to Recycle Bin.";
+      return [editHint, shellLine];
+    }
+    if (locale === "ja") {
+      const shellLine =
+        active === "gitbash"
+          ? "既定シェルは Git Bash（PowerShell は run_powershell / shell: \"pwsh\"）；削除時はゴミ箱へ。"
+          : active === "cmd"
+          ? "既定シェルは CMD（PowerShell は run_powershell / shell: \"pwsh\"）；削除時はゴミ箱へ。"
+          : "スクリプト実行には run_shell / run_powershell を使用し、削除時はゴミ箱へ移動してください。";
+      return [editHint, shellLine];
+    }
+    const shellLine =
+      active === "gitbash"
+        ? "默认终端为 Git Bash（如需 PowerShell 用 run_powershell 或 shell: \"pwsh\"）；删文件优先移入回收站。"
+        : active === "cmd"
+        ? "默认终端为 CMD（如需 PowerShell 用 run_powershell 或 shell: \"pwsh\"）；删文件优先移入回收站。"
+        : "终端执行用 run_shell 或 run_powershell；删文件优先移入回收站。";
+    return [editHint, shellLine];
+  }
+
+  if (locale === "en") {
+    return [editHint, "Use run_shell (bash/zsh -lc); move deleted files to Trash."];
+  }
+  if (locale === "ja") {
+    return [editHint, "シェル実行には run_shell（bash/zsh -lc）を使用し、削除時はゴミ箱へ移動してください。"];
+  }
+  return [editHint, "终端执行用 run_shell（原生 bash/zsh -lc）；删文件优先移入废纸篓。"];
 }
 
 const MAX_GLOBAL_INSTRUCTION_CHARS = 6000;
@@ -673,7 +730,8 @@ export function buildServerInstructions({ config, guideRawOverride } = {}) {
     maxSkillsPreview: 10,
     useCache: guideRawOverride === undefined,
   });
-  const defaults = buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto");
+  const shellInfo = resolveActiveShellInfo(config.state);
+  const defaults = buildDefaultHints(config.state.platform, config.state.uiLanguage || "auto", shellInfo);
 
   const lines = [
     `Connected to ${config.state.serverName} (${osName}, v${config.state.version}). Roots: ${roots}.`,
