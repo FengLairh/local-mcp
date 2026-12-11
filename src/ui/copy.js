@@ -49,6 +49,11 @@ const ZH_COPY = Object.freeze({
     rateLimited: "验证失败次数过多，当前 IP 已临时锁定；等待恢复或在电脑端更换密钥即可立即解除",
     sessionExpired: "登录已过期，请重新验证",
   },
+  uiUpdate: {
+    autoReloading: "界面已更新，正在刷新",
+    ready: "界面已更新",
+    reloadNow: "立即刷新",
+  },
   nav: {
     sessionsTag: "01 // SESSIONS",
     detailTag: "02 // TIMELINE",
@@ -1073,6 +1078,11 @@ const EN_COPY = Object.freeze({
     rateLimited: "Too many failed attempts; IP temporarily locked. Wait or rotate the secret key on Desktop to unlock immediately",
     sessionExpired: "Session expired, please verify again",
   },
+  uiUpdate: {
+    autoReloading: "UI updated, refreshing",
+    ready: "UI update ready",
+    reloadNow: "Refresh now",
+  },
   nav: {
     sessionsTag: "01 // SESSIONS",
     detailTag: "02 // TIMELINE",
@@ -2096,6 +2106,11 @@ const JA_COPY = Object.freeze({
     invalidKey: "接続キーが正しくありません",
     rateLimited: "試行回数が上限に達し一時ロックされました。待機するかPC側でキーを変更すると即時解除されます",
     sessionExpired: "セッションの有効期限が切れました。再認証してください",
+  },
+  uiUpdate: {
+    autoReloading: "UIが更新されました。再読み込みします",
+    ready: "UIの更新があります",
+    reloadNow: "今すぐ更新",
   },
   nav: {
     sessionsTag: "01 // SESSIONS",

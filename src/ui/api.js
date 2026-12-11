@@ -20,6 +20,7 @@ import {
 import { renderQrSvg } from "./qr.js";
 import { createSessionController } from "./sessions.js";
 import { createShellManager } from "./shell-manager.js";
+import { createUiStaticAssets } from "./static-assets.js";
 import { parseSessionFilterValues } from "./ui-db.js";
 
 const UI_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -169,13 +170,23 @@ function buildSessionListQuery(searchParams) {
   };
 }
 
-export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath, imgCacheDir }) {
+export function createUiRouter({
+  config,
+  auth,
+  audit,
+  agentHub,
+  homeDir,
+  dbPath,
+  imgCacheDir,
+  publicDir = PUBLIC_DIR,
+  uiDir = UI_DIR,
+}) {
   const loginFailures = new Map();
   const sseClients = new Map();
   const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
   const shellMgr = createShellManager({ config });
   const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
-  const copyModuleSource = readFileSync(path.join(UI_DIR, "copy.js"));
+  const staticAssets = createUiStaticAssets({ publicDir, uiDir });
   let lastSeenSecretKey = String(config.state.secretKey || "");
 
   function syncSecretRotationState() {
@@ -354,24 +365,34 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
       if (idlePulseTicks < 6) return;
     }
     idlePulseTicks = 0;
-    broadcastSse({ type: "pulse", active, time: new Date().toISOString() });
+    broadcastSse({
+      type: "pulse",
+      active,
+      uiVersion: staticAssets.getVersion(),
+      time: new Date().toISOString(),
+    });
   }, 3500);
   pulseTimer.unref?.();
 
-  function serveStaticAsset(res, relFile, contentType) {
-    try {
-      const content = readFileSync(path.join(PUBLIC_DIR, relFile));
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        "Content-Type": contentType,
-        "Content-Security-Policy":
-          "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self'",
-      });
-      res.end(content);
-    } catch {
-      res.writeHead(404, SECURITY_HEADERS).end("Not Found");
-    }
-  }
+  const STATIC_ROUTE_FILES = new Map([
+    ["/ui", "index.html"],
+    ["/ui/", "index.html"],
+    ["/ui/styles.css", "styles.css"],
+    ["/ui/theme-init.js", "theme-init.js"],
+    ["/ui/app.js", "app.js"],
+    ["/ui/markdown.js", "markdown.js"],
+    ["/ui/media-preview.js", "media-preview.js"],
+    ["/ui/markdown-parser.js", "markdown-parser.js"],
+    ["/ui/preview-routing.js", "preview-routing.js"],
+    ["/ui/syntax-highlight.js", "syntax-highlight.js"],
+    ["/ui/turn-timeline.js", "turn-timeline.js"],
+    ["/ui/copy.js", "copy.js"],
+    ["/ui/manifest.json", "manifest.json"],
+    ["/ui/icon.svg", "icon.svg"],
+    ["/ui/fonts/chakra-petch-500.woff2", "fonts/chakra-petch-500.woff2"],
+    ["/ui/fonts/chakra-petch-600.woff2", "fonts/chakra-petch-600.woff2"],
+    ["/ui/fonts/chakra-petch-700.woff2", "fonts/chakra-petch-700.woff2"],
+  ]);
 
   async function handle(req, res, url) {
     syncSecretRotationState();
@@ -379,73 +400,17 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
 
     // 1. Static Web Workbench shell (/ui & /ui/* SPA deep-link routes)
     if (req.method === "GET" || req.method === "HEAD") {
-      if (pathname === "/ui" || pathname === "/ui/") {
-        serveStaticAsset(res, "index.html", "text/html; charset=utf-8");
+      if (pathname === "/ui/version.json") {
+        staticAssets.serveVersionManifest(req, res, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
-      if (pathname === "/ui/styles.css") {
-        serveStaticAsset(res, "styles.css", "text/css; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/theme-init.js") {
-        serveStaticAsset(res, "theme-init.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/app.js") {
-        serveStaticAsset(res, "app.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/markdown.js") {
-        serveStaticAsset(res, "markdown.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/media-preview.js") {
-        serveStaticAsset(res, "media-preview.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/markdown-parser.js") {
-        serveStaticAsset(res, "markdown-parser.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/preview-routing.js") {
-        serveStaticAsset(res, "preview-routing.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/syntax-highlight.js") {
-        serveStaticAsset(res, "syntax-highlight.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/turn-timeline.js") {
-        serveStaticAsset(res, "turn-timeline.js", "application/javascript; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/copy.js") {
-        res.writeHead(200, {
-          ...SECURITY_HEADERS,
-          "Content-Type": "application/javascript; charset=utf-8",
-        });
-        res.end(copyModuleSource);
-        return true;
-      }
-      if (pathname === "/ui/manifest.json") {
-        serveStaticAsset(res, "manifest.json", "application/manifest+json; charset=utf-8");
-        return true;
-      }
-      if (pathname === "/ui/icon.svg") {
-        serveStaticAsset(res, "icon.svg", "image/svg+xml; charset=utf-8");
-        return true;
-      }
-      if (
-        pathname === "/ui/fonts/chakra-petch-500.woff2" ||
-        pathname === "/ui/fonts/chakra-petch-600.woff2" ||
-        pathname === "/ui/fonts/chakra-petch-700.woff2"
-      ) {
-        const fontFile = pathname.slice("/ui/".length);
-        serveStaticAsset(res, fontFile, "font/woff2");
+      const mappedRelFile = STATIC_ROUTE_FILES.get(pathname);
+      if (mappedRelFile) {
+        staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
       if (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname)) {
-        serveStaticAsset(res, "index.html", "text/html; charset=utf-8");
+        staticAssets.serveAsset(req, res, url, "index.html", { securityHeaders: SECURITY_HEADERS });
         return true;
       }
     }
@@ -1127,7 +1092,13 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
         "Content-Type": "text/event-stream",
         Connection: "keep-alive",
       });
-      res.write(`data: ${JSON.stringify({ type: "connected", time: new Date().toISOString() })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          type: "connected",
+          uiVersion: staticAssets.getVersion(),
+          time: new Date().toISOString(),
+        })}\n\n`
+      );
       sseClients.set(res, {
         secretKey: String(config.state.secretKey || ""),
         connectionMode: config.state.connectionMode,

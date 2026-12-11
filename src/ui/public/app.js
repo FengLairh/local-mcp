@@ -335,6 +335,8 @@ const state = {
   quotaError: "",
   quotaData: null,
   updateStatus: null,
+  uiUpdatePending: false,
+  uiUpdateAutoReloading: false,
   toasts: [],
 };
 
@@ -786,6 +788,7 @@ function syncLanguage() {
   UI_COPY = getUiCopy(pref);
   document.documentElement.lang = code === "zh" ? "zh-CN" : code;
   document.title = `${UI_COPY.brand.name} · ${UI_COPY.brand.cockpitTitle}`;
+  if (state.uiUpdatePending) renderToasts();
 }
 
 function renderLangSegmented() {
@@ -1208,6 +1211,7 @@ async function bootstrap() {
   bindMobileViewportEngine();
   bindSelectionQuoteEngine();
   bindVisibilitySyncEngine();
+  installUiVersionWatcher();
 
   state.pendingRoute = parseRouteFromPathname(window.location.pathname);
 
@@ -2174,6 +2178,148 @@ async function syncVisibleCockpitState({ reason = "pulse" } = {}) {
   return syncInflight;
 }
 
+const UI_VERSION_POLL_MS = 30_000;
+const UI_VERSION_RELOAD_DELAY_MS = 1800;
+const UI_VERSION_BUSY_RETRY_MS = 2000;
+
+let uiVersionCheckInflight = false;
+let uiVersionReloadTimer = null;
+let uiVersionReloading = false;
+
+function resolveClientUiVersion() {
+  try {
+    const meta = document.querySelector('meta[name="lmcp-ui-version"]')?.getAttribute("content");
+    if (meta && /^[0-9a-f]{8,16}$/i.test(meta.trim())) return meta.trim();
+  } catch {}
+  try {
+    const v = new URL(import.meta.url).searchParams.get("v");
+    if (v && /^[0-9a-f]{8,16}$/i.test(v.trim())) return v.trim();
+  } catch {}
+  return "";
+}
+
+const CLIENT_UI_VERSION = resolveClientUiVersion();
+
+function isUiBusyForReload() {
+  if (
+    state.sending ||
+    state.creating ||
+    state.creatingProject ||
+    state.authSubmitting ||
+    state.fileSaving ||
+    state.stopping
+  ) {
+    return true;
+  }
+  if (state.fileEditing && state.fileDraft !== String(state.openFile?.content || "")) return true;
+  if (String(state.createPrompt || "").trim()) return true;
+  if (String(state.projectNameInput || "").trim()) return true;
+  for (const draft of state.draftBySession.values()) {
+    if (String(draft || "").trim()) return true;
+  }
+  const active = document.activeElement;
+  if (
+    active &&
+    (active.tagName === "TEXTAREA" || active.tagName === "INPUT") &&
+    active.id !== "session-search-input" &&
+    String(active.value || "").trim()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function fetchLatestUiVersion() {
+  const res = await fetch("/ui/version.json", {
+    cache: "no-cache",
+    credentials: "same-origin",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  const v = typeof data?.version === "string" ? data.version.trim() : "";
+  return /^[0-9a-f]{8,16}$/i.test(v) ? v : null;
+}
+
+function dismissUiUpdateBanner() {
+  clearTimeout(uiVersionReloadTimer);
+  uiVersionReloadTimer = null;
+  if (!state.uiUpdatePending && !state.uiUpdateAutoReloading) return;
+  state.uiUpdatePending = false;
+  state.uiUpdateAutoReloading = false;
+  renderToasts();
+}
+
+async function executeScheduledUiReload() {
+  uiVersionReloadTimer = null;
+  if (uiVersionReloading) return;
+  if (isUiBusyForReload()) {
+    if (state.uiUpdatePending && state.uiUpdateAutoReloading) {
+      state.uiUpdateAutoReloading = false;
+      renderToasts();
+    }
+    uiVersionReloadTimer = setTimeout(() => void executeScheduledUiReload(), UI_VERSION_BUSY_RETRY_MS);
+    return;
+  }
+  try {
+    const latest = await fetchLatestUiVersion();
+    if (!latest || latest === CLIENT_UI_VERSION) {
+      dismissUiUpdateBanner();
+      return;
+    }
+    uiVersionReloading = true;
+    window.location.reload();
+  } catch {
+    if (state.uiUpdatePending) {
+      state.uiUpdateAutoReloading = false;
+      renderToasts();
+    }
+  }
+}
+
+async function checkUiVersionUpdate(hintVersion = "") {
+  if (!CLIENT_UI_VERSION || uiVersionCheckInflight || uiVersionReloading) return;
+  if (hintVersion && hintVersion === CLIENT_UI_VERSION) {
+    if (state.uiUpdatePending) dismissUiUpdateBanner();
+    return;
+  }
+  uiVersionCheckInflight = true;
+  try {
+    const latest = await fetchLatestUiVersion();
+    if (!latest) return;
+    if (latest === CLIENT_UI_VERSION) {
+      dismissUiUpdateBanner();
+      return;
+    }
+    const busy = isUiBusyForReload();
+    state.uiUpdatePending = true;
+    state.uiUpdateAutoReloading = !busy;
+    renderToasts();
+    if (!uiVersionReloadTimer) {
+      uiVersionReloadTimer = setTimeout(
+        () => void executeScheduledUiReload(),
+        busy ? UI_VERSION_BUSY_RETRY_MS : UI_VERSION_RELOAD_DELAY_MS
+      );
+    }
+  } catch {
+    // Transient offline/restart gaps must not trigger a disruptive reload.
+  } finally {
+    uiVersionCheckInflight = false;
+  }
+}
+
+function installUiVersionWatcher() {
+  if (!CLIENT_UI_VERSION || document.documentElement.dataset.uiVersionBound === "1") return;
+  document.documentElement.dataset.uiVersionBound = "1";
+  setInterval(() => {
+    if (!document.hidden) void checkUiVersionUpdate();
+  }, UI_VERSION_POLL_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void checkUiVersionUpdate();
+  });
+  void checkUiVersionUpdate();
+}
+
 function bindVisibilitySyncEngine() {
   if (document.documentElement.dataset.visBound === "1") return;
   document.documentElement.dataset.visBound = "1";
@@ -2197,6 +2343,9 @@ function startSse() {
       try {
         if (document.hidden) return;
         const msg = JSON.parse(ev.data || "{}");
+        if (msg.uiVersion && CLIENT_UI_VERSION && msg.uiVersion !== CLIENT_UI_VERSION) {
+          void checkUiVersionUpdate(msg.uiVersion);
+        }
         if (msg.type === "connected") {
           scheduleAdaptiveBackupPoll();
           return;
@@ -4843,9 +4992,21 @@ function renderToasts() {
     stack.className = "toast-stack";
     document.body.appendChild(stack);
   }
-  stack.innerHTML = state.toasts
-    .map((t) => `<div class="toast-item${t.isError ? " is-error" : ""}">${esc(t.message)}</div>`)
-    .join("");
+  const items = [];
+  if (state.uiUpdatePending) {
+    const uCopy = UI_COPY.uiUpdate || {};
+    const text = state.uiUpdateAutoReloading
+      ? (uCopy.autoReloading || "UI updated, refreshing")
+      : (uCopy.ready || "UI update ready");
+    const btnLabel = uCopy.reloadNow || "Refresh now";
+    items.push(
+      `<div class="toast-item is-update" role="status" aria-live="polite"><span>${esc(text)}</span><button type="button" class="toast-action-btn" data-action="reload-ui-version">${esc(btnLabel)}</button></div>`
+    );
+  }
+  for (const t of state.toasts) {
+    items.push(`<div class="toast-item${t.isError ? " is-error" : ""}">${esc(t.message)}</div>`);
+  }
+  stack.innerHTML = items.join("");
 }
 
 function render() {
@@ -5803,6 +5964,12 @@ document.addEventListener("click", async (e) => {
 
   if (action === "scroll-bottom") {
     scrollTimelineToBottom();
+    return;
+  }
+
+  if (action === "reload-ui-version") {
+    uiVersionReloading = true;
+    window.location.reload();
     return;
   }
 

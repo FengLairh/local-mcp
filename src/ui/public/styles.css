@@ -3227,6 +3227,34 @@ html:not(.dark) .wb-image-checker {
   color: var(--err);
 }
 
+.toast-item.is-update {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 24px));
+}
+
+.toast-action-btn {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--gold);
+  border-radius: 2px;
+  background: var(--gold);
+  color: #16130d;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.toast-action-btn:hover {
+  filter: brightness(1.06);
+}
+
 /* =========================================================================
    TIER 5: ULTRAWIDE / 4K (>= 1920px)
    Converged reading width, comfortable code/diff/shell proportions
