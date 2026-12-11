@@ -125,7 +125,11 @@ if (IS_SMOKE_TEST) {
   }
 }
 app.setPath("userData", FIXED_USER_DATA_DIR);
-const STARTUP_PERF = applyChromiumStartupSwitches(app, { userDataDir: FIXED_USER_DATA_DIR });
+const STARTUP_PERF = applyChromiumStartupSwitches(app, {
+  userDataDir: FIXED_USER_DATA_DIR,
+  env: process.env,
+  platform: process.platform,
+});
 if (process.platform === "win32") {
   app.setAppUserModelId("dev.localmcp.desktop");
 }
@@ -239,6 +243,7 @@ class McpDesktopApplication {
     this.winActivity = { focused: false, visible: false, maximized: false, dragging: false };
     this.gpuFallbackActive = Boolean(STARTUP_PERF.gpuFallbackActive);
     this.gpuFallbackReason = STARTUP_PERF.gpuFallbackReason || "";
+    this.directCompositionDisabled = Boolean(STARTUP_PERF.directCompositionDisabled);
     const paths = resolveRuntimePaths();
     this.runtimePaths = paths;
     this.runtime = new RuntimeManager(paths.appDir, {

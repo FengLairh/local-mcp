@@ -479,14 +479,12 @@
 
 .hg-core-frame.is-connected .hg-comet-arc {
   opacity: 0.96;
-  will-change: transform;
   animation: hg-spin 4.2s linear infinite;
 }
 
 .hg-core-frame.is-connecting .hg-comet-arc {
   opacity: 1;
   color: var(--hg-warn);
-  will-change: transform;
   animation: hg-spin 1.2s linear infinite;
 }
 

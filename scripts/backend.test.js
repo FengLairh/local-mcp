@@ -10580,6 +10580,9 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
 
   const mainSrc = await readFile(path.join(root, "desktop", "main.cjs"), "utf8");
   assert.doesNotMatch(mainSrc, /^\s*app\.disableHardwareAcceleration\(\);/m);
+  const startupSwitchIdx = mainSrc.indexOf("applyChromiumStartupSwitches(app,");
+  const whenReadyIdx = mainSrc.indexOf("app.whenReady()");
+  assert.ok(startupSwitchIdx > 0 && whenReadyIdx > startupSwitchIdx, "applyChromiumStartupSwitches must run before app.whenReady()");
   assert.doesNotMatch(mainSrc, /win\.on\(["']will-move["']/);
   assert.doesNotMatch(mainSrc, /hookWindowMessage\(0x0231/);
   assert.match(mainSrc, /win\.on\(["']maximize["']/);
@@ -10593,6 +10596,57 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
   assert.match(mainSrc, /spellcheck:\s*false/);
   assert.match(mainSrc, /reclaimMemoryAfterWindowClosed/);
   assert.match(mainSrc, /child-process-gone/);
+
+  const createSwitchStubApp = () => {
+    const switches = [];
+    let hwDisabled = false;
+    return {
+      switches,
+      get hwDisabled() {
+        return hwDisabled;
+      },
+      disableHardwareAcceleration() {
+        hwDisabled = true;
+      },
+      commandLine: {
+        appendSwitch(name, value) {
+          switches.push(value === undefined ? [name] : [name, value]);
+        },
+      },
+    };
+  };
+
+  const winDefaultApp = createSwitchStubApp();
+  const winDefaultPerf = perfProfile.applyChromiumStartupSwitches(winDefaultApp, {
+    userDataDir: tmpDir,
+    env: {},
+    platform: "win32",
+  });
+  assert.equal(winDefaultPerf.directCompositionDisabled, true);
+  assert.equal(winDefaultApp.hwDisabled, false);
+  assert.ok(winDefaultApp.switches.some(([k]) => k === "disable-direct-composition"));
+  assert.ok(winDefaultApp.switches.some(([k]) => k === "enable-gpu-rasterization"));
+
+  const winOverrideApp = createSwitchStubApp();
+  const winOverridePerf = perfProfile.applyChromiumStartupSwitches(winOverrideApp, {
+    userDataDir: tmpDir,
+    env: { LOCAL_MCP_ENABLE_DIRECT_COMPOSITION: "1" },
+    platform: "win32",
+  });
+  assert.equal(winOverridePerf.directCompositionDisabled, false);
+  assert.equal(winOverrideApp.hwDisabled, false);
+  assert.equal(winOverrideApp.switches.some(([k]) => k === "disable-direct-composition"), false);
+
+  for (const nonWin of ["darwin", "linux"]) {
+    const nonWinApp = createSwitchStubApp();
+    const nonWinPerf = perfProfile.applyChromiumStartupSwitches(nonWinApp, {
+      userDataDir: tmpDir,
+      env: {},
+      platform: nonWin,
+    });
+    assert.equal(nonWinPerf.directCompositionDisabled, false);
+    assert.equal(nonWinApp.switches.some(([k]) => k === "disable-direct-composition"), false);
+  }
 
   for (const rel of [
     "desktop/renderer-src/App.jsx",
@@ -10618,6 +10672,7 @@ test("desktop performance profile: hardware detection, GPU crash fallback guard,
 
   const cssSrc = await readFile(path.join(root, "desktop", "renderer-src", "styles.css"), "utf8");
   assert.doesNotMatch(cssSrc, /#root\s*\{[^}]*app-region:\s*no-drag/s);
+  assert.doesNotMatch(cssSrc, /\bwill-change\s*:/);
   assert.match(cssSrc, /\.win-dragbar\s*\{[^}]*order:\s*-1/s);
   assert.match(cssSrc, /--hg-core-size:\s*clamp\(/);
   assert.match(cssSrc, /\.hg-page-flow\s*\{/);

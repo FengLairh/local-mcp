@@ -172,12 +172,21 @@ function resolveEffectiveLiteMode(modePref, hardwareProfile) {
   return Boolean(hardwareProfile?.autoLiteRecommended);
 }
 
-function applyChromiumStartupSwitches(app, { userDataDir = "", env = process.env } = {}) {
+function shouldDisableDirectComposition({ platform = process.platform, env = process.env } = {}) {
+  if (platform !== "win32") return false;
+  return String(env?.LOCAL_MCP_ENABLE_DIRECT_COMPOSITION || "").trim() !== "1";
+}
+
+function applyChromiumStartupSwitches(
+  app,
+  { userDataDir = "", env = process.env, platform = process.platform } = {}
+) {
   const gpuStatePath = getGpuFallbackStatePath(userDataDir);
   const forcedSoftware = String(env?.LOCAL_MCP_DISABLE_GPU || "").trim() === "1";
   const persisted = readGpuFallbackState(gpuStatePath);
   const gpuFallbackActive = forcedSoftware || Boolean(persisted.fallbackActive);
   const gpuFallbackReason = forcedSoftware ? "env_override" : persisted.reason || "";
+  const directCompositionDisabled = shouldDisableDirectComposition({ platform, env });
 
   if (gpuFallbackActive) {
     app.disableHardwareAcceleration();
@@ -197,12 +206,15 @@ function applyChromiumStartupSwitches(app, { userDataDir = "", env = process.env
     if (!gpuFallbackActive) {
       app.commandLine.appendSwitch("enable-gpu-rasterization");
     }
+    if (directCompositionDisabled) {
+      app.commandLine.appendSwitch("disable-direct-composition");
+    }
     app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
   } catch {}
 
   const hardwareProfile = detectHardwareProfile({
     env,
-    platform: process.platform,
+    platform,
     gpuFallbackActive,
   });
 
@@ -210,6 +222,7 @@ function applyChromiumStartupSwitches(app, { userDataDir = "", env = process.env
     gpuStatePath,
     gpuFallbackActive,
     gpuFallbackReason,
+    directCompositionDisabled,
     hardwareProfile,
   };
 }
@@ -302,5 +315,6 @@ module.exports = {
   reclaimMemoryAfterWindowClosed,
   recordGpuCrash,
   resolveEffectiveLiteMode,
+  shouldDisableDirectComposition,
   trimWindowsProcessWorkingSets,
 };
