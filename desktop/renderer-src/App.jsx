@@ -42,6 +42,8 @@ import { cn } from "@/lib/utils";
 import qqGroupQr from "./assets/qq-group-qr.webp";
 import wechatQr from "./assets/wechat-qr.webp";
 import { CopySecurityModal, QuickGuideModal } from "./QuickGuideModal.jsx";
+import { QuotaRing } from "./components/QuotaRing.jsx";
+import { formatResetCompact, formatTokensCompact, mapEngineQuotaToRingModel } from "./lib/quota-rings.js";
 import {
   ICON_CLS,
   ICON_SIZE,
@@ -488,6 +490,8 @@ function applyOptimisticExposure(prevLibrary, targetNames, exposed) {
 
 function LibraryPage({
   libCopy,
+  sessionCopy = {},
+  engineNames = {},
   uiLocale,
   pushToast,
   section = "agents",
@@ -498,11 +502,36 @@ function LibraryPage({
   const [library, setLibrary] = useState(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const [quotaData, setQuotaData] = useState(null);
+  const [quotaLoading, setQuotaLoading] = useState(false);
+  const [quotaError, setQuotaError] = useState("");
   const [showMissing, setShowMissing] = useState(false);
   const [skillQuery, setSkillQuery] = useState("");
   const [selectedScope, setSelectedScope] = useState(initialScope || "");
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const mutationSeqRef = useRef(0);
+  const quotaSeqRef = useRef(0);
+
+  const loadQuotas = useCallback(async ({ forceRefresh = false } = {}) => {
+    if (!api || section !== "agents") return;
+    const seq = ++quotaSeqRef.current;
+    setQuotaLoading(true);
+    setQuotaError("");
+    try {
+      const data = await api.invoke("getAgentQuotas", { forceRefresh });
+      if (seq === quotaSeqRef.current && data && Array.isArray(data.engines)) {
+        setQuotaData(data);
+      }
+    } catch (err) {
+      if (seq === quotaSeqRef.current) {
+        setQuotaError(err?.message || String(err));
+      }
+    } finally {
+      if (seq === quotaSeqRef.current) {
+        setQuotaLoading(false);
+      }
+    }
+  }, [section]);
 
   useEffect(() => {
     if (initialScope) {
@@ -529,9 +558,18 @@ function LibraryPage({
     };
   }, [uiLocale]);
 
+  useEffect(() => {
+    if (section === "agents") {
+      void loadQuotas({ forceRefresh: false });
+    }
+  }, [section, loadQuotas]);
+
   async function refresh(action, payload) {
     setBusy(true);
     setError("");
+    if (section === "agents" && !action) {
+      void loadQuotas({ forceRefresh: true });
+    }
     try {
       if (action) await api.invoke(action, payload);
       setLibrary(await api.invoke("discoverLocalTools"));
@@ -828,6 +866,24 @@ function LibraryPage({
   const isSkillsPage = section === "skills";
   const isPacksPage = section === "packs";
 
+  const quotaModels = useMemo(() => {
+    if (!isAgentsPage || !Array.isArray(quotaData?.engines)) return [];
+    return quotaData.engines.map((item) =>
+      mapEngineQuotaToRingModel(item, { sessionCopy, libCopy, engineNames })
+    );
+  }, [isAgentsPage, quotaData?.engines, sessionCopy, libCopy, engineNames]);
+
+  const quotaTimeLabel = useMemo(() => {
+    const raw = quotaData?.generatedAt;
+    if (!raw) return "";
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return "";
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return (libCopy.quotaUpdatedAt || "采集 {time}").replace("{time}", `${hh}:${mm}:${ss}`);
+  }, [quotaData?.generatedAt, libCopy.quotaUpdatedAt]);
+
   return (
     <section
       key={section}
@@ -1023,6 +1079,261 @@ function LibraryPage({
                   className={`${ICON_CLS.sm} transition-transform ${showMissing ? "rotate-180" : ""}`}
                 />
               </button>
+            )}
+          </div>
+
+          <div className="flex shrink-0 flex-col gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-[13px] text-muted-foreground">
+                  [ QUOTA // {quotaModels.length} ]
+                </span>
+                <h3 className="text-[14.5px] font-semibold text-foreground">
+                  {libCopy.quotaSectionHeading || "引擎额度与用量"}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2.5">
+                {quotaTimeLabel ? (
+                  <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
+                    {quotaTimeLabel}
+                  </span>
+                ) : null}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={quotaLoading}
+                  onClick={() => loadQuotas({ forceRefresh: true })}
+                  className="gap-1.5"
+                >
+                  <RefreshCw
+                    size={ICON_SIZE.xs}
+                    strokeWidth={ICON_STROKE}
+                    className={cn(ICON_CLS.xs, quotaLoading && "animate-spin")}
+                  />
+                  <span>
+                    {quotaLoading
+                      ? libCopy.quotaRefreshingBtn || sessionCopy.quotaRefreshing || "刷新中..."
+                      : libCopy.quotaRefreshBtn || sessionCopy.quotaRefresh || "刷新额度"}
+                  </span>
+                </Button>
+              </div>
+            </div>
+
+            {quotaError && !quotaData && (
+              <p role="alert" className="text-[13.5px] text-destructive">
+                {quotaError}
+              </p>
+            )}
+
+            {quotaLoading && !quotaData ? (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {[0, 1].map((idx) => (
+                  <div
+                    key={idx}
+                    className="hg-panel h-[156px] animate-pulse rounded-[3px] bg-muted/25"
+                  />
+                ))}
+              </div>
+            ) : quotaModels.length === 0 ? (
+              <div className="hg-panel rounded-[3px] px-4 py-5 text-[13.5px] text-muted-foreground">
+                {libCopy.quotaEmpty || "暂未检测到已安装或已配置额度的智能体引擎"}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {quotaModels.map((m) => {
+                  const badgeCls =
+                    m.badgeTone === "live"
+                      ? "border-[#e0ac42]/60 bg-[#e0ac42]/12 text-[#b8821e] dark:border-[#dfb053]/50 dark:bg-[#dfb053]/14 dark:text-[#dfb053]"
+                      : m.badgeTone === "third_party"
+                      ? "border-[#3fb984]/45 bg-[#3fb984]/10 text-[#1b8a5a] dark:text-[#3fb984]"
+                      : m.badgeTone === "auth"
+                      ? "border-foreground/25 bg-muted/60 text-foreground"
+                      : "border-border bg-muted/40 text-muted-foreground";
+                  const visibleTiers = m.allTiers.slice(0, 5);
+                  const hiddenTierCount = Math.max(0, m.allTiers.length - visibleTiers.length);
+                  const visibleProviders = m.providers.slice(0, 3);
+                  const hiddenProviderCount = Math.max(0, m.providers.length - visibleProviders.length);
+
+                  return (
+                    <article
+                      key={m.engine}
+                      className="hg-panel flex flex-col justify-between gap-3 rounded-[3px] p-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
+                        <div className="flex min-w-0 items-baseline gap-2">
+                          <span className="truncate text-[14.5px] font-semibold text-foreground">
+                            {m.displayName}
+                          </span>
+                          {m.planType ? (
+                            <span className="truncate font-mono text-[13px] text-muted-foreground">
+                              {m.planType}
+                            </span>
+                          ) : null}
+                          {m.creditsBalance ? (
+                            <span className="shrink-0 font-mono text-[13px] text-muted-foreground tabular-nums">
+                              {`${sessionCopy.quotaCredits || "额度点"} ${m.creditsBalance}`}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span
+                          className={cn(
+                            "shrink-0 rounded-[2px] border px-2 py-0.5 font-mono text-[13px] leading-tight",
+                            badgeCls
+                          )}
+                          title={m.badgeText}
+                        >
+                          {m.badgeText}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-4">
+                        <QuotaRing model={m} size={116} />
+
+                        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                          {visibleTiers.length > 0 ? (
+                            <div className="flex flex-col gap-1">
+                              {visibleTiers.map((tier) => (
+                                <div
+                                  key={tier.id}
+                                  className="flex items-center justify-between gap-2 text-[13px]"
+                                >
+                                  <div className="flex min-w-0 items-center gap-1.5">
+                                    <span
+                                      className="size-2 shrink-0 rounded-[1px]"
+                                      style={{ backgroundColor: tier.colorVar }}
+                                      aria-hidden="true"
+                                    />
+                                    <span className="truncate text-foreground" title={tier.label}>
+                                      {tier.label}
+                                    </span>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                                    {tier.resetAt ? (
+                                      <span className="text-[13px] text-muted-foreground">
+                                        {formatResetCompact(tier.resetAt)}
+                                      </span>
+                                    ) : null}
+                                    <span className="text-[13.5px] font-semibold text-foreground">
+                                      {`${Math.round(tier.remainingPct)}%`}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                              {hiddenTierCount > 0 ? (
+                                <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
+                                  {(libCopy.quotaMoreTiers || "+{n} 项").replace(
+                                    "{n}",
+                                    String(hiddenTierCount)
+                                  )}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <p className="text-[13px] leading-snug text-muted-foreground">
+                              {m.quotaStatus === "unauthenticated"
+                                ? sessionCopy.quotaUnauthenticatedHint || "未检测到官方账号或第三方 Provider 配置"
+                                : m.quotaStatus === "logged_in_unexposed"
+                                ? (
+                                    sessionCopy.quotaLoggedInUnexposedHint ||
+                                    "{provider} 已登录，官方暂未暴露全局额度接口"
+                                  ).replace("{provider}", m.officialProvider || m.displayName)
+                                : m.quotaStatus === "third_party_only" && visibleProviders.length > 0
+                                ? null
+                                : m.error
+                                ? m.error
+                                : sessionCopy.quotaNotExposed || "暂未暴露全局额度"}
+                            </p>
+                          )}
+
+                          {visibleProviders.length > 0 ? (
+                            <div className="flex flex-col gap-1 pt-0.5">
+                              {visibleProviders.map((p) => {
+                                const isOfficial = p.sourceType === "official";
+                                const statusLive = p.quotaStatus === "ok" && Boolean(p.quotaText);
+                                const statusErr = p.quotaStatus === "error";
+                                const pStatusText = statusLive
+                                  ? p.quotaText
+                                  : statusErr
+                                  ? p.errorCode === "timeout"
+                                    ? sessionCopy.quotaProviderProbeTimeout || "查询超时"
+                                    : p.errorCode === "auth_failed" && p.httpStatus
+                                    ? (sessionCopy.quotaProviderProbeAuthErr || "认证失败 ({status})").replace(
+                                        "{status}",
+                                        String(p.httpStatus)
+                                      )
+                                    : sessionCopy.quotaProviderProbeErr || "查询失败"
+                                  : isOfficial
+                                  ? sessionCopy.quotaSourceOfficial || "官方"
+                                  : libCopy.quotaRingThirdParty || sessionCopy.quotaSourceThirdParty || "第三方";
+
+                                return (
+                                  <div
+                                    key={p.id}
+                                    className="flex items-center justify-between gap-2 text-[13px]"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span className="shrink-0 rounded-[2px] border border-border bg-muted/50 px-1 font-mono text-[13px] text-muted-foreground">
+                                        {isOfficial
+                                          ? sessionCopy.quotaSourceOfficial || "官方"
+                                          : libCopy.quotaRingThirdParty || sessionCopy.quotaSourceThirdParty || "第三方"}
+                                      </span>
+                                      <span
+                                        className="truncate text-foreground"
+                                        title={p.host ? `${p.name || p.id} (${p.host})` : p.name || p.id}
+                                      >
+                                        {p.name || p.id}
+                                      </span>
+                                    </div>
+                                    <span
+                                      className={cn(
+                                        "shrink-0 font-mono text-[13px] tabular-nums",
+                                        statusLive
+                                          ? "font-medium text-[#1b8a5a] dark:text-[#3fb984]"
+                                          : statusErr
+                                          ? "text-destructive"
+                                          : "text-muted-foreground"
+                                      )}
+                                    >
+                                      {pStatusText}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              {hiddenProviderCount > 0 ? (
+                                <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
+                                  {(libCopy.quotaMoreTiers || "+{n} 项").replace(
+                                    "{n}",
+                                    String(hiddenProviderCount)
+                                  )}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2 font-mono text-[13px] text-muted-foreground tabular-nums">
+                        <span>
+                          {`${sessionCopy.quotaRecentSessions || "近期会话"} ${m.usage.sessionCount}`}
+                        </span>
+                        {m.usage.latestModel ? (
+                          <span className="max-w-[180px] truncate" title={m.usage.latestModel}>
+                            {m.usage.latestModel}
+                          </span>
+                        ) : null}
+                        {m.usage.totalTokensObserved > 0 ? (
+                          <span>
+                            {`${sessionCopy.quotaCumulative || "累计观测"} ${formatTokensCompact(
+                              m.usage.totalTokensObserved
+                            )}`}
+                          </span>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
             )}
           </div>
         </section>
@@ -3303,6 +3614,8 @@ export default function App() {
                   key="library-agents"
                   section="agents"
                   libCopy={dCopy.library}
+                  sessionCopy={UI_COPY.session}
+                  engineNames={UI_COPY.engines}
                   uiLocale={resolvedLang}
                   pushToast={pushToast}
                   onJumpToSkills={(scopeId) => {

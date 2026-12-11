@@ -2249,6 +2249,10 @@ async function doOpenDir(){
         }
         case "discoverLocalTools":
           return this.runtime.discoverLocalTools();
+        case "getAgentQuotas":
+          return await this.runtime.getAgentQuotas({
+            forceRefresh: Boolean(payload?.forceRefresh || payload?.refresh),
+          });
         case "importFrpConfigFile": {
           const res = await dialog.showOpenDialog(this.win, {
             title: "选择 frpc 配置文件",

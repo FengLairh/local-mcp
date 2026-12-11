@@ -42,7 +42,12 @@ import {
   paginateSessionsIndex,
   readCodexSqliteThreads,
 } from "./session-index.js";
-import { collectOpenCodeQuota, collectZCodeQuota } from "./engine-quota.js";
+import {
+  collectOpenCodeQuota,
+  collectZCodeQuota,
+  createQuotaService,
+  parseCodexRateLimits,
+} from "./engine-quota.js";
 import { openUiDb } from "./ui-db.js";
 
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
@@ -137,51 +142,6 @@ function streamBufferLines(buf, onLine, { maxLineBytes = 4 * 1024 * 1024 } = {})
     if (nl === -1) break;
     start = nl + 1;
   }
-}
-
-function formatCodexWindowLabel(windowMinutes, fallback = "5h") {
-  const mins = Number(windowMinutes);
-  if (!Number.isFinite(mins) || mins <= 0) return fallback;
-  if (mins === 300) return "5h";
-  if (mins === 10080) return "7d";
-  if (mins === 43200) return "30d";
-  if (mins % 1440 === 0) return `${Math.round(mins / 1440)}d`;
-  if (mins % 60 === 0) return `${Math.round(mins / 60)}h`;
-  return `${mins}m`;
-}
-
-function parseCodexRateLimits(rl) {
-  if (!rl || typeof rl !== "object") return null;
-  const parseBucket = (b, fallbackWindow) => {
-    if (!b || !Number.isFinite(Number(b.used_percent))) return null;
-    const usedPercent = Math.max(0, Math.min(100, Math.round(Number(b.used_percent))));
-    const windowMinutes = Number(b.window_minutes) || 0;
-    const window = formatCodexWindowLabel(windowMinutes, fallbackWindow);
-    const resetSec = Number(b.resets_at) || 0;
-    return {
-      window,
-      windowMinutes,
-      usedPercent,
-      remainingPercent: Math.max(0, 100 - usedPercent),
-      resetAt: resetSec > 0 ? new Date(resetSec * 1000).toISOString() : "",
-    };
-  };
-  const primary = parseBucket(rl.primary, "5h");
-  const secondary = parseBucket(rl.secondary, "7d");
-  if (!primary && !secondary) return null;
-  const parts = [];
-  if (primary) parts.push(`${primary.window} ${primary.usedPercent}%`);
-  if (secondary) parts.push(`${secondary.window} ${secondary.usedPercent}%`);
-  return {
-    quotaPct: primary ? primary.usedPercent : secondary ? secondary.usedPercent : null,
-    quotaLabel: parts.join(" / "),
-    rateLimits: {
-      planType: rl.plan_type ? String(rl.plan_type) : "",
-      ...(primary ? { primary } : {}),
-      ...(secondary ? { secondary } : {}),
-      ...(rl.credits && typeof rl.credits === "object" ? { credits: rl.credits } : {}),
-    },
-  };
 }
 
 function readJsonLinesWindow(filePath, { headBytes = 32768, tailBytes = 98304 } = {}) {
@@ -2216,34 +2176,6 @@ function sliceTurnsPageInMemory(allTurns, { before = 0, limit = 30 } = {}) {
   };
 }
 
-function readLatestCodexRateLimits(homeDir, maxFiles = 8) {
-  const codexRoot = path.join(homeDir, ".codex", "sessions");
-  const files = listAllCodexRolloutFiles(codexRoot).slice(0, maxFiles);
-  for (const f of files) {
-    const slice = readByteSlice(f.full, -131072, 131072);
-    const lines = slice.text.split(/\r?\n/);
-    if (slice.truncatedHead) lines.shift();
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i];
-      if (!line || !line.includes("rate_limits")) continue;
-      try {
-        const obj = JSON.parse(line);
-        if (obj.type === "event_msg" && obj.payload?.type === "token_count" && obj.payload.rate_limits) {
-          const parsed = parseCodexRateLimits(obj.payload.rate_limits);
-          if (parsed) {
-            return {
-              ...parsed,
-              sessionId: extractCodexHeadMeta(f.full, f.name).sessionId,
-              updatedAt: new Date(f.mtimeMs).toISOString(),
-            };
-          }
-        }
-      } catch {}
-    }
-  }
-  return null;
-}
-
 export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath, env = process.env, fetchFn } = {}) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
@@ -2265,9 +2197,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
   let projectsCache = null;
   let bgSyncTimer = null;
   let bgSyncRunning = false;
-  let quotaCache = null;
-  let quotaInflight = null;
   let closed = false;
+  let ownsQuotaService = false;
   const taskReconcileCooldown = new Map();
   const taskReconcileInflight = new Set();
 
@@ -3708,263 +3639,66 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return res;
   }
 
-  async function getQuotaOverview({ refresh = false } = {}) {
-    const now = Date.now();
-    if (!refresh && quotaCache && now - quotaCache.at < 60_000) {
-      return quotaCache.data;
-    }
-    if (!refresh && quotaInflight) {
-      return quotaInflight;
-    }
-
-    const work = (async () => {
-      const snap = getSnapshot();
-      const usageSummaryMap = uiDb ? uiDb.getEngineUsageSummary() : new Map();
-      if (!uiDb) {
-        for (const s of snap.sortedList) {
-          let acc = usageSummaryMap.get(s.engine);
-          if (!acc) {
-            acc = {
-              engine: s.engine,
-              sessionCount: 0,
-              sessionsWithUsage: 0,
-              latestModel: "",
-              latestContextTokens: 0,
-              contextWindow: 0,
-              totalTokensObserved: 0,
-              latestUpdatedAt: s.updatedAt || "",
-            };
-            usageSummaryMap.set(s.engine, acc);
-          }
-          acc.sessionCount += 1;
-          if (s.usage) {
-            acc.sessionsWithUsage += 1;
-            if (!acc.latestModel && s.usage.model) acc.latestModel = s.usage.model;
-            if (!acc.latestContextTokens && s.usage.contextTokens) acc.latestContextTokens = s.usage.contextTokens;
-            if (!acc.contextWindow && s.usage.contextWindow) acc.contextWindow = s.usage.contextWindow;
-            acc.totalTokensObserved += Number(s.usage.totalTokens || s.usage.contextTokens || 0);
-          }
-        }
-      }
-
-      const probeMap = snap.probeMap;
-      const agProbe = probeMap.get("antigravity");
-      const zcodeProbe = probeMap.get("zcode");
-      const opencodeProbe = probeMap.get("opencode");
-      let agQuotaGroups = [];
-      let agQuotaStatus = "unavailable";
-      let agQuotaError = "";
-
-      const agyBin =
-        agProbe?.hasAgyCli && /agy/i.test(agProbe?.executable || "")
-          ? agProbe.executable
-          : (() => {
-              const p =
-                process.platform === "win32"
-                  ? path.join(process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"), "agy", "bin", "agy.exe")
-                  : path.join(homeDir, ".local", "bin", "agy");
-              return existsSync(p) ? p : "";
-            })();
-
-      const [agyRes, zcodeQuota, opencodeQuota] = await Promise.all([
-        (async () => {
-          if (!agyBin) return null;
-          try {
-            const { stdout } = await execFileAsync(agyBin, ["usage", "--json"], {
-              encoding: "utf8",
-              timeout: 8000,
-              windowsHide: true,
-            });
-            const parsed = JSON.parse(String(stdout || "{}").trim());
-            const groups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
-            return { groups };
-          } catch (err) {
-            return { error: String(err?.message || "agy usage failed").slice(0, 160) };
-          }
-        })(),
-        collectZCodeQuota({ homeDir, env, fetchFn }).catch(() => null),
-        collectOpenCodeQuota({ homeDir, env, fetchFn }).catch(() => null),
-      ]);
-
-      if (agyRes?.groups && agyRes.groups.length > 0) {
-        agQuotaStatus = "ok";
-        agQuotaGroups = agyRes.groups.map((g) => ({
-          name: String(g.name || ""),
-          description: String(g.description || ""),
-          buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => {
-            const rem = Number.isFinite(Number(b.remaining_fraction))
-              ? Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction) * 1000) / 10))
-              : null;
-            return {
-              id: String(b.id || ""),
-              name: String(b.name || ""),
-              window: String(b.window || ""),
-              remainingPercent: rem,
-              usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
-              resetAt: String(b.reset_time || ""),
-              description: String(b.description || ""),
-            };
-          }),
-        }));
-      } else if (agyRes?.error) {
-        agQuotaStatus = "unavailable";
-        agQuotaError = agyRes.error;
-      }
-
-      const codexRateData = readLatestCodexRateLimits(homeDir, 8);
-      const codexUsage = snap.sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null;
-      const effectiveCodexRl = codexRateData?.rateLimits || codexUsage?.rateLimits || null;
-      const codexBuckets = [];
-      if (effectiveCodexRl?.primary) {
-        codexBuckets.push({
-          id: "codex-primary",
-          window: effectiveCodexRl.primary.window,
-          windowMinutes: effectiveCodexRl.primary.windowMinutes,
-          usedPercent: effectiveCodexRl.primary.usedPercent,
-          remainingPercent: effectiveCodexRl.primary.remainingPercent,
-          resetAt: effectiveCodexRl.primary.resetAt,
-        });
-      }
-      if (effectiveCodexRl?.secondary) {
-        codexBuckets.push({
-          id: "codex-secondary",
-          window: effectiveCodexRl.secondary.window,
-          windowMinutes: effectiveCodexRl.secondary.windowMinutes,
-          usedPercent: effectiveCodexRl.secondary.usedPercent,
-          remainingPercent: effectiveCodexRl.secondary.remainingPercent,
-          resetAt: effectiveCodexRl.secondary.resetAt,
-        });
-      }
-
-      const enginesOrder = ["antigravity", "codex", "claude", "dsh", "zcode", "opencode", "workbuddy", "gemini"];
-      const seenEngines = new Set(enginesOrder);
-      for (const eng of usageSummaryMap.keys()) {
-        if (!seenEngines.has(eng)) {
-          seenEngines.add(eng);
-          enginesOrder.push(eng);
-        }
-      }
-
-      const mergeUsageSummary = (base, localUsage) => {
-        if (!localUsage) return base;
-        return {
-          ...base,
-          sessionCount: Math.max(Number(base.sessionCount || 0), Number(localUsage.sessionCount || 0)),
-          latestModel: base.latestModel || localUsage.latestModel || "",
-          latestContextTokens:
-            Number(base.latestContextTokens || 0) || Number(localUsage.latestContextTokens || 0),
-          totalTokensObserved:
-            Number(base.totalTokensObserved || 0) > 0
-              ? Number(base.totalTokensObserved)
-              : Number(localUsage.totalTokensObserved || 0),
-          latestUpdatedAt: base.latestUpdatedAt || localUsage.latestUpdatedAt || "",
-        };
-      };
-
-      const items = enginesOrder
-        .filter((eng) => {
-          const p = probeMap.get(eng);
-          const u = usageSummaryMap.get(eng);
-          if (p?.installed || p?.available || (u && u.sessionCount > 0)) return true;
-          if (eng === "zcode" && zcodeQuota?.hasAnyConfig && zcodeProbe !== undefined) return true;
-          if (eng === "opencode" && opencodeQuota?.hasAnyConfig && opencodeProbe !== undefined) return true;
-          return false;
-        })
-        .map((eng) => {
-          const p = probeMap.get(eng);
-          const u = usageSummaryMap.get(eng) || {
-            engine: eng,
+  function buildQuotaUsageSummaryMap() {
+    const snap = getSnapshot();
+    const usageSummaryMap = uiDb ? uiDb.getEngineUsageSummary() : new Map();
+    if (!uiDb) {
+      for (const s of snap.sortedList) {
+        let acc = usageSummaryMap.get(s.engine);
+        if (!acc) {
+          acc = {
+            engine: s.engine,
             sessionCount: 0,
             sessionsWithUsage: 0,
             latestModel: "",
             latestContextTokens: 0,
             contextWindow: 0,
             totalTokensObserved: 0,
-            latestUpdatedAt: "",
+            latestUpdatedAt: s.updatedAt || "",
           };
-
-          if (eng === "antigravity") {
-            return {
-              engine: "antigravity",
-              installed: Boolean(p?.installed),
-              available: Boolean(p?.available),
-              quotaSupported: true,
-              quotaStatus: agQuotaStatus,
-              ...(agQuotaError ? { error: agQuotaError } : {}),
-              groups: agQuotaGroups,
-              usageSummary: u,
-            };
-          }
-
-          if (eng === "codex") {
-            return {
-              engine: "codex",
-              installed: Boolean(p?.installed),
-              available: Boolean(p?.available),
-              quotaSupported: true,
-              quotaStatus: codexBuckets.length > 0 ? "ok" : "unavailable",
-              planType: effectiveCodexRl?.planType || "",
-              credits: effectiveCodexRl?.credits || null,
-              buckets: codexBuckets,
-              usageSummary: u,
-            };
-          }
-
-          if (eng === "zcode" && zcodeQuota) {
-            return {
-              engine: "zcode",
-              installed: Boolean(p?.installed),
-              available: Boolean(p?.available),
-              quotaSupported: zcodeQuota.quotaSupported,
-              quotaStatus: zcodeQuota.quotaStatus,
-              ...(zcodeQuota.error ? { error: zcodeQuota.error } : {}),
-              ...(zcodeQuota.planType ? { planType: zcodeQuota.planType } : {}),
-              officialAuth: zcodeQuota.officialAuth,
-              buckets: zcodeQuota.buckets || [],
-              providers: zcodeQuota.providers || [],
-              usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage),
-            };
-          }
-
-          if (eng === "opencode" && opencodeQuota) {
-            return {
-              engine: "opencode",
-              installed: Boolean(p?.installed),
-              available: Boolean(p?.available),
-              quotaSupported: opencodeQuota.quotaSupported,
-              quotaStatus: opencodeQuota.quotaStatus,
-              ...(opencodeQuota.defaultModel ? { defaultModel: opencodeQuota.defaultModel } : {}),
-              officialAuth: opencodeQuota.officialAuth,
-              buckets: opencodeQuota.buckets || [],
-              providers: opencodeQuota.providers || [],
-              usageSummary: mergeUsageSummary(u, opencodeQuota.localUsage),
-            };
-          }
-
-          return {
-            engine: eng,
-            installed: Boolean(p?.installed),
-            available: Boolean(p?.available),
-            quotaSupported: false,
-            quotaStatus: "not_exposed",
-            usageSummary: u,
-          };
-        });
-
-      const payload = {
-        generatedAt: new Date().toISOString(),
-        engines: items,
-      };
-      quotaCache = { at: Date.now(), data: payload };
-      return payload;
-    })();
-
-    quotaInflight = work;
-    try {
-      return await work;
-    } finally {
-      if (quotaInflight === work) quotaInflight = null;
+          usageSummaryMap.set(s.engine, acc);
+        }
+        acc.sessionCount += 1;
+        if (s.usage) {
+          acc.sessionsWithUsage += 1;
+          if (!acc.latestModel && s.usage.model) acc.latestModel = s.usage.model;
+          if (!acc.latestContextTokens && s.usage.contextTokens) acc.latestContextTokens = s.usage.contextTokens;
+          if (!acc.contextWindow && s.usage.contextWindow) acc.contextWindow = s.usage.contextWindow;
+          acc.totalTokensObserved += Number(s.usage.totalTokens || s.usage.contextTokens || 0);
+        }
+      }
     }
+    return { snap, usageSummaryMap };
+  }
+
+  function resolveSharedQuotaService() {
+    const shared = agentHub?.quotaService;
+    if (shared && !fetchFn) {
+      shared.setProviders({
+        getProbes: () => getSnapshot().probes,
+        getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
+        getCodexSnapshotUsage: () =>
+          getSnapshot().sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null,
+      });
+      return shared;
+    }
+    ownsQuotaService = true;
+    return createQuotaService({
+      homeDir,
+      env,
+      fetchFn,
+      getProbes: () => getSnapshot().probes,
+      getUsageSummaryMap: () => buildQuotaUsageSummaryMap().usageSummaryMap,
+      getCodexSnapshotUsage: () =>
+        getSnapshot().sortedList.find((s) => s.engine === "codex" && s.usage?.rateLimits)?.usage || null,
+      autoStart: true,
+    });
+  }
+
+  const quotaService = resolveSharedQuotaService();
+
+  async function getQuotaOverview({ refresh = false, forceRefresh = false } = {}) {
+    return await quotaService.getOverview({ refresh: Boolean(refresh || forceRefresh) });
   }
 
   function getModelsCatalogSync() {
@@ -3999,6 +3733,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     closed = true;
     clearInterval(queueTimer);
     clearInterval(statsTimer);
+    if (ownsQuotaService) {
+      quotaService.close();
+    }
     if (bgSyncTimer) {
       clearTimeout(bgSyncTimer);
       bgSyncTimer = null;

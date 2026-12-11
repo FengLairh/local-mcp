@@ -512,6 +512,7 @@ class RuntimeManager extends EventEmitter {
     this.activeHotSwapPromise = null;
     this.reloadTimer = null;
     this.activeReloadPromise = null;
+    this._quotaService = null;
     this.tunnelChild = null;
     this.trackedTunnelChildren = new Set();
     this.cfAuthChild = null;
@@ -6406,6 +6407,55 @@ class RuntimeManager extends EventEmitter {
     };
   }
 
+  async _ensureStandbyQuotaService() {
+    if (this._quotaService) return this._quotaService;
+    const { createQuotaService } = await this.importAppModule("src", "ui", "engine-quota.js");
+    const { createDefaultProviders } = await this.importAppModule("src", "agents", "providers.js");
+    const { enrichProbeWithAcp } = await this.importAppModule("src", "agents", "acp-registry.js");
+    const providers = createDefaultProviders({ env: process.env, homeDir: this.homedir });
+    const service = createQuotaService({
+      homeDir: this.homedir,
+      env: process.env,
+      getProbes: () =>
+        Array.from(providers.values(), (provider) => enrichProbeWithAcp(provider.probe(), { home: this.homedir })),
+    });
+    if (this.disposed) {
+      service.close?.();
+      return null;
+    }
+    this._quotaService = service;
+    return service;
+  }
+
+  async getAgentQuotas({ forceRefresh = false } = {}) {
+    if (this.phase === "connected" && this.sessionPort && this.sessionSecret) {
+      try {
+        const res = await fetch(
+          `http://127.0.0.1:${this.sessionPort}/__local_admin/quota${forceRefresh ? "?refresh=1" : ""}`,
+          {
+            method: "GET",
+            headers: { "x-secret-key": this.sessionSecret },
+            signal: AbortSignal.timeout(forceRefresh ? 8000 : 4000),
+          }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data && Array.isArray(data.engines)) {
+            return { ok: true, ...data };
+          }
+        }
+      } catch {
+        // Fallback to local standby shared quota service
+      }
+    }
+    const service = await this._ensureStandbyQuotaService();
+    if (!service) {
+      return { ok: true, generatedAt: new Date().toISOString(), engines: [] };
+    }
+    const overview = await service.getOverview({ forceRefresh: Boolean(forceRefresh) });
+    return { ok: true, ...overview };
+  }
+
   readLogs(source = "audit", limit = 300) {
     const redact = (text) =>
       String(text || "").replace(/(secret-key=|x-secret-key[=: ]+)[^\s&"']+/gi, "$1[REDACTED]");
@@ -6572,6 +6622,10 @@ class RuntimeManager extends EventEmitter {
     if (this.agentDiscoveryTimer) {
       clearInterval(this.agentDiscoveryTimer);
       this.agentDiscoveryTimer = null;
+    }
+    if (this._quotaService) {
+      this._quotaService.close?.();
+      this._quotaService = null;
     }
     this.generation += 1;
     await this.cleanupChildrenOnly();

@@ -145,6 +145,23 @@ function handleLocalAdmin(req, res, url) {
     return true;
   }
 
+  if (req.method === "GET" && url.pathname === "/__local_admin/quota") {
+    const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+    agentHub.quotaService
+      .getOverview({ forceRefresh })
+      .then((quota) => {
+        if (!res.headersSent) {
+          sendJson(res, 200, { ok: true, ...quota });
+        }
+      })
+      .catch((err) => {
+        if (!res.headersSent) {
+          sendJson(res, 500, { ok: false, error: err?.message || "Failed to load quota" });
+        }
+      });
+    return true;
+  }
+
   if (req.method === "GET" && url.pathname === "/__local_admin/events") {
     res.writeHead(200, {
       "content-type": "text/event-stream",
@@ -415,6 +432,7 @@ httpServer.listen(config.state.port, config.state.host, () => {
     artifactDir: config.state.artifactDir,
     allowedRoots: config.state.allowedRoots,
   });
+  void agentHub.quotaService?.warm?.();
 });
 
 const shutdown = () => {

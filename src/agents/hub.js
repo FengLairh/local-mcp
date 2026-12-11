@@ -28,6 +28,7 @@ import {
   scanWorkBuddySessions,
   scanZCodeSessions,
 } from "../ui/sessions.js";
+import { createQuotaService, DEFAULT_AGENT_LIST_QUOTA_WAIT_MS } from "../ui/engine-quota.js";
 
 const ENGINE_ALIASES = new Map([
   ["ag", "antigravity"],
@@ -184,6 +185,8 @@ export class AgentHub {
     homeDir,
     config = null,
     acpClientFactory,
+    quotaService = null,
+    quotaWaitMs = DEFAULT_AGENT_LIST_QUOTA_WAIT_MS,
   } = {}) {
     this.store = new AgentStore(baseDir);
     this.resolveAllowedCwd = resolveAllowedCwd || (async (p) => p || defaultCwd || process.cwd());
@@ -211,6 +214,13 @@ export class AgentHub {
     this.events.setMaxListeners(50);
     this._probeCache = { at: 0, value: null };
     this._sessionIndex = new Map();
+    this.quotaWaitMs = quotaWaitMs;
+    this.quotaService =
+      quotaService ||
+      createQuotaService({
+        homeDir: this.homeDir,
+        getProbes: () => this.probeEngines(),
+      });
     this.reconcileStaleTasks();
   }
 
@@ -226,6 +236,7 @@ export class AgentHub {
   }
 
   async close() {
+    this.quotaService?.close?.();
     await this.acpManager.close();
   }
 
@@ -642,7 +653,20 @@ export class AgentHub {
       await Promise.all(refreshJobs);
     }
 
-    const engines = this.probeEngines({ force: refreshJobs.length > 0 });
+    const baseEngines = this.probeEngines({ force: refreshJobs.length > 0 });
+    const quotaMap = this.quotaService
+      ? await this.quotaService.getCompactQuotaMap({ maxWaitMs: this.quotaWaitMs }).catch(() => new Map())
+      : new Map();
+    const engines = baseEngines.map((p) => {
+      const q = quotaMap.get(p.engine) || {
+        status: p.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
+        updatedAt: "",
+        tiers: [],
+        providers: [],
+        observed: { sessionCount: 0 },
+      };
+      return { ...p, quota: q };
+    });
     const probeMap = new Map(engines.map((p) => [p.engine, p]));
     const filterEngine = engine ? normalizeEngineName(engine) : "";
     const registered = this.store.listRegistered({ engine: filterEngine || undefined });

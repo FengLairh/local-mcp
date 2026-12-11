@@ -1626,3 +1626,325 @@ test("/api/ui/sessions?detail=<id> strips heavy step payloads (>80% size drop) a
   assert.equal(stepRes2.step.cached, "sqlite");
   assert.match(stepRes2.step.outputPreview, /line-0:/);
 });
+
+test("shared quota service enforces minute cache hit, single-flight dedup, forceRefresh, and per-engine timeout", async (t) => {
+  const { createQuotaService } = await import("../src/ui/engine-quota.js");
+
+  const home = await realpath(await temporary(t));
+  const fakeAgyBin = path.join(home, process.platform === "win32" ? "agy.exe" : "agy");
+  await writeFile(fakeAgyBin, "", "utf8");
+
+  let agyCalls = 0;
+  let releaseSlowFetch;
+  const service = createQuotaService({
+    homeDir: home,
+    env: { AGY_BIN: fakeAgyBin },
+    cacheTtlMs: 120_000,
+    refreshIntervalMs: 60_000,
+    perEngineTimeoutMs: 120,
+    getProbes: () => [{ engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgyBin }],
+    execFileFn: async () => {
+      agyCalls += 1;
+      await new Promise((r) => setTimeout(r, 25));
+      return {
+        stdout: JSON.stringify({
+          command: {
+            data: {
+              groups: [
+                {
+                  name: "Claude",
+                  buckets: [{ id: "c1", name: "Claude 4.5", window: "5h", remaining_fraction: 0.82, reset_time: "2026-12-11T12:00:00Z" }],
+                },
+              ],
+            },
+          },
+        }),
+      };
+    },
+    fetchFn: () => new Promise((r) => { releaseSlowFetch = r; }),
+  });
+  t.after(() => {
+    releaseSlowFetch?.({ ok: false, status: 500, json: async () => ({}) });
+    service.close();
+  });
+
+  // Concurrent calls coalesce into a single collection (single-flight)
+  const [r1, r2] = await Promise.all([service.getOverview(), service.getOverview()]);
+  assert.equal(agyCalls, 1);
+  assert.equal(r1.engines[0].quotaStatus, "ok");
+  assert.equal(r2.engines[0].quotaStatus, "ok");
+
+  // Subsequent normal call hits minute-level memory cache without re-running execFileFn
+  const r3 = await service.getOverview();
+  assert.equal(agyCalls, 1);
+  assert.equal(r3.cacheHit, true);
+
+  // Explicit forceRefresh bypasses cache
+  const r4 = await service.getOverview({ forceRefresh: true });
+  assert.equal(agyCalls, 2);
+  assert.equal(r4.cacheHit, false);
+
+  // Per-engine timeout prevents hanging execFileFn from blocking getOverview
+  const timeoutService = createQuotaService({
+    homeDir: home,
+    env: { AGY_BIN: fakeAgyBin },
+    perEngineTimeoutMs: 50,
+    autoStart: false,
+    getProbes: () => [{ engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: fakeAgyBin }],
+    execFileFn: () => new Promise(() => {}),
+  });
+  t.after(() => timeoutService.close());
+  const tStart = Date.now();
+  const timedOut = await timeoutService.getOverview();
+  assert.ok(Date.now() - tStart < 500, "per-engine timeout must bound getOverview");
+  assert.equal(timedOut.engines[0].quotaStatus, "unavailable");
+  assert.equal(timedOut.engines[0].error, "timeout");
+});
+
+test("agent_list exposes compact sanitized quota, respects bounded cold-start wait, and redacts secrets", async (t) => {
+  const { createAgentHub } = await import("../src/agents/hub.js");
+  const { createQuotaService } = await import("../src/ui/engine-quota.js");
+
+  const home = await realpath(await temporary(t));
+  const repo = path.join(home, "repo");
+  const codexDay = path.join(home, ".codex", "sessions", "2026", "12", "11");
+  const zcodeV2 = path.join(home, ".zcode", "v2");
+  await mkdir(repo, { recursive: true });
+  await mkdir(codexDay, { recursive: true });
+  await mkdir(zcodeV2, { recursive: true });
+
+  const secretKey = "sk-zcode-secret-agent-list-998877";
+  await writeFile(
+    path.join(codexDay, "rollout-2026-12-11-019c8888-0000-7000-8000-000000000009.jsonl"),
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: "019c8888-0000-7000-8000-000000000009", cwd: repo } }),
+      JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          rate_limits: {
+            plan_type: "pro",
+            primary: { used_percent: 30, window_minutes: 300, resets_at: Math.floor(Date.now() / 1000) + 1800 },
+            secondary: { used_percent: 12, window_minutes: 10080, resets_at: Math.floor(Date.now() / 1000) + 86400 },
+          },
+        },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+  await writeFile(
+    path.join(zcodeV2, "provider_config.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      config: {
+        providerConfigRules: {
+          providerRules: [
+            {
+              providerId: "deepseek-tp",
+              providerName: "DeepSeek",
+              enabled: true,
+              config: {
+                access: { type: "api-key", apiKey: secretKey },
+                api: { type: "openai-chat-completions", baseUrl: "https://api.deepseek.com" },
+                modelOrder: ["deepseek-chat"],
+              },
+            },
+          ],
+        },
+      },
+    }),
+    "utf8"
+  );
+
+  const providers = new Map([
+    ["codex", { probe: () => ({ engine: "codex", installed: true, available: true, supportsPush: true }) }],
+    ["zcode", { probe: () => ({ engine: "zcode", installed: true, available: true, supportsPush: false }) }],
+    ["claude", { probe: () => ({ engine: "claude", installed: true, available: false, issue: "not_logged_in", nextStep: "login", supportsPush: false }) }],
+  ]);
+
+  let hubQuotaService;
+  const mockFetch = async (url) => {
+    if (url === "https://api.deepseek.com/user/balance") {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ is_available: true, balance_infos: [{ currency: "CNY", total_balance: "66.00" }] }),
+      };
+    }
+    throw new Error(`unexpected ${secretKey}`);
+  };
+
+  const hub = createAgentHub({
+    baseDir: path.join(home, "hub"),
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async () => repo,
+    providers,
+    quotaWaitMs: 1500,
+    quotaService: (hubQuotaService = createQuotaService({
+      homeDir: home,
+      fetchFn: mockFetch,
+      autoStart: false,
+      getProbes: () => Array.from(providers.values(), (p) => p.probe()),
+    })),
+  });
+  t.after(() => hub.close());
+
+  const res = await hub.listAgents({ include_sessions: false });
+  const serialized = JSON.stringify(res);
+  assert.equal(serialized.includes(secretKey), false, "agent_list must never leak plaintext API keys");
+
+  const codexEng = res.engines.find((e) => e.engine === "codex");
+  assert.equal(codexEng?.quota?.status, "ok");
+  assert.equal(codexEng?.quota?.planType, "pro");
+  assert.equal(codexEng?.quota?.tiers?.length, 2);
+  assert.deepEqual(
+    codexEng.quota.tiers.map((x) => ({ label: x.label, remainingPct: x.remainingPct, usedPct: x.usedPct })),
+    [
+      { label: "5h", remainingPct: 70, usedPct: 30 },
+      { label: "7d", remainingPct: 88, usedPct: 12 },
+    ]
+  );
+
+  const zcodeEng = res.engines.find((e) => e.engine === "zcode");
+  assert.equal(zcodeEng?.quota?.status, "third_party_only");
+  assert.equal(zcodeEng?.quota?.providers?.[0]?.quotaText, "¥66");
+
+  const claudeEng = res.engines.find((e) => e.engine === "claude");
+  assert.equal(claudeEng?.quota?.status, "unauthenticated");
+
+  // Cold-start bounded timeout fallback: slow collector must not stall agent_list
+  let finishSlow;
+  const slowHome = await realpath(await temporary(t));
+  const slowProviders = new Map([
+    ["antigravity", { probe: () => ({ engine: "antigravity", installed: true, available: true, hasAgyCli: true, executable: "/fake/agy" }) }],
+    ["claude", { probe: () => ({ engine: "claude", installed: true, available: false, issue: "not_logged_in", nextStep: "login" }) }],
+  ]);
+  const slowService = createQuotaService({
+    homeDir: slowHome,
+    autoStart: false,
+    perEngineTimeoutMs: 5000,
+    fetchFn: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+    getProbes: () => Array.from(slowProviders.values(), (p) => p.probe()),
+    execFileFn: () =>
+      new Promise((resolve) => {
+        finishSlow = () =>
+          resolve({
+            stdout: JSON.stringify({
+              command: { data: { groups: [{ name: "Gemini", buckets: [{ id: "g1", window: "5h", remaining_fraction: 0.9 }] }] } },
+            }),
+          });
+      }),
+  });
+  const slowHub = createAgentHub({
+    baseDir: path.join(slowHome, "hub-slow"),
+    homeDir: slowHome,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async () => repo,
+    providers: slowProviders,
+    quotaWaitMs: 60,
+    quotaService: slowService,
+  });
+  t.after(() => slowHub.close());
+
+  const t0 = Date.now();
+  const fastFallback = await slowHub.listAgents({ include_sessions: false });
+  assert.ok(Date.now() - t0 < 500, "agent_list must return within cold-start wait budget");
+  assert.equal(fastFallback.engines.find((e) => e.engine === "antigravity")?.quota?.status, "unavailable");
+  assert.equal(fastFallback.engines.find((e) => e.engine === "claude")?.quota?.status, "unauthenticated");
+
+  // Once the background inflight completes, subsequent agent_list immediately hits cache
+  finishSlow?.();
+  await new Promise((r) => setTimeout(r, 40));
+  const warmed = await slowHub.listAgents({ include_sessions: false });
+  assert.equal(warmed.engines.find((e) => e.engine === "antigravity")?.quota?.status, "ok");
+  assert.equal(warmed.engines.find((e) => e.engine === "antigravity")?.quota?.tiers?.[0]?.remainingPct, 90);
+});
+
+test("unified layered quota ring mapper handles multi-layer pools, severity colors, and restrained dashed states", async () => {
+  const { mapEngineQuotaToRingModel, computeConcentricRingLayout } = await import(
+    "../desktop/renderer-src/lib/quota-rings.js"
+  );
+
+  // 1. Codex 5h + 7d dual concentric rings with warning threshold
+  const codexModel = mapEngineQuotaToRingModel(
+    {
+      engine: "codex",
+      quotaSupported: true,
+      quotaStatus: "ok",
+      planType: "plus",
+      buckets: [
+        { id: "p", window: "5h", remainingPercent: 28, usedPercent: 72, resetAt: "2026-12-11T15:00:00Z" },
+        { id: "s", window: "7d", remainingPercent: 85, usedPercent: 15, resetAt: "2026-12-18T00:00:00Z" },
+      ],
+      usageSummary: { sessionCount: 5, latestModel: "gpt-5.3-codex", totalTokensObserved: 24500 },
+    },
+    { engineNames: { codex: "Codex" } }
+  );
+  assert.equal(codexModel.mode, "layered");
+  assert.equal(codexModel.layers.length, 2);
+  assert.equal(codexModel.centerPrimary, "28%");
+  assert.equal(codexModel.centerSecondary, "5h");
+  assert.equal(codexModel.layers[0].tone, "warn");
+  assert.equal(codexModel.layers[1].tone, "ok");
+  assert.ok(codexModel.layers[0].r > codexModel.layers[1].r);
+
+  // 2. Antigravity multi-pool caps concentric rings at 4 and tracks extraTierCount
+  const agModel = mapEngineQuotaToRingModel({
+    engine: "antigravity",
+    quotaSupported: true,
+    quotaStatus: "ok",
+    groups: [
+      {
+        name: "Claude",
+        buckets: [
+          { id: "1", name: "Sonnet", window: "5h", remainingPercent: 92 },
+          { id: "2", name: "Opus", window: "5h", remainingPercent: 10 },
+        ],
+      },
+      {
+        name: "Gemini",
+        buckets: [
+          { id: "3", name: "Pro", window: "5h", remainingPercent: 64 },
+          { id: "4", name: "Flash", window: "5h", remainingPercent: 78 },
+          { id: "5", name: "Lite", window: "5h", remainingPercent: 88 },
+        ],
+      },
+    ],
+  });
+  assert.equal(agModel.mode, "layered");
+  assert.equal(agModel.layers.length, 4);
+  assert.equal(agModel.extraTierCount, 1);
+  assert.equal(agModel.layers[1].tone, "err");
+  assert.equal(computeConcentricRingLayout(4).length, 4);
+
+  // 3. Unauthenticated, third-party-only, and local observed dashed states
+  const unauthModel = mapEngineQuotaToRingModel({ engine: "zcode", quotaStatus: "unauthenticated", providers: [] });
+  assert.equal(unauthModel.mode, "dashed");
+  assert.equal(unauthModel.dashedTone, "muted");
+  assert.equal(unauthModel.centerPrimary, "未登录");
+
+  const tpModel = mapEngineQuotaToRingModel({
+    engine: "opencode",
+    quotaStatus: "third_party_only",
+    providers: [
+      { id: "ds", name: "DeepSeek", sourceType: "third_party", quotaStatus: "ok", quotaText: "¥110.50" },
+      { id: "or", name: "OpenRouter", sourceType: "third_party", quotaStatus: "not_exposed" },
+    ],
+  });
+  assert.equal(tpModel.mode, "dashed");
+  assert.equal(tpModel.dashedTone, "accent-muted");
+  assert.equal(tpModel.centerPrimary, "第三方");
+  assert.equal(tpModel.centerSecondary, "2 源");
+
+  const obsModel = mapEngineQuotaToRingModel({
+    engine: "claude",
+    quotaStatus: "not_exposed",
+    usageSummary: { sessionCount: 3, totalTokensObserved: 15200 },
+  });
+  assert.equal(obsModel.mode, "dashed");
+  assert.equal(obsModel.centerPrimary, "本地观测");
+  assert.equal(obsModel.centerSecondary, "15K");
+});

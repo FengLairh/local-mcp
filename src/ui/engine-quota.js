@@ -1,11 +1,19 @@
-import { existsSync, readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { sanitizeSensitiveText } from "../agents/store.js";
+import { listAllCodexRolloutFiles } from "./session-index.js";
 
+const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
 const DEFAULT_PROBE_TIMEOUT_MS = 3500;
+export const DEFAULT_QUOTA_CACHE_TTL_MS = 120_000;
+export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 120_000;
+export const DEFAULT_ENGINE_QUOTA_TIMEOUT_MS = 6_000;
+export const DEFAULT_AGENT_LIST_QUOTA_WAIT_MS = 3_000;
 
 let cachedSqliteModule;
 function getSqliteSync() {
@@ -1552,5 +1560,723 @@ export async function collectOpenCodeQuota({
       totalTokensObserved: dbStats.totalTokensObserved,
       latestUpdatedAt: dbStats.latestUpdatedAt,
     },
+  };
+}
+
+function readTailByteSlice(filePath, offset, length) {
+  let fd = -1;
+  try {
+    fd = openSync(filePath, "r");
+    const st = fstatSync(fd);
+    if (st.size <= 0) return { text: "", size: 0, mtimeMs: st.mtimeMs, truncatedHead: false };
+    const start = offset < 0 ? Math.max(0, st.size + offset) : Math.min(offset, st.size);
+    const toRead = Math.min(length, Math.max(0, st.size - start));
+    if (toRead <= 0) return { text: "", size: st.size, mtimeMs: st.mtimeMs, truncatedHead: false };
+    const buf = Buffer.allocUnsafe(toRead);
+    const bytesRead = readSync(fd, buf, 0, toRead, start);
+    return {
+      text: buf.subarray(0, bytesRead).toString("utf8"),
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      truncatedHead: start > 0,
+    };
+  } catch {
+    return { text: "", size: 0, mtimeMs: 0, truncatedHead: false };
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+export function formatCodexWindowLabel(windowMinutes, fallback = "5h") {
+  const mins = Number(windowMinutes);
+  if (!Number.isFinite(mins) || mins <= 0) return fallback;
+  if (mins === 300) return "5h";
+  if (mins === 10080) return "7d";
+  if (mins === 43200) return "30d";
+  if (mins % 1440 === 0) return `${Math.round(mins / 1440)}d`;
+  if (mins % 60 === 0) return `${Math.round(mins / 60)}h`;
+  return `${mins}m`;
+}
+
+export function parseCodexRateLimits(rl) {
+  if (!rl || typeof rl !== "object") return null;
+  const parseBucket = (b, fallbackWindow) => {
+    if (!b || !Number.isFinite(Number(b.used_percent))) return null;
+    const usedPercent = Math.max(0, Math.min(100, Math.round(Number(b.used_percent))));
+    const windowMinutes = Number(b.window_minutes) || 0;
+    const window = formatCodexWindowLabel(windowMinutes, fallbackWindow);
+    const resetSec = Number(b.resets_at) || 0;
+    return {
+      window,
+      windowMinutes,
+      usedPercent,
+      remainingPercent: Math.max(0, 100 - usedPercent),
+      resetAt: resetSec > 0 ? new Date(resetSec * 1000).toISOString() : "",
+    };
+  };
+  const primary = parseBucket(rl.primary, "5h");
+  const secondary = parseBucket(rl.secondary, "7d");
+  if (!primary && !secondary) return null;
+  const parts = [];
+  if (primary) parts.push(`${primary.window} ${primary.usedPercent}%`);
+  if (secondary) parts.push(`${secondary.window} ${secondary.usedPercent}%`);
+  return {
+    quotaPct: primary ? primary.usedPercent : secondary ? secondary.usedPercent : null,
+    quotaLabel: parts.join(" / "),
+    rateLimits: {
+      planType: rl.plan_type ? String(rl.plan_type) : "",
+      ...(primary ? { primary } : {}),
+      ...(secondary ? { secondary } : {}),
+      ...(rl.credits && typeof rl.credits === "object" ? { credits: rl.credits } : {}),
+    },
+  };
+}
+
+export function readLatestCodexRateLimits(homeDir = os.homedir(), maxFiles = 8) {
+  const codexRoot = path.join(homeDir, ".codex", "sessions");
+  const files = listAllCodexRolloutFiles(codexRoot).slice(0, maxFiles);
+  for (const f of files) {
+    const slice = readTailByteSlice(f.full, -131072, 131072);
+    const lines = slice.text.split(/\r?\n/);
+    if (slice.truncatedHead) lines.shift();
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i];
+      if (!line || !line.includes("rate_limits")) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj.type === "event_msg" && obj.payload?.type === "token_count" && obj.payload.rate_limits) {
+          const parsed = parseCodexRateLimits(obj.payload.rate_limits);
+          if (parsed) {
+            const uuidMatch = String(f.name || "").match(
+              /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i
+            );
+            return {
+              ...parsed,
+              sessionId: uuidMatch ? uuidMatch[0] : "",
+              updatedAt: new Date(f.mtimeMs).toISOString(),
+            };
+          }
+        }
+      } catch {}
+    }
+  }
+  return null;
+}
+
+function runWithTimeout(promiseFactory, timeoutMs, fallbackValue) {
+  const budget = Math.max(10, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS);
+  let timer = null;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true, value: fallbackValue }), budget);
+    timer.unref?.();
+  });
+  let taskPromise;
+  try {
+    taskPromise = Promise.resolve(promiseFactory()).then(
+      (value) => ({ timedOut: false, value }),
+      (err) => ({ timedOut: false, error: err, value: fallbackValue })
+    );
+  } catch (err) {
+    taskPromise = Promise.resolve({ timedOut: false, error: err, value: fallbackValue });
+  }
+  return Promise.race([taskPromise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function resolveAgyBinary(agProbe, homeDir, env = process.env) {
+  if (agProbe?.hasAgyCli && /agy/i.test(agProbe?.executable || "")) {
+    return agProbe.executable;
+  }
+  if (env?.AGY_BIN && existsSync(env.AGY_BIN)) {
+    return env.AGY_BIN;
+  }
+  const localAppData =
+    homeDir === os.homedir()
+      ? env?.LOCALAPPDATA || path.join(homeDir, "AppData", "Local")
+      : path.join(homeDir, "AppData", "Local");
+  const candidate =
+    process.platform === "win32"
+      ? path.join(localAppData, "agy", "bin", "agy.exe")
+      : path.join(homeDir, ".local", "bin", "agy");
+  return existsSync(candidate) ? candidate : "";
+}
+
+export async function collectAntigravityQuota({
+  agProbe = null,
+  homeDir = os.homedir(),
+  env = process.env,
+  timeoutMs = DEFAULT_ENGINE_QUOTA_TIMEOUT_MS,
+  execFileFn = execFileAsync,
+} = {}) {
+  const agyBin = resolveAgyBinary(agProbe, homeDir, env);
+  if (!agyBin) {
+    return { quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable", groups: [], error: "" };
+  }
+  try {
+    const res = await runWithTimeout(
+      () =>
+        execFileFn(agyBin, ["usage", "--json"], {
+          encoding: "utf8",
+          timeout: Math.max(500, Number(timeoutMs) || DEFAULT_ENGINE_QUOTA_TIMEOUT_MS),
+          windowsHide: true,
+        }),
+      timeoutMs,
+      null
+    );
+    if (res.timedOut) {
+      return { quotaStatus: "unavailable", groups: [], error: "timeout" };
+    }
+    if (res.error) {
+      return {
+        quotaStatus: "unavailable",
+        groups: [],
+        error: sanitizeQuotaText(res.error?.message || "agy usage failed", 160),
+      };
+    }
+    const parsed = JSON.parse(String(res.value?.stdout || "{}").trim());
+    const rawGroups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
+    const groups = rawGroups.map((g) => ({
+      name: sanitizeQuotaText(g.name || "", 80),
+      description: sanitizeQuotaText(g.description || "", 120),
+      buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => {
+        const rem = Number.isFinite(Number(b.remaining_fraction))
+          ? Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction) * 1000) / 10))
+          : null;
+        return {
+          id: String(b.id || ""),
+          name: sanitizeQuotaText(b.name || "", 80),
+          window: sanitizeQuotaText(b.window || "", 40),
+          remainingPercent: rem,
+          usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
+          resetAt: String(b.reset_time || ""),
+          description: sanitizeQuotaText(b.description || "", 120),
+        };
+      }),
+    }));
+    if (groups.length > 0) {
+      return { quotaStatus: "ok", groups, error: "" };
+    }
+    return {
+      quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
+      groups: [],
+      error: "",
+    };
+  } catch (err) {
+    return {
+      quotaStatus: "unavailable",
+      groups: [],
+      error: sanitizeQuotaText(err?.message || "agy usage failed", 160),
+    };
+  }
+}
+
+function emptyUsageSummary(engine) {
+  return {
+    engine,
+    sessionCount: 0,
+    sessionsWithUsage: 0,
+    latestModel: "",
+    latestContextTokens: 0,
+    contextWindow: 0,
+    totalTokensObserved: 0,
+    latestUpdatedAt: "",
+  };
+}
+
+function mergeUsageSummary(base, localUsage) {
+  if (!localUsage) return base;
+  return {
+    ...base,
+    sessionCount: Math.max(Number(base.sessionCount || 0), Number(localUsage.sessionCount || 0)),
+    latestModel: base.latestModel || localUsage.latestModel || "",
+    latestContextTokens: Number(base.latestContextTokens || 0) || Number(localUsage.latestContextTokens || 0),
+    totalTokensObserved:
+      Number(base.totalTokensObserved || 0) > 0
+        ? Number(base.totalTokensObserved)
+        : Number(localUsage.totalTokensObserved || 0),
+    latestUpdatedAt: base.latestUpdatedAt || localUsage.latestUpdatedAt || "",
+  };
+}
+
+function normalizePercentValue(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(100, Math.round(n * 10) / 10));
+}
+
+function formatTierEntry(label, bucket) {
+  const remainingPct = normalizePercentValue(bucket?.remainingPercent);
+  const usedPct =
+    normalizePercentValue(bucket?.usedPercent) ??
+    (remainingPct !== null ? Math.round((100 - remainingPct) * 10) / 10 : null);
+  return {
+    label: sanitizeQuotaText(label || "quota", 64),
+    remainingPct,
+    usedPct,
+    ...(bucket?.resetAt || bucket?.resetTime ? { resetAt: String(bucket.resetAt || bucket.resetTime) } : {}),
+  };
+}
+
+export function formatCompactEngineQuota(item, { probe = null, generatedAt = "" } = {}) {
+  const effectiveProbe = probe || null;
+  const rawStatus = String(item?.quotaStatus || "");
+  let status = "unavailable";
+  if (rawStatus === "ok") {
+    status = "ok";
+  } else if (rawStatus === "unauthenticated" || effectiveProbe?.issue === "not_logged_in") {
+    status = "unauthenticated";
+  } else if (rawStatus === "third_party_only") {
+    status = "third_party_only";
+  }
+
+  const tiers = [];
+  if (Array.isArray(item?.groups) && item.groups.length > 0) {
+    for (const grp of item.groups) {
+      const grpTitle = String(grp?.name || grp?.label || grp?.id || "").trim();
+      for (const b of Array.isArray(grp?.buckets) ? grp.buckets : []) {
+        const bName = String(b?.name || b?.label || "").trim();
+        const bWin = String(b?.window || "").trim();
+        let lbl = "pool";
+        if (grpTitle && bName && bName !== grpTitle) {
+          lbl = bWin ? `${bName} (${bWin})` : bName;
+        } else if (grpTitle && bWin && grpTitle !== bWin) {
+          lbl = `${grpTitle} (${bWin})`;
+        } else {
+          lbl = bName || grpTitle || bWin || String(b?.id || "pool");
+        }
+        tiers.push(formatTierEntry(lbl, b));
+      }
+    }
+  } else if (Array.isArray(item?.buckets) && item.buckets.length > 0) {
+    for (const b of item.buckets) {
+      const lbl = String(b?.window || b?.name || b?.label || b?.id || "quota").trim();
+      tiers.push(formatTierEntry(lbl, b));
+    }
+  }
+
+  const providers = (Array.isArray(item?.providers) ? item.providers : []).map((p) => {
+    const pTiers =
+      Array.isArray(p?.buckets) && p.buckets.length > 0
+        ? p.buckets.map((b) => formatTierEntry(b.window || b.name || b.label || b.id || "quota", b))
+        : null;
+    return {
+      id: sanitizeQuotaText(p.id || "", 64),
+      name: sanitizeQuotaText(p.name || p.id || "", 64),
+      sourceType: p.sourceType === "official" ? "official" : "third_party",
+      ...(p.host ? { host: sanitizeQuotaText(p.host, 80) } : {}),
+      ...(p.isDefault ? { isDefault: true } : {}),
+      status: String(p.quotaStatus || "not_exposed"),
+      ...(p.quotaText ? { quotaText: sanitizeQuotaText(p.quotaText, 48) } : {}),
+      ...(Number(p.modelCount) > 0 ? { modelCount: Number(p.modelCount) } : {}),
+      ...(pTiers ? { tiers: pTiers } : {}),
+    };
+  });
+
+  const u = item?.usageSummary || {};
+  const observed = {
+    sessionCount: Number(u.sessionCount || 0),
+    ...(u.latestModel ? { latestModel: sanitizeQuotaText(u.latestModel, 80) } : {}),
+    ...(Number(u.latestContextTokens) > 0 ? { latestContextTokens: Number(u.latestContextTokens) } : {}),
+    ...(Number(u.totalTokensObserved) > 0 ? { totalTokensObserved: Number(u.totalTokensObserved) } : {}),
+  };
+
+  return {
+    status,
+    updatedAt: String(generatedAt || item?.updatedAt || ""),
+    ...(item?.planType ? { planType: sanitizeQuotaText(item.planType, 48) } : {}),
+    tiers,
+    providers,
+    observed,
+  };
+}
+
+export function createQuotaService({
+  homeDir = os.homedir(),
+  env = process.env,
+  fetchFn = globalThis.fetch,
+  execFileFn = execFileAsync,
+  getProbes = () => [],
+  getUsageSummaryMap = null,
+  getCodexSnapshotUsage = null,
+  cacheTtlMs = DEFAULT_QUOTA_CACHE_TTL_MS,
+  refreshIntervalMs = DEFAULT_QUOTA_REFRESH_INTERVAL_MS,
+  perEngineTimeoutMs = DEFAULT_ENGINE_QUOTA_TIMEOUT_MS,
+  coldStartWaitMs = DEFAULT_AGENT_LIST_QUOTA_WAIT_MS,
+  autoStart = true,
+} = {}) {
+  let cache = null;
+  let inflight = null;
+  let inflightForced = false;
+  let seq = 0;
+  let closed = false;
+  let refreshTimer = null;
+
+  let probesProvider = typeof getProbes === "function" ? getProbes : () => [];
+  let usageSummaryProvider = typeof getUsageSummaryMap === "function" ? getUsageSummaryMap : null;
+  let codexUsageProvider = typeof getCodexSnapshotUsage === "function" ? getCodexSnapshotUsage : null;
+
+  function setProviders({ getProbes: nextProbes, getUsageSummaryMap: nextUsage, getCodexSnapshotUsage: nextCodex } = {}) {
+    if (typeof nextProbes === "function") probesProvider = nextProbes;
+    if (typeof nextUsage === "function") usageSummaryProvider = nextUsage;
+    if (typeof nextCodex === "function") codexUsageProvider = nextCodex;
+  }
+
+  async function collectSnapshot() {
+    const probesRaw = probesProvider() || [];
+    const probeMap = new Map(probesRaw.map((p) => [p.engine, p]));
+    const usageSummaryMap = usageSummaryProvider ? new Map(usageSummaryProvider()) : new Map();
+
+    const agProbe = probeMap.get("antigravity");
+    const zcodeProbe = probeMap.get("zcode");
+    const opencodeProbe = probeMap.get("opencode");
+    const engineFetchTimeoutMs = Math.min(DEFAULT_PROBE_TIMEOUT_MS, Math.max(50, perEngineTimeoutMs));
+
+    const agNeedProbe = Boolean(agProbe?.installed || agProbe?.available);
+    const [agWrapped, zcodeWrapped, opencodeWrapped] = await Promise.all([
+      agNeedProbe
+        ? runWithTimeout(
+            () =>
+              collectAntigravityQuota({
+                agProbe,
+                homeDir,
+                env,
+                timeoutMs: perEngineTimeoutMs,
+                execFileFn,
+              }),
+            perEngineTimeoutMs,
+            { quotaStatus: "unavailable", groups: [], error: "timeout" }
+          )
+        : Promise.resolve({
+            value: {
+              quotaStatus: agProbe?.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
+              groups: [],
+              error: "",
+            },
+          }),
+      runWithTimeout(
+        () =>
+          collectZCodeQuota({
+            homeDir,
+            env,
+            fetchFn,
+            timeoutMs: engineFetchTimeoutMs,
+          }),
+        perEngineTimeoutMs,
+        {
+          hasAnyConfig: false,
+          quotaSupported: false,
+          quotaStatus: "unavailable",
+          error: "timeout",
+          buckets: [],
+          providers: [],
+        }
+      ),
+      runWithTimeout(
+        () =>
+          collectOpenCodeQuota({
+            homeDir,
+            env,
+            fetchFn,
+            timeoutMs: engineFetchTimeoutMs,
+          }),
+        perEngineTimeoutMs,
+        {
+          hasAnyConfig: false,
+          quotaSupported: false,
+          quotaStatus: "unavailable",
+          error: "timeout",
+          buckets: [],
+          providers: [],
+        }
+      ),
+    ]);
+
+    const agRes = agWrapped.value || { quotaStatus: "unavailable", groups: [], error: "timeout" };
+    const zcodeQuota = zcodeWrapped.value || null;
+    const opencodeQuota = opencodeWrapped.value || null;
+
+    const codexRateData = readLatestCodexRateLimits(homeDir, 8);
+    const codexSnapUsage = codexUsageProvider ? codexUsageProvider() : null;
+    const effectiveCodexRl = codexRateData?.rateLimits || codexSnapUsage?.rateLimits || null;
+    const codexBuckets = [];
+    if (effectiveCodexRl?.primary) {
+      codexBuckets.push({
+        id: "codex-primary",
+        window: effectiveCodexRl.primary.window,
+        windowMinutes: effectiveCodexRl.primary.windowMinutes,
+        usedPercent: effectiveCodexRl.primary.usedPercent,
+        remainingPercent: effectiveCodexRl.primary.remainingPercent,
+        resetAt: effectiveCodexRl.primary.resetAt,
+      });
+    }
+    if (effectiveCodexRl?.secondary) {
+      codexBuckets.push({
+        id: "codex-secondary",
+        window: effectiveCodexRl.secondary.window,
+        windowMinutes: effectiveCodexRl.secondary.windowMinutes,
+        usedPercent: effectiveCodexRl.secondary.usedPercent,
+        remainingPercent: effectiveCodexRl.secondary.remainingPercent,
+        resetAt: effectiveCodexRl.secondary.resetAt,
+      });
+    }
+
+    const enginesOrder = ["antigravity", "codex", "claude", "dsh", "zcode", "opencode", "workbuddy", "gemini"];
+    const seenEngines = new Set(enginesOrder);
+    for (const eng of usageSummaryMap.keys()) {
+      if (!seenEngines.has(eng)) {
+        seenEngines.add(eng);
+        enginesOrder.push(eng);
+      }
+    }
+    for (const eng of probeMap.keys()) {
+      if (!seenEngines.has(eng)) {
+        seenEngines.add(eng);
+        enginesOrder.push(eng);
+      }
+    }
+
+    const items = enginesOrder
+      .filter((eng) => {
+        const p = probeMap.get(eng);
+        const u = usageSummaryMap.get(eng);
+        if (p?.installed || p?.available || (u && u.sessionCount > 0)) return true;
+        if (eng === "zcode" && zcodeQuota?.hasAnyConfig && zcodeProbe !== undefined) return true;
+        if (eng === "opencode" && opencodeQuota?.hasAnyConfig && opencodeProbe !== undefined) return true;
+        return false;
+      })
+      .map((eng) => {
+        const p = probeMap.get(eng);
+        const u = usageSummaryMap.get(eng) || emptyUsageSummary(eng);
+        const authIssue = p?.issue || null;
+
+        if (eng === "antigravity") {
+          return {
+            engine: "antigravity",
+            installed: Boolean(p?.installed),
+            available: Boolean(p?.available),
+            ...(authIssue ? { authIssue } : {}),
+            quotaSupported: true,
+            quotaStatus: agRes.quotaStatus || "unavailable",
+            ...(agRes.error ? { error: agRes.error } : {}),
+            groups: Array.isArray(agRes.groups) ? agRes.groups : [],
+            usageSummary: u,
+          };
+        }
+
+        if (eng === "codex") {
+          const codexStatus =
+            codexBuckets.length > 0
+              ? "ok"
+              : authIssue === "not_logged_in"
+              ? "unauthenticated"
+              : "unavailable";
+          return {
+            engine: "codex",
+            installed: Boolean(p?.installed),
+            available: Boolean(p?.available),
+            ...(authIssue ? { authIssue } : {}),
+            quotaSupported: true,
+            quotaStatus: codexStatus,
+            planType: effectiveCodexRl?.planType || "",
+            credits: effectiveCodexRl?.credits || null,
+            buckets: codexBuckets,
+            usageSummary: u,
+          };
+        }
+
+        if (eng === "zcode" && zcodeQuota) {
+          return {
+            engine: "zcode",
+            installed: Boolean(p?.installed),
+            available: Boolean(p?.available),
+            ...(authIssue ? { authIssue } : {}),
+            quotaSupported: Boolean(zcodeQuota.quotaSupported),
+            quotaStatus: zcodeQuota.quotaStatus || "unavailable",
+            ...(zcodeQuota.error ? { error: zcodeQuota.error } : {}),
+            ...(zcodeQuota.planType ? { planType: zcodeQuota.planType } : {}),
+            officialAuth: zcodeQuota.officialAuth,
+            buckets: zcodeQuota.buckets || [],
+            providers: zcodeQuota.providers || [],
+            usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage),
+          };
+        }
+
+        if (eng === "opencode" && opencodeQuota) {
+          return {
+            engine: "opencode",
+            installed: Boolean(p?.installed),
+            available: Boolean(p?.available),
+            ...(authIssue ? { authIssue } : {}),
+            quotaSupported: Boolean(opencodeQuota.quotaSupported),
+            quotaStatus: opencodeQuota.quotaStatus || "unavailable",
+            ...(opencodeQuota.defaultModel ? { defaultModel: opencodeQuota.defaultModel } : {}),
+            officialAuth: opencodeQuota.officialAuth,
+            buckets: opencodeQuota.buckets || [],
+            providers: opencodeQuota.providers || [],
+            usageSummary: mergeUsageSummary(u, opencodeQuota.localUsage),
+          };
+        }
+
+        return {
+          engine: eng,
+          installed: Boolean(p?.installed),
+          available: Boolean(p?.available),
+          ...(authIssue ? { authIssue } : {}),
+          quotaSupported: false,
+          quotaStatus: authIssue === "not_logged_in" ? "unauthenticated" : "not_exposed",
+          usageSummary: u,
+        };
+      });
+
+    return {
+      generatedAt: new Date().toISOString(),
+      engines: items,
+    };
+  }
+
+  function startRefresh({ force = false } = {}) {
+    if (closed) {
+      return Promise.resolve(cache?.data || { generatedAt: new Date().toISOString(), engines: [] });
+    }
+    if (inflight && (!force || inflightForced)) {
+      return inflight;
+    }
+    const generation = ++seq;
+    const work = collectSnapshot().then((data) => {
+      if (generation === seq && !closed) {
+        cache = { at: Date.now(), data };
+      }
+      return cache && generation !== seq ? cache.data : data;
+    });
+    inflight = work;
+    inflightForced = force;
+    work
+      .finally(() => {
+        if (inflight === work) {
+          inflight = null;
+          inflightForced = false;
+        }
+      })
+      .catch(() => {});
+    return work;
+  }
+
+  async function getOverview({ refresh = false, forceRefresh = false } = {}) {
+    const force = Boolean(refresh || forceRefresh);
+    const now = Date.now();
+    if (!force && cache && now - cache.at < cacheTtlMs) {
+      return { ...cache.data, cacheHit: true };
+    }
+    const data = await startRefresh({ force });
+    return { ...data, cacheHit: false };
+  }
+
+  function getCachedOverview() {
+    if (!cache?.data) return null;
+    return {
+      ...cache.data,
+      cacheHit: true,
+      stale: Date.now() - cache.at >= cacheTtlMs,
+    };
+  }
+
+  async function getOverviewWithinBudget({ maxWaitMs = coldStartWaitMs } = {}) {
+    const now = Date.now();
+    if (cache && now - cache.at < cacheTtlMs) {
+      return { overview: cache.data, cacheHit: true, timedOut: false };
+    }
+    const refreshPromise = startRefresh({ force: false });
+    const budget = Math.max(0, Number(maxWaitMs) || 0);
+    if (budget === 0) {
+      return { overview: cache?.data || null, cacheHit: Boolean(cache), timedOut: !cache };
+    }
+    let timer = null;
+    try {
+      const raced = await Promise.race([
+        refreshPromise.then((data) => ({ ok: true, data })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ ok: false }), budget);
+          timer.unref?.();
+        }),
+      ]);
+      if (raced.ok) {
+        return { overview: raced.data, cacheHit: false, timedOut: false };
+      }
+      return { overview: cache?.data || null, cacheHit: Boolean(cache), timedOut: true };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function getCompactQuotaMap({ maxWaitMs = coldStartWaitMs } = {}) {
+    const { overview } = await getOverviewWithinBudget({ maxWaitMs });
+    const probesRaw = probesProvider() || [];
+    const probeMap = new Map(probesRaw.map((p) => [p.engine, p]));
+    const out = new Map();
+    if (overview && Array.isArray(overview.engines)) {
+      for (const item of overview.engines) {
+        out.set(
+          item.engine,
+          formatCompactEngineQuota(item, {
+            probe: probeMap.get(item.engine) || null,
+            generatedAt: overview.generatedAt || "",
+          })
+        );
+      }
+    }
+    for (const p of probesRaw) {
+      if (!out.has(p.engine)) {
+        out.set(p.engine, {
+          status: p.issue === "not_logged_in" ? "unauthenticated" : "unavailable",
+          updatedAt: overview?.generatedAt || "",
+          tiers: [],
+          providers: [],
+          observed: { sessionCount: 0 },
+        });
+      }
+    }
+    return out;
+  }
+
+  function warm() {
+    if (closed) return Promise.resolve(null);
+    return startRefresh({ force: false }).catch(() => null);
+  }
+
+  function startBackgroundRefresh() {
+    if (closed || refreshTimer || !(refreshIntervalMs > 0)) return;
+    refreshTimer = setInterval(() => {
+      if (closed) return;
+      void startRefresh({ force: false }).catch(() => {});
+    }, refreshIntervalMs);
+    refreshTimer.unref?.();
+  }
+
+  function close() {
+    closed = true;
+    if (refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  if (autoStart) {
+    startBackgroundRefresh();
+  }
+
+  return {
+    getOverview,
+    getCachedOverview,
+    getOverviewWithinBudget,
+    getCompactQuotaMap,
+    warm,
+    startBackgroundRefresh,
+    setProviders,
+    close,
   };
 }
