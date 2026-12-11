@@ -28,8 +28,9 @@ const ICON_ATTR = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 const ICONS = {
   terminal: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>`,
   plus: `<svg width="15" height="15" ${ICON_ATTR}><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
+  monitor: `<svg width="15" height="15" ${ICON_ATTR}><rect width="20" height="14" x="2" y="3" rx="2"></rect><line x1="8" x2="16" y1="21" y2="21"></line><line x1="12" x2="12" y1="17" y2="21"></line></svg>`,
   sun: `<svg width="15" height="15" ${ICON_ATTR}><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`,
-  moon: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path></svg>`,
+  moon: `<svg width="15" height="15" ${ICON_ATTR}><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"></path></svg>`,
   back: `<svg width="15" height="15" ${ICON_ATTR}><polyline points="15 18 9 12 15 6"></polyline></svg>`,
   sidebar: `<svg width="15" height="15" ${ICON_ATTR}><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="9" y1="4" x2="9" y2="20"></line></svg>`,
   stop: `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="1"></rect></svg>`,
@@ -75,6 +76,21 @@ const mqTablet = window.matchMedia("(min-width: 640px) and (max-width: 959px)");
 const mqNarrow = window.matchMedia("(min-width: 960px) and (max-width: 1279px)");
 const mqUltrawide = window.matchMedia("(min-width: 1920px)");
 const mqShortLandscape = window.matchMedia("(max-height: 540px) and (pointer: coarse)");
+const mqDark = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+const THEME_ORDER = ["auto", "light", "dark"];
+const THEME_STORAGE_KEY = "lmcp_ui_theme";
+
+function normalizeThemeMode(raw) {
+  return THEME_ORDER.includes(raw) ? raw : "auto";
+}
+
+function readStoredTheme() {
+  try {
+    return normalizeThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
+  } catch {
+    return "auto";
+  }
+}
 
 function isPhoneViewport() {
   return mqPhone.matches;
@@ -214,7 +230,7 @@ const state = {
   authenticated: false,
   authError: "",
   authSubmitting: false,
-  theme: localStorage.getItem("lmcp_ui_theme") || "dark",
+  theme: readStoredTheme(),
   langPref: localStorage.getItem("lmcp_ui_lang") || "",
   serverLanguage: "auto",
   serverName: "",
@@ -633,14 +649,131 @@ function positionComposerPopovers() {
   pop.style.left = `${Math.round(clampedLeft)}px`;
 }
 
-function applyTheme(theme) {
-  state.theme = theme === "light" ? "light" : "dark";
-  localStorage.setItem("lmcp_ui_theme", state.theme);
-  document.documentElement.classList.toggle("dark", state.theme === "dark");
+function resolveDarkFromMode(mode = state.theme) {
+  const cur = normalizeThemeMode(mode);
+  return cur === "dark" || (cur === "auto" && Boolean(mqDark?.matches));
+}
+
+function isDarkTheme() {
+  return resolveDarkFromMode(state.theme);
+}
+
+function nextThemeMode(mode = state.theme) {
+  const cur = normalizeThemeMode(mode);
+  return THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+}
+
+function applyTheme(theme, { persist = true } = {}) {
+  const mode = normalizeThemeMode(theme);
+  state.theme = mode;
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {}
+  }
+  const dark = resolveDarkFromMode(mode);
+  const root = document.documentElement;
+  root.classList.toggle("dark", dark);
+  root.dataset.themeMode = mode;
+  root.style.colorScheme = dark ? "dark" : "light";
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute("content", state.theme === "dark" ? "#151412" : "#ffffff");
+    metaTheme.setAttribute("content", dark ? "#151412" : "#ffffff");
   }
+  return dark;
+}
+
+function getThemeMeta(mode = state.theme) {
+  const cur = normalizeThemeMode(mode);
+  const next = nextThemeMode(cur);
+  const copy = UI_COPY.theme || {};
+  const labelMap = {
+    auto: copy.auto || "Auto",
+    light: copy.light || UI_COPY.brand.themeLight || "Zenith",
+    dark: copy.dark || UI_COPY.brand.themeDark || "Eclipse",
+  };
+  const hintMap = {
+    auto: copy.autoHint || labelMap.auto,
+    light: copy.lightHint || UI_COPY.brand.themeLight || labelMap.light,
+    dark: copy.darkHint || UI_COPY.brand.themeDark || labelMap.dark,
+  };
+  const iconMap = {
+    auto: ICONS.monitor,
+    light: ICONS.sun,
+    dark: ICONS.moon,
+  };
+  const curHint = hintMap[cur];
+  const nextHint = hintMap[next];
+  const tipTpl = copy.switchTip || "{current} -> {next}";
+  const tooltip = tipTpl.replace("{current}", curHint).replace("{next}", nextHint);
+  return {
+    cur,
+    next,
+    icon: iconMap[cur],
+    label: labelMap[cur],
+    hint: curHint,
+    nextHint,
+    tooltip,
+  };
+}
+
+function renderThemeDotsMarkup(curMode, extraClass = "") {
+  const dots = THEME_ORDER.map(
+    (mode) => `<span class="theme-dot${curMode === mode ? " is-active" : ""}"></span>`
+  ).join("");
+  return `<span class="theme-dots${extraClass ? ` ${extraClass}` : ""}" aria-hidden="true">${dots}</span>`;
+}
+
+function renderThemeToggleButton({ variant = "topbar" } = {}) {
+  const meta = getThemeMeta(state.theme);
+  const isAuth = variant === "auth";
+  const cls = isAuth ? "btn btn-ghost theme-toggle-btn" : "btn btn-icon-mobile theme-toggle-btn";
+  const labelHtml = isAuth
+    ? `<span>${esc(meta.label)}</span>`
+    : `<span class="btn-label-desktop">${esc(meta.label)}</span>`;
+  const dotsHtml = renderThemeDotsMarkup(meta.cur, isAuth ? "" : "btn-label-desktop");
+  return `<button type="button" class="${cls}" data-action="toggle-theme" data-theme-mode="${esc(meta.cur)}" title="${esc(meta.tooltip)}" aria-label="${esc(meta.tooltip)}">${meta.icon}${labelHtml}${dotsHtml}</button>`;
+}
+
+function renderThemeSegmented() {
+  const cur = normalizeThemeMode(state.theme);
+  const copy = UI_COPY.theme || {};
+  const items = [
+    ["auto", copy.auto || "Auto"],
+    ["light", copy.light || "Zenith"],
+    ["dark", copy.dark || "Eclipse"],
+  ];
+  return `
+    <div class="lang-seg" role="group" aria-label="${esc(copy.label || "Appearance")}">
+      ${items
+        .map(
+          ([id, label]) =>
+            `<button type="button" class="lang-seg-btn${cur === id ? " is-active" : ""}" data-action="set-theme" data-theme="${id}">${esc(label)}</button>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function bindThemeSyncEngine() {
+  mqDark?.addEventListener("change", () => {
+    if (normalizeThemeMode(state.theme) === "auto") {
+      applyTheme("auto", { persist: false });
+      render();
+    }
+  });
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === THEME_STORAGE_KEY) {
+      applyTheme(ev.newValue || "auto", { persist: false });
+      render();
+      return;
+    }
+    if (ev.key === "lmcp_ui_lang") {
+      state.langPref = ev.newValue || "";
+      syncLanguage();
+      render();
+    }
+  });
 }
 
 function activeLangPref() {
@@ -1069,8 +1202,9 @@ function bindMobileViewportEngine() {
 }
 
 async function bootstrap() {
-  applyTheme(state.theme);
+  applyTheme(state.theme, { persist: false });
   syncLanguage();
+  bindThemeSyncEngine();
   bindMobileViewportEngine();
   bindSelectionQuoteEngine();
   bindVisibilitySyncEngine();
@@ -4695,6 +4829,10 @@ function renderModalsMarkup() {
                 <span>${esc(UI_COPY.lang.label)}</span>
                 ${renderLangSegmented()}
               </div>
+              <div class="perm-row is-lang-row">
+                <span>${esc(UI_COPY.theme.label)}</span>
+                ${renderThemeSegmented()}
+              </div>
               ${rows
                 .map(
                   ([label, on]) => `
@@ -4760,7 +4898,7 @@ function render() {
   }
 
   if (!state.authenticated) {
-    const modeCode = state.theme === "dark" ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
+    const modeCode = isDarkTheme() ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
     root.innerHTML = `
       <div class="auth-screen hg-stage">
         <form id="login-form" class="auth-panel">
@@ -4786,10 +4924,7 @@ function render() {
             ${state.authError ? `<div class="auth-error">${esc(state.authError)}</div>` : ""}
             <div style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
               ${renderLangSegmented()}
-              <button type="button" class="btn btn-ghost" data-action="toggle-theme">
-                ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
-                <span>${esc(state.theme === "dark" ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark)}</span>
-              </button>
+              ${renderThemeToggleButton({ variant: "auth" })}
             </div>
             <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
               <button type="submit" class="btn btn-gold" style="width: 100%;" ${state.authSubmitting ? "disabled" : ""}>
@@ -4803,7 +4938,7 @@ function render() {
     return;
   }
 
-  const modeCode = state.theme === "dark" ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
+  const modeCode = isDarkTheme() ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
   const filteredCount = getFilteredSessions().length;
   const bodyClasses = [
     "cockpit-body",
@@ -4862,10 +4997,7 @@ function render() {
             ${ICONS.shield}
             <span class="btn-label-desktop">${esc(UI_COPY.nav.permissions)}</span>
           </button>
-          <button type="button" class="btn btn-icon-mobile" data-action="toggle-theme" title="${esc(state.theme === "dark" ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark)}" aria-label="${esc(state.theme === "dark" ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark)}">
-            ${state.theme === "dark" ? ICONS.sun : ICONS.moon}
-            <span class="btn-label-desktop">${esc(state.theme === "dark" ? UI_COPY.brand.themeLight : UI_COPY.brand.themeDark)}</span>
-          </button>
+          ${renderThemeToggleButton({ variant: "topbar" })}
           ${
             state.connectionMode !== "local"
               ? `<button type="button" class="btn btn-ghost btn-icon-mobile" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
@@ -5112,7 +5244,13 @@ document.addEventListener("click", async (e) => {
   const action = actionEl.dataset.action;
 
   if (action === "toggle-theme") {
-    applyTheme(state.theme === "dark" ? "light" : "dark");
+    applyTheme(nextThemeMode(state.theme));
+    render();
+    return;
+  }
+
+  if (action === "set-theme") {
+    applyTheme(actionEl.dataset.theme || "auto");
     render();
     return;
   }

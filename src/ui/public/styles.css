@@ -26,6 +26,7 @@
 }
 
 :root {
+  color-scheme: light;
   --bg: #f5f4f1;
   --rail: #ffffff;
   --card: #ffffff;
@@ -48,6 +49,7 @@
   --warn: #c77712;
   --err: #d13838;
   --err-soft: rgba(209, 56, 56, 0.12);
+  --dot-inactive: rgba(22, 21, 19, 0.20);
   --panel-shadow: 0 2px 8px rgba(22, 21, 19, 0.05);
   --shadow-modal: 0 20px 48px -16px rgba(22, 21, 19, 0.24);
   --font-display: "Chakra Petch", "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif;
@@ -73,6 +75,7 @@
 }
 
 html.dark {
+  color-scheme: dark;
   --bg: #111110;
   --rail: #151412;
   --card: #191815;
@@ -95,6 +98,7 @@ html.dark {
   --warn: #e59934;
   --err: #e55353;
   --err-soft: rgba(229, 83, 83, 0.14);
+  --dot-inactive: rgba(242, 239, 233, 0.20);
   --panel-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.65);
   --shadow-modal: 0 24px 60px -16px rgba(0, 0, 0, 0.78);
 
@@ -1866,6 +1870,7 @@ html.dark .sh-bool {
 .md-pre {
   margin: 0;
   padding: 11px 13px;
+  color: var(--fg);
   font-family: var(--font-mono);
   font-size: 13.5px;
   line-height: 1.55;
@@ -3948,6 +3953,31 @@ html:not(.dark) .wb-image-checker {
     color: var(--fg);
     background: var(--elevated);
   }
+}
+
+/* Desktop-aligned Theme Mode Toggle & 3-Dot Indicator */
+.theme-toggle-btn {
+  gap: 6px;
+}
+
+.theme-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+  flex-shrink: 0;
+}
+
+.theme-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--dot-inactive);
+  transition: background-color 120ms ease;
+}
+
+.theme-dot.is-active {
+  background: var(--gold);
 }
 
 /* View Switcher (Projects vs Recent), Project Partition Sections, Worktree Pill & Modal Combobox */

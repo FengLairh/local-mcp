@@ -11427,8 +11427,27 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
     assert.equal(deepRes.status, 200);
     const html = await deepRes.text();
     assert.match(html, /<!doctype html>/i);
+    assert.ok(!/<html[^>]*\bclass="dark"/i.test(html), "index.html should not hardcode dark class");
+    const themeInitIdx = html.indexOf("/ui/theme-init.js");
+    const stylesIdx = html.indexOf("/ui/styles.css");
+    assert.ok(themeInitIdx > 0 && stylesIdx > themeInitIdx, "theme-init.js must load synchronously before styles.css");
     assert.match(html, /\/ui\/app\.js/);
   }
+  const themeInitRes = await fetch(`${origin1}/ui/theme-init.js`);
+  assert.equal(themeInitRes.status, 200);
+  assert.match(themeInitRes.headers.get("content-type") || "", /javascript/);
+  assert.match(themeInitRes.headers.get("content-security-policy") || "", /script-src 'self'/);
+  const themeInitSrc = await themeInitRes.text();
+  assert.match(themeInitSrc, /lmcp_ui_theme/);
+  assert.match(themeInitSrc, /prefers-color-scheme:\s*dark/);
+
+  for (const lang of ["zh", "en", "ja"]) {
+    const c = getUiCopy(lang);
+    for (const k of ["label", "auto", "light", "dark", "autoHint", "lightHint", "darkHint", "switchTip"]) {
+      assert.ok(typeof c.theme?.[k] === "string" && c.theme[k].length > 0, `Missing copy.theme.${k} for ${lang}`);
+    }
+  }
+
   const appJsRes = await fetch(`${origin1}/ui/app.js`);
   assert.equal(appJsRes.status, 200);
   assert.match(appJsRes.headers.get("content-type") || "", /javascript/);

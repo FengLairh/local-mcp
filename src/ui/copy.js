@@ -20,9 +20,14 @@ const ZH_COPY = Object.freeze({
     ja: "日本語",
   },
   theme: {
+    label: "界面外观",
     auto: "自动",
     light: "极昼·浅",
     dark: "曜黑·暗",
+    autoHint: "自动（跟随系统）",
+    lightHint: "极昼 · 浅 (ZENITH)",
+    darkHint: "曜黑 · 暗 (ECLIPSE)",
+    switchTip: "外观：{current}，点击切换至{next}",
   },
   connection: {
     connected: "LINK ACTIVE",
@@ -1044,9 +1049,14 @@ const EN_COPY = Object.freeze({
     ja: "日本語",
   },
   theme: {
+    label: "Appearance",
     auto: "Auto",
     light: "Zenith",
     dark: "Eclipse",
+    autoHint: "Auto (Follow System)",
+    lightHint: "Zenith · Light",
+    darkHint: "Eclipse · Dark",
+    switchTip: "Theme: {current} (click to switch to {next})",
   },
   connection: {
     connected: "LINK ACTIVE",
@@ -2068,9 +2078,14 @@ const JA_COPY = Object.freeze({
     ja: "日本語",
   },
   theme: {
+    label: "外観テーマ",
     auto: "自動",
     light: "白昼·明",
     dark: "曜黒·暗",
+    autoHint: "自動（システム連動）",
+    lightHint: "白昼 · 明 (ZENITH)",
+    darkHint: "曜黒 · 暗 (ECLIPSE)",
+    switchTip: "テーマ: {current}（クリックで{next}へ切替）",
   },
   connection: {
     connected: "LINK ACTIVE",

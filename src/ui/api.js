@@ -387,6 +387,10 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
         serveStaticAsset(res, "styles.css", "text/css; charset=utf-8");
         return true;
       }
+      if (pathname === "/ui/theme-init.js") {
+        serveStaticAsset(res, "theme-init.js", "application/javascript; charset=utf-8");
+        return true;
+      }
       if (pathname === "/ui/app.js") {
         serveStaticAsset(res, "app.js", "application/javascript; charset=utf-8");
         return true;
