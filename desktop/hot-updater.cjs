@@ -5,6 +5,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { countActiveAgentTasks } = require("../src/core/update-state.cjs");
 
 function compareSemver(a, b) {
   const pa = String(a || "0.0.0")
@@ -589,32 +590,13 @@ function isSafeIdleWindow({
   }
 
   // Never interrupt fresh running or waiting cross-agent tasks; ignore zombie tasks older than staleTaskMaxAgeMs.
-  const taskDirs = [
-    path.join(dataDir, ".mcp-artifacts", "tasks"),
-    path.join(dataDir, ".mcp-artifacts", "agent-hub", "agent-hub", "tasks"),
-  ];
-  for (const dir of taskDirs) {
-    if (!fs.existsSync(dir)) continue;
-    try {
-      for (const name of fs.readdirSync(dir)) {
-        if (!name.endsWith(".json")) continue;
-        const taskPath = path.join(dir, name);
-        const task = readJsonSafe(taskPath);
-        if (task && (task.status === "working" || task.status === "input_required")) {
-          const parsedTs = Date.parse(task.updatedAt || task.createdAt || "");
-          let taskTs = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : 0;
-          if (!taskTs) {
-            try {
-              taskTs = fs.statSync(taskPath).mtimeMs || 0;
-            } catch {}
-          }
-          if (taskTs > 0 && nowMs - taskTs > staleTaskMaxAgeMs) {
-            continue;
-          }
-          return { safe: false, reason: "active_agent_task" };
-        }
-      }
-    } catch {}
+  const { activeTaskCount } = countActiveAgentTasks({
+    dataDir,
+    nowMs,
+    staleTaskMaxAgeMs,
+  });
+  if (activeTaskCount > 0) {
+    return { safe: false, reason: "active_agent_task", activeTaskCount };
   }
 
   // Require longer quiet window during daytime (20m) and shorter during off-peak night 01:00-06:59 (5m).
@@ -846,7 +828,17 @@ function getPostUpdateMarkerPath(dataDir) {
   return path.join(dataDir, ".mcp-artifacts", "post-update-state.json");
 }
 
-function writePostUpdateMarker(dataDir, { targetVersion = "", showWindow = false } = {}) {
+function writePostUpdateMarker(
+  dataDir,
+  {
+    targetVersion = "",
+    previousVersion = "",
+    summary = "",
+    highlights = [],
+    releaseUrl = "",
+    showWindow = false,
+  } = {}
+) {
   if (!dataDir) return;
   try {
     const markerPath = getPostUpdateMarkerPath(dataDir);
@@ -855,6 +847,10 @@ function writePostUpdateMarker(dataDir, { targetVersion = "", showWindow = false
       markerPath,
       JSON.stringify({
         targetVersion: String(targetVersion || "").trim(),
+        previousVersion: String(previousVersion || "").trim(),
+        summary: String(summary || "").trim(),
+        highlights: Array.isArray(highlights) ? highlights.map(String).slice(0, 3) : [],
+        releaseUrl: String(releaseUrl || "").trim(),
         showWindow: Boolean(showWindow),
         createdAt: Date.now(),
       }),
@@ -874,6 +870,10 @@ function consumePostUpdateMarker(dataDir, maxAgeMs = 600_000) {
     if (ts <= 0 || Date.now() - ts > maxAgeMs) return null;
     return {
       targetVersion: String(raw?.targetVersion || "").trim(),
+      previousVersion: String(raw?.previousVersion || "").trim(),
+      summary: String(raw?.summary || "").trim(),
+      highlights: Array.isArray(raw?.highlights) ? raw.highlights.map(String).slice(0, 3) : [],
+      releaseUrl: String(raw?.releaseUrl || "").trim(),
       showWindow: Boolean(raw?.showWindow),
       createdAt: ts,
     };

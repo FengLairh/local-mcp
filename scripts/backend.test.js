@@ -12317,6 +12317,369 @@ test("UI HTTP router supports /api/ui/quota, /api/ui/models, multi-select engine
   assert.equal(pushCalls[0].effort, "high");
 });
 
+test("unified update state machine, compact release digest, emit-once agent notice, active-task restart guard, and justUpdated receipt", async (t) => {
+  const { createRequire } = await import("node:module");
+  const req = createRequire(import.meta.url);
+  const updateState = req("../src/core/update-state.cjs");
+  const hu = req("../desktop/hot-updater.cjs");
+  const { writeCachedUpdateState } = await import("../src/core/updater-client.js");
+
+  // 1. State machine derivation covers all 8 states cleanly
+  assert.equal(updateState.deriveUpdateState({ policy: "disabled", hasUpdate: true, readyToApply: true }), "disabled");
+  assert.equal(updateState.deriveUpdateState({ policy: "auto_hot_notify_restart", verifying: true, downloading: true }), "verifying");
+  assert.equal(updateState.deriveUpdateState({ policy: "auto_hot_notify_restart", downloading: true, checking: true }), "downloading");
+  assert.equal(updateState.deriveUpdateState({ policy: "auto_hot_notify_restart", checking: true }), "checking");
+  assert.equal(updateState.deriveUpdateState({ policy: "auto_hot_notify_restart", hasUpdate: true, readyToApply: true }), "ready_to_restart");
+  assert.equal(updateState.deriveUpdateState({ policy: "auto_hot_notify_restart", error: "network fail" }), "error");
+  assert.equal(updateState.deriveUpdateState({ policy: "notify_only", hasUpdate: true }), "available");
+  assert.equal(updateState.deriveUpdateState({ policy: "auto_hot_notify_restart" }), "idle");
+
+  // 2. Release digest strips install scripts / tables / SHA-256 and caps highlights at 3 with urgency detection
+  const messyBody = [
+    "| Platform | Download | Notes |",
+    "| :--- | :--- | :--- |",
+    "| Windows | [Setup](https://example.com/a.msi) | x64 |",
+    "",
+    "```powershell",
+    "irm https://example.com/install.ps1 | iex",
+    "```",
+    "",
+    "<details><summary><b>English — Release Notes</b></summary>",
+    "",
+    "- **Security fix (CVE-2026-9999)**: prevent path escape in archive extractors.",
+    "- Feature 2: add unified update state machine across Desktop, Web UI, and MCP.",
+    "- Feature 3: add active task guard before restart.",
+    "- Feature 4: extra bullet that must be truncated beyond 3 highlights.",
+    "- Feature 5: another extra bullet.",
+    "",
+    "</details>",
+    "",
+    "### SHA-256 Checksums",
+    "deadbeef LocalMCP.msi",
+  ].join("\n");
+
+  const digest = updateState.extractReleaseDigest({
+    rawBody: messyBody,
+    publishedAt: "2026-12-11T00:00:00Z",
+    releaseUrl: "https://github.com/ssesweb/local-mcp/releases/tag/v9.9.9",
+    uiLanguage: "en",
+  });
+  assert.equal(digest.urgency, "security");
+  assert.equal(digest.highlights.length, 3);
+  assert.ok(digest.summary.length > 0 && digest.summary.length <= 140);
+  assert.ok(!digest.highlights.some((h) => h.includes("irm ") || h.includes("deadbeef") || h.includes("Feature 4")));
+  assert.equal(digest.publishedAt, "2026-12-11T00:00:00Z");
+  assert.equal(digest.releaseUrl, "https://github.com/ssesweb/local-mcp/releases/tag/v9.9.9");
+
+  // 3. Emit-once triple gate, higher-version re-trigger, and hard mute / disabled guards
+  const sandbox = await temporary(t);
+  const config = createRuntimeConfig({
+    cwd: sandbox,
+    env: {
+      SECRET_KEY: "update-notice-test-secret",
+      CONNECTION_MODE: "local",
+      LOCAL_CONTROL_ROOTS: sandbox,
+      UI_LANGUAGE: "en",
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const agentHub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    defaultCwd: sandbox,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c) => path.resolve(c || sandbox),
+    providers: new Map(),
+  });
+  t.after(() => agentHub.close?.());
+  const registry = createToolRegistry({ config, auth, audit, agentHub });
+  const authCtx = { kind: "secret-key", caller: { id: "codex:notice-test" } };
+
+  const sampleFile = path.join(sandbox, "hello.txt");
+  await writeFile(sampleFile, "exact-raw-file-body", "utf8");
+
+  // No update cached -> zero _updateNotice
+  const cleanRead = await registry.callTool({ params: { name: "read_file", arguments: { path: sampleFile } } }, authCtx);
+  assert.equal(cleanRead.content.length, 1);
+  assert.equal(cleanRead.content[0].text, "exact-raw-file-body");
+  assert.equal(cleanRead.structuredContent._updateNotice, undefined);
+
+  // Publish v9.1.0 available -> first tool call (read_file) emits _updateNotice once without altering content[0].text
+  const curVer = config.state.version;
+  writeCachedUpdateState(config.state.artifactDir, {
+    currentVersion: curVer,
+    latestVersion: "9.1.0",
+    hasUpdate: true,
+    readyToApply: false,
+    updateMode: "full",
+    summary: "Compact update summary",
+    highlights: ["Highlight A", "Highlight B"],
+    urgency: "normal",
+    publishedAt: "2026-12-11T01:00:00Z",
+    releaseUrl: "https://github.com/ssesweb/local-mcp/releases/tag/v9.1.0",
+    checkedAt: new Date().toISOString(),
+  });
+
+  const firstRead = await registry.callTool({ params: { name: "read_file", arguments: { path: sampleFile } } }, authCtx);
+  assert.equal(firstRead.content[0].text, "exact-raw-file-body");
+  assert.equal(firstRead.content.length, 2);
+  assert.match(firstRead.content[1].text, /9\.1\.0/);
+  assert.equal(firstRead.structuredContent._updateNotice.version, "9.1.0");
+  assert.equal(firstRead.structuredContent._updateNotice.state, "available");
+
+  // Second tool call in same OR brand-new registry instance -> NEVER emits again for 9.1.0
+  const secondStatus = await registry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx);
+  assert.equal(secondStatus.structuredContent._updateNotice, undefined);
+  assert.equal(secondStatus.structuredContent.update.lastNotifiedVersion, "9.1.0");
+
+  const freshRegistry = createToolRegistry({ config, auth, audit, agentHub });
+  const newSessionCall = await freshRegistry.callTool({ params: { name: "self_update", arguments: { action: "status" } } }, authCtx);
+  assert.equal(newSessionCall.structuredContent._updateNotice, undefined);
+
+  // Remote publishes higher version 9.2.0 -> re-triggers exactly once
+  writeCachedUpdateState(config.state.artifactDir, {
+    currentVersion: curVer,
+    latestVersion: "9.2.0",
+    hasUpdate: true,
+    readyToApply: true,
+    updateMode: "full",
+    summary: "Security hotfix 9.2.0",
+    highlights: ["Security fix"],
+    urgency: "security",
+    publishedAt: "2026-12-11T02:00:00Z",
+    releaseUrl: "https://github.com/ssesweb/local-mcp/releases/tag/v9.2.0",
+    checkedAt: new Date().toISOString(),
+  });
+  const bumpStatus = await freshRegistry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx);
+  assert.equal(bumpStatus.structuredContent._updateNotice.version, "9.2.0");
+  assert.equal(bumpStatus.structuredContent._updateNotice.state, "ready_to_restart");
+  assert.equal(bumpStatus.structuredContent._updateNotice.urgency, "security");
+
+  const afterBump = await freshRegistry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx);
+  assert.equal(afterBump.structuredContent._updateNotice, undefined);
+
+  // Mute notify_agent_on_update=false -> higher version 9.3.0 must NOT trigger _updateNotice
+  const mutedRes = (
+    await freshRegistry.callTool(
+      { params: { name: "self_update", arguments: { action: "configure", notify_agent_on_update: false } } },
+      authCtx
+    )
+  ).structuredContent;
+  assert.equal(mutedRes.notifyAgentOnUpdate, false);
+
+  writeCachedUpdateState(config.state.artifactDir, {
+    currentVersion: curVer,
+    latestVersion: "9.3.0",
+    hasUpdate: true,
+    readyToApply: false,
+    updateMode: "full",
+    summary: "Feature 9.3.0",
+    highlights: ["Item 1"],
+  });
+  const mutedCheck = await freshRegistry.callTool({ params: { name: "computer_status", arguments: {} } }, authCtx);
+  assert.equal(mutedCheck.structuredContent._updateNotice, undefined);
+
+  // policy=disabled -> blocks unforced check/apply, hides update in status and /api/ui/update-status
+  const disabledCfg = (
+    await freshRegistry.callTool(
+      { params: { name: "self_update", arguments: { action: "configure", policy: "disabled", notify_agent_on_update: true } } },
+      authCtx
+    )
+  ).structuredContent;
+  assert.equal(disabledCfg.policy, "disabled");
+  assert.equal(disabledCfg.state, "disabled");
+  assert.equal(disabledCfg._updateNotice, undefined);
+
+  const disabledCheck = (
+    await freshRegistry.callTool({ params: { name: "self_update", arguments: { action: "check" } } }, authCtx)
+  ).structuredContent;
+  assert.equal(disabledCheck.blocked, true);
+  assert.equal(disabledCheck.reason, "updates_disabled");
+  assert.equal(disabledCheck._updateNotice, undefined);
+
+  // Re-enable to notify_only and verify /api/ui/update-status + /api/ui/bootstrap
+  await freshRegistry.callTool(
+    { params: { name: "self_update", arguments: { action: "configure", policy: "notify_only" } } },
+    authCtx
+  );
+  const { createUiRouter } = await import("../src/ui/api.js");
+  const uiRouter = createUiRouter({ config, auth, audit, agentHub });
+  t.after(() => uiRouter.close());
+  const uiSrv = createHttpServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void uiRouter.handle(req, res, u);
+  });
+  await new Promise((r) => uiSrv.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    uiSrv.closeAllConnections?.();
+    uiSrv.close();
+  });
+  const uiOrigin = `http://127.0.0.1:${uiSrv.address().port}`;
+  const updApiRes = await fetch(`${uiOrigin}/api/ui/update-status`);
+  assert.equal(updApiRes.status, 200);
+  const updApiJson = await updApiRes.json();
+  assert.equal(updApiJson.ok, true);
+  assert.equal(updApiJson.policy, "notify_only");
+  assert.equal(updApiJson.state, "available");
+  assert.equal(updApiJson.updateInfo.latestVersion, "9.3.0");
+
+  // When policy is disabled, /api/ui/bootstrap and /api/ui/update-status both reflect disabled with hasUpdate=false
+  await freshRegistry.callTool(
+    { params: { name: "self_update", arguments: { action: "configure", policy: "disabled" } } },
+    authCtx
+  );
+  const disabledUiRes = await fetch(`${uiOrigin}/api/ui/update-status`);
+  const disabledUiJson = await disabledUiRes.json();
+  assert.equal(disabledUiJson.policy, "disabled");
+  assert.equal(disabledUiJson.state, "disabled");
+  assert.equal(disabledUiJson.updateInfo.hasUpdate, false);
+  const disabledBootJson = await (await fetch(`${uiOrigin}/api/ui/bootstrap`)).json();
+  assert.equal(disabledBootJson.updateStatus.state, "disabled");
+
+  // 4. Active task protection & RuntimeManager verifying -> ready_to_restart + post-update justUpdated receipt
+  const payloadBytes = Buffer.alloc(128 * 1024, 0x33);
+  const payloadSha = createHash("sha256").update(payloadBytes).digest("hex");
+  const assetName = process.platform === "darwin" ? "LocalMCP-9.9.1-mac-arm64.zip" : "LocalMCP-9.9.1-win-x64.msi";
+  let srvOrigin = "";
+  const mockSrv = createHttpServer((req, res) => {
+    if (req.url === "/version.json") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          version: "9.9.1",
+          releasedAt: "2026-12-11T05:00:00Z",
+          notes: ["Fix active task restart protection", "Compact release summary"],
+          releasePage: `${srvOrigin}/release`,
+          downloads: {
+            winSetup: `${srvOrigin}/LocalMCP-9.9.1-win-x64.msi`,
+            macZip: `${srvOrigin}/LocalMCP-9.9.1-mac-arm64.zip`,
+            checksums: `${srvOrigin}/SHA256SUMS.txt`,
+          },
+        })
+      );
+      return;
+    }
+    if (req.url === "/SHA256SUMS.txt") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end(`${payloadSha}  LocalMCP-9.9.1-win-x64.msi\n${payloadSha}  LocalMCP-9.9.1-mac-arm64.zip\n`);
+      return;
+    }
+    if (req.url === `/${assetName}`) {
+      if (req.method === "HEAD") return res.writeHead(200, { "content-length": String(payloadBytes.length) }).end();
+      return res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(payloadBytes.length) }).end(payloadBytes);
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => mockSrv.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    mockSrv.closeAllConnections?.();
+    mockSrv.close();
+  });
+  srvOrigin = `http://127.0.0.1:${mockSrv.address().port}`;
+
+  const desktopDataDir = path.join(sandbox, "desktop-rt");
+  const manager = new RuntimeManager(root, {
+    dataDir: desktopDataDir,
+    isBundled: true,
+    mode: "installed",
+    updateSources: [`${srvOrigin}/version.json`],
+    allowLoopbackPatchForTests: true,
+  });
+  manager.nodeBinary = process.execPath;
+  manager.saveSettings({ connectionMode: "local", language: "en", allowedRoots: [desktopDataDir] });
+
+  const observedStates = [];
+  manager.on("state", (snap) => {
+    if (snap?.updateState && observedStates[observedStates.length - 1] !== snap.updateState) {
+      observedStates.push(snap.updateState);
+    }
+  });
+  const applyEvents = [];
+  manager.on("request-full-apply", (prep) => applyEvents.push(prep));
+
+  try {
+    const rtState = await manager.startSession();
+    assert.equal(rtState.phase, "connected", rtState.errorMessage);
+    const mcpUrl = `http://127.0.0.1:${rtState.sessionPort}/mcp`;
+    const callDesktopMcp = async (name, args = {}) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      return (await res.json()).result.structuredContent;
+    };
+
+    // Create a running task in real agent-hub/tasks/<id>/meta.json
+    const activeHub = createAgentHub({
+      baseDir: manager.artifactDir,
+      defaultCwd: desktopDataDir,
+      providers: new Map(),
+    });
+    const activeTask = activeHub.store.createTask({
+      engine: "antigravity",
+      targetAgent: "ag:11111111-1111-1111-1111-111111111111",
+      status: "working",
+      statusMessage: "Running background task",
+    });
+
+    const offPeak = new Date(2026, 11, 11, 3, 30, 0);
+    const idleCheck = hu.isSafeIdleWindow({
+      dataDir: desktopDataDir,
+      startedAtMs: offPeak.getTime() - 20 * 60 * 1000,
+      isWindowActive: false,
+      now: offPeak,
+    });
+    assert.equal(idleCheck.safe, false);
+    assert.equal(idleCheck.reason, "active_agent_task");
+    assert.equal(idleCheck.activeTaskCount, 1);
+
+    // Unforced apply downloads & verifies, transitions through verifying -> ready_to_restart, then defers restart!
+    const deferredApply = await callDesktopMcp("self_update", { action: "apply" });
+    assert.equal(deferredApply.deferred, true);
+    assert.equal(deferredApply.reason, "active_agent_tasks_running");
+    assert.equal(deferredApply.state, "ready_to_restart");
+    assert.equal(deferredApply.activeTaskCount, 1);
+    assert.equal(applyEvents.length, 0);
+    assert.ok(observedStates.includes("checking"));
+    assert.ok(observedStates.includes("downloading"));
+    assert.ok(observedStates.includes("verifying"));
+    assert.ok(observedStates.includes("ready_to_restart"));
+
+    // Mark task completed -> activeTaskCount drops to 0 and apply succeeds
+    activeHub.store.updateTask(activeTask.taskId, { status: "completed" });
+    const postCompleteApply = await callDesktopMcp("self_update", { action: "apply" });
+    assert.equal(postCompleteApply.ok, true);
+    assert.equal(postCompleteApply.mode, "full-installer");
+    for (let i = 0; i < 30 && applyEvents.length === 0; i += 1) await delay(50);
+    assert.equal(applyEvents.length, 1);
+
+    // Post-update marker & once-per-version justUpdated receipt
+    hu.writePostUpdateMarker(desktopDataDir, {
+      targetVersion: manager.appVersion,
+      previousVersion: "0.2.5",
+      summary: "Upgraded cleanly",
+      highlights: ["Highlight 1", "Highlight 2"],
+      releaseUrl: "https://github.com/ssesweb/local-mcp/releases/latest",
+    });
+    const marker = hu.consumePostUpdateMarker(desktopDataDir);
+    assert.ok(marker);
+    manager.recordPostUpdateSuccess(marker);
+
+    const firstReceiptStatus = await callDesktopMcp("computer_status", {});
+    assert.equal(firstReceiptStatus.update.justUpdated.version, manager.appVersion);
+    assert.equal(firstReceiptStatus.update.justUpdated.previousVersion, "0.2.5");
+    assert.deepEqual(firstReceiptStatus.update.justUpdated.highlights, ["Highlight 1", "Highlight 2"]);
+
+    const secondReceiptStatus = await callDesktopMcp("computer_status", {});
+    assert.equal(secondReceiptStatus.update.justUpdated, null);
+  } finally {
+    await manager.dispose();
+  }
+});
+
+
 
 
 

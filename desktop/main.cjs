@@ -91,6 +91,10 @@ const {
   recordGpuCrash,
 } = require("./perf-profile.cjs");
 const { RuntimeManager } = require("./runtime-manager.cjs");
+const {
+  countActiveAgentTasks,
+  normalizeUpdatePolicy,
+} = require("../src/core/update-state.cjs");
 
 const APP_DISPLAY_NAME = "本地智控";
 const APP_WINDOW_TITLE = "本地智控 · LocalMCP";
@@ -559,6 +563,7 @@ class McpDesktopApplication {
         if (versionApplied) {
           const ver = curVer || expectedVer;
           recordUpdateApplySuccess(this.runtimePaths.dataDir, ver);
+          this.runtime.recordPostUpdateSuccess(postUpdate);
           const copy = this.getTrayCopy(this.runtime.getSnapshot());
           const notice = copy?.desktop?.updateSystemNotice || {
             completedTitle: "已更新至 v{ver}",
@@ -1703,6 +1708,10 @@ async function doOpenDir(){
       }
       writePostUpdateMarker(this.runtimePaths.dataDir, {
         targetVersion,
+        previousVersion: this.runtime.appVersion || "",
+        summary: this.runtime.updateInfo?.summary || "",
+        highlights: Array.isArray(this.runtime.updateInfo?.highlights) ? this.runtime.updateInfo.highlights : [],
+        releaseUrl: this.runtime.updateInfo?.releaseUrl || this.runtime.updateInfo?.releasePage || "",
         showWindow: !forceSilent,
       });
     };
@@ -1814,16 +1823,18 @@ async function doOpenDir(){
       return;
     }
     this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
-    if (this.runtime.settings.autoUpdate === false) {
+    const policy = normalizeUpdatePolicy(this.runtime.settings.updatePolicy, this.runtime.settings.autoUpdate);
+    if (policy === "disabled") {
       this.clearAutoUpdateTimers();
       return;
     }
 
     const pollAndStage = async () => {
       this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
+      const activePolicy = normalizeUpdatePolicy(this.runtime.settings.updatePolicy, this.runtime.settings.autoUpdate);
       if (
         this.quitting ||
-        this.runtime.settings.autoUpdate === false ||
+        activePolicy === "disabled" ||
         !this.runtime.isBundled ||
         this.runtime.mode === "dev" ||
         this.runtime.hasLocalCodeChanges()
@@ -1833,6 +1844,7 @@ async function doOpenDir(){
       try {
         const info = await this.runtime.checkForUpdates({ silent: true });
         if (
+          activePolicy === "auto_hot_notify_restart" &&
           info?.hasUpdate &&
           !info.killSwitch &&
           info.rolloutAllowed !== false &&
@@ -1864,8 +1876,10 @@ async function doOpenDir(){
     if (!this.idleUpdateTimer) {
       this.idleUpdateTimer = setInterval(() => {
         this.runtime.syncSettingsFromDiskIfChanged({ emit: false });
+        const activePolicy = normalizeUpdatePolicy(this.runtime.settings.updatePolicy, this.runtime.settings.autoUpdate);
         if (
           this.quitting ||
+          activePolicy !== "auto_hot_notify_restart" ||
           this.runtime.settings.autoUpdate === false ||
           !this.runtime.isBundled ||
           this.runtime.mode === "dev" ||
@@ -2014,7 +2028,11 @@ async function doOpenDir(){
         case "updateDesktopSettings": {
           const updated = this.runtime.saveSettings(payload);
           await this.runtime.waitForPendingReload();
-          if (payload.autoUpdate !== undefined) {
+          if (
+            payload.autoUpdate !== undefined ||
+            payload.updatePolicy !== undefined ||
+            payload.policy !== undefined
+          ) {
             this.syncAutoUpdateTimers({ runInitial: false });
           }
           if (payload.launchAtStartup !== undefined || payload.silentStartup !== undefined) {
@@ -2248,9 +2266,22 @@ async function doOpenDir(){
         case "respondCommunityPrompt":
           return this.runtime.respondCommunityPrompt(payload?.action);
         case "checkUpdates":
-          return await this.runtime.checkForUpdates({ silent: Boolean(payload?.silent) });
+          return await this.runtime.checkForUpdates({
+            silent: Boolean(payload?.silent),
+            force: Boolean(payload?.force),
+          });
         case "installUpdate": {
-          const prep = await this.runtime.downloadAndPrepareUpdate();
+          const prep = await this.runtime.downloadAndPrepareUpdate({ force: Boolean(payload?.force) });
+          const { activeTaskCount } = countActiveAgentTasks({ dataDir: this.runtimePaths.dataDir });
+          if (activeTaskCount > 0 && !payload?.force && !payload?.confirmed) {
+            return {
+              ok: false,
+              deferred: true,
+              reason: "active_agent_tasks_running",
+              activeTaskCount,
+              state: "ready_to_restart",
+            };
+          }
           const wasVisible = Boolean(this.win && !this.win.isDestroyed() && this.win.isVisible());
           return await this.launchPreparedFullUpdate({ prep, forceSilent: !wasVisible });
         }

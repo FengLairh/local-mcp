@@ -292,6 +292,7 @@ const state = {
   quotaLoading: false,
   quotaError: "",
   quotaData: null,
+  updateStatus: null,
   toasts: [],
 };
 
@@ -1084,6 +1085,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   }
   state.allowedRoots = boot.data.allowedRoots || [];
   state.capabilities = boot.data.capabilities || {};
+  state.updateStatus = boot.data.updateStatus || null;
   state.engines = boot.data.engines || [];
   if (boot.data.modelsByEngine && typeof boot.data.modelsByEngine === "object") {
     state.modelsByEngine = boot.data.modelsByEngine;
@@ -4290,6 +4292,20 @@ function render() {
           <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
           <span class="brand-code">// LocalMCP · ${esc(modeCode)}</span>
           ${state.serverName ? `<span class="server-name">· ${esc(state.serverName)}</span>` : ""}
+          ${(() => {
+            const upd = state.updateStatus;
+            const info = upd?.updateInfo;
+            if (!upd || upd.policy === "disabled") return "";
+            if (upd.state !== "available" && upd.state !== "ready_to_restart") return "";
+            const stLabel = UI_COPY.desktop?.about?.stateLabels?.[upd.state] || upd.state;
+            const tipParts = [
+              `v${info?.latestVersion || ""}`,
+              info?.summary || "",
+              ...(Array.isArray(info?.highlights) ? info.highlights.slice(0, 3) : []),
+              upd.activeTaskCount > 0 ? `(${upd.activeTaskCount} active tasks)` : "",
+            ].filter(Boolean);
+            return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" title="${esc(tipParts.join("\n"))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
+          })()}
         </div>
         <div class="topbar-actions">
           ${

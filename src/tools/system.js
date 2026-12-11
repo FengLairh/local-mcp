@@ -8,7 +8,12 @@ import { promisify } from "node:util";
 import { childEnvironment, platformLabel } from "../core/config.js";
 import { buildDefaultHints, discoverLocalSkills, loadGuideState } from "../core/context-discovery.js";
 import { CONTROL_SECURITY_SCHEMES, okResult, toolMeta, truncateText } from "../core/protocol.js";
-import { buildMcpRuntimeInfo, getCachedUpgradeSummary, invokeSelfUpdate } from "../core/updater-client.js";
+import {
+  buildMcpRuntimeInfo,
+  consumeJustUpdatedForMcp,
+  getUnifiedUpdateStatus,
+  invokeSelfUpdate,
+} from "../core/updater-client.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -227,7 +232,7 @@ export async function runPosixShell(script, { config, cwd, timeoutMs, env = {} }
   };
 }
 
-export function createSystemTools({ config, auth, getToolMeta = null, onToolsChanged = null }) {
+export function createSystemTools({ config, auth, agentHub = null, getToolMeta = null, onToolsChanged = null }) {
   const buildRuntime = (authContext) => {
     const meta = typeof getToolMeta === "function" ? getToolMeta(authContext) : { toolCount: 0, toolsHash: "" };
     return buildMcpRuntimeInfo({
@@ -242,7 +247,7 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
     {
       name: "computer_status",
       title: "Computer status",
-      description: "Return server status, allowed roots, capabilities, GUIDE.md rules, and local skill summary.",
+      description: "Return server status, roots, capabilities, GUIDE.md rules, and skills.",
       inputSchema: {
         type: "object",
         properties: {
@@ -276,7 +281,9 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
           mostRecentSkill: rawSkills.mostRecentSkill,
         };
         const mcpRuntime = buildRuntime(authContext);
-        const upgradeSummary = getCachedUpgradeSummary({ config });
+        const unifiedUpdate = getUnifiedUpdateStatus({ config, agentHub });
+        const upgradeSummary = unifiedUpdate.updateInfo;
+        const justUpdated = consumeJustUpdatedForMcp({ config });
         const payload = {
           name: config.state.serverName,
           version: config.state.version,
@@ -295,10 +302,24 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
           localSkills,
           mcpRuntime,
           update: {
+            state: unifiedUpdate.state,
+            policy: unifiedUpdate.policy,
             autoUpdate: upgradeSummary.autoUpdate,
+            notifyAgentOnUpdate: unifiedUpdate.notifyAgentOnUpdate,
+            lastNotifiedVersion: unifiedUpdate.lastNotifiedVersion,
+            activeTaskCount: unifiedUpdate.activeTaskCount,
+            justUpdated,
             currentVersion: upgradeSummary.currentVersion,
             latestVersion: upgradeSummary.latestVersion,
+            updateType: upgradeSummary.updateType,
+            requiresRestart: upgradeSummary.requiresRestart,
+            summary: upgradeSummary.summary,
+            highlights: upgradeSummary.highlights,
+            urgency: upgradeSummary.urgency,
+            publishedAt: upgradeSummary.publishedAt,
+            releaseUrl: upgradeSummary.releaseUrl,
             hasUpdate: upgradeSummary.hasUpdate,
+            readyToApply: upgradeSummary.readyToApply,
             updateMode: upgradeSummary.updateMode,
             notes: upgradeSummary.notes,
             checkedAt: upgradeSummary.checkedAt,
@@ -313,22 +334,31 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
     {
       name: "self_update",
       title: "Self update LocalMCP",
-      description: "Inspect runtime/update state, toggle auto_update, check/apply updates, or reload in-place.",
+      description: "Inspect/configure update state, policy, or agent notices; check, apply, or reload.",
       inputSchema: {
         type: "object",
         properties: {
           action: {
             type: "string",
             enum: ["status", "check", "apply", "reload", "configure"],
-            description: "status (default), check, apply, reload, or configure.",
+            description: "status|check|apply|reload|configure",
+          },
+          policy: {
+            type: "string",
+            enum: ["auto_hot_notify_restart", "notify_only", "disabled"],
+            description: "auto_hot_notify_restart|notify_only|disabled",
+          },
+          notify_agent_on_update: {
+            type: "boolean",
+            description: "Toggle 1-time agent update notice.",
           },
           auto_update: {
             type: "boolean",
-            description: "Toggle auto-updates.",
+            description: "Legacy auto-update toggle.",
           },
           force: {
             type: "boolean",
-            description: "Force apply despite guard.",
+            description: "Force apply.",
           },
           control_pin: { type: "string" },
         },
@@ -339,7 +369,16 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
       async handler(args, { authContext }) {
         const action = typeof args?.action === "string" ? args.action : "status";
         const hasAutoUpdateArg = typeof args?.auto_update === "boolean";
-        if (action === "apply" || action === "reload" || action === "configure" || hasAutoUpdateArg) {
+        const hasPolicyArg = typeof args?.policy === "string";
+        const hasNotifyArg = typeof args?.notify_agent_on_update === "boolean";
+        if (
+          action === "apply" ||
+          action === "reload" ||
+          action === "configure" ||
+          hasAutoUpdateArg ||
+          hasPolicyArg ||
+          hasNotifyArg
+        ) {
           auth.requireControlAuth(args.control_pin, authContext);
         } else {
           auth.requireReadAuth(authContext);
@@ -348,8 +387,11 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
         const payload = await invokeSelfUpdate(action, {
           currentVersion: config.state.version,
           config,
+          agentHub,
           mcpRuntime,
           autoUpdateArg: hasAutoUpdateArg ? args.auto_update : undefined,
+          policyArg: hasPolicyArg ? args.policy : undefined,
+          notifyAgentOnUpdateArg: hasNotifyArg ? args.notify_agent_on_update : undefined,
           force: Boolean(args?.force),
           onToolsChanged,
           onMeshRefresh: async () => {
@@ -383,13 +425,16 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
             return Boolean(res?.ok);
           },
         });
+        if (action === "status" && payload?.justUpdated) {
+          consumeJustUpdatedForMcp({ config });
+        }
         return okResult(JSON.stringify(payload), payload);
       },
     },
     {
       name: "run_shell",
       title: "Run shell",
-      description: "Run a shell script inside LOCAL_CONTROL_ROOTS (bash/zsh on macOS/Linux, UTF-8 PowerShell on Windows).",
+      description: "Run shell script in allowed roots (bash/zsh or PowerShell).",
       inputSchema: {
         type: "object",
         properties: {
@@ -423,7 +468,7 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
     {
       name: "run_command",
       title: "Run command",
-      description: "Run an executable argv array directly without a shell inside LOCAL_CONTROL_ROOTS.",
+      description: "Run executable argv array without shell in allowed roots.",
       inputSchema: {
         type: "object",
         properties: {
@@ -431,7 +476,7 @@ export function createSystemTools({ config, auth, getToolMeta = null, onToolsCha
             type: "array",
             items: { type: "string" },
             minItems: 1,
-            description: "Argv array, e.g. ['git', 'status', '-s'].",
+            description: "Argv array.",
           },
           cwd: { type: "string" },
           timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },

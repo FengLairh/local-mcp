@@ -5,6 +5,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { errorResult } from "../core/protocol.js";
 import { buildServerInstructions } from "../core/context-discovery.js";
+import { attachUpdateNoticeToToolResult, consumeAgentUpdateNoticeForMcp } from "../core/updater-client.js";
 import { createAgentTools } from "./agents.js";
 import { createDesktopCuaTools } from "./desktop-cua.js";
 import { createDiagnosticsTools } from "./diagnostics.js";
@@ -46,6 +47,7 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy, o
   const systemTools = createSystemTools({
     config,
     auth,
+    agentHub,
     getToolMeta: (authContext) => getToolMetaImpl(authContext),
     onToolsChanged,
   });
@@ -203,7 +205,14 @@ export function createToolRegistry({ config, auth, audit, agentHub, portProxy, o
     const started = Date.now();
     const callerId = authContext?.caller?.id ? String(authContext.caller.id) : undefined;
     try {
-      const result = await tool.handler(args, { authContext });
+      const rawResult = await tool.handler(args, { authContext });
+      let result = rawResult;
+      if (rawResult && !rawResult.isError) {
+        const updateNotice = consumeAgentUpdateNoticeForMcp({ config, agentHub });
+        if (updateNotice) {
+          result = attachUpdateNoticeToToolResult(rawResult, updateNotice, toolName);
+        }
+      }
       await audit.record({
         tool: toolName,
         ok: !result?.isError,

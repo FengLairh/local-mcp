@@ -46,6 +46,18 @@ const {
   sanitizeCfAuthPrefixInput,
   generateTunnelSubdomainPrefix,
 } = require("./tunnel-subdomain.cjs");
+const {
+  DEFAULT_RELEASE_URL,
+  DEFAULT_UPDATE_POLICY,
+  buildUnifiedUpdateState,
+  countActiveAgentTasks,
+  extractReleaseDigest,
+  isAutoUpdateEnabledForPolicy,
+  maxSemver,
+  normalizeUpdatePolicy,
+  readUpdatePreferences,
+  writeUpdatePreferences,
+} = require("../src/core/update-state.cjs");
 
 const execFileAsync = promisify(execFile);
 const CLOUDFLARE_TUNNEL_PROTOCOL = "auto";
@@ -395,15 +407,26 @@ class RuntimeManager extends EventEmitter {
       : [600, 1200, 2000];
     this.appVersion = this.readCurrentVersion();
     this.updateInfo = {
+      state: "idle",
+      policy: DEFAULT_UPDATE_POLICY,
       currentVersion: this.appVersion,
       latestVersion: this.appVersion,
+      updateType: "full",
+      requiresRestart: false,
+      summary: "",
+      highlights: [],
+      urgency: "normal",
+      publishedAt: "",
+      releaseUrl: DEFAULT_RELEASE_URL,
       hasUpdate: false,
       readyToApply: false,
       updateMode: "",
       expectedBytes: 0,
       notes: [],
       notesI18n: {},
-      releasePage: "https://github.com/ssesweb/local-mcp/releases/latest",
+      rawBody: "",
+      releaseTitle: "",
+      releasePage: DEFAULT_RELEASE_URL,
       downloadUrl: "",
       checksumsUrl: "",
       expectedSha256: "",
@@ -417,12 +440,14 @@ class RuntimeManager extends EventEmitter {
       circuitReason: "",
       checking: false,
       downloading: false,
+      verifying: false,
       retrying: false,
       downloadProgress: 0,
       downloadedBytes: 0,
       totalBytes: 0,
       checkedAt: "",
       error: "",
+      justUpdated: null,
     };
 
     this.baseEnvPath = path.join(this.dataDir, ".env");
@@ -633,8 +658,31 @@ class RuntimeManager extends EventEmitter {
           }
         }
       }
+      const unified = buildUnifiedUpdateState({
+        raw: {
+          ...cached,
+          currentVersion: this.appVersion,
+          latestVersion,
+          hasUpdate,
+          readyToApply,
+          updateMode: hasUpdate ? String(cached.updateMode || "full") : "",
+          expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
+          notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
+          notesI18n,
+          checking: false,
+          downloading: false,
+          verifying: false,
+          error: "",
+        },
+        currentVersion: this.appVersion,
+        uiLanguage: this.settings?.language || "auto",
+        settings: this.settings,
+        artifactDir: this.artifactDir,
+        dataDir: this.dataDir,
+      });
       this.updateInfo = {
         ...this.updateInfo,
+        ...unified.updateInfo,
         currentVersion: this.appVersion,
         latestVersion,
         hasUpdate,
@@ -643,7 +691,9 @@ class RuntimeManager extends EventEmitter {
         expectedBytes: hasUpdate ? Number(cached.expectedBytes) || 0 : 0,
         notes: Array.isArray(cached.notes) ? cached.notes.map(String) : [],
         notesI18n,
-        releasePage: String(cached.releasePage || this.updateInfo.releasePage),
+        releasePage: String(cached.releasePage || cached.releaseUrl || this.updateInfo.releasePage),
+        releaseUrl: String(cached.releaseUrl || cached.releasePage || this.updateInfo.releaseUrl),
+        publishedAt: String(cached.publishedAt || ""),
         downloadUrl,
         checksumsUrl: String(cached.checksumsUrl || ""),
         sha256Map: cached.sha256Map && typeof cached.sha256Map === "object" ? cached.sha256Map : {},
@@ -653,6 +703,7 @@ class RuntimeManager extends EventEmitter {
         circuitBlocked: Boolean(circuit.blocked),
         circuitReason: circuit.reason || "",
         checkedAt: String(cached.checkedAt || ""),
+        justUpdated: unified.justUpdated,
       };
     } catch {}
   }
@@ -660,47 +711,136 @@ class RuntimeManager extends EventEmitter {
   saveCachedUpdateState() {
     if (!this.updateCachePath) return;
     try {
+      let existing = {};
+      try {
+        if (fs.existsSync(this.updateCachePath)) {
+          const parsed = JSON.parse(fs.readFileSync(this.updateCachePath, "utf8"));
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            existing = parsed;
+          }
+        }
+      } catch {}
+
+      const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+      const notifyAgentOnUpdate = this.settings.notifyAgentOnUpdate !== false;
+      const unified = buildUnifiedUpdateState({
+        raw: this.updateInfo,
+        currentVersion: this.appVersion,
+        uiLanguage: this.settings?.language || "auto",
+        settings: this.settings,
+        artifactDir: this.artifactDir,
+        dataDir: this.dataDir,
+      });
+      const mergedLastNotified = maxSemver(
+        String(existing.lastNotifiedVersion || ""),
+        String(this.updateInfo.lastNotifiedVersion || "")
+      );
+      const mergedConsumedPost = maxSemver(
+        String(existing.consumedPostUpdateVersion || ""),
+        String(this.updateInfo.consumedPostUpdateVersion || "")
+      );
       const payload = {
+        ...existing,
+        state: unified.state,
+        policy,
+        updatePolicy: policy,
+        autoUpdate: isAutoUpdateEnabledForPolicy(policy),
+        notifyAgentOnUpdate,
+        lastNotifiedVersion: mergedLastNotified,
+        consumedPostUpdateVersion: mergedConsumedPost,
         currentVersion: this.appVersion,
         latestVersion: this.updateInfo.latestVersion || this.appVersion,
         hasUpdate: Boolean(this.updateInfo.hasUpdate),
         readyToApply: Boolean(this.updateInfo.readyToApply),
         updateMode: String(this.updateInfo.updateMode || ""),
+        updateType: unified.updateInfo.updateType,
+        requiresRestart: unified.updateInfo.requiresRestart,
+        summary: unified.updateInfo.summary,
+        highlights: unified.updateInfo.highlights,
+        urgency: unified.updateInfo.urgency,
+        publishedAt: String(this.updateInfo.publishedAt || ""),
+        releaseUrl: String(this.updateInfo.releaseUrl || this.updateInfo.releasePage || DEFAULT_RELEASE_URL),
         expectedBytes: Number(this.updateInfo.expectedBytes) || 0,
         notes: Array.isArray(this.updateInfo.notes) ? this.updateInfo.notes : [],
         notesI18n: this.updateInfo.notesI18n || {},
-        releasePage: this.updateInfo.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest",
+        releasePage: this.updateInfo.releasePage || DEFAULT_RELEASE_URL,
         downloadUrl: this.updateInfo.downloadUrl || "",
         checksumsUrl: this.updateInfo.checksumsUrl || "",
         sha256Map: this.updateInfo.sha256Map || {},
         killSwitch: Boolean(this.updateInfo.killSwitch),
         checkedAt: this.updateInfo.checkedAt || "",
         error: this.updateInfo.error || "",
-        autoUpdate: this.settings.autoUpdate !== false,
+        justUpdated: this.updateInfo.justUpdated || existing.justUpdated || null,
       };
-      const tmp = `${this.updateCachePath}.tmp`;
+      const tmp = `${this.updateCachePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + "\n", "utf8");
       fs.renameSync(tmp, this.updateCachePath);
     } catch {}
   }
 
-  buildUpgradeInfoSnapshot(langPref = "") {
+  getUnifiedUpdateSnapshot(langPref = "") {
+    this.syncSettingsFromDiskIfChanged({ emit: false });
     const pref = langPref || this.settings.language || "auto";
-    const localizedNotes = pickNotesSync(this.updateInfo, pref);
-    return {
+    return buildUnifiedUpdateState({
+      raw: this.updateInfo,
       currentVersion: this.appVersion,
-      latestVersion: this.updateInfo.latestVersion || this.appVersion,
-      hasUpdate: Boolean(this.updateInfo.hasUpdate),
-      autoUpdate: this.settings.autoUpdate !== false,
-      readyToApply: Boolean(this.updateInfo.readyToApply),
-      updateMode: String(this.updateInfo.updateMode || ""),
-      expectedBytes: Number(this.updateInfo.expectedBytes) || 0,
-      notes: localizedNotes,
-      notesI18n: this.updateInfo.notesI18n || {},
-      releasePage: this.updateInfo.releasePage || "https://github.com/ssesweb/local-mcp/releases/latest",
-      checkedAt: String(this.updateInfo.checkedAt || ""),
-      ...(this.updateInfo.error ? { error: this.updateInfo.error } : {}),
+      uiLanguage: pref,
+      settings: this.settings,
+      artifactDir: this.artifactDir,
+      dataDir: this.dataDir,
+    });
+  }
+
+  buildUpgradeInfoSnapshot(langPref = "") {
+    const unified = this.getUnifiedUpdateSnapshot(langPref);
+    return {
+      ...unified.updateInfo,
+      state: unified.state,
+      policy: unified.policy,
+      notifyAgentOnUpdate: unified.notifyAgentOnUpdate,
+      lastNotifiedVersion: unified.lastNotifiedVersion,
+      activeTaskCount: unified.activeTaskCount,
+      justUpdated: unified.justUpdated,
     };
+  }
+
+  recordPostUpdateSuccess(postUpdate = {}) {
+    const ver = String(this.appVersion || postUpdate?.targetVersion || "").trim().replace(/^v/i, "");
+    if (!ver) return null;
+    const prevVer = String(postUpdate?.previousVersion || "").trim().replace(/^v/i, "");
+    const highlights = Array.isArray(postUpdate?.highlights) && postUpdate.highlights.length > 0
+      ? postUpdate.highlights.slice(0, 3)
+      : Array.isArray(this.updateInfo.highlights)
+      ? this.updateInfo.highlights.slice(0, 3)
+      : [];
+    const summary = String(postUpdate?.summary || this.updateInfo.summary || highlights[0] || "").trim();
+    const releaseUrl = String(postUpdate?.releaseUrl || this.updateInfo.releaseUrl || DEFAULT_RELEASE_URL).trim();
+    const receipt = {
+      version: ver,
+      previousVersion: prevVer,
+      updatedAt: new Date().toISOString(),
+      summary,
+      highlights,
+      releaseUrl,
+    };
+    this.updateInfo = {
+      ...this.updateInfo,
+      currentVersion: this.appVersion,
+      latestVersion: this.appVersion,
+      hasUpdate: false,
+      readyToApply: false,
+      updateMode: "",
+      verifying: false,
+      downloading: false,
+      justUpdated: receipt,
+    };
+    writeUpdatePreferences({
+      artifactDir: this.artifactDir,
+      justUpdated: receipt,
+    });
+    this.saveCachedUpdateState();
+    this.emitState();
+    return receipt;
   }
 
   getRuntimeAbi() {
@@ -783,7 +923,7 @@ class RuntimeManager extends EventEmitter {
       let latestVersion = "";
       let notes = [];
       let notesI18n = {};
-      let releasePage = "https://github.com/ssesweb/local-mcp/releases/latest";
+      let releasePage = DEFAULT_RELEASE_URL;
       let downloadUrl = releasePage;
       let checksumsUrl = "";
       let sha256Map = {};
@@ -793,10 +933,20 @@ class RuntimeManager extends EventEmitter {
       let killSwitch = false;
       let rolloutPercent = 100;
       let blockedVersions = [];
+      let publishedAt = "";
+      let releaseTitle = "";
+      let rawBody = "";
+      let explicitSummary = "";
+      let explicitHighlights = [];
+      let explicitUrgency = "";
 
       if (data?.version) {
         latestVersion = String(data.version).replace(/^v/i, "").trim();
         killSwitch = Boolean(data.killSwitch || data.autoUpdateHalted);
+        publishedAt = String(data.publishedAt || data.releasedAt || "").trim();
+        explicitSummary = String(data.summary || "").trim();
+        explicitHighlights = Array.isArray(data.highlights) ? data.highlights.map(String) : [];
+        explicitUrgency = String(data.urgency || "").trim();
         if (data.rolloutPercent !== undefined && data.rolloutPercent !== null && data.rolloutPercent !== "") {
           rolloutPercent = Number(data.rolloutPercent);
         }
@@ -811,7 +961,7 @@ class RuntimeManager extends EventEmitter {
           }
         }
         notes = Array.isArray(data.notes) ? data.notes.map(String) : notesI18n.zh || [];
-        releasePage = data.releasePage || releasePage;
+        releasePage = data.releasePage || data.releaseUrl || releasePage;
         downloadUrl = this.pickPlatformDownloadUrl(data.downloads, releasePage);
         if (data.downloads?.sha256 && typeof data.downloads.sha256 === "object") {
           sha256Map = { ...data.downloads.sha256 };
@@ -828,7 +978,10 @@ class RuntimeManager extends EventEmitter {
       } else if (data?.tag_name) {
         sourceKind = "github_release";
         latestVersion = String(data.tag_name).replace(/^v/i, "").trim();
-        const parsed = parseReleaseMarkdownNotes(data.body);
+        publishedAt = String(data.published_at || data.created_at || "").trim();
+        releaseTitle = String(data.name || "").trim();
+        rawBody = String(data.body || "");
+        const parsed = parseReleaseMarkdownNotes(rawBody);
         notes = parsed.notes;
         notesI18n = parsed.notesI18n;
         releasePage = data.html_url || releasePage;
@@ -869,6 +1022,12 @@ class RuntimeManager extends EventEmitter {
         notes,
         notesI18n,
         releasePage,
+        publishedAt,
+        releaseTitle,
+        rawBody,
+        summary: explicitSummary,
+        highlights: explicitHighlights,
+        urgency: explicitUrgency,
         downloadUrl,
         checksumsUrl,
         sha256Map,
@@ -901,9 +1060,28 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  async checkForUpdates({ silent = false } = {}) {
+  async checkForUpdates({ silent = false, force = false } = {}) {
+    this.syncSettingsFromDiskIfChanged({ emit: false });
+    const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+    if (policy === "disabled" && !force) {
+      this.updateInfo = {
+        ...this.updateInfo,
+        state: "disabled",
+        policy: "disabled",
+        checking: false,
+        downloading: false,
+        verifying: false,
+        retrying: false,
+        hasUpdate: false,
+        readyToApply: false,
+        error: "",
+      };
+      this.saveCachedUpdateState();
+      this.emitState();
+      return this.updateInfo;
+    }
     if (this.updateInfo.checking) return this.updateInfo;
-    this.updateInfo = { ...this.updateInfo, checking: true, error: "" };
+    this.updateInfo = { ...this.updateInfo, state: "checking", checking: true, verifying: false, error: "" };
     this.emitState();
 
     const sources = this.updateSources || UPDATE_SOURCES;
@@ -939,6 +1117,12 @@ class RuntimeManager extends EventEmitter {
         expectedBytes: Number(cand.expectedBytes) || Number(prev.expectedBytes) || 0,
         notes: cand.notes?.length ? cand.notes : prev.notes,
         notesI18n: Object.keys(cand.notesI18n || {}).length ? cand.notesI18n : prev.notesI18n,
+        publishedAt: cand.publishedAt || prev.publishedAt || "",
+        releaseTitle: cand.releaseTitle || prev.releaseTitle || "",
+        rawBody: cand.rawBody || prev.rawBody || "",
+        summary: cand.summary || prev.summary || "",
+        highlights: cand.highlights?.length ? cand.highlights : prev.highlights || [],
+        urgency: cand.urgency || prev.urgency || "",
         killSwitch: Boolean(prev.killSwitch || cand.killSwitch),
         rolloutPercent:
           cand.sourceKind === "manifest" && cand.rolloutPercent !== undefined
@@ -982,6 +1166,7 @@ class RuntimeManager extends EventEmitter {
         rolloutReason: "kill_switch_active",
         checking: false,
         downloading: false,
+        verifying: false,
         retrying: false,
         checkedAt: new Date().toISOString(),
         error: "",
@@ -1014,6 +1199,18 @@ class RuntimeManager extends EventEmitter {
         updateMode = probe.updateMode;
         expectedBytes = probe.expectedBytes;
       }
+      const digest = extractReleaseDigest({
+        rawBody: best.rawBody || "",
+        releaseTitle: best.releaseTitle || "",
+        notes: best.notes || [],
+        notesI18n: best.notesI18n || {},
+        summary: best.summary || "",
+        highlights: best.highlights || [],
+        urgency: best.urgency || "",
+        publishedAt: best.publishedAt || "",
+        releaseUrl: best.releasePage || DEFAULT_RELEASE_URL,
+        uiLanguage: this.settings.language || "auto",
+      });
       this.updateInfo = {
         ...this.updateInfo,
         currentVersion: this.appVersion,
@@ -1021,9 +1218,18 @@ class RuntimeManager extends EventEmitter {
         hasUpdate,
         readyToApply,
         updateMode,
+        updateType: updateMode === "hot" ? "hot" : "full",
+        requiresRestart: Boolean(hasUpdate && (updateMode !== "hot" || readyToApply)),
+        summary: hasUpdate ? digest.summary : "",
+        highlights: hasUpdate ? digest.highlights : [],
+        urgency: hasUpdate ? digest.urgency : "normal",
+        publishedAt: digest.publishedAt,
+        releaseUrl: digest.releaseUrl,
         expectedBytes,
         notes: best.notes || [],
         notesI18n: best.notesI18n || {},
+        rawBody: best.rawBody || "",
+        releaseTitle: best.releaseTitle || "",
         releasePage: best.releasePage,
         downloadUrl: best.downloadUrl,
         checksumsUrl: best.checksumsUrl || "",
@@ -1037,6 +1243,7 @@ class RuntimeManager extends EventEmitter {
         circuitReason: circuit.reason || "",
         checking: false,
         downloading: false,
+        verifying: false,
         retrying: false,
         checkedAt: new Date().toISOString(),
         error: "",
@@ -1050,6 +1257,7 @@ class RuntimeManager extends EventEmitter {
       ...this.updateInfo,
       ...(valid.length > 0 ? { hasUpdate: false, readyToApply: false, latestVersion: this.appVersion, stagedInstallerPath: "" } : {}),
       checking: false,
+      verifying: false,
       checkedAt: new Date().toISOString(),
       error: silent ? "" : `检查失败: ${lastErr || "网络不可达"}`,
     };
@@ -1262,9 +1470,13 @@ class RuntimeManager extends EventEmitter {
     if (!this.isBundled || this.mode === "dev") {
       return { mode: "skipped", reason: "dev_mode" };
     }
+    this.syncSettingsFromDiskIfChanged({ emit: false });
+    const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+    if (policy === "disabled" && !force) {
+      return { mode: "skipped", reason: "updates_disabled" };
+    }
     if (silent && !force) {
-      this.syncSettingsFromDiskIfChanged({ emit: false });
-      if (this.settings.autoUpdate === false) {
+      if (policy !== "auto_hot_notify_restart" || this.settings.autoUpdate === false) {
         return { mode: "skipped", reason: "auto_update_disabled" };
       }
       if (this.hasLocalCodeChanges()) {
@@ -1272,7 +1484,7 @@ class RuntimeManager extends EventEmitter {
       }
     }
     if (!this.updateInfo.hasUpdate || !this.updateInfo.latestVersion) {
-      await this.checkForUpdates({ silent });
+      await this.checkForUpdates({ silent, force });
     }
     if (!this.updateInfo.hasUpdate || this.updateInfo.killSwitch) {
       return { mode: "none" };
@@ -1287,7 +1499,7 @@ class RuntimeManager extends EventEmitter {
       }
     }
     try {
-      const prep = await this.downloadAndPrepareUpdate();
+      const prep = await this.downloadAndPrepareUpdate({ force });
       return { mode: "full", prep };
     } catch (err) {
       if (silent && !force && this.updateInfo.latestVersion) {
@@ -1301,12 +1513,17 @@ class RuntimeManager extends EventEmitter {
     }
   }
 
-  async downloadAndPrepareUpdate() {
-    if (this.updateInfo.downloading) {
-      throw new Error("更新包正在下载中，请稍候");
+  async downloadAndPrepareUpdate({ force = false } = {}) {
+    this.syncSettingsFromDiskIfChanged({ emit: false });
+    const policy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
+    if (policy === "disabled" && !force) {
+      throw new Error("当前更新策略已设为 disabled，已禁止下载更新包");
+    }
+    if (this.updateInfo.downloading || this.updateInfo.verifying) {
+      throw new Error("更新包正在下载或校验中，请稍候");
     }
     if (!this.updateInfo.downloadUrl) {
-      await this.checkForUpdates({ silent: false });
+      await this.checkForUpdates({ silent: false, force });
     }
     if (this.updateInfo.killSwitch) {
       throw new Error("远程更新通道已临时暂停（killSwitch）");
@@ -1388,6 +1605,14 @@ class RuntimeManager extends EventEmitter {
         knownTotal = await this.fetchContentLengthHead(rawUrl, 3500);
       }
       if (destSize > 0 && knownTotal > 0 && destSize === knownTotal) {
+        this.updateInfo = {
+          ...this.updateInfo,
+          downloading: false,
+          verifying: true,
+          retrying: false,
+          error: "",
+        };
+        this.emitState();
         const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
         const actualSha = await this.computeFileSha256(destPath);
         if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
@@ -1395,6 +1620,8 @@ class RuntimeManager extends EventEmitter {
           fs.rmSync(verifiedPath, { force: true });
           fs.rmSync(partPath, { force: true });
           fs.rmSync(metaPath, { force: true });
+          this.updateInfo = { ...this.updateInfo, verifying: false };
+          this.emitState();
           throw new Error("未能获取官方 SHA-256 校验摘要，已拒绝复用未校验安装包");
         }
         if (actualSha !== expectedSha) {
@@ -1402,6 +1629,8 @@ class RuntimeManager extends EventEmitter {
           fs.rmSync(verifiedPath, { force: true });
           fs.rmSync(partPath, { force: true });
           fs.rmSync(metaPath, { force: true });
+          this.updateInfo = { ...this.updateInfo, verifying: false };
+          this.emitState();
         } else {
           fs.rmSync(partPath, { force: true });
           fs.rmSync(metaPath, { force: true });
@@ -1427,6 +1656,7 @@ class RuntimeManager extends EventEmitter {
             stagedInstallerPath: destPath,
             verifiedSha256: actualSha,
             downloading: false,
+            verifying: false,
             retrying: false,
             downloadProgress: 100,
             downloadedBytes: destSize,
@@ -1693,6 +1923,18 @@ class RuntimeManager extends EventEmitter {
       fs.renameSync(partPath, destPath);
       fs.rmSync(metaPath, { force: true });
 
+      this.updateInfo = {
+        ...this.updateInfo,
+        downloading: false,
+        verifying: true,
+        retrying: false,
+        downloadProgress: 100,
+        downloadedBytes: finalSize,
+        totalBytes: finalSize,
+        error: "",
+      };
+      this.emitState();
+
       const actualSha = await this.computeFileSha256(destPath);
       const expectedSha = await this.resolveExpectedSha256(baseName, this.updateInfo);
       if (!expectedSha || !/^[0-9a-f]{64}$/i.test(expectedSha)) {
@@ -1729,6 +1971,7 @@ class RuntimeManager extends EventEmitter {
         stagedInstallerPath: destPath,
         verifiedSha256: actualSha,
         downloading: false,
+        verifying: false,
         retrying: false,
         downloadProgress: 100,
         downloadedBytes: finalSize,
@@ -1744,6 +1987,7 @@ class RuntimeManager extends EventEmitter {
         ...this.updateInfo,
         readyToApply: false,
         downloading: false,
+        verifying: false,
         retrying: false,
         error: `下载失败: ${msg}`,
       };
@@ -1926,6 +2170,8 @@ class RuntimeManager extends EventEmitter {
       frpPublicUrl: "",
       autoConnect: false,
       autoUpdate: true,
+      updatePolicy: DEFAULT_UPDATE_POLICY,
+      notifyAgentOnUpdate: true,
       autoScanDrives: true,
       autoInjectMesh: true,
       enabledSkillPacks: [],
@@ -2013,6 +2259,7 @@ class RuntimeManager extends EventEmitter {
           ? savedValidRoots
           : manualAllowedRoots;
 
+        const loadedPolicy = normalizeUpdatePolicy(saved.updatePolicy, saved.autoUpdate);
         return {
           ...defaults,
           ...saved,
@@ -2021,7 +2268,9 @@ class RuntimeManager extends EventEmitter {
           windowBounds: normalizeWindowBounds(saved.windowBounds),
           preferredLocalPort: normalizePreferredLocalPort(saved.preferredLocalPort),
           autoConnect: Boolean(saved.autoConnect),
-          autoUpdate: saved.autoUpdate !== false,
+          updatePolicy: loadedPolicy,
+          autoUpdate: isAutoUpdateEnabledForPolicy(loadedPolicy),
+          notifyAgentOnUpdate: saved.notifyAgentOnUpdate !== false,
           autoScanDrives,
           autoInjectMesh: saved.autoInjectMesh !== false,
           enabledSkillPacks: Array.isArray(saved.enabledSkillPacks)
@@ -2184,6 +2433,7 @@ class RuntimeManager extends EventEmitter {
     for (const boolKey of [
       "autoConnect",
       "autoUpdate",
+      "notifyAgentOnUpdate",
       "autoScanDrives",
       "autoInjectMesh",
       "launchAtStartup",
@@ -2199,6 +2449,14 @@ class RuntimeManager extends EventEmitter {
       if (has(boolKey)) {
         next[boolKey] = Boolean(diskObj[boolKey]);
       }
+    }
+    if (has("updatePolicy") || has("autoUpdate")) {
+      const syncedPolicy = normalizeUpdatePolicy(
+        has("updatePolicy") ? diskObj.updatePolicy : next.updatePolicy,
+        has("autoUpdate") ? diskObj.autoUpdate : next.autoUpdate
+      );
+      next.updatePolicy = syncedPolicy;
+      next.autoUpdate = isAutoUpdateEnabledForPolicy(syncedPolicy);
     }
     if (has("windowBounds")) {
       next.windowBounds = normalizeWindowBounds(diskObj.windowBounds);
@@ -2384,8 +2642,23 @@ class RuntimeManager extends EventEmitter {
     if (rest.preferredLocalPort !== undefined) {
       rest.preferredLocalPort = normalizePreferredLocalPort(rest.preferredLocalPort);
     }
+    if (rest.updatePolicy !== undefined || rest.policy !== undefined) {
+      const nextPolicy = normalizeUpdatePolicy(rest.updatePolicy ?? rest.policy);
+      rest.updatePolicy = nextPolicy;
+      rest.autoUpdate = isAutoUpdateEnabledForPolicy(nextPolicy);
+      delete rest.policy;
+    } else if (rest.autoUpdate !== undefined) {
+      const nextAuto = Boolean(rest.autoUpdate);
+      rest.autoUpdate = nextAuto;
+      rest.updatePolicy = nextAuto ? "auto_hot_notify_restart" : "notify_only";
+    }
+    if (rest.notifyAgentOnUpdate !== undefined) {
+      rest.notifyAgentOnUpdate = Boolean(rest.notifyAgentOnUpdate);
+    }
 
+    const prevPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const prevAutoUpdate = this.settings.autoUpdate !== false;
+    const prevNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
     this.settings = {
       ...this.settings,
       ...rest,
@@ -2394,10 +2667,17 @@ class RuntimeManager extends EventEmitter {
       allowedRoots: nextRoots,
     };
     this.writeSettingsAtomic(this.settings);
+    const nextPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
     const nextAutoUpdate = this.settings.autoUpdate !== false;
-    if (prevAutoUpdate !== nextAutoUpdate) {
+    const nextNotifyAgent = this.settings.notifyAgentOnUpdate !== false;
+    if (prevPolicy !== nextPolicy || prevAutoUpdate !== nextAutoUpdate || prevNotifyAgent !== nextNotifyAgent) {
       this.saveCachedUpdateState();
-      this.emit("auto-update-changed", nextAutoUpdate);
+      if (prevAutoUpdate !== nextAutoUpdate) {
+        this.emit("auto-update-changed", nextAutoUpdate);
+      }
+      if (prevPolicy !== nextPolicy) {
+        this.emit("update-policy-changed", nextPolicy);
+      }
     }
 
     if (
@@ -2768,6 +3048,14 @@ class RuntimeManager extends EventEmitter {
   }
 
   getSnapshot() {
+    const unified = buildUnifiedUpdateState({
+      raw: this.updateInfo,
+      currentVersion: this.appVersion,
+      uiLanguage: this.settings?.language || "auto",
+      settings: this.settings,
+      artifactDir: this.artifactDir,
+      dataDir: this.dataDir,
+    });
     return {
       platform: process.platform,
       arch: process.arch,
@@ -2789,8 +3077,15 @@ class RuntimeManager extends EventEmitter {
       permissions: { ...this.settings.permissions },
       allowedRoots: [...this.settings.allowedRoots],
       detectedDrives: this.detectSystemDrives(),
+      updateState: unified.state,
+      updatePolicy: unified.policy,
+      notifyAgentOnUpdate: unified.notifyAgentOnUpdate,
+      lastNotifiedVersion: unified.lastNotifiedVersion,
+      activeTaskCount: unified.activeTaskCount,
+      justUpdated: unified.justUpdated,
       updateInfo: {
         ...this.updateInfo,
+        ...unified.updateInfo,
         baseVersion: this.readBundledBaseVersion(),
         needsFullInstaller: Boolean(
           this.isBundled &&
@@ -2860,7 +3155,10 @@ class RuntimeManager extends EventEmitter {
         frpConfigured: isFrpConfigReady(this.settings),
         frpBinaryReady: Boolean(resolveFrpcBinary({ binDir: this.binDir, dataDir: this.dataDir })),
         autoConnect: Boolean(this.settings.autoConnect),
-        autoUpdate: this.settings.autoUpdate !== false,
+        autoUpdate: unified.autoUpdate,
+        updatePolicy: unified.policy,
+        notifyAgentOnUpdate: unified.notifyAgentOnUpdate,
+        lastNotifiedVersion: unified.lastNotifiedVersion,
         autoScanDrives: Boolean(this.settings.autoScanDrives),
         autoInjectMesh: this.settings.autoInjectMesh !== false,
         disabledSkills: Array.isArray(this.settings.disabledSkills) ? [...this.settings.disabledSkills] : [],
@@ -3445,27 +3743,47 @@ class RuntimeManager extends EventEmitter {
         ? rawAction
         : "status";
       const hasAutoUpdateArg = typeof msg.autoUpdate === "boolean";
+      const hasPolicyArg = typeof msg.policy === "string" && msg.policy.trim().length > 0;
+      const hasNotifyArg = typeof msg.notifyAgentOnUpdate === "boolean";
       const langPref = String(msg.uiLanguage || this.settings.language || "auto");
       const liveHotSwapSupported = Boolean(this.isBundled && this.mode !== "dev");
 
       let configured = false;
-      if (hasAutoUpdateArg) {
-        this.saveSettings({ autoUpdate: Boolean(msg.autoUpdate) });
+      if (hasAutoUpdateArg || hasPolicyArg || hasNotifyArg) {
+        const settingsPatch = {};
+        if (hasPolicyArg) {
+          settingsPatch.updatePolicy = normalizeUpdatePolicy(msg.policy);
+        } else if (hasAutoUpdateArg) {
+          settingsPatch.autoUpdate = Boolean(msg.autoUpdate);
+        }
+        if (hasNotifyArg) {
+          settingsPatch.notifyAgentOnUpdate = Boolean(msg.notifyAgentOnUpdate);
+        }
+        this.saveSettings(settingsPatch);
         configured = true;
         this.emitState();
       }
+
+      const currentPolicy = normalizeUpdatePolicy(this.settings.updatePolicy, this.settings.autoUpdate);
 
       if (action === "configure") {
         const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
         reply(true, {
           ok: true,
           configured: true,
+          state: upgradeInfo.state,
+          policy: upgradeInfo.policy,
           autoUpdate: upgradeInfo.autoUpdate,
+          notifyAgentOnUpdate: upgradeInfo.notifyAgentOnUpdate,
+          lastNotifiedVersion: upgradeInfo.lastNotifiedVersion,
+          activeTaskCount: upgradeInfo.activeTaskCount,
+          justUpdated: upgradeInfo.justUpdated,
           mode: "desktop-ipc",
           liveHotSwapSupported,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
-          message: `已持久化桌面自动更新策略：autoUpdate=${upgradeInfo.autoUpdate}。`,
+          message: `已持久化桌面更新策略：policy=${upgradeInfo.policy}, notifyAgentOnUpdate=${upgradeInfo.notifyAgentOnUpdate}。`,
         });
         return;
       }
@@ -3479,6 +3797,7 @@ class RuntimeManager extends EventEmitter {
           ...(configured ? { configured: true } : {}),
           ...upgradeInfo,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
         });
         return;
@@ -3496,9 +3815,13 @@ class RuntimeManager extends EventEmitter {
           tunnelPreserved,
           connectorUrlUnchanged: true,
           swapDelayMs: 200,
+          state: upgradeInfo.state,
+          policy: upgradeInfo.policy,
           autoUpdate: upgradeInfo.autoUpdate,
+          notifyAgentOnUpdate: upgradeInfo.notifyAgentOnUpdate,
           skillsRefreshed: true,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
           message: `正在原地平滑重载 MCP 后端子进程（端口 ${this.sessionPort || "local"} 与外层隧道保持不断连），200ms 后完成切换。`,
         });
@@ -3521,7 +3844,29 @@ class RuntimeManager extends EventEmitter {
         return;
       }
 
-      const info = await this.checkForUpdates({ silent: false });
+      if (currentPolicy === "disabled" && !msg.force) {
+        const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
+        const isApply = action === "apply";
+        reply(true, {
+          ok: !isApply,
+          updated: false,
+          blocked: true,
+          requiresForce: true,
+          reason: "updates_disabled",
+          mode: "desktop-ipc",
+          liveHotSwapSupported,
+          ...(configured ? { configured: true } : {}),
+          ...upgradeInfo,
+          mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
+          upgradeInfo,
+          message:
+            "当前更新策略为 disabled（已关闭自动检查、下载与提醒）。如需恢复请先切换 policy，或传入 force=true 强制执行。",
+        });
+        return;
+      }
+
+      const info = await this.checkForUpdates({ silent: false, force: Boolean(msg.force) });
       const upgradeInfo = this.buildUpgradeInfoSnapshot(langPref);
 
       if (action === "check") {
@@ -3532,6 +3877,7 @@ class RuntimeManager extends EventEmitter {
           ...(configured ? { configured: true } : {}),
           ...upgradeInfo,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
         });
         return;
@@ -3545,6 +3891,7 @@ class RuntimeManager extends EventEmitter {
           mode: "desktop-ipc",
           ...upgradeInfo,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
         });
         return;
@@ -3559,6 +3906,7 @@ class RuntimeManager extends EventEmitter {
           mode: "desktop-ipc",
           ...upgradeInfo,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
           message: "远端更新通道当前处于安全熔断状态（killSwitch），已阻止自动更新。",
         });
@@ -3576,6 +3924,7 @@ class RuntimeManager extends EventEmitter {
             mode: "desktop-ipc",
             ...upgradeInfo,
             mcpRuntime: msg.mcpRuntime || null,
+            updateInfo: upgradeInfo,
             upgradeInfo,
             message:
               "检测到磁盘 src/ 存在未重载的本地代码改动（reloadRequired=true）。为防止覆盖本地定制代码，已拦截覆盖升级；如需重载本地代码请调用 action='reload'，确需强制覆盖远端版本请传入 force=true。",
@@ -3592,6 +3941,7 @@ class RuntimeManager extends EventEmitter {
             mode: "desktop-ipc",
             ...upgradeInfo,
             mcpRuntime: msg.mcpRuntime || null,
+            updateInfo: upgradeInfo,
             upgradeInfo,
             message:
               "当前已禁用自动更新（autoUpdate=false）。为防止意外覆盖本地配置或改动，未直接执行升级；如确认要应用远端更新，请传入 force=true 调用 action='apply'。",
@@ -3609,6 +3959,7 @@ class RuntimeManager extends EventEmitter {
             mode: "desktop-ipc",
             ...upgradeInfo,
             mcpRuntime: msg.mcpRuntime || null,
+            updateInfo: upgradeInfo,
             upgradeInfo,
             message: `版本 v${info.latestVersion} 近期升级多次失败已触发退避熔断（${circuit.reason}）；如确需重试请传入 force=true。`,
           });
@@ -3618,7 +3969,7 @@ class RuntimeManager extends EventEmitter {
 
       let prep;
       try {
-        prep = await this.downloadAndPrepareUpdate();
+        prep = await this.downloadAndPrepareUpdate({ force: Boolean(msg.force) });
       } catch (dlErr) {
         reply(true, {
           ok: false,
@@ -3628,6 +3979,7 @@ class RuntimeManager extends EventEmitter {
           downloadUrl: info.downloadUrl,
           ...upgradeInfo,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: upgradeInfo,
           upgradeInfo,
           message: dlErr instanceof Error ? dlErr.message : String(dlErr),
         });
@@ -3638,6 +3990,32 @@ class RuntimeManager extends EventEmitter {
       const targetVersion = info.latestVersion;
       const tunnelWillReconnect = this.phase === "connected";
       const freshUpgrade = this.buildUpgradeInfoSnapshot(langPref);
+
+      if (!msg.force && freshUpgrade.activeTaskCount > 0) {
+        reply(true, {
+          ok: false,
+          updated: false,
+          downloaded: true,
+          readyToApply: true,
+          blocked: true,
+          deferred: true,
+          requiresForce: true,
+          reason: "active_agent_tasks_running",
+          activeTaskCount: freshUpgrade.activeTaskCount,
+          mode: "full-installer-deferred",
+          updateMode: "full",
+          previousVersion,
+          targetVersion,
+          installerPath: prep.installerPath,
+          sha256: prep.sha256 || "",
+          ...freshUpgrade,
+          mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: freshUpgrade,
+          upgradeInfo: freshUpgrade,
+          message: `v${targetVersion} 已校验就绪（state=ready_to_restart），但检测到 ${freshUpgrade.activeTaskCount} 个运行中的代理/后台任务，已延后重启以避免中断任务；可等待空闲自动生效或传入 force=true 确认重启。`,
+        });
+        return;
+      }
 
       if (this.listenerCount("request-full-apply") > 0) {
         reply(true, {
@@ -3653,6 +4031,7 @@ class RuntimeManager extends EventEmitter {
           tunnelWillReconnect,
           ...freshUpgrade,
           mcpRuntime: msg.mcpRuntime || null,
+          updateInfo: freshUpgrade,
           upgradeInfo: freshUpgrade,
           message: `已校验 v${targetVersion} 全量安装包（SHA-256 验证通过），将在 350ms 后启动静默替换并自动恢复连接。`,
         });
@@ -3680,6 +4059,7 @@ class RuntimeManager extends EventEmitter {
         sha256: prep.sha256 || "",
         ...freshUpgrade,
         mcpRuntime: msg.mcpRuntime || null,
+        updateInfo: freshUpgrade,
         upgradeInfo: freshUpgrade,
         message: `已下载并校验 v${targetVersion} 全量安装包（${prep.installerPath}）。`,
       });

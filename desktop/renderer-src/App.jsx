@@ -1887,7 +1887,10 @@ export default function App() {
 
   useEffect(() => {
     if (view !== "about" || !state) return;
-    if (state.settings.autoUpdate === false) return;
+    const effectivePolicy =
+      state.settings.updatePolicy ||
+      (state.settings.autoUpdate === false ? "notify_only" : "auto_hot_notify_restart");
+    if (effectivePolicy === "disabled" || state.settings.autoUpdate === false) return;
     if (state.updateInfo?.checking) return;
     const lastTs = state.updateInfo?.checkedAt ? Date.parse(state.updateInfo.checkedAt) : 0;
     if (!lastTs || Date.now() - lastTs > 60_000) {
@@ -2491,7 +2494,8 @@ export default function App() {
                 className={`relative z-10 ${ICON_CLS.md}`}
               />
               <span className="relative z-10 truncate">{dCopy.nav.about}</span>
-              {(state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
+              {(state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
+                (state.updateInfo?.hasUpdate || state.updateInfo?.needsFullInstaller) && (
                 <span
                   className="relative z-10 ml-auto size-2 shrink-0 rounded-full bg-[var(--hg-accent)]"
                   title={
@@ -4656,8 +4660,27 @@ export default function App() {
                                   : undefined
                               }
                             >
-                              v{state.updateInfo?.currentVersion || "0.2.5"} · {state.platform || "win32"} {state.arch || api?.arch || "x64"} · Apache-2.0
+                              v{state.updateInfo?.currentVersion || "0.2.6"} · {state.platform || "win32"} {state.arch || api?.arch || "x64"} · Apache-2.0
                             </span>
+                            {(() => {
+                              const st = state.updateInfo?.state || state.updateState || "idle";
+                              const stLabel = dCopy.about.stateLabels?.[st] || st;
+                              if (st === "idle") return null;
+                              return (
+                                <span
+                                  className={cn(
+                                    "rounded-[2px] border px-1.5 py-0.5 text-[12px] leading-none font-medium",
+                                    st === "error"
+                                      ? "border-destructive/50 bg-destructive/10 text-destructive"
+                                      : st === "disabled"
+                                      ? "border-border bg-muted/40 text-muted-foreground"
+                                      : "border-[var(--hg-accent)]/50 bg-[var(--hg-accent)]/12 text-foreground"
+                                  )}
+                                >
+                                  {stLabel}
+                                </span>
+                              );
+                            })()}
                             {state.updateInfo?.hasUpdate && (
                               <span className="hg-accent-chip rounded-[2px] px-1.5 py-0.5 text-[13px] leading-none font-semibold">
                                 {dCopy.about.newVersionPrefix}{state.updateInfo.latestVersion}
@@ -4692,23 +4715,46 @@ export default function App() {
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2">
-                        {state.updateInfo?.hasUpdate ||
-                        state.updateInfo?.needsFullInstaller ||
-                        state.updateInfo?.downloading ? (
+                        {(state.settings?.updatePolicy || "auto_hot_notify_restart") !== "disabled" &&
+                        (state.updateInfo?.hasUpdate ||
+                          state.updateInfo?.needsFullInstaller ||
+                          state.updateInfo?.downloading ||
+                          state.updateInfo?.verifying) ? (
                           <Button
                             type="button"
                             size="sm"
-                            disabled={Boolean(state.updateInfo?.downloading)}
+                            disabled={Boolean(state.updateInfo?.downloading || state.updateInfo?.verifying)}
                             className="hg-accent-chip w-[128px] border border-foreground/15 px-2 font-semibold hover:opacity-90"
                             onClick={async () => {
                               try {
+                                const activeCount = Number(
+                                  state.updateInfo?.activeTaskCount ?? state.activeTaskCount ?? 0
+                                );
+                                let confirmedForce = false;
+                                if (activeCount > 0) {
+                                  const ok = window.confirm(
+                                    dCopy.about.activeTasksConfirm.replace("{n}", String(activeCount))
+                                  );
+                                  if (!ok) return;
+                                  confirmedForce = true;
+                                }
                                 const res = await api.invoke("installUpdate", {
+                                  force: confirmedForce,
+                                  confirmed: confirmedForce,
                                   forceFull: Boolean(
                                     !state.updateInfo?.hasUpdate &&
                                       state.updateInfo?.needsFullInstaller
                                   ),
                                 });
-                                if (res?.inPlace) {
+                                if (res?.deferred) {
+                                  pushToast(
+                                    dCopy.about.activeTasksWarning.replace(
+                                      "{n}",
+                                      String(res.activeTaskCount || activeCount)
+                                    ),
+                                    true
+                                  );
+                                } else if (res?.inPlace) {
                                   pushToast(dCopy.about.inPlaceUpdatedToast.replace("{ver}", res.version));
                                 } else if (res?.hotApplied) {
                                   pushToast(dCopy.about.restartingToast);
@@ -4726,13 +4772,15 @@ export default function App() {
                               }
                             }}
                           >
-                            {state.updateInfo?.downloading ? (
+                            {state.updateInfo?.downloading || state.updateInfo?.verifying ? (
                               <RefreshCw size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={`${ICON_CLS.sm} animate-spin`} />
                             ) : (
                               <Download size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
                             )}
                             <span>
-                              {state.updateInfo?.downloading
+                              {state.updateInfo?.verifying
+                                ? dCopy.about.stateLabels?.verifying || "Verifying"
+                                : state.updateInfo?.downloading
                                 ? state.updateInfo.retrying
                                   ? `${dCopy.about.retryingPrefix}${state.updateInfo.downloadProgress || 0}%...`
                                   : `${dCopy.about.downloadingPrefix}${state.updateInfo.downloadProgress || 0}%`
@@ -4749,7 +4797,10 @@ export default function App() {
                             variant="outline"
                             size="sm"
                             className="w-[128px] px-2"
-                            disabled={Boolean(state.updateInfo?.checking)}
+                            disabled={
+                              Boolean(state.updateInfo?.checking) ||
+                              (state.settings?.updatePolicy || "auto_hot_notify_restart") === "disabled"
+                            }
                             onClick={async () => {
                               const info = await api.invoke("checkUpdates");
                               if (info?.error) {
@@ -4802,26 +4853,74 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-col divide-y divide-border border-t border-border px-5">
+                      <div className="flex min-h-12 items-center justify-between gap-3 py-2">
+                        <div className="flex min-w-0 flex-col">
+                          <span className="text-[14px] text-foreground">{dCopy.about.policyLabel}</span>
+                          <span className="truncate text-[12.5px] text-muted-foreground">
+                            {(() => {
+                              const p =
+                                state.settings.updatePolicy ||
+                                (state.settings.autoUpdate === false ? "notify_only" : "auto_hot_notify_restart");
+                              if (p === "disabled") return dCopy.about.policyDisabledDesc;
+                              if (p === "notify_only") return dCopy.about.policyNotifyOnlyDesc;
+                              return dCopy.about.policyAutoDesc;
+                            })()}
+                          </span>
+                        </div>
+                        <div className="inline-grid h-8 shrink-0 grid-flow-col auto-cols-[86px] items-center rounded-[2px] border border-border bg-muted/40 p-0.5">
+                          {[
+                            { id: "auto_hot_notify_restart", label: dCopy.about.policyAuto },
+                            { id: "notify_only", label: dCopy.about.policyNotifyOnly },
+                            { id: "disabled", label: dCopy.about.policyDisabled },
+                          ].map((opt) => {
+                            const activePolicy =
+                              state.settings.updatePolicy ||
+                              (state.settings.autoUpdate === false ? "notify_only" : "auto_hot_notify_restart");
+                            return (
+                              <Button
+                                key={opt.id}
+                                type="button"
+                                variant={activePolicy === opt.id ? "default" : "ghost"}
+                                size="xs"
+                                className="h-full w-full px-1.5"
+                                onClick={() => {
+                                  void updateSetting({ updatePolicy: opt.id });
+                                  pushToast(dCopy.about.policyUpdatedToast.replace("{policy}", opt.label));
+                                }}
+                              >
+                                {opt.label}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      </div>
                       <div className="flex h-11 items-center justify-between">
-                        <span className="text-[14px] text-foreground">{dCopy.about.autoUpdateLabel}</span>
+                        <span className="text-[14px] text-foreground">{dCopy.about.notifyAgentLabel}</span>
                         <Switch
-                          checked={state.settings.autoUpdate !== false}
+                          disabled={
+                            (state.settings.updatePolicy || "auto_hot_notify_restart") === "disabled"
+                          }
+                          checked={state.settings.notifyAgentOnUpdate !== false}
                           onCheckedChange={(checked) => {
-                            void updateSetting({ autoUpdate: checked });
-                            pushToast(checked ? dCopy.about.autoUpdateOnToast : dCopy.about.autoUpdateOffToast);
+                            void updateSetting({ notifyAgentOnUpdate: checked });
+                            pushToast(checked ? dCopy.about.notifyAgentOnToast : dCopy.about.notifyAgentOffToast);
                           }}
                         />
                       </div>
-                      {state.updateInfo?.downloading && (
+                      {(state.updateInfo?.downloading || state.updateInfo?.verifying) && (
                         <div className="flex flex-col gap-2 py-3">
                           <div className="flex items-center justify-between gap-3 text-[13px]">
                             <span className="font-mono text-foreground">
-                              {state.updateInfo.retrying
+                              {state.updateInfo.verifying
+                                ? dCopy.about.verifyingStatus
+                                : state.updateInfo.retrying
                                 ? dCopy.about.retryingStatus
                                 : dCopy.about.downloadingStatus}
                             </span>
                             <span className="font-mono text-muted-foreground tabular-nums">
-                              {Number(state.updateInfo.totalBytes) > 0
+                              {state.updateInfo.verifying
+                                ? "100%"
+                                : Number(state.updateInfo.totalBytes) > 0
                                 ? `${state.updateInfo.downloadProgress || 0}% (${formatUpdateMbValue(
                                     state.updateInfo.downloadedBytes
                                   )} / ${formatUpdateMbValue(state.updateInfo.totalBytes)} MB)`
@@ -4832,10 +4931,42 @@ export default function App() {
                             <div
                               className="h-full bg-[var(--hg-accent)] transition-[width] duration-150"
                               style={{
-                                width: `${Math.max(0, Math.min(100, Number(state.updateInfo.downloadProgress) || 0))}%`,
+                                width: `${
+                                  state.updateInfo.verifying
+                                    ? 100
+                                    : Math.max(0, Math.min(100, Number(state.updateInfo.downloadProgress) || 0))
+                                }%`,
                               }}
                             />
                           </div>
+                        </div>
+                      )}
+                      {state.updateInfo?.state === "ready_to_restart" &&
+                        Number(state.updateInfo?.activeTaskCount || state.activeTaskCount || 0) > 0 && (
+                          <div className="py-3">
+                            <div className="border-l-2 border-[#dfb053] pl-3 text-[13.5px] leading-relaxed text-foreground">
+                              {dCopy.about.activeTasksWarning.replace(
+                                "{n}",
+                                String(state.updateInfo?.activeTaskCount || state.activeTaskCount)
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      {(state.updateInfo?.justUpdated || state.justUpdated) && (
+                        <div className="py-3">
+                          {(() => {
+                            const receipt = state.updateInfo?.justUpdated || state.justUpdated;
+                            return (
+                              <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                                <div className="mb-1 font-mono text-[13px] font-semibold text-foreground">
+                                  {dCopy.about.justUpdatedTitle.replace("{ver}", receipt.version)}
+                                </div>
+                                {receipt.summary && <div>{receipt.summary}</div>}
+                                {Array.isArray(receipt.highlights) &&
+                                  receipt.highlights.map((item, idx) => <div key={idx}>- {item}</div>)}
+                              </div>
+                            );
+                          })()}
                         </div>
                       )}
                       {state.updateInfo?.needsFullInstaller && (
@@ -4846,17 +4977,21 @@ export default function App() {
                         </div>
                       )}
                       {state.updateInfo?.hasUpdate && localizedNotes.length > 0 && (
-                        <div className="py-3">
-                          <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
-                            <div className="mb-1 font-mono text-[13px] text-foreground/85">
-                              v{state.updateInfo.latestVersion}
+                          <div className="py-3">
+                            <div className="border-l-2 border-[var(--hg-accent)] pl-3 text-[13.5px] leading-relaxed text-muted-foreground">
+                              <div className="mb-1 font-mono text-[13px] text-foreground/85">
+                                v{state.updateInfo.latestVersion}
+                                {state.updateInfo.summary ? ` · ${state.updateInfo.summary}` : ""}
+                              </div>
+                              {(state.updateInfo?.highlights?.length > 0
+                                ? state.updateInfo.highlights
+                                : localizedNotes.slice(0, 3)
+                              ).map((line, i) => (
+                                <div key={i}>- {line}</div>
+                              ))}
                             </div>
-                            {localizedNotes.map((line, i) => (
-                              <div key={i}>- {line}</div>
-                            ))}
                           </div>
-                        </div>
-                      )}
+                        )}
                     </div>
                   </div>
 

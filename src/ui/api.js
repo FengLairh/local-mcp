@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
 import { sendJson } from "../core/protocol.js";
+import { getUnifiedUpdateStatus } from "../core/updater-client.js";
 import { getUiCopy } from "./copy.js";
 import { renderQrSvg } from "./qr.js";
 import { createSessionController } from "./sessions.js";
@@ -492,6 +493,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
 
     if (req.method === "GET" && pathname === "/api/ui/bootstrap") {
       const listing = sessionCtl.listSessions(buildSessionListQuery(url.searchParams));
+      const updateStatus = getUnifiedUpdateStatus({ config, agentHub });
       sendJson(
         res,
         200,
@@ -504,6 +506,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
           isLoopback: auth.isDirectLoopback(req),
           allowedRoots: config.state.allowedRoots,
           capabilities: config.getCapabilities(),
+          updateStatus,
           engines: listing.engines,
           modelsByEngine: sessionCtl.getModelsCatalogSync(),
           projects: listing.projects || [],
@@ -516,6 +519,12 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
         },
         SECURITY_HEADERS
       );
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/update-status") {
+      const updateStatus = getUnifiedUpdateStatus({ config, agentHub });
+      sendJson(res, 200, { ok: true, ...updateStatus }, SECURITY_HEADERS);
       return true;
     }
 
