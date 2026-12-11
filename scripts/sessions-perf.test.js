@@ -977,3 +977,354 @@ test("quota overview returns real Codex/other-engine telemetry and model/effort 
   assert.equal(pushed[0].model, "gpt-5.3-codex");
   assert.equal(pushed[0].effort, "high");
 });
+
+test("quota overview supports ZCode and OpenCode official quota, mixed/third-party provider lists, unauthenticated state, timeouts, and secret redaction", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { createRuntimeConfig } = await import("../src/core/config.js");
+  const { createSessionController } = await import("../src/ui/sessions.js");
+
+  const secretOfficialZCode = "zhipu-secret-official-998877665544";
+  const secretOpenCodeGo = "ocg-secret-official-112233445566";
+  const secretOpenRouter = "sk-or-v1-secret-openrouter-778899";
+  const secretDeepSeek = "sk-deepseek-secret-44556677";
+  const secretRelay = "sk-relay-secret-33445566";
+  const secretBigModelThirdParty = "zhipu-thirdparty-secret-55667788";
+
+  // Case 1: ZCode official logged in with live quota + third-party + local db.sqlite usage;
+  //         OpenCode official logged in (no quota API) + third-party BigModel & custom relay
+  {
+    const home = await realpath(await temporary(t));
+    const repo = path.join(home, "repo");
+    await mkdir(repo, { recursive: true });
+    await mkdir(path.join(home, ".zcode", "v2"), { recursive: true });
+    await mkdir(path.join(home, ".zcode", "cli", "db"), { recursive: true });
+    await mkdir(path.join(home, ".config", "opencode"), { recursive: true });
+    await mkdir(path.join(home, ".local", "share", "opencode"), { recursive: true });
+
+    await writeFile(
+      path.join(home, ".zcode", "v2", "config.json"),
+      JSON.stringify({
+        provider: {
+          "builtin:bigmodel-coding-plan": {
+            name: "BigModel - Coding Plan",
+            enabled: true,
+            options: { apiKey: secretOfficialZCode, baseURL: "https://open.bigmodel.cn/api/anthropic" },
+            models: { "GLM-5.3": {}, "GLM-5.3-Flash": {} },
+          },
+          "builtin:bigmodel-start-plan": {
+            name: "BigModel Start",
+            enabled: false,
+            options: { apiKey: "disabled-key", baseURL: "https://zcode.z.ai/api/v1/zcode-plan/anthropic" },
+          },
+        },
+      }),
+      "utf8"
+    );
+    await writeFile(
+      path.join(home, ".zcode", "v2", "provider_config.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: "opencode-go-chat",
+                providerName: "OpenCode Go (Chat)",
+                enabled: true,
+                config: {
+                  access: { type: "api-key", apiKey: secretRelay },
+                  api: { type: "openai-chat-completions", baseUrl: "https://opencode.ai/zen/go/v1" },
+                  modelOrder: ["glm-5.3-flash", "deepseek-v4.1-flash"],
+                },
+              },
+              {
+                providerId: "openrouter-custom",
+                providerName: "OpenRouter",
+                enabled: true,
+                config: {
+                  access: { type: "api-key", apiKey: secretOpenRouter },
+                  api: { type: "anthropic-messages", baseUrl: "https://openrouter.ai/api" },
+                  modelOrder: ["claude-sonnet-4"],
+                },
+              },
+            ],
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    const zdb = new DatabaseSync(path.join(home, ".zcode", "cli", "db", "db.sqlite"));
+    zdb.exec(`
+      CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER, time_deleted INTEGER, last_outcome TEXT);
+      CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
+      CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
+      CREATE TABLE model_usage (id TEXT PRIMARY KEY, provider_id TEXT, model_id TEXT, status TEXT, started_at INTEGER, input_tokens INTEGER, output_tokens INTEGER, computed_total_tokens INTEGER);
+    `);
+    const nowMs = Date.now();
+    zdb.prepare("INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, last_outcome) VALUES (?, 'p1', 's1', ?, 'ZCode Task', '1', ?, ?, 'done')").run("z1", repo, nowMs, nowMs);
+    zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)").run("u1", "account:bigmodel-individual-coding-plan", "GLM-5.3", nowMs, 12000, 800, 12800);
+    zdb.prepare("INSERT INTO model_usage (id, provider_id, model_id, status, started_at, input_tokens, output_tokens, computed_total_tokens) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)").run("u2", "opencode-go-chat", "glm-5.3-flash", nowMs - 1000, 5000, 500, 5500);
+    zdb.close();
+
+    await writeFile(
+      path.join(home, ".local", "share", "opencode", "auth.json"),
+      JSON.stringify({ "opencode-go": { type: "api", key: secretOpenCodeGo } }),
+      "utf8"
+    );
+    await writeFile(
+      path.join(home, ".config", "opencode", "opencode.json"),
+      JSON.stringify({
+        model: "zhipuai-coding-plan/glm-4.6",
+        provider: {
+          "zhipuai-coding-plan": { options: { apiKey: secretBigModelThirdParty } },
+          "custom-relay": { options: { baseURL: "https://relay.example.com/v1", apiKey: secretRelay }, models: { "gpt-x": {} } },
+        },
+      }),
+      "utf8"
+    );
+
+    const mockFetch = async (url, opts) => {
+      if (url === "https://open.bigmodel.cn/api/monitor/usage/quota/limit") {
+        const auth = opts?.headers?.Authorization;
+        if (auth === secretOfficialZCode) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              code: 200,
+              success: true,
+              data: {
+                level: "lite",
+                limits: [
+                  { type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 12 },
+                  { type: "TOKENS_LIMIT", unit: 6, number: 1, percentage: 68, nextResetTime: nowMs + 86400_000 },
+                  { type: "TIME_LIMIT", unit: 5, number: 1, usage: 100, currentValue: 5, remaining: 95, percentage: 5 },
+                ],
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 200,
+            success: true,
+            data: { level: "pro", limits: [{ type: "TOKENS_LIMIT", unit: 3, number: 5, percentage: 25 }] },
+          }),
+        };
+      }
+      if (url === "https://open.bigmodel.cn/api/biz/subscription/list") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ code: 200, data: [{ productName: "GLM Coding Lite", status: "VALID" }] }),
+        };
+      }
+      if (url === "https://openrouter.ai/api/v1/key") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ data: { limit: 20, limit_remaining: 15.5, limit_reset: "monthly", usage: 4.5 } }),
+        };
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    };
+
+    const fakeHub = {
+      events: { on() {}, off() {} },
+      probeEngines: () => [
+        { engine: "zcode", installed: true, available: true },
+        { engine: "opencode", installed: true, available: true },
+      ],
+      providers: new Map(),
+      store: { listRegistered: () => [], listTasks: () => [], baseDir: path.join(home, "hub") },
+    };
+    const cfg = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
+    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: null, env: {}, fetchFn: mockFetch });
+    t.after(() => ctl.close());
+
+    const quota = await ctl.getQuotaOverview({ refresh: true });
+    const serialized = JSON.stringify(quota);
+    for (const secret of [secretOfficialZCode, secretOpenCodeGo, secretOpenRouter, secretRelay, secretBigModelThirdParty]) {
+      assert.equal(serialized.includes(secret), false, "Plaintext secret must never appear in quota payload");
+    }
+
+    const zq = quota.engines.find((e) => e.engine === "zcode");
+    assert.equal(zq?.quotaSupported, true);
+    assert.equal(zq?.quotaStatus, "ok");
+    assert.equal(zq?.planType, "GLM Coding Lite");
+    assert.equal(zq?.buckets?.length, 3);
+    assert.equal(zq?.buckets?.[0]?.remainingPercent, 88);
+    assert.equal(zq?.buckets?.[1]?.remainingPercent, 32);
+    assert.equal(zq?.usageSummary?.totalTokensObserved, 18300);
+    assert.equal(zq?.providers?.find((p) => p.id === "opencode-go-chat")?.observedUsage?.totalTokens, 5500);
+    assert.equal(zq?.providers?.find((p) => p.id === "openrouter-custom")?.quotaText, "$15.50 / $20");
+
+    const oq = quota.engines.find((e) => e.engine === "opencode");
+    assert.equal(oq?.quotaSupported, false);
+    assert.equal(oq?.quotaStatus, "logged_in_unexposed");
+    assert.equal(oq?.officialAuth?.loggedIn, true);
+    assert.equal(oq?.officialAuth?.provider, "OpenCode Go");
+    assert.equal(oq?.providers?.[0]?.sourceType, "official");
+    const bmThird = oq?.providers?.find((p) => p.id === "zhipuai-coding-plan");
+    assert.equal(bmThird?.sourceType, "third_party");
+    assert.equal(bmThird?.isDefault, true);
+    assert.equal(bmThird?.quotaStatus, "ok");
+    assert.equal(bmThird?.buckets?.[0]?.remainingPercent, 75);
+    const customThird = oq?.providers?.find((p) => p.id === "custom-relay");
+    assert.equal(customThird?.quotaStatus, "not_exposed");
+    assert.equal(customThird?.host, "relay.example.com");
+  }
+
+  // Case 2: Official unauthenticated + multiple third-party providers + timeout/auth failure graceful degradation
+  {
+    const home = await realpath(await temporary(t));
+    const repo = path.join(home, "repo");
+    await mkdir(repo, { recursive: true });
+    await mkdir(path.join(home, ".zcode", "v2"), { recursive: true });
+    await mkdir(path.join(home, ".config", "opencode"), { recursive: true });
+
+    await writeFile(
+      path.join(home, ".zcode", "v2", "provider_config.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        config: {
+          providerConfigRules: {
+            providerRules: [
+              {
+                providerId: "deepseek-timeout",
+                providerName: "DeepSeek",
+                enabled: true,
+                config: {
+                  access: { type: "api-key", apiKey: secretDeepSeek },
+                  api: { type: "openai-chat-completions", baseUrl: "https://api.deepseek.com" },
+                  modelOrder: ["deepseek-chat"],
+                },
+              },
+              {
+                providerId: "inferera-relay",
+                providerName: "Inferera",
+                enabled: true,
+                config: {
+                  access: { type: "api-key", apiKey: secretRelay },
+                  api: { type: "openai-chat-completions", baseUrl: "https://api.inferera.com/v1" },
+                  modelOrder: ["claude-sonnet-4"],
+                },
+              },
+            ],
+          },
+        },
+      }),
+      "utf8"
+    );
+
+    // JSONC config for OpenCode with comments and trailing commas + DeepSeek success + OpenRouter 401
+    await writeFile(
+      path.join(home, ".config", "opencode", "opencode.jsonc"),
+      `{
+        // default model
+        "model": "deepseek/deepseek-chat",
+        "provider": {
+          "deepseek": { "options": { "apiKey": "${secretDeepSeek}" } },
+          "openrouter": { "options": { "apiKey": "${secretOpenRouter}" } },
+        },
+      }`,
+      "utf8"
+    );
+
+    const mockFetch = async (url, opts) => {
+      if (url === "https://api.deepseek.com/user/balance") {
+        // Abort / timeout for zcode test or return ok? Let's differentiate by checking if signal aborts or test 401 vs ok
+        if (opts?.headers?.Authorization?.includes(secretDeepSeek)) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              is_available: true,
+              balance_infos: [{ currency: "CNY", total_balance: "110.50" }],
+            }),
+          };
+        }
+      }
+      if (url === "https://openrouter.ai/api/v1/key") {
+        return { ok: false, status: 401, json: async () => ({ error: `invalid ${secretOpenRouter}` }) };
+      }
+      throw new Error("unexpected");
+    };
+
+    // Also verify timeout handling directly via collectZCodeQuota with slow fetch
+    const { collectZCodeQuota } = await import("../src/ui/engine-quota.js");
+    const timedOutZCode = await collectZCodeQuota({
+      homeDir: home,
+      env: {},
+      timeoutMs: 40,
+      fetchFn: () => new Promise(() => {}),
+    });
+    assert.equal(timedOutZCode.quotaStatus, "third_party_only");
+    assert.equal(timedOutZCode.providers.length, 2);
+    assert.equal(timedOutZCode.providers[0].quotaStatus, "error");
+    assert.equal(timedOutZCode.providers[0].errorCode, "timeout");
+    assert.equal(timedOutZCode.providers[1].quotaStatus, "not_exposed");
+
+    const fakeHub = {
+      events: { on() {}, off() {} },
+      probeEngines: () => [
+        { engine: "zcode", installed: true, available: true },
+        { engine: "opencode", installed: true, available: true },
+      ],
+      providers: new Map(),
+      store: { listRegistered: () => [], listTasks: () => [], baseDir: path.join(home, "hub") },
+    };
+    const cfg = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
+    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: null, env: {}, fetchFn: mockFetch });
+    t.after(() => ctl.close());
+
+    const quota = await ctl.getQuotaOverview({ refresh: true });
+    const serialized = JSON.stringify(quota);
+    assert.equal(serialized.includes(secretDeepSeek), false);
+    assert.equal(serialized.includes(secretOpenRouter), false);
+    assert.equal(serialized.includes(secretRelay), false);
+
+    const zq = quota.engines.find((e) => e.engine === "zcode");
+    assert.equal(zq?.quotaStatus, "third_party_only");
+    assert.equal(zq?.officialAuth?.loggedIn, false);
+    assert.equal(zq?.providers?.length, 2);
+    assert.equal(zq?.providers?.[0]?.quotaText, "¥110.50");
+
+    const oq = quota.engines.find((e) => e.engine === "opencode");
+    assert.equal(oq?.quotaStatus, "third_party_only");
+    assert.equal(oq?.providers?.length, 2);
+    assert.equal(oq?.providers?.find((p) => p.id === "deepseek")?.quotaText, "¥110.50");
+    assert.equal(oq?.providers?.find((p) => p.id === "openrouter")?.errorCode, "auth_failed");
+    assert.equal(oq?.providers?.find((p) => p.id === "openrouter")?.httpStatus, 401);
+  }
+
+  // Case 3: Completely unauthenticated ZCode & OpenCode
+  {
+    const home = await realpath(await temporary(t));
+    const repo = path.join(home, "repo");
+    await mkdir(repo, { recursive: true });
+    const fakeHub = {
+      events: { on() {}, off() {} },
+      probeEngines: () => [
+        { engine: "zcode", installed: true, available: false },
+        { engine: "opencode", installed: true, available: false },
+      ],
+      providers: new Map(),
+      store: { listRegistered: () => [], listTasks: () => [], baseDir: path.join(home, "hub") },
+    };
+    const cfg = createRuntimeConfig({ cwd: repo, env: { ALLOW_AGENTS: "1", ALLOWED_ROOTS: home } });
+    const ctl = createSessionController({ config: cfg, agentHub: fakeHub, homeDir: home, dbPath: null, env: {} });
+    t.after(() => ctl.close());
+
+    const quota = await ctl.getQuotaOverview({ refresh: true });
+    const zq = quota.engines.find((e) => e.engine === "zcode");
+    const oq = quota.engines.find((e) => e.engine === "opencode");
+    assert.equal(zq?.quotaStatus, "unauthenticated");
+    assert.equal(zq?.providers?.length, 0);
+    assert.equal(oq?.quotaStatus, "unauthenticated");
+    assert.equal(oq?.providers?.length, 0);
+  }
+});

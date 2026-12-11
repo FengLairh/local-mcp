@@ -3798,6 +3798,76 @@ function renderQuotaBucketBar(label, remainingFraction, resetRaw) {
   `;
 }
 
+function renderQuotaProviderRow(p, s) {
+  const isOfficial = p.sourceType === "official";
+  const sourceLabel = isOfficial ? s.quotaSourceOfficial || "Official" : s.quotaSourceThirdParty || "3rd-Party";
+  const statusLive = p.quotaStatus === "ok" && Boolean(p.quotaText);
+  const statusErr = p.quotaStatus === "error";
+  const hasBuckets = Array.isArray(p.buckets) && p.buckets.length > 0;
+  let statusText = "";
+  if (statusLive) {
+    statusText = hasBuckets ? p.planType || "LIVE" : p.quotaText;
+  } else if (statusErr) {
+    if (p.errorCode === "timeout") {
+      statusText = s.quotaProviderProbeTimeout || "Timeout";
+    } else if (p.errorCode === "auth_failed" && p.httpStatus) {
+      statusText = (s.quotaProviderProbeAuthErr || "Auth failed ({status})").replace("{status}", String(p.httpStatus));
+    } else {
+      statusText = s.quotaProviderProbeErr || "Probe failed";
+    }
+  } else {
+    statusText = isOfficial
+      ? s.quotaProviderSignedInNoQuota || "Signed in · Quota not exposed"
+      : s.quotaProviderConfiguredNoQuota || "Configured · Quota not exposed";
+  }
+
+  const models = Array.isArray(p.models) ? p.models : [];
+  const visibleModels = models.slice(0, 3);
+  const extraCount = Math.max(0, (Number(p.modelCount) || models.length) - visibleModels.length);
+  const modelsSummary =
+    visibleModels.length > 0
+      ? `${s.quotaModelsPrefix || "Models"}: ${visibleModels.join(", ")}${extraCount > 0 ? ` (+${extraCount})` : ""}`
+      : "";
+
+  const obsParts = [];
+  if (p.observedUsage?.totalTokens > 0) {
+    obsParts.push(formatTokensCompact(p.observedUsage.totalTokens));
+  }
+  if (p.observedUsage?.calls > 0) {
+    obsParts.push(`${p.observedUsage.calls} ${s.quotaObservedCalls || "calls"}`);
+  }
+  const obsSummary = obsParts.length > 0 ? `${s.quotaCumulative || "Observed"} ${obsParts.join(" · ")}` : "";
+
+  const metaParts = [p.host || "", modelsSummary, obsSummary].filter(Boolean);
+  const providerBuckets =
+    Array.isArray(p.buckets) && p.buckets.length > 0
+      ? `<div class="quota-provider-buckets">${p.buckets
+          .map((b) =>
+            renderQuotaBucketBar(
+              b.window || b.label || b.name || b.id || "window",
+              resolveQuotaBucketFraction(b),
+              b.resetAt || b.resetTime
+            )
+          )
+          .join("")}</div>`
+      : "";
+
+  return `
+    <div class="quota-provider-item">
+      <div class="quota-provider-head">
+        <div class="quota-provider-title">
+          <span class="quota-source-pill ${isOfficial ? "is-official" : "is-third-party"}">${esc(sourceLabel)}</span>
+          <span class="quota-provider-name" title="${esc(p.name || p.id)}">${esc(p.name || p.id)}</span>
+          ${p.isDefault ? `<span class="quota-default-pill">${esc(s.quotaDefaultTag || "Default")}</span>` : ""}
+        </div>
+        <span class="quota-provider-status${statusLive ? " is-live" : statusErr ? " is-err" : ""}">${esc(statusText)}</span>
+      </div>
+      ${metaParts.length > 0 ? `<div class="quota-provider-meta" title="${esc(metaParts.join(" · "))}">${esc(metaParts.join(" · "))}</div>` : ""}
+      ${providerBuckets}
+    </div>
+  `;
+}
+
 function renderQuotaModalMarkup() {
   const s = UI_COPY.session;
   let contentHtml = "";
@@ -3812,13 +3882,32 @@ function renderQuotaModalMarkup() {
         const u = item.usageSummary || {};
         const hasQuota = Boolean(item.quotaSupported);
         const liveOk = hasQuota && item.quotaStatus === "ok";
-        const badgeText = liveOk
-          ? "LIVE"
-          : hasQuota
-          ? s.quotaUnavailable || "Unavailable"
-          : s.quotaNotExposed || "Global quota not exposed";
+        const allProviders = Array.isArray(item.providers) ? item.providers : [];
+        const thirdPartyProviders = allProviders.filter((p) => p.sourceType === "third_party");
+
+        let badgeClass = "";
+        let badgeText = s.quotaNotExposed || "Global quota not exposed";
+        if (liveOk) {
+          badgeClass = " is-live";
+          badgeText = "LIVE";
+        } else if (item.quotaStatus === "logged_in_unexposed") {
+          badgeClass = " is-auth";
+          badgeText = s.quotaLoggedInUnexposed || "Signed in · No quota API";
+        } else if (item.quotaStatus === "third_party_only") {
+          badgeClass = " is-third-party";
+          badgeText = (s.quotaThirdPartyBadge || "3rd-Party ({count})").replace(
+            "{count}",
+            String(thirdPartyProviders.length || allProviders.length)
+          );
+        } else if (item.quotaStatus === "unauthenticated") {
+          badgeClass = " is-unauth";
+          badgeText = s.quotaUnauthenticated || "Not signed in";
+        } else if (hasQuota) {
+          badgeText = s.quotaUnavailable || "Unavailable";
+        }
 
         let quotaBody = "";
+        const hasOfficialBuckets = Array.isArray(item.buckets) && item.buckets.length > 0;
         if (item.engine === "antigravity" && Array.isArray(item.groups) && item.groups.length > 0) {
           quotaBody = item.groups
             .map((grp) => {
@@ -3836,7 +3925,7 @@ function renderQuotaModalMarkup() {
               return `${grpTitle ? `<div class="quota-group-label">${esc(grpTitle)}</div>` : ""}${bars}`;
             })
             .join("");
-        } else if (item.engine === "codex" && Array.isArray(item.buckets) && item.buckets.length > 0) {
+        } else if (hasOfficialBuckets) {
           const metaLine = [
             item.planType ? `${s.quotaPlan || "Plan"}: ${item.planType}` : "",
             item.credits?.balance !== undefined && item.credits?.balance !== null
@@ -3857,9 +3946,38 @@ function renderQuotaModalMarkup() {
               )
               .join("")}
           `;
+        } else if (item.quotaStatus === "unauthenticated") {
+          quotaBody = `<div class="field-hint">${esc(
+            s.quotaUnauthenticatedHint || "No official account or third-party providers configured"
+          )}</div>`;
+        } else if (item.quotaStatus === "logged_in_unexposed") {
+          const provName = item.officialAuth?.provider || engineLabel(item.engine);
+          quotaBody = `<div class="field-hint">${esc(
+            (s.quotaLoggedInUnexposedHint || "{provider} is signed in; official global quota API is not exposed").replace(
+              "{provider}",
+              provName
+            )
+          )}</div>`;
         } else if (item.error) {
           quotaBody = `<div class="field-hint">${esc(item.error)}</div>`;
         }
+
+        const displayProviders = hasOfficialBuckets ? thirdPartyProviders : allProviders;
+        const providersHtml =
+          displayProviders.length > 0
+            ? `
+              <div class="quota-provider-section">
+                ${
+                  hasOfficialBuckets
+                    ? `<div class="quota-provider-section-label">${esc(s.quotaProvidersTitle || "Providers")}</div>`
+                    : ""
+                }
+                <div class="quota-provider-list">
+                  ${displayProviders.map((p) => renderQuotaProviderRow(p, s)).join("")}
+                </div>
+              </div>
+            `
+            : "";
 
         const ctxUsed = u.latestContextTokens > 0 ? formatTokensCompact(u.latestContextTokens) : "";
         const ctxWin = u.contextWindow > 0 ? ` / ${formatTokensCompact(u.contextWindow)}` : "";
@@ -3869,9 +3987,10 @@ function renderQuotaModalMarkup() {
           <section class="quota-engine-card">
             <div class="quota-engine-head">
               <span class="quota-engine-name">${esc(engineLabel(item.engine))}</span>
-              <span class="quota-badge${liveOk ? " is-live" : ""}">${esc(badgeText)}</span>
+              <span class="quota-badge${badgeClass}" title="${esc(badgeText)}">${esc(badgeText)}</span>
             </div>
             ${quotaBody}
+            ${providersHtml}
             <div class="quota-usage-kv">
               <span class="quota-usage-k">${esc(s.quotaRecentSessions || "Sessions")}</span>
               <span class="quota-usage-v">${u.sessionCount || 0}</span>

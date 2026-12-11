@@ -36,6 +36,7 @@ import {
   paginateSessionsIndex,
   readCodexSqliteThreads,
 } from "./session-index.js";
+import { collectOpenCodeQuota, collectZCodeQuota } from "./engine-quota.js";
 import { openUiDb } from "./ui-db.js";
 
 const ACTIVE_MTIME_WINDOW_MS = 85_000;
@@ -2296,7 +2297,7 @@ function readLatestCodexRateLimits(homeDir, maxFiles = 8) {
   return null;
 }
 
-export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath } = {}) {
+export function createSessionController({ config, agentHub, homeDir = os.homedir(), dbPath, env = process.env, fetchFn } = {}) {
   const events = new EventEmitter();
   events.setMaxListeners(50);
 
@@ -3648,6 +3649,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
 
       const probeMap = snap.probeMap;
       const agProbe = probeMap.get("antigravity");
+      const zcodeProbe = probeMap.get("zcode");
+      const opencodeProbe = probeMap.get("opencode");
       let agQuotaGroups = [];
       let agQuotaStatus = "unavailable";
       let agQuotaError = "";
@@ -3663,40 +3666,49 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
               return existsSync(p) ? p : "";
             })();
 
-      if (agyBin) {
-        try {
-          const { stdout } = await execFileAsync(agyBin, ["usage", "--json"], {
-            encoding: "utf8",
-            timeout: 8000,
-            windowsHide: true,
-          });
-          const parsed = JSON.parse(String(stdout || "{}").trim());
-          const groups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
-          if (groups.length > 0) {
-            agQuotaStatus = "ok";
-            agQuotaGroups = groups.map((g) => ({
-              name: String(g.name || ""),
-              description: String(g.description || ""),
-              buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => {
-                const rem = Number.isFinite(Number(b.remaining_fraction))
-                  ? Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction) * 1000) / 10))
-                  : null;
-                return {
-                  id: String(b.id || ""),
-                  name: String(b.name || ""),
-                  window: String(b.window || ""),
-                  remainingPercent: rem,
-                  usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
-                  resetAt: String(b.reset_time || ""),
-                  description: String(b.description || ""),
-                };
-              }),
-            }));
+      const [agyRes, zcodeQuota, opencodeQuota] = await Promise.all([
+        (async () => {
+          if (!agyBin) return null;
+          try {
+            const { stdout } = await execFileAsync(agyBin, ["usage", "--json"], {
+              encoding: "utf8",
+              timeout: 8000,
+              windowsHide: true,
+            });
+            const parsed = JSON.parse(String(stdout || "{}").trim());
+            const groups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
+            return { groups };
+          } catch (err) {
+            return { error: String(err?.message || "agy usage failed").slice(0, 160) };
           }
-        } catch (err) {
-          agQuotaStatus = "unavailable";
-          agQuotaError = String(err?.message || "agy usage failed").slice(0, 160);
-        }
+        })(),
+        collectZCodeQuota({ homeDir, env, fetchFn }).catch(() => null),
+        collectOpenCodeQuota({ homeDir, env, fetchFn }).catch(() => null),
+      ]);
+
+      if (agyRes?.groups && agyRes.groups.length > 0) {
+        agQuotaStatus = "ok";
+        agQuotaGroups = agyRes.groups.map((g) => ({
+          name: String(g.name || ""),
+          description: String(g.description || ""),
+          buckets: (Array.isArray(g.buckets) ? g.buckets : []).map((b) => {
+            const rem = Number.isFinite(Number(b.remaining_fraction))
+              ? Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction) * 1000) / 10))
+              : null;
+            return {
+              id: String(b.id || ""),
+              name: String(b.name || ""),
+              window: String(b.window || ""),
+              remainingPercent: rem,
+              usedPercent: rem !== null ? Math.round((100 - rem) * 10) / 10 : null,
+              resetAt: String(b.reset_time || ""),
+              description: String(b.description || ""),
+            };
+          }),
+        }));
+      } else if (agyRes?.error) {
+        agQuotaStatus = "unavailable";
+        agQuotaError = agyRes.error;
       }
 
       const codexRateData = readLatestCodexRateLimits(homeDir, 8);
@@ -3733,11 +3745,30 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
         }
       }
 
+      const mergeUsageSummary = (base, localUsage) => {
+        if (!localUsage) return base;
+        return {
+          ...base,
+          sessionCount: Math.max(Number(base.sessionCount || 0), Number(localUsage.sessionCount || 0)),
+          latestModel: base.latestModel || localUsage.latestModel || "",
+          latestContextTokens:
+            Number(base.latestContextTokens || 0) || Number(localUsage.latestContextTokens || 0),
+          totalTokensObserved:
+            Number(base.totalTokensObserved || 0) > 0
+              ? Number(base.totalTokensObserved)
+              : Number(localUsage.totalTokensObserved || 0),
+          latestUpdatedAt: base.latestUpdatedAt || localUsage.latestUpdatedAt || "",
+        };
+      };
+
       const items = enginesOrder
         .filter((eng) => {
           const p = probeMap.get(eng);
           const u = usageSummaryMap.get(eng);
-          return Boolean(p?.installed || p?.available || (u && u.sessionCount > 0));
+          if (p?.installed || p?.available || (u && u.sessionCount > 0)) return true;
+          if (eng === "zcode" && zcodeQuota?.hasAnyConfig && zcodeProbe !== undefined) return true;
+          if (eng === "opencode" && opencodeQuota?.hasAnyConfig && opencodeProbe !== undefined) return true;
+          return false;
         })
         .map((eng) => {
           const p = probeMap.get(eng);
@@ -3776,6 +3807,37 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
               credits: effectiveCodexRl?.credits || null,
               buckets: codexBuckets,
               usageSummary: u,
+            };
+          }
+
+          if (eng === "zcode" && zcodeQuota) {
+            return {
+              engine: "zcode",
+              installed: Boolean(p?.installed),
+              available: Boolean(p?.available),
+              quotaSupported: zcodeQuota.quotaSupported,
+              quotaStatus: zcodeQuota.quotaStatus,
+              ...(zcodeQuota.error ? { error: zcodeQuota.error } : {}),
+              ...(zcodeQuota.planType ? { planType: zcodeQuota.planType } : {}),
+              officialAuth: zcodeQuota.officialAuth,
+              buckets: zcodeQuota.buckets || [],
+              providers: zcodeQuota.providers || [],
+              usageSummary: mergeUsageSummary(u, zcodeQuota.localUsage),
+            };
+          }
+
+          if (eng === "opencode" && opencodeQuota) {
+            return {
+              engine: "opencode",
+              installed: Boolean(p?.installed),
+              available: Boolean(p?.available),
+              quotaSupported: opencodeQuota.quotaSupported,
+              quotaStatus: opencodeQuota.quotaStatus,
+              ...(opencodeQuota.defaultModel ? { defaultModel: opencodeQuota.defaultModel } : {}),
+              officialAuth: opencodeQuota.officialAuth,
+              buckets: opencodeQuota.buckets || [],
+              providers: opencodeQuota.providers || [],
+              usageSummary: mergeUsageSummary(u, opencodeQuota.localUsage),
             };
           }
 
