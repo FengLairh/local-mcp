@@ -1383,19 +1383,6 @@ function LibraryPage({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-8 min-w-8 gap-1.5 px-2.5"
-                  disabled={busy || !library?.activeDirectory?.path}
-                  title={library?.activeDirectory?.path || ""}
-                  aria-label={libCopy.openDirBtn}
-                  onClick={() => api.invoke("openPath", { path: library.activeDirectory.path })}
-                >
-                  <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
-                  <span>{libCopy.openDirBtn}</span>
-                </Button>
                 {discoveredDirs.length > 0 && (
                   <Popover open={dirPickerOpen} onOpenChange={setDirPickerOpen}>
                     <PopoverTrigger asChild>
@@ -1418,11 +1405,18 @@ function LibraryPage({
                               ? getPathBasename(dirItem.path) || dirItem.label
                               : dirItem.label;
                           return (
-                            <button
+                            <div
                               key={dirItem.id}
-                              type="button"
+                              role="button"
+                              tabIndex={0}
                               onClick={() => handleLockDefaultDir(dirItem.path, dirTitle)}
-                              className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[2px] px-2.5 py-2 text-left text-[13.5px] transition-colors hover:bg-muted/50"
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  handleLockDefaultDir(dirItem.path, dirTitle);
+                                }
+                              }}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[2px] px-2.5 py-2 text-left text-[13.5px] transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                             >
                               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                                 <div className="flex items-center gap-2">
@@ -1435,14 +1429,28 @@ function LibraryPage({
                                   {compactHomePath(dirItem.path)}
                                 </span>
                               </div>
-                              {isCurrent && (
-                                <Check
-                                  size={ICON_SIZE.sm}
-                                  strokeWidth={ICON_STROKE_CHECK}
-                                  className={`${ICON_CLS.sm} text-[#b8821e] dark:text-[#dfb053]`}
-                                />
-                              )}
-                            </button>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                {isCurrent && (
+                                  <Check
+                                    size={ICON_SIZE.sm}
+                                    strokeWidth={ICON_STROKE_CHECK}
+                                    className={`${ICON_CLS.sm} text-[#b8821e] dark:text-[#dfb053]`}
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  title={dirItem.path}
+                                  aria-label={`${libCopy.openDirBtn}: ${dirItem.path}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    api.invoke("openPath", { path: dirItem.path });
+                                  }}
+                                  className="hg-dir-open-btn"
+                                >
+                                  <FolderOpen size={ICON_SIZE.sm} strokeWidth={ICON_STROKE} className={ICON_CLS.sm} />
+                                </button>
+                              </div>
+                            </div>
                           );
                         })}
                       </div>
@@ -6639,7 +6647,7 @@ export default function App() {
                 {manualCommunityOpen ? (
                   <button
                     type="button"
-                    className="cursor-pointer whitespace-nowrap text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
+                    className="hg-community-dismiss-btn"
                     onClick={() => setManualCommunityOpen(false)}
                   >
                     {dCopy.community.close}
@@ -6647,7 +6655,7 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    className="cursor-pointer whitespace-nowrap text-[13.5px] text-muted-foreground transition-colors hover:text-foreground"
+                    className="hg-community-dismiss-btn"
                     onClick={async () => {
                       const next = await api.invoke("respondCommunityPrompt", {
                         action: "dismiss",

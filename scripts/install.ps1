@@ -1,4 +1,4 @@
-# LocalMCP Windows Installer (Desktop bundles Electron 45.6 / Node 24.23; CLI requires Node.js >= 24)
+﻿# LocalMCP Windows Installer (Desktop bundles Electron 45.6 / Node 24.23; CLI requires Node.js >= 24)
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
@@ -8,24 +8,76 @@ $MsiName = 'LocalMCP-win-x64.msi'
 $MsiUrl = "$ReleaseBase/$MsiName"
 $SumsUrl = "$ReleaseBase/SHA256SUMS.txt"
 
-Write-Host "[LocalMCP] Fetching release checksums..."
-$sumsText = (Invoke-WebRequest -Uri $SumsUrl -UseBasicParsing -TimeoutSec 20).Content
-$expectedHash = ''
-foreach ($line in ($sumsText -split "`r?`n")) {
-  $trimmed = $line.Trim()
-  if ($trimmed -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
-    if ($Matches[2].Trim() -ieq $MsiName) {
-      $expectedHash = $Matches[1].ToLowerInvariant()
-      break
+$tempRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
+if (-not $tempRoot) { throw "Cannot resolve TEMP directory." }
+
+function ConvertFrom-SumsRaw {
+  param(
+    [AllowNull()]$Raw
+  )
+  if ($null -eq $Raw) { return '' }
+  $text = if ($Raw -is [byte[]]) {
+    [System.Text.Encoding]::UTF8.GetString($Raw)
+  } else {
+    [string]$Raw
+  }
+  return $text.TrimStart([char]0xFEFF)
+}
+
+function Get-ExpectedSha256FromText {
+  param(
+    [AllowEmptyString()][string]$SumsText,
+    [Parameter(Mandatory = $true)][string]$ArtifactName
+  )
+  if ([string]::IsNullOrEmpty($SumsText)) { return '' }
+  foreach ($line in ($SumsText -split "`r?`n")) {
+    $trimmed = $line.Trim()
+    if ($trimmed -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+      if ($Matches[2].Trim() -ieq $ArtifactName) {
+        return $Matches[1].ToLowerInvariant()
+      }
     }
   }
+  return ''
 }
+
+function Get-ReleaseSumsText {
+  param(
+    [Parameter(Mandatory = $true)][string]$Url,
+    [Parameter(Mandatory = $true)][string]$TempRoot,
+    [switch]$SkipCurl
+  )
+
+  $curlExe = if (-not $SkipCurl) { Get-Command 'curl.exe' -ErrorAction SilentlyContinue } else { $null }
+  if ($curlExe) {
+    $sumsTempPath = Join-Path $TempRoot ("LocalMCP-SHA256SUMS-$([Guid]::NewGuid().ToString('N')).txt")
+    try {
+      & $curlExe.Source -fsSL --retry 3 --connect-timeout 15 --output $sumsTempPath $Url 2>$null
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $sumsTempPath)) {
+        $fileRaw = Get-Content -LiteralPath $sumsTempPath -Raw -Encoding UTF8
+        $text = ConvertFrom-SumsRaw -Raw $fileRaw
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+          return $text
+        }
+      }
+    } catch {
+    } finally {
+      Remove-Item -LiteralPath $sumsTempPath -Force -ErrorAction SilentlyContinue
+    }
+    Write-Warning "[LocalMCP] curl.exe failed to fetch checksums, falling back to Invoke-WebRequest..."
+  }
+
+  $raw = (Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 20).Content
+  return (ConvertFrom-SumsRaw -Raw $raw)
+}
+
+Write-Host "[LocalMCP] Fetching release checksums..."
+$sumsText = Get-ReleaseSumsText -Url $SumsUrl -TempRoot $tempRoot
+$expectedHash = Get-ExpectedSha256FromText -SumsText $sumsText -ArtifactName $MsiName
 if (-not $expectedHash) {
   throw "Could not find SHA-256 entry for $MsiName in SHA256SUMS.txt."
 }
 
-$tempRoot = if ($env:TEMP) { $env:TEMP } else { [System.IO.Path]::GetTempPath() }
-if (-not $tempRoot) { throw "Cannot resolve TEMP directory." }
 $hashTag = $expectedHash.Substring(0, 12)
 $partPath = Join-Path $tempRoot "LocalMCP-win-x64-$hashTag.msi.part"
 $msiPath = Join-Path $tempRoot "LocalMCP-win-x64-$hashTag.msi"

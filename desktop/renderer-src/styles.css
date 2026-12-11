@@ -781,6 +781,87 @@
   animation: hg-toast-in 120ms ease-out;
 }
 
+.hg-community-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 2rem;
+  padding: 0 0.75rem;
+  border-radius: 2px;
+  border: 1px solid rgba(22, 21, 19, 0.18);
+  background: rgba(255, 255, 255, 0.65);
+  color: #4f4b44;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.hg-community-dismiss-btn:hover {
+  border-color: rgba(22, 21, 19, 0.34);
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.hg-community-dismiss-btn:active {
+  transform: translateY(1px);
+}
+
+.hg-community-dismiss-btn:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
+.dark .hg-community-dismiss-btn {
+  border-color: rgba(242, 239, 233, 0.18);
+  background: rgba(242, 239, 233, 0.05);
+  color: #bcb5aa;
+}
+
+.dark .hg-community-dismiss-btn:hover {
+  border-color: rgba(242, 239, 233, 0.34);
+  background: rgba(242, 239, 233, 0.11);
+  color: var(--foreground);
+}
+
+.hg-dir-open-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.625rem;
+  height: 1.625rem;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.hg-dir-open-btn:hover {
+  border-color: rgba(22, 21, 19, 0.16);
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.hg-dir-open-btn:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
+.dark .hg-dir-open-btn:hover {
+  border-color: rgba(242, 239, 233, 0.18);
+  background: rgba(242, 239, 233, 0.08);
+  color: var(--foreground);
+}
+
 @keyframes hg-spin {
   to {
     transform: rotate(360deg);
