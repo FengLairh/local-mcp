@@ -2331,7 +2331,7 @@ async function openWorkspaceFile(filePath, relPath = "", { line = 0, endLine = 0
   const res = await apiFetch(`/api/ui/workspace/file?${params.toString()}`);
   state.filesLoading = false;
   if (res.ok) {
-    const routeKind = resolvePreviewRouteKind(res.data.name || filePath);
+    const routeKind = resolvePreviewRouteKind(res.data.name || filePath, res.data);
     const derivedRel = relPath || deriveRelativeWorkspacePath(res.data.path, activeCwd) || res.data.name;
     state.fileViewMode = isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
     state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
@@ -4558,7 +4558,7 @@ function renderRightFilesMarkup() {
     const canEdit = f.kind === "text" && f.editable;
     const isDirty = state.fileEditing && state.fileDraft !== String(f.content || "");
     const isMediaView = f.kind === "image" || f.kind === "video" || f.kind === "audio";
-    const routeKind = f.routeKind || resolvePreviewRouteKind(f.relPath || f.name || f.path);
+    const routeKind = resolvePreviewRouteKind(f.relPath || f.name || f.path, f);
     const visualCapable = f.kind === "text" && isVisualPreviewRouteKind(routeKind);
     const activeMode = !state.fileEditing && visualCapable && state.fileViewMode === "preview" ? "preview" : "source";
     let bodyHtml = "";
@@ -4591,7 +4591,9 @@ function renderRightFilesMarkup() {
       } else {
         const text = String(f.content || "");
         const lang = resolveLanguageFromPath(f.relPath || f.name || f.path, text);
-        const rawHl = lang ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path }) : esc(text);
+        const rawHl = lang
+          ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path })
+          : esc(text.replace(/\r\n?/g, "\n"));
         const hl = state.openFileHighlight?.line
           ? annotateHighlightedLines(rawHl, state.openFileHighlight.line, state.openFileHighlight.endLine)
           : rawHl;

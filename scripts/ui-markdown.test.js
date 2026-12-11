@@ -192,6 +192,11 @@ test("preview-routing aligns with JListFlow 462f13b for .md/.csv/.svg/.html and 
   assert.equal(resolvePreviewRouteKind("report.html"), "html");
   assert.equal(resolvePreviewRouteKind("report.htm"), "html");
   assert.equal(resolvePreviewRouteKind("server.js"), "text");
+  assert.equal(resolvePreviewRouteKind("fake.mp4", { kind: "text" }), "text");
+  assert.equal(resolvePreviewRouteKind("fake.pdf", { kind: "text" }), "text");
+  assert.equal(resolvePreviewRouteKind("app.ts", { kind: "text", routeKind: "text" }), "text");
+  assert.equal(resolvePreviewRouteKind("clip.ts", { kind: "video", mime: "video/mp2t" }), "video");
+  assert.equal(resolvePreviewRouteKind("blob.bin", { kind: "text" }), "text");
 
   assert.equal(getDefaultPreviewMode("markdown"), "visual");
   assert.equal(getDefaultPreviewMode("svg"), "visual");

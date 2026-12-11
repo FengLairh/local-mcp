@@ -1,11 +1,33 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import {
+  ALL_IMAGE_MIME,
+  AUDIO_MEDIA_MIME,
+  classifyExtensionMedia,
+  detectMagicBytes,
+  PASSTHROUGH_IMAGE_MIME,
+  readFileHead,
+  sniffWorkspaceFile,
+  TRANSCODABLE_IMAGE_MIME,
+  UNSUPPORTED_MEDIA_MIME,
+  VIDEO_MEDIA_MIME,
+} from "./file-sniff.js";
+
 const require = createRequire(import.meta.url);
+
+export {
+  ALL_IMAGE_MIME,
+  AUDIO_MEDIA_MIME,
+  PASSTHROUGH_IMAGE_MIME,
+  TRANSCODABLE_IMAGE_MIME,
+  UNSUPPORTED_MEDIA_MIME,
+  VIDEO_MEDIA_MIME,
+};
 
 export const PREVIEW_TRANSCODE_THRESHOLD_BYTES = 120 * 1024;
 export const DEFAULT_PREVIEW_MAX_WIDTH = 1600;
@@ -17,111 +39,11 @@ export const MAX_TRANSCODE_SOURCE_BYTES = 50 * 1024 * 1024;
 export const MAX_PASSTHROUGH_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_TRANSCODE_PIXELS = 48_000_000;
 
-export const TRANSCODABLE_IMAGE_MIME = Object.freeze({
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-});
-
-export const PASSTHROUGH_IMAGE_MIME = Object.freeze({
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".bmp": "image/bmp",
-  ".ico": "image/x-icon",
-});
-
-export const ALL_IMAGE_MIME = Object.freeze({
-  ...TRANSCODABLE_IMAGE_MIME,
-  ...PASSTHROUGH_IMAGE_MIME,
-});
-
-export const VIDEO_MEDIA_MIME = Object.freeze({
-  ".mp4": "video/mp4",
-  ".m4v": "video/mp4",
-  ".webm": "video/webm",
-  ".mov": "video/quicktime",
-  ".ogv": "video/ogg",
-});
-
-export const AUDIO_MEDIA_MIME = Object.freeze({
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".ogg": "audio/ogg",
-  ".oga": "audio/ogg",
-  ".opus": "audio/opus",
-  ".m4a": "audio/mp4",
-  ".flac": "audio/flac",
-  ".aac": "audio/aac",
-});
-
-export const UNSUPPORTED_MEDIA_MIME = Object.freeze({
-  ".mkv": "video/x-matroska",
-  ".avi": "video/x-msvideo",
-  ".wmv": "video/x-ms-wmv",
-  ".flv": "video/x-flv",
-  ".rmvb": "application/vnd.rn-realmedia-vbr",
-  ".rm": "application/vnd.rn-realmedia",
-  ".vob": "video/dvd",
-  ".3gp": "video/3gpp",
-  ".ts": "video/mp2t",
-  ".mts": "video/mp2t",
-  ".m2ts": "video/mp2t",
-  ".wma": "audio/x-ms-wma",
-  ".ape": "audio/ape",
-});
-
 /**
  * Classify a workspace file extension into a media category and MIME type.
  */
 export function classifyWorkspaceMedia(filePath) {
-  const ext = path.extname(String(filePath || "")).toLowerCase();
-  if (TRANSCODABLE_IMAGE_MIME[ext]) {
-    return {
-      category: "image",
-      ext,
-      mime: TRANSCODABLE_IMAGE_MIME[ext],
-      transcodableImage: true,
-    };
-  }
-  if (PASSTHROUGH_IMAGE_MIME[ext]) {
-    return {
-      category: "image",
-      ext,
-      mime: PASSTHROUGH_IMAGE_MIME[ext],
-      transcodableImage: false,
-    };
-  }
-  if (VIDEO_MEDIA_MIME[ext]) {
-    return {
-      category: "video",
-      ext,
-      mime: VIDEO_MEDIA_MIME[ext],
-      transcodableImage: false,
-    };
-  }
-  if (AUDIO_MEDIA_MIME[ext]) {
-    return {
-      category: "audio",
-      ext,
-      mime: AUDIO_MEDIA_MIME[ext],
-      transcodableImage: false,
-    };
-  }
-  if (UNSUPPORTED_MEDIA_MIME[ext]) {
-    return {
-      category: "unsupported_media",
-      ext,
-      mime: UNSUPPORTED_MEDIA_MIME[ext],
-      transcodableImage: false,
-    };
-  }
-  return {
-    category: "other",
-    ext,
-    mime: "application/octet-stream",
-    transcodableImage: false,
-  };
+  return classifyExtensionMedia(filePath);
 }
 
 function clampPreviewMaxWidth(rawWidth) {
@@ -215,47 +137,13 @@ export function parseJpegDimensions(buf) {
 }
 
 function detectImageSignature(buf) {
-  if (!Buffer.isBuffer(buf) || buf.length < 4) return "";
-  if (
-    buf.length >= 8 &&
-    buf[0] === 0x89 &&
-    buf[1] === 0x50 &&
-    buf[2] === 0x4e &&
-    buf[3] === 0x47 &&
-    buf[4] === 0x0d &&
-    buf[5] === 0x0a &&
-    buf[6] === 0x1a &&
-    buf[7] === 0x0a
-  ) {
-    return "png";
-  }
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return "jpeg";
-  }
-  if (buf.length >= 6) {
-    const head6 = buf.toString("ascii", 0, 6);
-    if (head6 === "GIF87a" || head6 === "GIF89a") return "gif";
-  }
-  if (
-    buf.length >= 12 &&
-    buf.toString("ascii", 0, 4) === "RIFF" &&
-    buf.toString("ascii", 8, 12) === "WEBP"
-  ) {
-    return "webp";
-  }
+  const magic = detectMagicBytes(buf);
+  if (!magic || magic.category !== "image") return "";
+  if (magic.mime === "image/png") return "png";
+  if (magic.mime === "image/jpeg") return "jpeg";
+  if (magic.mime === "image/gif") return "gif";
+  if (magic.mime === "image/webp") return "webp";
   return "";
-}
-
-async function readHeadBytes(filePath, maxBytes = 64) {
-  let fh = null;
-  try {
-    fh = await open(filePath, "r");
-    const buf = Buffer.allocUnsafe(maxBytes);
-    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
-    return buf.subarray(0, bytesRead);
-  } finally {
-    await fh?.close?.().catch(() => {});
-  }
 }
 
 let wasmCodecsPromise = null;
@@ -736,14 +624,14 @@ function shouldRespectIfRange(ifRangeHeader, etag, mtimeMs) {
 /**
  * Describe a workspace file for /api/ui/workspace/file metadata response.
  */
-export function buildWorkspaceMediaDescriptor({ realPath, name, st }) {
-  const media = classifyWorkspaceMedia(realPath);
+export function buildWorkspaceMediaDescriptor({ realPath, name, st, media = null }) {
+  const resolvedMedia = media || classifyWorkspaceMedia(realPath);
   const encPath = encodeURIComponent(realPath);
   const versionStamp = Math.trunc(st.mtimeMs || 0);
   const downloadUrl = `/api/ui/workspace/file-raw?path=${encPath}&mode=raw&download=1`;
 
-  if (media.category === "image") {
-    const maxAllowed = media.transcodableImage ? MAX_TRANSCODE_SOURCE_BYTES : MAX_PASSTHROUGH_IMAGE_BYTES;
+  if (resolvedMedia.category === "image") {
+    const maxAllowed = resolvedMedia.transcodableImage ? MAX_TRANSCODE_SOURCE_BYTES : MAX_PASSTHROUGH_IMAGE_BYTES;
     if (st.size > maxAllowed) {
       return {
         ok: true,
@@ -751,21 +639,21 @@ export function buildWorkspaceMediaDescriptor({ realPath, name, st }) {
         reason: "too_large",
         name,
         path: realPath,
-        mime: media.mime,
+        mime: resolvedMedia.mime,
         size: st.size,
         mtimeMs: st.mtimeMs,
         downloadUrl,
       };
     }
     const willTranscodePreview = Boolean(
-      media.transcodableImage && st.size > PREVIEW_TRANSCODE_THRESHOLD_BYTES
+      resolvedMedia.transcodableImage && st.size > PREVIEW_TRANSCODE_THRESHOLD_BYTES
     );
     return {
       ok: true,
       kind: "image",
       name,
       path: realPath,
-      mime: media.mime,
+      mime: resolvedMedia.mime,
       size: st.size,
       mtimeMs: st.mtimeMs,
       willTranscodePreview,
@@ -776,13 +664,13 @@ export function buildWorkspaceMediaDescriptor({ realPath, name, st }) {
     };
   }
 
-  if (media.category === "video" || media.category === "audio") {
+  if (resolvedMedia.category === "video" || resolvedMedia.category === "audio") {
     return {
       ok: true,
-      kind: media.category,
+      kind: resolvedMedia.category,
       name,
       path: realPath,
-      mime: media.mime,
+      mime: resolvedMedia.mime,
       size: st.size,
       mtimeMs: st.mtimeMs,
       streamUrl: `/api/ui/workspace/file-raw?path=${encPath}&mode=raw&v=${versionStamp}`,
@@ -790,15 +678,30 @@ export function buildWorkspaceMediaDescriptor({ realPath, name, st }) {
     };
   }
 
-  if (media.category === "unsupported_media") {
+  if (resolvedMedia.category === "unsupported_media") {
     return {
       ok: true,
       kind: "download",
       reason: "unsupported_media",
-      mediaFormat: media.ext.slice(1).toUpperCase(),
+      mediaFormat: resolvedMedia.format || resolvedMedia.ext.slice(1).toUpperCase(),
       name,
       path: realPath,
-      mime: media.mime,
+      mime: resolvedMedia.mime,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      downloadUrl,
+    };
+  }
+
+  if (resolvedMedia.category === "pdf" || resolvedMedia.category === "binary") {
+    return {
+      ok: true,
+      kind: "download",
+      reason: "binary",
+      ...(resolvedMedia.format ? { mediaFormat: resolvedMedia.format } : {}),
+      name,
+      path: realPath,
+      mime: resolvedMedia.mime,
       size: st.size,
       mtimeMs: st.mtimeMs,
       downloadUrl,
@@ -806,6 +709,28 @@ export function buildWorkspaceMediaDescriptor({ realPath, name, st }) {
   }
 
   return null;
+}
+
+/**
+ * Sniff file contents and resolve either a media/binary descriptor or null for text preview.
+ */
+export async function resolveWorkspaceMediaDescriptor({
+  realPath,
+  name,
+  st,
+  maxTextPreviewBytes = 512 * 1024,
+}) {
+  const sniff = await sniffWorkspaceFile(realPath, { size: st.size });
+  if (sniff.isSvgText && st.size <= maxTextPreviewBytes) {
+    return { descriptor: null, sniff };
+  }
+  if (sniff.category === "text") {
+    return { descriptor: null, sniff };
+  }
+  return {
+    descriptor: buildWorkspaceMediaDescriptor({ realPath, name, st, media: sniff }),
+    sniff,
+  };
 }
 
 /**
@@ -834,7 +759,7 @@ export async function handleWorkspaceMediaRequest(
     }
 
     const name = path.basename(realPath);
-    const media = classifyWorkspaceMedia(realPath);
+    const media = await sniffWorkspaceFile(realPath, { size: st.size });
     const isLegacyDownload = url.pathname === "/api/ui/workspace/download";
     const wantDownload =
       url.searchParams.get("download") === "1" ||
@@ -876,7 +801,7 @@ export async function handleWorkspaceMediaRequest(
         return true;
       }
 
-      const headBytes = cached ? Buffer.alloc(0) : await readHeadBytes(realPath, 64).catch(() => Buffer.alloc(0));
+      const headBytes = cached ? Buffer.alloc(0) : await readFileHead(realPath, 64).catch(() => Buffer.alloc(0));
       const headSig = detectImageSignature(headBytes);
       const bypassForNativeAnimated = !cached && (headSig === "gif" || headSig === "webp");
 
@@ -905,7 +830,7 @@ export async function handleWorkspaceMediaRequest(
                 const result = await transcodeToWebpPreview(srcBuf, {
                   maxWidth,
                   quality: DEFAULT_PREVIEW_WEBP_QUALITY,
-                  expectedFormat: media.ext === ".png" ? "png" : "jpeg",
+                  expectedFormat: media.mime === "image/png" ? "png" : "jpeg",
                 });
                 if (!result.skipped && result.buffer) {
                   await cache?.put(cacheKey, result.buffer, {
@@ -1024,6 +949,12 @@ function streamRawFile(
   }
 ) {
   const isHead = req.method === "HEAD";
+  const isInlineCategory =
+    media.category === "image" ||
+    media.category === "video" ||
+    media.category === "audio" ||
+    media.category === "unsupported_media" ||
+    media.category === "text";
   const effectiveMime = overrideMime || (media.category !== "other" ? media.mime : "application/octet-stream");
   const isSvgInline = !wantDownload && effectiveMime === "image/svg+xml";
   const contentType = wantDownload
@@ -1056,7 +987,7 @@ function streamRawFile(
     ...metaHeaders,
     "Accept-Ranges": "bytes",
     "Content-Type": contentType,
-    "Content-Disposition": buildContentDisposition(name, !wantDownload && media.category !== "other"),
+    "Content-Disposition": buildContentDisposition(name, !wantDownload && isInlineCategory),
     ETag: rawEtag,
     "Last-Modified": lastModified,
     "Cache-Control": wantDownload ? "no-cache" : cacheControl,

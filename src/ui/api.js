@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { open, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { readdir, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,10 +23,15 @@ import {
 } from "./attachments.js";
 import { getUiCopy } from "./copy.js";
 import {
-  buildWorkspaceMediaDescriptor,
+  AMBIGUOUS_MPEG_TS_EXTS,
+  MAGIC_SNIFF_BYTES,
+  sniffWorkspaceFile,
+} from "./file-sniff.js";
+import {
   classifyWorkspaceMedia,
   createImagePreviewCache,
   handleWorkspaceMediaRequest,
+  resolveWorkspaceMediaDescriptor,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
 import { createSessionStreamManager } from "./session-stream.js";
@@ -59,23 +64,6 @@ function runGitReadOnly(cwd, args) {
       }
     );
   });
-}
-
-async function detectBinaryBuffer(filePath, byteLen) {
-  const probeSize = Math.min(byteLen, 8192);
-  if (probeSize <= 0) return false;
-  let fh = null;
-  try {
-    fh = await open(filePath, "r");
-    const buf = Buffer.allocUnsafe(probeSize);
-    const { bytesRead } = await fh.read(buf, 0, probeSize, 0);
-    for (let i = 0; i < bytesRead; i++) {
-      if (buf[i] === 0) return true;
-    }
-    return false;
-  } finally {
-    await fh?.close?.().catch(() => {});
-  }
 }
 
 function safeEqualStr(a, b) {
@@ -999,13 +987,11 @@ export function createUiRouter({
             mtimeMs = st.mtimeMs;
           } catch {}
           const isDir = d.isDirectory();
-          const mediaInfo = isDir ? null : classifyWorkspaceMedia(d.name);
           entries.push({
             name: d.name,
             path: full,
             relPath: rel,
             kind: isDir ? "dir" : "file",
-            ...(mediaInfo && mediaInfo.category !== "other" ? { mediaKind: mediaInfo.category } : {}),
             size,
             mtimeMs,
           });
@@ -1014,11 +1000,40 @@ export function createUiRouter({
           if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
           return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
         });
+        const visibleEntries = entries.slice(0, 500);
+        await Promise.all(
+          visibleEntries.map(async (ent) => {
+            if (ent.kind !== "file") return;
+            const extMedia = classifyWorkspaceMedia(ent.name);
+            const needSniff =
+              (AMBIGUOUS_MPEG_TS_EXTS.has(extMedia.ext) && ent.size >= 189) ||
+              extMedia.category !== "other";
+            if (!needSniff) return;
+            try {
+              const sniff = await sniffWorkspaceFile(ent.path, {
+                size: ent.size,
+                maxBytes: MAGIC_SNIFF_BYTES,
+              });
+              if (
+                sniff.category === "image" ||
+                sniff.category === "video" ||
+                sniff.category === "audio" ||
+                sniff.category === "unsupported_media"
+              ) {
+                ent.mediaKind = sniff.category;
+              }
+            } catch {
+              if (extMedia.category !== "other") {
+                ent.mediaKind = extMedia.category;
+              }
+            }
+          })
+        );
         const relPath = path.relative(rootDir, targetDir).replace(/\\/g, "/");
         sendJson(
           res,
           200,
-          { ok: true, cwd: rootDir, currentDir: targetDir, relPath, entries: entries.slice(0, 500) },
+          { ok: true, cwd: rootDir, currentDir: targetDir, relPath, entries: visibleEntries },
           SECURITY_HEADERS
         );
       } catch (err) {
@@ -1048,10 +1063,12 @@ export function createUiRouter({
         }
         const name = path.basename(realPath);
         const ext = path.extname(realPath).toLowerCase();
-        const mediaDesc =
-          ext === ".svg" && st.size <= MAX_TEXT_PREVIEW_BYTES
-            ? null
-            : buildWorkspaceMediaDescriptor({ realPath, name, st });
+        const { descriptor: mediaDesc, sniff } = await resolveWorkspaceMediaDescriptor({
+          realPath,
+          name,
+          st,
+          maxTextPreviewBytes: MAX_TEXT_PREVIEW_BYTES,
+        });
         if (mediaDesc) {
           sendJson(res, 200, mediaDesc, SECURITY_HEADERS);
           return true;
@@ -1077,8 +1094,8 @@ export function createUiRouter({
           return true;
         }
 
-        const isBinary = await detectBinaryBuffer(realPath, st.size);
-        if (isBinary) {
+        const rawBuf = readFileSync(realPath);
+        if (rawBuf.includes(0x00)) {
           sendJson(
             res,
             200,
@@ -1097,13 +1114,28 @@ export function createUiRouter({
           return true;
         }
 
-        const content = readFileSync(realPath, "utf8");
+        let content;
+        if (sniff.encoding === "gb18030") {
+          try {
+            content = new TextDecoder("gb18030").decode(rawBuf);
+          } catch {
+            content = rawBuf.toString("utf8");
+          }
+        } else {
+          content = rawBuf.toString("utf8");
+        }
+        const routeKind = sniff.isSvgText
+          ? "svg"
+          : ext === ".svg" || sniff.downgradedFrom || AMBIGUOUS_MPEG_TS_EXTS.has(ext)
+            ? "text"
+            : undefined;
         sendJson(
           res,
           200,
           {
             ok: true,
             kind: "text",
+            ...(routeKind ? { routeKind } : {}),
             name,
             path: realPath,
             size: st.size,

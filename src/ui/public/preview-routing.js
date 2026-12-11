@@ -29,6 +29,8 @@ export const AUDIO_MIME_BY_EXT = {
   ".wav": "audio/wav",
   ".m4a": "audio/mp4",
   ".ogg": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".opus": "audio/opus",
   ".flac": "audio/flac",
   ".aac": "audio/aac",
 };
@@ -106,7 +108,28 @@ export function resolveCsvDelimiter(pathOrName) {
   return extractNormalizedExtension(pathOrName) === ".tsv" ? "\t" : ",";
 }
 
-export function resolvePreviewRouteKind(filePathOrExt) {
+export function resolvePreviewRouteKind(filePathOrExt, serverMeta = null) {
+  if (serverMeta && typeof serverMeta === "object") {
+    const serverKind = String(serverMeta.kind || "").toLowerCase();
+    if (serverKind === "image") return "image";
+    if (serverKind === "video") return "video";
+    if (serverKind === "audio") return "audio";
+    if (serverKind === "download") return "binary";
+    if (serverKind === "text") {
+      const explicitRoute = String(serverMeta.routeKind || "").toLowerCase();
+      if (explicitRoute) return explicitRoute;
+      const extKind = resolvePreviewRouteKind(filePathOrExt);
+      if (
+        extKind === "markdown" ||
+        extKind === "csv" ||
+        extKind === "svg" ||
+        extKind === "html"
+      ) {
+        return extKind;
+      }
+      return "text";
+    }
+  }
   const ext = extractNormalizedExtension(filePathOrExt);
   if (!ext) return "text";
   if (ext === ".svg") return "svg";
