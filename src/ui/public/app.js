@@ -1,3 +1,10 @@
+import {
+  buildPastedSnippet,
+  compressImageFileForUpload,
+  extractClipboardFiles,
+  MAX_CLIENT_ATTACHMENT_BYTES,
+  shouldCollapsePastedText,
+} from "/ui/composer-attachments.js";
 import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
 import {
@@ -69,6 +76,10 @@ const ICONS = {
   image: `<svg width="13" height="13" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
   loader: `<svg width="14" height="14" ${ICON_ATTR}><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg>`,
+  upload: `<svg width="14" height="14" ${ICON_ATTR}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>`,
+  atSign: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"></path></svg>`,
+  fileText: `<svg width="13" height="13" ${ICON_ATTR}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>`,
+  paperclip: `<svg width="13" height="13" ${ICON_ATTR}><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>`,
 };
 
 const mqPhone = window.matchMedia("(max-width: 639px)");
@@ -276,11 +287,21 @@ const state = {
   rightPanelOpen: localStorage.getItem("lmcp_ui_right_open") === "1",
   rightTab: localStorage.getItem("lmcp_ui_right_tab") || "files",
   openCombo: "",
+  openComboFromPlus: false,
   comboQuery: "",
+  mentionCwd: "",
+  mentionSub: "",
+  mentionEntries: [],
+  mentionLoading: false,
+  mentionError: "",
   skills: [],
   skillsLoaded: false,
   selectedSkillsBySession: new Map(),
   selectedCapabilitiesBySession: new Map(),
+  attachmentsBySession: new Map(),
+  pastedSnippetsBySession: new Map(),
+  ringPopoverOpen: false,
+  ringPopoverPinned: false,
   modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
   effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
   modelsAutoRefreshed: false,
@@ -353,6 +374,8 @@ let prefetchTimer = null;
 let filterRefreshTimer = null;
 let quoteDebounceTimer = null;
 let searchDebounceTimer = null;
+let ringHoverTimer = null;
+let composerDragDepth = 0;
 
 function hashTextFnv1a(str) {
   let h = 2166136261;
@@ -613,42 +636,68 @@ function getEngineQuickCapabilities(engine) {
 
 function positionComposerPopovers() {
   const card = document.getElementById("composer-form");
-  const pop = card?.querySelector('[data-combo-popover="composer-model"], [data-combo-popover="skills"]');
-  if (!card || !pop) return;
+  const pop = card?.querySelector(
+    '[data-combo-popover="composer-model"], [data-combo-popover="skills"], [data-combo-popover="plus"], [data-combo-popover="mention"]'
+  );
+  if (card && pop) {
+    const vw = document.documentElement.clientWidth || window.innerWidth || 390;
+    const SAFE = 8;
+    pop.style.left = "";
+    pop.style.right = "";
+    pop.style.width = "";
+    pop.style.maxWidth = `${Math.max(200, vw - SAFE * 2)}px`;
+    const cardRect = card.getBoundingClientRect();
+    const detailPane = card.closest(".detail-pane");
+    const paneTop = detailPane ? detailPane.getBoundingClientRect().top : 0;
+    const minTop = Math.max(SAFE, Math.ceil(paneTop) + 6);
+    const availTop = Math.max(88, Math.min(460, Math.floor(cardRect.top - 6 - minTop)));
+    pop.style.maxHeight = `${availTop}px`;
+
+    if (vw <= 639) {
+      const leftPad = Math.max(0, Math.ceil(SAFE - cardRect.left));
+      const rightPad = Math.max(0, Math.ceil(cardRect.right - (vw - SAFE)));
+      pop.style.left = `${leftPad}px`;
+      pop.style.right = `${rightPad}px`;
+      pop.style.width = "auto";
+    } else {
+      const kind = pop.getAttribute("data-combo-popover") || "";
+      const triggerSel =
+        kind === "skills" || kind === "mention" || kind === "plus"
+          ? '[data-action="toggle-combo"][data-combo="plus"]'
+          : `[data-action="toggle-combo"][data-combo="${kind}"]`;
+      const trigger = card.querySelector(triggerSel);
+      const idealW = kind === "plus" ? 248 : kind === "skills" || kind === "mention" ? 392 : 368;
+      const targetW = Math.min(idealW, Math.max(220, vw - SAFE * 2));
+      pop.style.width = `${targetW}px`;
+      pop.style.right = "auto";
+      const desiredLeft = trigger ? trigger.getBoundingClientRect().left - cardRect.left : 0;
+      const minLeft = SAFE - cardRect.left;
+      const maxLeft = vw - SAFE - targetW - cardRect.left;
+      const clampedLeft = Math.max(minLeft, Math.min(desiredLeft, maxLeft));
+      pop.style.left = `${Math.round(clampedLeft)}px`;
+    }
+  }
+  positionRingPopover();
+}
+
+function positionRingPopover() {
+  const wrap = document.getElementById("composer-ring-wrap");
+  const pop = wrap?.querySelector(".composer-ring-popover");
+  if (!wrap || !pop) return;
   const vw = document.documentElement.clientWidth || window.innerWidth || 390;
-  const vh = window.visualViewport?.height || window.innerHeight || 844;
   const SAFE = 8;
-  pop.style.left = "";
-  pop.style.right = "";
-  pop.style.width = "";
-  pop.style.maxWidth = `${Math.max(200, vw - SAFE * 2)}px`;
-  const cardRect = card.getBoundingClientRect();
-  const detailPane = card.closest(".detail-pane");
+  const wrapRect = wrap.getBoundingClientRect();
+  const detailPane = wrap.closest(".detail-pane");
   const paneTop = detailPane ? detailPane.getBoundingClientRect().top : 0;
   const minTop = Math.max(SAFE, Math.ceil(paneTop) + 6);
-  const availTop = Math.max(88, Math.min(460, Math.floor(cardRect.top - 6 - minTop)));
+  const availTop = Math.max(96, Math.min(340, Math.floor(wrapRect.top - 8 - minTop)));
   pop.style.maxHeight = `${availTop}px`;
-
-  if (vw <= 639) {
-    const leftPad = Math.max(0, Math.ceil(SAFE - cardRect.left));
-    const rightPad = Math.max(0, Math.ceil(cardRect.right - (vw - SAFE)));
-    pop.style.left = `${leftPad}px`;
-    pop.style.right = `${rightPad}px`;
-    pop.style.width = "auto";
-    return;
-  }
-
-  const kind = pop.getAttribute("data-combo-popover") || "";
-  const trigger = card.querySelector(`[data-action="toggle-combo"][data-combo="${kind}"]`);
-  const idealW = kind === "skills" ? 396 : 368;
-  const targetW = Math.min(idealW, Math.max(220, vw - SAFE * 2));
+  const targetW = Math.min(288, Math.max(210, vw - SAFE * 2));
   pop.style.width = `${targetW}px`;
   pop.style.right = "auto";
-  const desiredLeft = trigger ? trigger.getBoundingClientRect().left - cardRect.left : 0;
-  const minLeft = SAFE - cardRect.left;
-  const maxLeft = vw - SAFE - targetW - cardRect.left;
-  const clampedLeft = Math.max(minLeft, Math.min(desiredLeft, maxLeft));
-  pop.style.left = `${Math.round(clampedLeft)}px`;
+  const desiredLeft = wrapRect.right - targetW;
+  const clampedLeft = Math.max(SAFE, Math.min(desiredLeft, vw - SAFE - targetW));
+  pop.style.left = `${Math.round(clampedLeft - wrapRect.left)}px`;
 }
 
 function resolveDarkFromMode(mode = state.theme) {
@@ -1251,6 +1300,9 @@ async function bootstrap() {
   if (state.rightPanelOpen) {
     void syncRightPanelForSession({ force: true });
   }
+  if (!state.quotaData) {
+    void loadQuotaOverview({ refresh: false });
+  }
   startSse();
 }
 
@@ -1352,7 +1404,11 @@ async function loadQuotaOverview({ refresh = false } = {}) {
     state.quotaError = err?.message || UI_COPY.session.quotaUnavailable || "Quota unavailable";
   } finally {
     state.quotaLoading = false;
-    if (state.showQuotaModal) render();
+    if (state.showQuotaModal) {
+      render();
+    } else {
+      patchRingWrapOnly();
+    }
   }
 }
 
@@ -1429,6 +1485,9 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.allowedRoots = boot.data.allowedRoots || [];
   state.capabilities = boot.data.capabilities || {};
   state.updateStatus = boot.data.updateStatus || null;
+  if (boot.data.quota && Array.isArray(boot.data.quota.engines)) {
+    state.quotaData = boot.data.quota;
+  }
   state.engines = boot.data.engines || [];
   if (boot.data.modelsByEngine && typeof boot.data.modelsByEngine === "object") {
     state.modelsByEngine = boot.data.modelsByEngine;
@@ -1885,6 +1944,160 @@ async function loadWorkspaceFiles(cwd, sub = "") {
     state.filesError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
   }
   patchRightPane();
+}
+
+async function loadMentionFiles(cwd, sub = "") {
+  const targetCwd = cwd || getActiveWorkspaceCwd();
+  if (!targetCwd) {
+    state.mentionCwd = "";
+    state.mentionSub = "";
+    state.mentionEntries = [];
+    state.mentionError = wbCopy().filesNoCwd || "No workspace directory";
+    return;
+  }
+  state.mentionLoading = true;
+  state.mentionError = "";
+  state.mentionCwd = targetCwd;
+  state.mentionSub = sub;
+  const listEl = document.getElementById("combo-list-region");
+  if (listEl && state.openCombo === "mention") {
+    listEl.innerHTML = renderRightListSkeletonMarkup(4);
+  }
+  const params = new URLSearchParams({ cwd: targetCwd });
+  if (sub) params.set("sub", sub);
+  const res = await apiFetch(`/api/ui/workspace/files?${params.toString()}`);
+  state.mentionLoading = false;
+  if (res.ok) {
+    state.mentionCwd = res.data.cwd || targetCwd;
+    state.mentionSub = res.data.relPath || "";
+    state.mentionEntries = Array.isArray(res.data.entries) ? res.data.entries : [];
+    state.mentionError = "";
+  } else {
+    state.mentionEntries = [];
+    state.mentionError = res.data?.error || wbCopy().filesOutsideRoots || "Access denied";
+  }
+  if (state.openCombo === "mention") {
+    const nextList = document.getElementById("combo-list-region");
+    if (nextList) nextList.innerHTML = renderComboListMarkup("mention");
+    positionComposerPopovers();
+  }
+}
+
+function getSessionAttachments(sid) {
+  return sid ? state.attachmentsBySession.get(sid) || [] : [];
+}
+
+function getSessionSnippets(sid) {
+  return sid ? state.pastedSnippetsBySession.get(sid) || [] : [];
+}
+
+function hasComposerPayload(sid) {
+  if (!sid) return false;
+  const draft = String(state.draftBySession.get(sid) || "").trim();
+  const skills = state.selectedSkillsBySession.get(sid) || [];
+  const caps = state.selectedCapabilitiesBySession.get(sid) || [];
+  const atts = getSessionAttachments(sid);
+  const snips = getSessionSnippets(sid);
+  return Boolean(draft || skills.length > 0 || caps.length > 0 || atts.length > 0 || snips.length > 0);
+}
+
+function clearSessionComposerExtras(sid) {
+  if (!sid) return;
+  const atts = state.attachmentsBySession.get(sid) || [];
+  for (const a of atts) {
+    if (a?.localPreviewUrl) {
+      try { URL.revokeObjectURL(a.localPreviewUrl); } catch {}
+    }
+  }
+  state.attachmentsBySession.delete(sid);
+  state.pastedSnippetsBySession.delete(sid);
+}
+
+async function handleComposerFiles(fileList, sid) {
+  if (!sid || !state.capabilities?.agents || !state.activeDetail?.canReply) return;
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (files.length === 0) return;
+  const existing = [...(state.attachmentsBySession.get(sid) || [])];
+  const slots = Math.max(0, 12 - existing.length);
+  const batch = files.slice(0, slots);
+  if (batch.length === 0) return;
+
+  for (const rawFile of batch) {
+    const localId = `loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    let processed;
+    try {
+      processed = await compressImageFileForUpload(rawFile);
+    } catch {
+      processed = { file: rawFile, compressed: false, originalSize: rawFile.size, finalSize: rawFile.size };
+    }
+    const uploadFile = processed.file;
+    if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
+      pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
+      continue;
+    }
+    const isImg = String(uploadFile.type || "").startsWith("image/");
+    const localPreviewUrl = isImg ? URL.createObjectURL(uploadFile) : "";
+    const pendingItem = {
+      localId,
+      id: "",
+      name: uploadFile.name || rawFile.name || "attachment",
+      mimeType: uploadFile.type || "application/octet-stream",
+      size: uploadFile.size,
+      kind: isImg ? "image" : "file",
+      localPreviewUrl,
+      previewUrl: localPreviewUrl,
+      compressed: Boolean(processed.compressed),
+      originalSize: processed.originalSize || rawFile.size,
+      uploading: true,
+    };
+    const cur = [...(state.attachmentsBySession.get(sid) || []), pendingItem];
+    state.attachmentsBySession.set(sid, cur);
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+
+    try {
+      const qs = new URLSearchParams({
+        sessionId: sid,
+        name: pendingItem.name,
+        mime: pendingItem.mimeType,
+      });
+      const resp = await fetch(`/api/ui/attachments/upload?${qs.toString()}`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": pendingItem.mimeType,
+          "X-Session-Id": sid,
+          "X-Attachment-Name": encodeURIComponent(pendingItem.name),
+        },
+        body: uploadFile,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok || !data?.attachment?.id) {
+        throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
+      }
+      const listNow = (state.attachmentsBySession.get(sid) || []).map((item) =>
+        item.localId === localId
+          ? {
+              ...item,
+              ...data.attachment,
+              localPreviewUrl,
+              previewUrl: localPreviewUrl || data.attachment.previewUrl,
+              uploading: false,
+            }
+          : item
+      );
+      state.attachmentsBySession.set(sid, listNow);
+    } catch (err) {
+      if (localPreviewUrl) {
+        try { URL.revokeObjectURL(localPreviewUrl); } catch {}
+      }
+      const filtered = (state.attachmentsBySession.get(sid) || []).filter((item) => item.localId !== localId);
+      state.attachmentsBySession.set(sid, filtered);
+      pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
+    }
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+  }
 }
 
 function deriveRelativeWorkspacePath(absPath, baseCwd) {
@@ -2768,6 +2981,52 @@ function renderComboListMarkup(kind) {
     `);
     return parts.join("");
   }
+
+  if (kind === "mention") {
+    const w = wbCopy();
+    if (state.mentionLoading) {
+      return renderRightListSkeletonMarkup(4);
+    }
+    if (state.mentionError) {
+      return `<div class="combo-empty">${esc(state.mentionError)}</div>`;
+    }
+    const entries = (state.mentionEntries || []).filter(
+      (ent) => !q || String(ent.name || "").toLowerCase().includes(q) || String(ent.relPath || "").toLowerCase().includes(q)
+    );
+    const upHtml = state.mentionSub
+      ? `<button type="button" class="combo-item mention-item" data-action="mention-go-up">
+          <div class="combo-item-top">
+            <span class="combo-item-name">${ICONS.arrowUp} <span>..</span></span>
+            <span class="combo-item-meta">${esc(state.mentionSub)}</span>
+          </div>
+        </button>`
+      : "";
+    if (entries.length === 0 && !upHtml) {
+      return `<div class="combo-empty">${esc(w.mentionEmpty || "No workspace files found")}</div>`;
+    }
+    const rowsHtml = entries
+      .slice(0, 120)
+      .map(
+        (ent) => `
+          <button
+            type="button"
+            class="combo-item mention-item"
+            data-action="${ent.kind === "dir" ? "mention-open-dir" : "pick-mention-file"}"
+            data-rel="${esc(ent.relPath)}"
+          >
+            <div class="combo-item-top">
+              <span class="combo-item-name" style="display:inline-flex;align-items:center;gap:6px;">
+                <span style="color:${ent.kind === "dir" ? "var(--gold)" : "var(--muted)"};display:inline-flex;">${renderWorkspaceEntryIcon(ent, ICONS)}</span>
+                <span>${esc(ent.name)}</span>
+              </span>
+              <span class="combo-item-meta">${ent.kind === "dir" ? "/" : esc(formatBytes(ent.size))}</span>
+            </div>
+          </button>
+        `
+      )
+      .join("");
+    return `${upHtml}${rowsHtml}`;
+  }
   return "";
 }
 
@@ -3281,32 +3540,424 @@ function renderPermissionBannerMarkup(detail) {
   `;
 }
 
-function renderTelemetryMarkup(detail) {
-  const u = detail?.usage;
-  const ctxLbl = wbCopy().contextLabel || "CTX";
-  const ms = resolveComposerModelState(detail);
-  const effModelLabel = ms.activeModelId ? ms.activeModelLabel : "";
-  if (!u || (!u.contextTokens && !u.quotaLabel && !effModelLabel)) {
-    return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
+function resolveEngineQuotaSummary(engine, detail) {
+  const wb = wbCopy();
+  const s = UI_COPY.session || {};
+  const eng = String(engine || "").toLowerCase();
+  const item = (state.quotaData?.engines || []).find((e) => String(e?.engine || "").toLowerCase() === eng) || null;
+  const items = [];
+  let primaryPct = null;
+  let statusText = "";
+
+  if (item) {
+    if (eng === "antigravity" && Array.isArray(item.groups) && item.groups.length > 0) {
+      for (const grp of item.groups) {
+        const grpTitle = grp.name || grp.label || grp.id || "";
+        for (const b of Array.isArray(grp.buckets) ? grp.buckets : []) {
+          const frac = resolveQuotaBucketFraction(b);
+          const pct = frac !== null ? Math.round(frac * 100) : null;
+          if (pct !== null && (primaryPct === null || pct < primaryPct)) primaryPct = pct;
+          const lbl =
+            b.name && b.name !== grpTitle && b.window
+              ? `${b.name} (${b.window})`
+              : b.window || b.name || grpTitle || b.label || "quota";
+          items.push({
+            label: lbl,
+            pct,
+            resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime),
+          });
+        }
+      }
+    } else if (Array.isArray(item.buckets) && item.buckets.length > 0) {
+      for (const b of item.buckets) {
+        const frac = resolveQuotaBucketFraction(b);
+        const pct = frac !== null ? Math.round(frac * 100) : null;
+        if (primaryPct === null && pct !== null) primaryPct = pct;
+        items.push({
+          label: b.window || b.label || b.name || b.id || "quota",
+          pct,
+          resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime),
+        });
+      }
+    } else if (Array.isArray(item.providers) && item.providers.length > 0) {
+      const defProv = item.providers.find((p) => p.isDefault) || item.providers[0];
+      if (Array.isArray(defProv?.buckets) && defProv.buckets.length > 0) {
+        for (const b of defProv.buckets) {
+          const frac = resolveQuotaBucketFraction(b);
+          const pct = frac !== null ? Math.round(frac * 100) : null;
+          if (primaryPct === null && pct !== null) primaryPct = pct;
+          items.push({
+            label: `${defProv.name || defProv.id} · ${b.window || b.label || "quota"}`,
+            pct,
+            resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime),
+          });
+        }
+      } else if (defProv?.quotaText) {
+        statusText = defProv.quotaText;
+      }
+    }
+
+    if (!statusText && items.length === 0) {
+      if (item.quotaStatus === "logged_in_unexposed") {
+        statusText = s.quotaLoggedInUnexposed || "Signed in · No quota API";
+      } else if (item.quotaStatus === "third_party_only") {
+        statusText = (s.quotaThirdPartyBadge || "3rd-Party ({count})").replace(
+          "{count}",
+          String((item.providers || []).length)
+        );
+      } else if (item.quotaStatus === "unauthenticated") {
+        statusText = s.quotaUnauthenticated || "Not signed in";
+      } else if (item.quotaStatus === "not_exposed") {
+        statusText = s.quotaNotExposed || "Not exposed";
+      } else {
+        statusText = wb.telemetryEmpty || "—";
+      }
+    }
   }
-  const parts = [];
-  if (u.contextTokens > 0) {
-    const used = formatTokensCompact(u.contextTokens);
-    const total = u.contextWindow > 0 ? ` / ${formatTokensCompact(u.contextWindow)}` : "";
-    parts.push(`${esc(ctxLbl)} <span class="composer-telemetry-val">${esc(used)}${esc(total)}</span>`);
+
+  if (primaryPct === null && detail?.usage?.quotaPct !== undefined && detail?.usage?.quotaPct !== null) {
+    const rawPct = Number(detail.usage.quotaPct);
+    if (Number.isFinite(rawPct)) {
+      primaryPct = Math.max(0, Math.min(100, Math.round(rawPct)));
+    }
   }
-  if (u.quotaLabel) {
-    parts.push(`<span class="composer-telemetry-val">${esc(u.quotaLabel)}</span>`);
+  if (!statusText && items.length === 0 && detail?.usage?.quotaLabel) {
+    statusText = detail.usage.quotaLabel;
   }
-  if (parts.length === 0) {
-    return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
+
+  return {
+    pct: primaryPct,
+    statusText: statusText || (state.quotaLoading ? s.quotaRefreshing || "Refreshing..." : wb.telemetryEmpty || "—"),
+    items: items.slice(0, 3),
+  };
+}
+
+function resolveComposerTelemetryState(detail) {
+  const u = detail?.usage || {};
+  const ctxTokens = Number(u.contextTokens || 0);
+  const ctxWindow = Number(u.contextWindow || 0);
+  const ctxPct =
+    ctxWindow > 0 && ctxTokens >= 0
+      ? Math.min(100, Math.max(0, Math.round((ctxTokens / ctxWindow) * 100)))
+      : null;
+  const quota = resolveEngineQuotaSummary(detail?.engine, detail);
+  const primaryPct = ctxPct !== null ? ctxPct : quota.pct;
+  let tone = "is-empty";
+  if (primaryPct !== null) {
+    if ((ctxPct !== null && ctxPct >= 85) || (quota.pct !== null && quota.pct <= 15)) {
+      tone = "is-crit";
+    } else if ((ctxPct !== null && ctxPct >= 65) || (quota.pct !== null && quota.pct <= 35)) {
+      tone = "is-warn";
+    } else {
+      tone = "is-active";
+    }
   }
+  return { ctxTokens, ctxWindow, ctxPct, quota, primaryPct, tone };
+}
+
+function renderMiniStatusRingSvg(detail) {
+  const { ctxPct, quota, primaryPct, tone } = resolveComposerTelemetryState(detail);
+  const outerR = 7.2;
+  const outerCirc = 2 * Math.PI * outerR;
+  const outerPct = primaryPct !== null ? primaryPct : 0;
+  const outerOffset = outerCirc * (1 - outerPct / 100);
+  const showInner = ctxPct !== null && quota.pct !== null;
+  const innerR = 3.8;
+  const innerCirc = 2 * Math.PI * innerR;
+  const innerOffset = showInner ? innerCirc * (1 - quota.pct / 100) : innerCirc;
+
+  return `
+    <svg class="composer-ring-svg ${tone}" width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+      <circle class="composer-ring-track" cx="10" cy="10" r="${outerR}" fill="none" stroke-width="2.2"></circle>
+      ${
+        primaryPct !== null
+          ? `<circle class="composer-ring-fill" cx="10" cy="10" r="${outerR}" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${outerCirc.toFixed(2)}" stroke-dashoffset="${outerOffset.toFixed(2)}" transform="rotate(-90 10 10)"></circle>`
+          : ""
+      }
+      ${
+        showInner
+          ? `<circle class="composer-ring-track-inner" cx="10" cy="10" r="${innerR}" fill="none" stroke-width="1.8"></circle>
+             <circle class="composer-ring-fill-inner" cx="10" cy="10" r="${innerR}" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-dasharray="${innerCirc.toFixed(2)}" stroke-dashoffset="${innerOffset.toFixed(2)}" transform="rotate(-90 10 10)"></circle>`
+          : ""
+      }
+    </svg>
+  `;
+}
+
+function renderRingPopoverMarkup(detail) {
+  if (!state.ringPopoverOpen || !detail) return "";
+  const wb = wbCopy();
+  const s = UI_COPY.session || {};
+  const { ctxTokens, ctxWindow, ctxPct, quota } = resolveComposerTelemetryState(detail);
+  const ctxText =
+    ctxTokens > 0
+      ? `${formatTokensCompact(ctxTokens)}${ctxWindow > 0 ? ` / ${formatTokensCompact(ctxWindow)}` : ""}`
+      : wb.telemetryEmpty || "—";
+  const ctxPctText = ctxPct !== null ? `${ctxPct}%` : "";
+  const ctxBarCls = ctxPct === null ? "" : ctxPct >= 85 ? " is-crit" : ctxPct >= 65 ? " is-warn" : "";
+
+  const quotaRowsHtml =
+    quota.items.length > 0
+      ? quota.items
+          .map((it) => {
+            const fillCls = it.pct === null ? "" : it.pct <= 15 ? " is-crit" : it.pct <= 35 ? " is-warn" : "";
+            return `
+              <div class="ring-pop-item">
+                <div class="ring-pop-row">
+                  <span class="ring-pop-k">${esc(it.label)}${it.resetText ? ` · ${esc(it.resetText)}` : ""}</span>
+                  <span class="ring-pop-v">${it.pct !== null ? `${it.pct}% ${esc(s.quotaRemaining || "left")}` : "—"}</span>
+                </div>
+                ${
+                  it.pct !== null
+                    ? `<div class="ring-pop-track"><div class="ring-pop-fill${fillCls}" style="width:${it.pct}%"></div></div>`
+                    : ""
+                }
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="ring-pop-status">${esc(quota.statusText)}</div>`;
+
+  return `
+    <div class="composer-ring-popover" data-ring-popover="1" role="dialog" aria-label="${esc(wb.ringStatusTitle || "Live Status")}">
+      <div class="ring-pop-head">
+        <span class="ring-pop-title">${esc(wb.ringStatusTitle || "Live Status")}</span>
+        <button type="button" class="btn btn-compact" data-action="open-quota">${esc(wb.ringQuotaClickHint || "All Quotas")}</button>
+      </div>
+      <div class="ring-pop-section">
+        <div class="ring-pop-row">
+          <span class="ring-pop-k">${esc(wb.ringContextLabel || "Context")}</span>
+          <span class="ring-pop-v">${esc(ctxText)}${ctxPctText ? ` (${esc(ctxPctText)})` : ""}</span>
+        </div>
+        ${
+          ctxPct !== null
+            ? `<div class="ring-pop-track"><div class="ring-pop-fill${ctxBarCls}" style="width:${ctxPct}%"></div></div>`
+            : ""
+        }
+      </div>
+      <div class="ring-pop-section">
+        <div class="ring-pop-row">
+          <span class="ring-pop-k">${esc(wb.ringQuotaLabel || "Engine Quota")} · ${esc(engineLabel(detail.engine))}</span>
+        </div>
+        ${quotaRowsHtml}
+      </div>
+    </div>
+  `;
+}
+
+function renderComposerRingWrapMarkup(detail) {
+  const wb = wbCopy();
+  const { ctxTokens, ctxWindow, ctxPct, quota } = resolveComposerTelemetryState(detail);
   const titleParts = [
-    effModelLabel ? `${UI_COPY.session.modelLabel || "Model"}: ${effModelLabel}` : "",
-    u.contextTokens ? `Context: ${u.contextTokens.toLocaleString()}${u.contextWindow ? ` / ${u.contextWindow.toLocaleString()}` : ""}` : "",
-    u.quotaLabel ? `Quota: ${u.quotaLabel}` : "",
-  ].filter(Boolean);
-  return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(titleParts.join(" · "))}">${parts.join(" · ")}</span>`;
+    `${wb.ringContextLabel || "Context"}: ${ctxTokens > 0 ? `${formatTokensCompact(ctxTokens)}${ctxWindow > 0 ? `/${formatTokensCompact(ctxWindow)}` : ""}${ctxPct !== null ? ` (${ctxPct}%)` : ""}` : "—"}`,
+    `${wb.ringQuotaLabel || "Quota"}: ${quota.pct !== null ? `${quota.pct}%` : quota.statusText}`,
+  ];
+  return `
+    <div class="composer-ring-wrap" id="composer-ring-wrap">
+      <button
+        type="button"
+        class="btn btn-icon composer-ring-btn${state.ringPopoverOpen ? " is-active" : ""}"
+        data-action="toggle-ring-popover"
+        aria-label="${esc(titleParts.join(" · "))}"
+        aria-expanded="${state.ringPopoverOpen ? "true" : "false"}"
+      >
+        ${renderMiniStatusRingSvg(detail)}
+      </button>
+      ${renderRingPopoverMarkup(detail)}
+    </div>
+  `;
+}
+
+function patchRingWrapOnly() {
+  const wrap = document.getElementById("composer-ring-wrap");
+  if (!wrap || !state.activeDetail) return;
+  wrap.outerHTML = renderComposerRingWrapMarkup(state.activeDetail);
+  if (state.ringPopoverOpen) positionRingPopover();
+}
+
+function renderComposerChipsMarkup(detail) {
+  const sid = detail?.id || "";
+  if (!sid) return "";
+  const wb = wbCopy();
+  const pickedSkills = state.selectedSkillsBySession.get(sid) || [];
+  const pickedCaps = state.selectedCapabilitiesBySession.get(sid) || [];
+  const attachments = getSessionAttachments(sid);
+  const snippets = getSessionSnippets(sid);
+  const capDefs = new Map(getEngineQuickCapabilities(detail.engine).map((c) => [c.id, c]));
+  const totalCount = pickedSkills.length + pickedCaps.length + attachments.length + snippets.length;
+  if (totalCount === 0) return "";
+
+  const expandedSnip = snippets.find((sn) => sn.expanded) || null;
+  return `
+    <div class="composer-chips" id="composer-chips-region">
+      ${attachments
+        .map((att) => {
+          const isImg = att.kind === "image" && att.previewUrl;
+          const sizeText = att.uploading ? wb.uploadingFile || "Uploading..." : formatBytes(att.size);
+          return `
+            <span class="composer-chip composer-att-chip${att.uploading ? " is-uploading" : ""}" title="${esc(att.name)} · ${esc(sizeText)}">
+              ${
+                isImg
+                  ? `<img class="composer-att-thumb" src="${esc(att.previewUrl)}" alt="${esc(att.name)}" />`
+                  : `<span class="composer-att-icon">${ICONS.paperclip}</span>`
+              }
+              <span class="composer-att-name">${esc(att.name)}</span>
+              <span class="composer-att-meta">${esc(sizeText)}</span>
+              <button type="button" class="composer-chip-remove" data-action="remove-attachment" data-local-id="${esc(att.localId)}" aria-label="Remove attachment">${ICONS.close}</button>
+            </span>
+          `;
+        })
+        .join("")}
+      ${snippets
+        .map((sn) => {
+          const statStr = String(wb.snippetStats || "{chars} chars · {lines} lines")
+            .replace("{chars}", String(sn.charCount))
+            .replace("{lines}", String(sn.lineCount));
+          return `
+            <span class="composer-chip composer-snippet-chip${sn.expanded ? " is-active" : ""}">
+              <button type="button" class="composer-chip-toggle" data-action="toggle-snippet-preview" data-snippet-id="${esc(sn.id)}" title="${esc(wb.snippetToggle || "Toggle snippet")}">
+                ${ICONS.fileText}
+                <span>${esc(wb.snippetLabel || "Snippet")} · ${esc(statStr)}</span>
+              </button>
+              <button type="button" class="composer-chip-remove" data-action="remove-snippet" data-snippet-id="${esc(sn.id)}" aria-label="Remove snippet">${ICONS.close}</button>
+            </span>
+          `;
+        })
+        .join("")}
+      ${pickedCaps
+        .map((capId) => {
+          const cap = capDefs.get(capId) || { id: capId, label: capId, icon: ICONS.sparkles };
+          return `
+            <span class="composer-chip is-cap">
+              ${cap.icon}
+              <span>${esc(cap.label)}</span>
+              <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">${ICONS.close}</button>
+            </span>
+          `;
+        })
+        .join("")}
+      ${pickedSkills
+        .map(
+          (sk) => `
+            <span class="composer-chip">
+              <span>/${esc(sk)}</span>
+              <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">${ICONS.close}</button>
+            </span>
+          `
+        )
+        .join("")}
+    </div>
+    ${
+      expandedSnip
+        ? `<pre class="composer-snippet-preview" id="composer-snippet-preview">${esc(expandedSnip.content)}</pre>`
+        : ""
+    }
+  `;
+}
+
+function patchComposerAttachmentTray() {
+  const form = document.getElementById("composer-form");
+  if (!form || !state.activeDetail) return;
+  const oldTray = document.getElementById("composer-chips-region");
+  const oldPreview = document.getElementById("composer-snippet-preview");
+  if (oldTray) oldTray.remove();
+  if (oldPreview) oldPreview.remove();
+  const nextHtml = renderComposerChipsMarkup(state.activeDetail);
+  const textarea = document.getElementById("composer-input");
+  if (nextHtml && textarea) {
+    textarea.insertAdjacentHTML("beforebegin", nextHtml);
+  }
+  const plusBtn = form.querySelector(".composer-plus-btn");
+  if (plusBtn) {
+    const sid = state.activeDetail.id;
+    const hasTools =
+      (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
+      (state.selectedCapabilitiesBySession.get(sid) || []).length > 0 ||
+      getSessionAttachments(sid).length > 0 ||
+      getSessionSnippets(sid).length > 0;
+    plusBtn.classList.toggle("is-active", state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills" || hasTools);
+    let dot = plusBtn.querySelector(".composer-plus-dot");
+    if (hasTools && !dot) {
+      plusBtn.insertAdjacentHTML("beforeend", '<span class="composer-plus-dot" aria-hidden="true"></span>');
+    } else if (!hasTools && dot) {
+      dot.remove();
+    }
+  }
+}
+
+function renderComposerSendButtonMarkup(detail) {
+  const isRunning = detail?.status === "running";
+  const willQueue = isRunning && detail?.engine !== "antigravity";
+  const hasPayload = hasComposerPayload(detail?.id);
+
+  if (state.sending) {
+    return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" disabled title="${esc(UI_COPY.session.sending)}" aria-label="${esc(UI_COPY.session.sending)}"><span class="spin-glyph" style="display:inline-flex;">${ICONS.loader}</span></button>`;
+  }
+  if (isRunning && detail?.canStop && !hasPayload) {
+    return `<button type="button" class="btn btn-danger btn-icon composer-send-btn is-stop" data-action="stop-session" ${state.stopping ? "disabled" : ""} title="${esc(state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort)}" aria-label="${esc(state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort)}">${ICONS.stop}</button>`;
+  }
+  const sendLabel = willQueue ? UI_COPY.session.queueSend : UI_COPY.session.send;
+  return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" title="${esc(sendLabel)}" aria-label="${esc(sendLabel)}">${ICONS.arrowUp}</button>`;
+}
+
+function patchComposerSendButton() {
+  const btn = document.querySelector("#composer-form .composer-send-btn");
+  if (!btn || !state.activeDetail) return;
+  btn.outerHTML = renderComposerSendButtonMarkup(state.activeDetail);
+}
+
+function renderComposerPlusPopoverMarkup(detail) {
+  if (state.openCombo !== "plus" || !detail) return "";
+  const wb = wbCopy();
+  const hasCwd = Boolean(getActiveWorkspaceCwd());
+  const sid = detail.id || "";
+  const toolsCount =
+    (state.selectedSkillsBySession.get(sid) || []).length +
+    (state.selectedCapabilitiesBySession.get(sid) || []).length;
+  return `
+    <div class="combo-popover composer-popover plus-popover" data-combo-popover="plus">
+      <div class="composer-popover-head">
+        <span class="composer-section-label">${esc(wb.plusMenuTitle || "Add Context & Files")}</span>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wb.closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="plus-menu-list">
+        <button type="button" class="plus-menu-item" data-action="plus-upload-file">
+          <span class="plus-menu-icon">${ICONS.upload}</span>
+          <span class="plus-menu-label">${esc(wb.plusUploadFile || "Upload File / Image")}</span>
+        </button>
+        <button type="button" class="plus-menu-item" data-action="plus-open-mention" ${hasCwd ? "" : "disabled"}>
+          <span class="plus-menu-icon">${ICONS.atSign}</span>
+          <span class="plus-menu-label">${esc(wb.plusMentionFile || "@ Cite Workspace File")}</span>
+        </button>
+        <button type="button" class="plus-menu-item" data-action="plus-open-skills">
+          <span class="plus-menu-icon">${ICONS.sparkles}</span>
+          <span class="plus-menu-label">${esc(wb.plusSkills || "/ Skills & Capabilities")}</span>
+          ${toolsCount > 0 ? `<span class="combo-item-meta">${toolsCount}</span>` : ""}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function renderComposerMentionPopoverMarkup() {
+  if (state.openCombo !== "mention") return "";
+  const wb = wbCopy();
+  return `
+    <div class="combo-popover composer-popover mention-popover" data-combo-popover="mention">
+      <div class="composer-popover-head">
+        ${
+          state.openComboFromPlus
+            ? `<button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="plus-back-menu" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>`
+            : ""
+        }
+        <div class="combo-search-wrap">
+          <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wb.mentionSearchPlaceholder || "Search workspace files...")}" autocomplete="off" />
+        </div>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wb.closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("mention")}</div>
+    </div>
+  `;
 }
 
 function renderComposerEffortSegmentedMarkup(detail) {
@@ -3353,7 +4004,7 @@ function renderComposerModelPopoverMarkup(detail) {
         <div class="combo-search-wrap">
           <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(UI_COPY.session.modelSearchPlaceholder || "Search model...")}" autocomplete="off" />
         </div>
-        <button type="button" class="composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+        <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
       </div>
       <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("composer-model")}</div>
       ${renderComposerEffortSegmentedMarkup(detail)}
@@ -3428,7 +4079,7 @@ function renderDetailPaneMarkup() {
           </button>
           ${
             state.pcSidebarCollapsed
-              ? `<button type="button" class="btn pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
+              ? `<button type="button" class="btn btn-icon pc-collapse-btn" data-action="toggle-pc-sidebar" title="${esc(UI_COPY.nav.expandSidebar)}">${ICONS.sidebar}</button>`
               : ""
           }
         </div>
@@ -3454,7 +4105,11 @@ function renderDetailPaneMarkup() {
   const pickedSkills = state.selectedSkillsBySession.get(detail.id) || [];
   const pickedCaps = state.selectedCapabilitiesBySession.get(detail.id) || [];
   const capDefs = new Map(getEngineQuickCapabilities(detail.engine).map((c) => [c.id, c]));
-  const totalToolsSelected = pickedSkills.length + pickedCaps.length;
+  const totalToolsSelected =
+    pickedSkills.length +
+    pickedCaps.length +
+    getSessionAttachments(detail.id).length +
+    getSessionSnippets(detail.id).length;
 
   let composerHtml = "";
   if (!agentsAllowed) {
@@ -3463,48 +4118,21 @@ function renderDetailPaneMarkup() {
     composerHtml = `<div class="readonly-bar">${esc(UI_COPY.session.readOnlyHint)}</div>`;
   } else {
     const placeholder = willQueue ? UI_COPY.session.queuePlaceholder : UI_COPY.session.inputPlaceholder;
-    const btnText = state.sending
-      ? UI_COPY.session.sending
-      : willQueue
-      ? UI_COPY.session.queueSend
-      : UI_COPY.session.send;
-    const chipsHtml =
-      totalToolsSelected > 0
-        ? `
-          <div class="composer-chips">
-            ${pickedCaps
-              .map((capId) => {
-                const cap = capDefs.get(capId) || { id: capId, label: capId, icon: ICONS.sparkles };
-                return `
-                  <span class="composer-chip is-cap">
-                    ${cap.icon}
-                    <span>${esc(cap.label)}</span>
-                    <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">&times;</button>
-                  </span>
-                `;
-              })
-              .join("")}
-            ${pickedSkills
-              .map(
-                (sk) => `
-                  <span class="composer-chip">
-                    <span>/${esc(sk)}</span>
-                    <button type="button" class="composer-chip-remove" data-action="remove-skill-chip" data-skill="${esc(sk)}" aria-label="Remove skill">&times;</button>
-                  </span>
-                `
-              )
-              .join("")}
-          </div>
-        `
-        : "";
+    const chipsHtml = renderComposerChipsMarkup(detail);
+    const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
     const skillsPopoverHtml =
       state.openCombo === "skills"
         ? `<div class="combo-popover composer-popover skill-popover" data-combo-popover="skills">
             <div class="composer-popover-head">
+              ${
+                state.openComboFromPlus
+                  ? `<button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="plus-back-menu" aria-label="${esc(wbCopy().backLabel || "Back")}">${ICONS.back}</button>`
+                  : ""
+              }
               <div class="combo-search-wrap">
                 <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search capabilities & skills...")}" autocomplete="off" />
               </div>
-              <button type="button" class="composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+              <button type="button" class="btn btn-icon btn-compact composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
             </div>
             <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
           </div>`
@@ -3521,6 +4149,13 @@ function renderDetailPaneMarkup() {
           : ""
       }
       <form id="composer-form" class="composer-card">
+        <div class="composer-drop-mask" aria-hidden="true">
+          ${ICONS.upload}
+          <span>${esc(wbCopy().dropHint || "Drop files or images to attach")}</span>
+        </div>
+        <input type="file" id="composer-file-input" multiple hidden />
+        ${renderComposerPlusPopoverMarkup(detail)}
+        ${renderComposerMentionPopoverMarkup()}
         ${skillsPopoverHtml}
         ${renderComposerModelPopoverMarkup(detail)}
         ${chipsHtml}
@@ -3531,22 +4166,22 @@ function renderDetailPaneMarkup() {
           placeholder="${esc(placeholder)}"
         >${esc(draft)}</textarea>
         <div class="composer-bar">
-          <div class="composer-bar-left">
-            <button
-              type="button"
-              class="composer-tool-btn composer-skill-btn${state.openCombo === "skills" || totalToolsSelected > 0 ? " is-active" : ""}"
-              data-action="toggle-combo"
-              data-combo="skills"
-              title="${esc(wbCopy().skillPickerTitle || "Capabilities & Skills")}"
-            >
-              ${ICONS.sparkles}
-              <span>${esc(wbCopy().skillBtn || "Skills")}${totalToolsSelected > 0 ? ` (${totalToolsSelected})` : ""}</span>
-            </button>
-            ${renderComposerModelSelectorsMarkup(detail)}
-          </div>
+          <button
+            type="button"
+            class="btn btn-icon composer-plus-btn${plusOpen || totalToolsSelected > 0 ? " is-active" : ""}"
+            data-action="toggle-combo"
+            data-combo="plus"
+            title="${esc(wbCopy().plusMenuTitle || "Add Context & Files")}"
+            aria-label="${esc(wbCopy().plusMenuTitle || "Add Context & Files")}"
+          >
+            ${ICONS.plus}
+            ${totalToolsSelected > 0 ? '<span class="composer-plus-dot" aria-hidden="true"></span>' : ""}
+          </button>
+          <div class="composer-bar-spacer"></div>
           <div class="composer-bar-right">
-            ${renderTelemetryMarkup(detail)}
-            <button type="submit" class="btn btn-gold composer-send-btn" ${state.sending ? "disabled" : ""}>${esc(btnText)}</button>
+            ${renderComposerRingWrapMarkup(detail)}
+            ${renderComposerModelSelectorsMarkup(detail)}
+            ${renderComposerSendButtonMarkup(detail)}
           </div>
         </div>
       </form>
@@ -3558,7 +4193,7 @@ function renderDetailPaneMarkup() {
   return `
     <div class="detail-header" id="detail-header-region">
       <div class="detail-header-left">
-        <button type="button" class="btn mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
+        <button type="button" class="btn btn-icon mobile-back-btn" data-action="back-list" aria-label="${esc(UI_COPY.nav.backToList)}">
           ${ICONS.back}
         </button>
         <button type="button" class="btn tablet-drawer-btn" data-action="toggle-tablet-drawer">
@@ -3745,14 +4380,14 @@ function renderRightFilesMarkup() {
     return `
       <div class="wb-toolbar">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
-          <button type="button" class="btn btn-ghost btn-compact" data-action="files-back-list">${ICONS.back}</button>
+          <button type="button" class="btn btn-icon btn-compact" data-action="files-back-list" title="${esc(wb.backLabel || "Back")}" aria-label="${esc(wb.backLabel || "Back")}">${ICONS.back}</button>
           <span class="wb-path-crumb" title="${esc(f.path)}">${esc(f.relPath || f.name)}${isDirty ? " *" : ""}</span>
         </div>
         <div class="wb-toolbar-actions">
           ${modeSwitchHtml}
           ${
             state.activeDetail?.canReply && f.relPath
-              ? `<button type="button" class="btn btn-ghost btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}">@</button>`
+              ? `<button type="button" class="btn btn-icon btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}" aria-label="${esc(wb.filesInsertRef || "Cite")}">${ICONS.atSign}</button>`
               : ""
           }
           ${
@@ -3764,13 +4399,13 @@ function renderRightFilesMarkup() {
             f.kind === "text" && state.fileEditing
               ? `
                 <button type="button" class="btn btn-gold btn-compact" data-action="file-save" ${state.fileSaving ? "disabled" : ""}>${esc(state.fileSaving ? wb.filesSaving || "Saving..." : wb.filesSave || "Save")}</button>
-                <button type="button" class="btn btn-ghost btn-compact" data-action="file-cancel-edit">${esc(wb.filesCancel || "Cancel")}</button>
+                <button type="button" class="btn btn-compact" data-action="file-cancel-edit">${esc(wb.filesCancel || "Cancel")}</button>
               `
               : ""
           }
           ${
             !isMediaView
-              ? `<a class="btn btn-ghost btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" title="${esc(wb.filesDownload || "Download")}">${ICONS.download}</a>`
+              ? `<a class="btn btn-icon btn-compact" href="${esc(f.downloadUrl)}" download="${esc(f.name)}" title="${esc(wb.filesDownload || "Download")}" aria-label="${esc(wb.filesDownload || "Download")}">${ICONS.download}</a>`
               : ""
           }
         </div>
@@ -3820,10 +4455,10 @@ function renderRightFilesMarkup() {
       <div class="wb-toolbar-actions">
         ${
           state.filesSub
-            ? `<button type="button" class="btn btn-ghost btn-compact" data-action="files-go-up" title="${esc(wb.filesUp || "Up")}">${ICONS.arrowUp}</button>`
+            ? `<button type="button" class="btn btn-icon btn-compact" data-action="files-go-up" title="${esc(wb.filesUp || "Up")}" aria-label="${esc(wb.filesUp || "Up")}">${ICONS.arrowUp}</button>`
             : ""
         }
-        <button type="button" class="btn btn-ghost btn-compact" data-action="files-refresh" title="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="files-refresh" title="${esc(wb.filesRefresh || "Refresh")}" aria-label="${esc(wb.filesRefresh || "Refresh")}">${ICONS.refresh}</button>
       </div>
     </div>
     <div class="wb-scroll">${listHtml}</div>
@@ -3881,7 +4516,7 @@ function renderRightDiffMarkup() {
     <div class="wb-toolbar">
       <span class="wb-path-crumb">${esc(shortPath(state.diffCwd || getActiveWorkspaceCwd()) || "Git")}</span>
       <div class="wb-toolbar-actions">
-        <button type="button" class="btn btn-ghost btn-compact" data-action="diff-refresh" title="${esc(wb.diffRefresh || "Refresh")}">${ICONS.refresh}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="diff-refresh" title="${esc(wb.diffRefresh || "Refresh")}" aria-label="${esc(wb.diffRefresh || "Refresh")}">${ICONS.refresh}</button>
       </div>
     </div>
     ${body}
@@ -3945,11 +4580,11 @@ function renderRightShellMarkup() {
     <div class="shell-tabs-bar">
       <div class="shell-tabs-list">${tabsHtml}</div>
       <div class="wb-toolbar-actions">
-        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-new" title="${esc(wb.shellNew || "New Shell")}">${ICONS.plus}</button>
-        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-interrupt" title="${esc(wb.shellInterrupt || "Ctrl+C")}">^C</button>
-        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-clear" title="${esc(wb.shellClear || "Clear")}">${esc(wb.shellClear || "Clear")}</button>
-        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-copy" title="${esc(wb.shellCopy || "Copy")}">${ICONS.copy}</button>
-        <button type="button" class="btn btn-ghost btn-compact" data-action="shell-close" title="${esc(wb.shellClose || "Close")}">${ICONS.trash}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="shell-new" title="${esc(wb.shellNew || "New Shell")}" aria-label="${esc(wb.shellNew || "New Shell")}">${ICONS.plus}</button>
+        <button type="button" class="btn btn-compact" data-action="shell-interrupt" title="${esc(wb.shellInterrupt || "Ctrl+C")}">^C</button>
+        <button type="button" class="btn btn-compact" data-action="shell-clear" title="${esc(wb.shellClear || "Clear")}">${esc(wb.shellClear || "Clear")}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="shell-copy" title="${esc(wb.shellCopy || "Copy")}" aria-label="${esc(wb.shellCopy || "Copy")}">${ICONS.copy}</button>
+        <button type="button" class="btn btn-icon btn-compact" data-action="shell-close" title="${esc(wb.shellClose || "Close")}" aria-label="${esc(wb.shellClose || "Close")}">${ICONS.trash}</button>
       </div>
     </div>
     <div class="wb-toolbar" style="padding:4px 10px;">
@@ -3997,7 +4632,7 @@ function renderRightPaneMarkup() {
           <span>${esc(wb.tabShell || "Shell")}</span>
         </button>
       </div>
-      <button type="button" class="btn btn-ghost btn-icon" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
+      <button type="button" class="btn btn-icon btn-compact" data-action="toggle-right-panel" aria-label="${esc(wb.toolsClose || "Close")}">${ICONS.close}</button>
     </div>
     <div class="right-pane-body">${bodyHtml}</div>
   `;
@@ -4352,9 +4987,8 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
   if (permEl && state.activeDetail) {
     permEl.innerHTML = renderPermissionBannerMarkup(state.activeDetail);
   }
-  const telEl = document.getElementById("composer-telemetry-region");
-  if (telEl && state.activeDetail) {
-    telEl.outerHTML = renderTelemetryMarkup(state.activeDetail);
+  if (state.activeDetail) {
+    patchRingWrapOnly();
   }
   const modelBtnEl = document.querySelector('#composer-form [data-combo="composer-model"]');
   if (modelBtnEl && state.activeDetail && state.openCombo !== "composer-model") {
@@ -4370,11 +5004,7 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
       const nextPh = willQueue ? UI_COPY.session.queuePlaceholder : UI_COPY.session.inputPlaceholder;
       if (inp.placeholder !== nextPh) inp.placeholder = nextPh;
     }
-    const sendBtn = document.querySelector("#composer-form .composer-send-btn");
-    if (sendBtn) {
-      const nextLbl = willQueue ? UI_COPY.session.queueSend : UI_COPY.session.send;
-      if (sendBtn.textContent !== nextLbl) sendBtn.textContent = nextLbl;
-    }
+    patchComposerSendButton();
   }
   if (headerEl && state.activeDetail) {
     const tmp = document.createElement("div");
@@ -4713,7 +5343,7 @@ function renderQuotaModalMarkup() {
               ${ICONS.refresh}
               <span>${esc(state.quotaLoading ? s.quotaRefreshing || "Refreshing..." : s.quotaRefresh || "Refresh")}</span>
             </button>
-            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
           </div>
         </div>
         <div class="modal-body">${contentHtml}</div>
@@ -4770,7 +5400,7 @@ function renderModalsMarkup() {
               <span class="modal-tag">[ ${esc(UI_COPY.createModal.tag)} ]</span>
               <h3 class="modal-title">${esc(UI_COPY.createModal.title)}</h3>
             </div>
-            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modals" aria-label="${esc(UI_COPY.createModal.cancel)}">${ICONS.close}</button>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.createModal.cancel)}">${ICONS.close}</button>
           </div>
           <form id="create-session-form">
             <div class="modal-body">
@@ -4877,7 +5507,7 @@ function renderModalsMarkup() {
               <span class="modal-tag">[ ${esc(pm.tag || "NEW // PROJECT")} ]</span>
               <h3 class="modal-title">${esc(pm.title || "Create Project")}</h3>
             </div>
-            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modals" aria-label="${esc(pm.cancel || "Cancel")}">${ICONS.close}</button>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(pm.cancel || "Cancel")}">${ICONS.close}</button>
           </div>
           <form id="create-project-form">
             <div class="modal-body">
@@ -4947,7 +5577,7 @@ function renderModalsMarkup() {
               <span class="modal-tag">[ ${esc(UI_COPY.permsModal.tag)} ]</span>
               <h3 class="modal-title">${esc(UI_COPY.permsModal.title)}</h3>
             </div>
-            <button type="button" class="btn btn-ghost btn-icon" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(UI_COPY.permsModal.close)}">${ICONS.close}</button>
           </div>
           <div class="modal-body">
             <div>
@@ -5093,7 +5723,7 @@ function render() {
         <div class="brand-group">
           <button
             type="button"
-            class="btn btn-ghost btn-icon pc-collapse-btn"
+            class="btn btn-icon pc-collapse-btn"
             data-action="toggle-pc-sidebar"
             title="${esc(state.pcSidebarCollapsed ? UI_COPY.nav.expandSidebar : UI_COPY.nav.collapseSidebar)}"
           >${ICONS.sidebar}</button>
@@ -5137,7 +5767,7 @@ function render() {
           ${renderThemeToggleButton({ variant: "topbar" })}
           ${
             state.connectionMode !== "local"
-              ? `<button type="button" class="btn btn-ghost btn-icon-mobile" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
+              ? `<button type="button" class="btn btn-icon-mobile" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
                   ${ICONS.logout}
                   <span class="btn-label-desktop">${esc(UI_COPY.auth.logout)}</span>
                 </button>`
@@ -5281,16 +5911,19 @@ function render() {
 function dismissOpenComboInPlace() {
   if (!state.openCombo) return;
   state.openCombo = "";
+  state.openComboFromPlus = false;
   state.comboQuery = "";
   document.querySelectorAll("[data-combo-popover]").forEach((el) => el.remove());
   document.querySelectorAll(".combo-trigger.is-open").forEach((el) => el.classList.remove("is-open"));
   const sid = state.activeDetail?.id || "";
-  const skillsBtn = document.querySelector('[data-combo="skills"]');
-  if (skillsBtn) {
+  const plusBtn = document.querySelector(".composer-plus-btn");
+  if (plusBtn) {
     const hasPicked =
       (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
-      (state.selectedCapabilitiesBySession.get(sid) || []).length > 0;
-    skillsBtn.classList.toggle("is-active", hasPicked);
+      (state.selectedCapabilitiesBySession.get(sid) || []).length > 0 ||
+      getSessionAttachments(sid).length > 0 ||
+      getSessionSnippets(sid).length > 0;
+    plusBtn.classList.toggle("is-active", hasPicked);
   }
   const modelBtn = document.querySelector('[data-combo="composer-model"]');
   if (modelBtn && state.activeDetail) {
@@ -5365,6 +5998,11 @@ document.addEventListener("click", async (e) => {
     !clickTarget?.closest('[data-action="toggle-combo"]')
   ) {
     dismissOpenComboInPlace();
+  }
+  if (state.ringPopoverOpen && !clickTarget?.closest("#composer-ring-wrap")) {
+    state.ringPopoverOpen = false;
+    state.ringPopoverPinned = false;
+    patchRingWrapOnly();
   }
   const stopProp = e.target.closest("[data-stop-prop]");
   const actionEl = e.target.closest("[data-action]");
@@ -5443,14 +6081,19 @@ document.addEventListener("click", async (e) => {
 
   if (action === "toggle-combo") {
     const combo = actionEl.dataset.combo || "";
-    if (state.openCombo === combo) {
+    const isPlusGroup = combo === "plus" && (state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills");
+    if (state.openCombo === combo || isPlusGroup) {
       state.openCombo = "";
+      state.openComboFromPlus = false;
       state.comboQuery = "";
       render();
       return;
     }
     state.openCombo = combo;
+    state.openComboFromPlus = false;
     state.comboQuery = "";
+    state.ringPopoverOpen = false;
+    state.ringPopoverPinned = false;
     if (combo === "skills" && !state.skillsLoaded) {
       await ensureSkillsLoaded();
     }
@@ -5461,6 +6104,122 @@ document.addEventListener("click", async (e) => {
       }
     }
     render();
+    return;
+  }
+
+  if (action === "plus-upload-file") {
+    dismissOpenComboInPlace();
+    const inp = document.getElementById("composer-file-input");
+    if (inp) {
+      inp.value = "";
+      inp.click();
+    }
+    return;
+  }
+
+  if (action === "plus-open-mention") {
+    state.openCombo = "mention";
+    state.openComboFromPlus = true;
+    state.comboQuery = "";
+    render();
+    await loadMentionFiles(getActiveWorkspaceCwd(), "");
+    return;
+  }
+
+  if (action === "plus-open-skills") {
+    state.openCombo = "skills";
+    state.openComboFromPlus = true;
+    state.comboQuery = "";
+    if (!state.skillsLoaded) await ensureSkillsLoaded();
+    render();
+    return;
+  }
+
+  if (action === "plus-back-menu") {
+    state.openCombo = "plus";
+    state.openComboFromPlus = false;
+    state.comboQuery = "";
+    render();
+    return;
+  }
+
+  if (action === "mention-open-dir") {
+    const rel = actionEl.dataset.rel || "";
+    state.comboQuery = "";
+    await loadMentionFiles(state.mentionCwd || getActiveWorkspaceCwd(), rel);
+    return;
+  }
+
+  if (action === "mention-go-up") {
+    const parts = String(state.mentionSub || "").split("/").filter(Boolean);
+    parts.pop();
+    state.comboQuery = "";
+    await loadMentionFiles(state.mentionCwd || getActiveWorkspaceCwd(), parts.join("/"));
+    return;
+  }
+
+  if (action === "pick-mention-file") {
+    const rel = actionEl.dataset.rel || "";
+    const sid = state.activeDetail?.id || "";
+    if (rel && sid) {
+      const cur = String(state.draftBySession.get(sid) || "");
+      const trimmedTail = cur.replace(/(^|\s)@$/, "$1");
+      state.draftBySession.set(sid, trimmedTail);
+      appendToComposerDraft(`\`@${rel}\` `);
+    }
+    dismissOpenComboInPlace();
+    return;
+  }
+
+  if (action === "remove-attachment") {
+    const localId = actionEl.dataset.localId || "";
+    const sid = state.activeDetail?.id || "";
+    if (!localId || !sid) return;
+    const prev = state.attachmentsBySession.get(sid) || [];
+    const target = prev.find((a) => a.localId === localId);
+    if (target?.localPreviewUrl) {
+      try { URL.revokeObjectURL(target.localPreviewUrl); } catch {}
+    }
+    state.attachmentsBySession.set(sid, prev.filter((a) => a.localId !== localId));
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    return;
+  }
+
+  if (action === "remove-snippet") {
+    const snipId = actionEl.dataset.snippetId || "";
+    const sid = state.activeDetail?.id || "";
+    if (!snipId || !sid) return;
+    const prev = state.pastedSnippetsBySession.get(sid) || [];
+    state.pastedSnippetsBySession.set(sid, prev.filter((s) => s.id !== snipId));
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+    return;
+  }
+
+  if (action === "toggle-snippet-preview") {
+    const snipId = actionEl.dataset.snippetId || "";
+    const sid = state.activeDetail?.id || "";
+    if (!snipId || !sid) return;
+    const prev = state.pastedSnippetsBySession.get(sid) || [];
+    state.pastedSnippetsBySession.set(
+      sid,
+      prev.map((s) => (s.id === snipId ? { ...s, expanded: !s.expanded } : { ...s, expanded: false }))
+    );
+    patchComposerAttachmentTray();
+    return;
+  }
+
+  if (action === "toggle-ring-popover") {
+    state.ringPopoverPinned = !state.ringPopoverPinned;
+    state.ringPopoverOpen = state.ringPopoverPinned;
+    if (state.ringPopoverOpen) {
+      dismissOpenComboInPlace();
+      if (!state.quotaData && !state.quotaLoading) {
+        void loadQuotaOverview({ refresh: false });
+      }
+    }
+    patchRingWrapOnly();
     return;
   }
 
@@ -6173,7 +6932,10 @@ document.addEventListener("click", async (e) => {
 
   if (action === "open-quota") {
     state.openCombo = "";
+    state.openComboFromPlus = false;
     state.comboQuery = "";
+    state.ringPopoverOpen = false;
+    state.ringPopoverPinned = false;
     state.showQuotaModal = true;
     state.showCreateModal = false;
     state.showProjectModal = false;
@@ -6198,7 +6960,13 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("change", async (e) => {
-  if (e.target.id === "running-only-toggle") {
+  if (e.target.id === "composer-file-input" && state.activeDetail) {
+    const files = e.target.files;
+    if (files && files.length > 0) {
+      await handleComposerFiles(files, state.activeDetail.id);
+    }
+    e.target.value = "";
+  } else if (e.target.id === "running-only-toggle") {
     state.runningOnly = Boolean(e.target.checked);
     await loadCockpitData();
     render();
@@ -6217,11 +6985,21 @@ document.addEventListener("input", async (e) => {
   if (e.target.id === "composer-input" && state.activeDetail) {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
     autoResizeComposer(e.target);
+    patchComposerSendButton();
+    const caret = e.target.selectionStart ?? e.target.value.length;
+    const before = e.target.value.slice(0, caret);
     if (e.target.value === "/" && state.openCombo !== "skills") {
       state.openCombo = "skills";
+      state.openComboFromPlus = false;
       state.comboQuery = "";
       if (!state.skillsLoaded) await ensureSkillsLoaded();
       render();
+    } else if (/(?:^|\s)@$/.test(before) && getActiveWorkspaceCwd() && state.openCombo !== "mention") {
+      state.openCombo = "mention";
+      state.openComboFromPlus = false;
+      state.comboQuery = "";
+      render();
+      await loadMentionFiles(getActiveWorkspaceCwd(), "");
     }
   } else if (e.target.id === "combo-search-input") {
     state.comboQuery = e.target.value;
@@ -6292,7 +7070,11 @@ document.addEventListener("keydown", (e) => {
     const form = document.getElementById("composer-form");
     form?.requestSubmit();
   } else if (e.key === "Escape") {
-    if (state.openCombo) {
+    if (state.ringPopoverOpen) {
+      state.ringPopoverOpen = false;
+      state.ringPopoverPinned = false;
+      patchRingWrapOnly();
+    } else if (state.openCombo) {
       dismissOpenComboInPlace();
     } else if (state.showCreateModal || state.showProjectModal || state.showPermsModal || state.showQuotaModal) {
       state.showCreateModal = false;
@@ -6366,7 +7148,13 @@ document.addEventListener("submit", async (e) => {
     e.preventDefault();
     const sid = state.activeDetail.id;
     const prompt = String(state.draftBySession.get(sid) || "").trim();
-    if (!prompt || state.sending) return;
+    const atts = getSessionAttachments(sid);
+    const snips = getSessionSnippets(sid);
+    if (atts.some((a) => a.uploading)) {
+      pushToast(wbCopy().uploadingFile || "Uploading...", false);
+      return;
+    }
+    if ((!prompt && atts.length === 0 && snips.length === 0) || state.sending) return;
     const skills = state.selectedSkillsBySession.get(sid) || [];
     const capabilities = state.selectedCapabilitiesBySession.get(sid) || [];
     const eng = state.activeDetail.engine || "";
@@ -6377,16 +7165,29 @@ document.addEventListener("submit", async (e) => {
     state.sending = true;
     state.stickyBottom = true;
     state.openCombo = "";
+    state.openComboFromPlus = false;
+    state.ringPopoverOpen = false;
+    state.ringPopoverPinned = false;
     render();
     const res = await apiFetch("/api/ui/sessions/send", {
       method: "POST",
-      body: JSON.stringify({ id: sid, prompt, skills, capabilities, model, effort }),
+      body: JSON.stringify({
+        id: sid,
+        prompt,
+        skills,
+        capabilities,
+        model,
+        effort,
+        attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id })),
+        snippets: snips.map((s) => ({ title: s.title, content: s.content })),
+      }),
     });
     state.sending = false;
     if (res.ok) {
       state.draftBySession.set(sid, "");
       state.selectedSkillsBySession.set(sid, []);
       state.selectedCapabilitiesBySession.set(sid, []);
+      clearSessionComposerExtras(sid);
       await loadCockpitData({ targetId: sid });
     } else {
       pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
@@ -6485,5 +7286,98 @@ document.addEventListener(
   },
   true
 );
+
+document.addEventListener("mouseover", (e) => {
+  if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  const ringWrap = e.target instanceof Element ? e.target.closest("#composer-ring-wrap") : null;
+  if (!ringWrap || !state.activeDetail) return;
+  clearTimeout(ringHoverTimer);
+  if (!state.ringPopoverOpen) {
+    ringHoverTimer = setTimeout(() => {
+      if (!state.ringPopoverOpen && state.activeDetail) {
+        state.ringPopoverOpen = true;
+        if (!state.quotaData && !state.quotaLoading) {
+          void loadQuotaOverview({ refresh: false });
+        }
+        patchRingWrapOnly();
+      }
+    }, 90);
+  }
+});
+
+document.addEventListener("mouseout", (e) => {
+  if (!window.matchMedia("(hover: hover) and (pointer: fine)").matches) return;
+  const ringWrap = e.target instanceof Element ? e.target.closest("#composer-ring-wrap") : null;
+  if (!ringWrap) return;
+  const nextEl = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+  if (nextEl && ringWrap.contains(nextEl)) return;
+  clearTimeout(ringHoverTimer);
+  if (state.ringPopoverOpen && !state.ringPopoverPinned) {
+    ringHoverTimer = setTimeout(() => {
+      if (state.ringPopoverOpen && !state.ringPopoverPinned) {
+        state.ringPopoverOpen = false;
+        patchRingWrapOnly();
+      }
+    }, 140);
+  }
+});
+
+document.addEventListener("paste", (e) => {
+  if (e.target?.id !== "composer-input" || !state.activeDetail?.canReply || !state.capabilities?.agents) return;
+  const sid = state.activeDetail.id;
+  const files = extractClipboardFiles(e.clipboardData);
+  const plainText = e.clipboardData?.getData?.("text/plain") || "";
+  if (files.length > 0 && !plainText) {
+    e.preventDefault();
+    void handleComposerFiles(files, sid);
+    return;
+  }
+  if (shouldCollapsePastedText(plainText)) {
+    e.preventDefault();
+    const list = [...getSessionSnippets(sid)];
+    list.push(buildPastedSnippet(plainText, list.length + 1));
+    state.pastedSnippetsBySession.set(sid, list);
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+  }
+});
+
+document.addEventListener("dragenter", (e) => {
+  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
+  if (!card || !e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  composerDragDepth += 1;
+  card.classList.add("is-drag-over");
+});
+
+document.addEventListener("dragover", (e) => {
+  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
+  if (!card || !e.dataTransfer?.types?.includes("Files")) return;
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  card.classList.add("is-drag-over");
+});
+
+document.addEventListener("dragleave", (e) => {
+  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
+  if (!card) return;
+  const rel = e.relatedTarget instanceof Element ? e.relatedTarget : null;
+  if (rel && card.contains(rel)) return;
+  composerDragDepth = Math.max(0, composerDragDepth - 1);
+  if (composerDragDepth === 0) {
+    card.classList.remove("is-drag-over");
+  }
+});
+
+document.addEventListener("drop", (e) => {
+  const card = e.target instanceof Element ? e.target.closest("#composer-form") : null;
+  composerDragDepth = 0;
+  document.getElementById("composer-form")?.classList.remove("is-drag-over");
+  if (!card || !state.activeDetail?.canReply || !state.capabilities?.agents) return;
+  const files = e.dataTransfer?.files;
+  if (!files || files.length === 0) return;
+  e.preventDefault();
+  void handleComposerFiles(files, state.activeDetail.id);
+});
 
 void bootstrap();

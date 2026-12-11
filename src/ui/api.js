@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
 import { open, readdir, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +10,11 @@ import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
 import { sendJson } from "../core/protocol.js";
 import { getUnifiedUpdateStatus } from "../core/updater-client.js";
+import {
+  createAttachmentStore,
+  isSafeInlinePreviewMime,
+  MAX_ATTACHMENT_BYTES,
+} from "./attachments.js";
 import { getUiCopy } from "./copy.js";
 import {
   buildWorkspaceMediaDescriptor,
@@ -131,6 +136,27 @@ async function readJsonBody(req, maxBytes = 65536) {
   return raw ? JSON.parse(raw) : {};
 }
 
+async function readRawBody(req, maxBytes = MAX_ATTACHMENT_BYTES) {
+  const contentLen = Number(req.headers["content-length"] || 0);
+  if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+    const err = new RangeError("Request payload too large.");
+    err.statusCode = 413;
+    throw err;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new RangeError("Request payload too large.");
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 function clientIp(req) {
   const fwd = String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim();
   return fwd || String(req.socket?.remoteAddress || "unknown");
@@ -178,6 +204,7 @@ export function createUiRouter({
   homeDir,
   dbPath,
   imgCacheDir,
+  attachmentsDir,
   publicDir = PUBLIC_DIR,
   uiDir = UI_DIR,
 }) {
@@ -187,6 +214,7 @@ export function createUiRouter({
   const shellMgr = createShellManager({ config });
   const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
   const staticAssets = createUiStaticAssets({ publicDir, uiDir });
+  const attachmentStore = createAttachmentStore({ homeDir, attachmentsDir });
   let lastSeenSecretKey = String(config.state.secretKey || "");
 
   function syncSecretRotationState() {
@@ -313,9 +341,19 @@ export function createUiRouter({
     browser_task: "Browser Automation: Use the browser capability to inspect or interact with the live web page directly.",
   };
 
-  function buildEnhancedPrompt({ prompt, skills, capabilities, goalMode }) {
+  function buildEnhancedPrompt({ prompt, skills, capabilities, goalMode, attachments = [], snippets = [] }) {
     const basePrompt = String(prompt || "").trim();
-    if (!basePrompt) return "";
+    const cleanAttachments = Array.isArray(attachments) ? attachments.filter((a) => a && a.path) : [];
+    const cleanSnippets = Array.isArray(snippets)
+      ? snippets
+          .map((s, idx) => ({
+            title: String(s?.title || `Snippet ${idx + 1}`).trim(),
+            content: String(s?.content || "").trim(),
+          }))
+          .filter((s) => s.content)
+          .slice(0, 8)
+      : [];
+    if (!basePrompt && cleanAttachments.length === 0 && cleanSnippets.length === 0) return "";
     const parts = [];
     if (goalMode) {
       parts.push(
@@ -351,7 +389,20 @@ export function createUiRouter({
         parts.push(`[SKILL REFERENCES]\nRead and follow the referenced SKILL.md instructions before acting:\n${refs.join("\n")}`);
       }
     }
-    parts.push(basePrompt);
+    if (cleanAttachments.length > 0) {
+      const attLines = cleanAttachments.map((a) => {
+        const kb = a.size ? `${Math.max(0.1, a.size / 1024).toFixed(1)} KB` : "";
+        const meta = [a.mimeType || a.kind, kb].filter(Boolean).join(", ");
+        return `- ${a.name}${meta ? ` (${meta})` : ""}: ${a.path}`;
+      });
+      parts.push(`[ATTACHED FILES]\nInspect or read the following attached files/images saved in the local attachment directory:\n${attLines.join("\n")}`);
+    }
+    if (cleanSnippets.length > 0) {
+      for (const sn of cleanSnippets) {
+        parts.push(`[PASTED SNIPPET: ${sn.title}]\n${sn.content}`);
+      }
+    }
+    if (basePrompt) parts.push(basePrompt);
     return parts.join("\n\n");
   }
 
@@ -386,6 +437,7 @@ export function createUiRouter({
     ["/ui/preview-routing.js", "preview-routing.js"],
     ["/ui/syntax-highlight.js", "syntax-highlight.js"],
     ["/ui/turn-timeline.js", "turn-timeline.js"],
+    ["/ui/composer-attachments.js", "composer-attachments.js"],
     ["/ui/copy.js", "copy.js"],
     ["/ui/manifest.json", "manifest.json"],
     ["/ui/icon.svg", "icon.svg"],
@@ -512,6 +564,7 @@ export function createUiRouter({
           updateStatus,
           engines: listing.engines,
           modelsByEngine: sessionCtl.getModelsCatalogSync(),
+          quota: sessionCtl.getQuotaCached?.() || null,
           projects: listing.projects || [],
           sessions: listing.sessions,
           stats: listing.stats || null,
@@ -610,14 +663,101 @@ export function createUiRouter({
       return true;
     }
 
+    if (req.method === "POST" && pathname === "/api/ui/attachments/upload") {
+      try {
+        if (!config.getCapabilities().agents) {
+          sendJson(res, 403, { ok: false, error: "Agent dispatch is disabled in LocalMCP permissions." }, SECURITY_HEADERS);
+          return true;
+        }
+        const ctype = String(req.headers["content-type"] || "").toLowerCase();
+        let sessionId = String(url.searchParams.get("sessionId") || req.headers["x-session-id"] || "").trim();
+        let fileName = String(url.searchParams.get("name") || "").trim();
+        if (!fileName && req.headers["x-attachment-name"]) {
+          try {
+            fileName = decodeURIComponent(String(req.headers["x-attachment-name"]));
+          } catch {
+            fileName = String(req.headers["x-attachment-name"]);
+          }
+        }
+        let mimeType = String(url.searchParams.get("mime") || ctype || "application/octet-stream").split(";")[0].trim();
+        let buffer = null;
+        if (ctype.includes("application/json")) {
+          const body = await readJsonBody(req, Math.ceil(MAX_ATTACHMENT_BYTES * 1.4) + 8192);
+          sessionId = String(body.sessionId || sessionId || "").trim();
+          fileName = String(body.name || fileName || "").trim();
+          mimeType = String(body.mimeType || mimeType || "application/octet-stream").trim();
+          const b64 = String(body.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
+          if (!b64) {
+            sendJson(res, 400, { ok: false, error: "Missing attachment content" }, SECURITY_HEADERS);
+            return true;
+          }
+          buffer = Buffer.from(b64, "base64");
+        } else {
+          buffer = await readRawBody(req, MAX_ATTACHMENT_BYTES);
+        }
+        const saved = await attachmentStore.saveAttachment({
+          sessionId,
+          name: fileName,
+          mimeType,
+          buffer,
+        });
+        await audit.record({
+          tool: "ui_attachment_upload",
+          name: saved.name,
+          size: saved.size,
+          ok: true,
+          authKind: "ui-session",
+        });
+        sendJson(res, 200, { ok: true, attachment: saved }, SECURITY_HEADERS);
+      } catch (err) {
+        const status = err?.statusCode === 413 || err instanceof RangeError ? 413 : err?.statusCode === 403 ? 403 : 400;
+        sendJson(res, status, { ok: false, error: err?.message || "Attachment upload failed" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
+    if ((req.method === "GET" || req.method === "HEAD") && pathname === "/api/ui/attachments/file") {
+      try {
+        const id = String(url.searchParams.get("id") || "").trim();
+        const rec = await attachmentStore.getAttachment(id);
+        if (!rec) {
+          sendJson(res, 404, { ok: false, error: "Attachment not found" }, SECURITY_HEADERS);
+          return true;
+        }
+        const st = await stat(rec.path);
+        const inlineSafe = isSafeInlinePreviewMime(rec.mimeType);
+        const headers = {
+          ...SECURITY_HEADERS,
+          "Cache-Control": "private, max-age=3600",
+          "Content-Length": String(st.size),
+          "Content-Type": inlineSafe ? rec.mimeType : "application/octet-stream",
+          ...(inlineSafe
+            ? {}
+            : { "Content-Disposition": `attachment; filename="${encodeURIComponent(rec.name)}"` }),
+        };
+        res.writeHead(200, headers);
+        if (req.method === "HEAD") {
+          res.end();
+          return true;
+        }
+        createReadStream(rec.path).pipe(res);
+      } catch (err) {
+        sendJson(res, 404, { ok: false, error: err?.message || "Attachment unavailable" }, SECURITY_HEADERS);
+      }
+      return true;
+    }
+
     if (req.method === "POST" && pathname === "/api/ui/sessions/create") {
       try {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 512 * 1024);
+        const verifiedAttachments = await attachmentStore.resolveAttachments(body.attachments);
         const prompt = buildEnhancedPrompt({
           prompt: body.prompt,
           skills: body.skills,
           capabilities: body.capabilities,
           goalMode: Boolean(body.goalMode),
+          attachments: verifiedAttachments,
+          snippets: body.snippets,
         });
         const created = await sessionCtl.createNewSession({
           engine: body.engine,
@@ -641,12 +781,15 @@ export function createUiRouter({
 
     if (req.method === "POST" && pathname === "/api/ui/sessions/send") {
       try {
-        const body = await readJsonBody(req);
+        const body = await readJsonBody(req, 512 * 1024);
+        const verifiedAttachments = await attachmentStore.resolveAttachments(body.attachments);
         const prompt = buildEnhancedPrompt({
           prompt: body.prompt,
           skills: body.skills,
           capabilities: body.capabilities,
           goalMode: Boolean(body.goalMode),
+          attachments: verifiedAttachments,
+          snippets: body.snippets,
         });
         const result = await sessionCtl.sendToSession({
           id: String(body.id || ""),

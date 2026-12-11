@@ -3701,6 +3701,10 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     return await quotaService.getOverview({ refresh: Boolean(refresh || forceRefresh) });
   }
 
+  function getQuotaCached() {
+    return quotaService.getCachedOverview();
+  }
+
   function getModelsCatalogSync() {
     const snap = getSnapshot();
     return getEngineModelCatalogSync({
@@ -3770,6 +3774,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     },
     getSessionStepDetail,
     getQuotaOverview,
+    getQuotaCached,
     getModelsCatalog,
     getModelsCatalogSync,
     createProject,
