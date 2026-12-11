@@ -283,9 +283,10 @@ function validateSafeInstallDir(
   if (isProtectedSystemOrUserRoot(resolved, { platform, env, homedir })) {
     return { ok: false, reason: "protected_or_shallow_path", resolved };
   }
-  if (fs.existsSync(resolved)) {
+  const fsPath = platform === process.platform ? resolved : path.resolve(raw);
+  if (fs.existsSync(fsPath)) {
     try {
-      const st = fs.lstatSync(resolved);
+      const st = fs.lstatSync(fsPath);
       if (st.isSymbolicLink() || !st.isDirectory()) {
         return { ok: false, reason: "install_dir_not_real_directory", resolved };
       }
@@ -296,9 +297,9 @@ function validateSafeInstallDir(
     return { ok: false, reason: "install_dir_missing", resolved };
   }
   if (requireExistingMarkers && expectedMode === "portable") {
-    const hasFlag = fs.existsSync(path.join(resolved, "portable.flag"));
-    const hasExe = fs.existsSync(path.join(resolved, "LocalMCP.exe"));
-    const hasAppPkg = fs.existsSync(path.join(resolved, "resources", "app", "package.json"));
+    const hasFlag = fs.existsSync(path.join(fsPath, "portable.flag"));
+    const hasExe = fs.existsSync(path.join(fsPath, "LocalMCP.exe"));
+    const hasAppPkg = fs.existsSync(path.join(fsPath, "resources", "app", "package.json"));
     if (!hasFlag || !hasExe || !hasAppPkg) {
       return { ok: false, reason: "missing_portable_markers", resolved };
     }
@@ -322,6 +323,7 @@ function validateSafeDataDir(
   if (isProtectedSystemOrUserRoot(resolved, { platform, env, homedir })) {
     return { ok: false, reason: "protected_or_shallow_data_dir", resolved };
   }
+  const fsPath = platform === process.platform ? resolved : path.resolve(raw);
   const base = pathApi.basename(resolved).toLowerCase();
   if (base !== "local-mcp" && base !== "data") {
     return { ok: false, reason: "unexpected_data_dir_name", resolved };
@@ -332,17 +334,18 @@ function validateSafeDataDir(
     if (!parentSafe) {
       return { ok: false, reason: "portable_data_parent_protected", resolved };
     }
+    const fsParent = platform === process.platform ? parent : path.dirname(fsPath);
     if (
       requireExistingMarkers &&
-      !fs.existsSync(path.join(parent, "portable.flag")) &&
-      !fs.existsSync(path.join(parent, "LocalMCP.exe"))
+      !fs.existsSync(path.join(fsParent, "portable.flag")) &&
+      !fs.existsSync(path.join(fsParent, "LocalMCP.exe"))
     ) {
       return { ok: false, reason: "portable_data_missing_parent_markers", resolved };
     }
   }
-  if (fs.existsSync(resolved)) {
+  if (fs.existsSync(fsPath)) {
     try {
-      const st = fs.lstatSync(resolved);
+      const st = fs.lstatSync(fsPath);
       if (st.isSymbolicLink() || !st.isDirectory()) {
         return { ok: false, reason: "data_dir_not_real_directory", resolved };
       }
@@ -364,12 +367,13 @@ function validateSafeMacAppBundle(appPath, { homedir = os.homedir(), requireExis
     return { ok: false, reason: "protected_app_path", resolved };
   }
   if (requireExisting) {
-    if (!fs.existsSync(resolved)) return { ok: false, reason: "app_bundle_missing", resolved };
-    const st = fs.lstatSync(resolved);
+    const fsPath = process.platform === "darwin" ? resolved : path.resolve(raw);
+    if (!fs.existsSync(fsPath)) return { ok: false, reason: "app_bundle_missing", resolved };
+    const st = fs.lstatSync(fsPath);
     if (st.isSymbolicLink() || !st.isDirectory()) {
       return { ok: false, reason: "app_bundle_not_real_directory", resolved };
     }
-    if (!fs.existsSync(path.posix.join(resolved, "Contents", "MacOS"))) {
+    if (!fs.existsSync(path.join(fsPath, "Contents", "MacOS"))) {
       return { ok: false, reason: "missing_contents_macos", resolved };
     }
   }

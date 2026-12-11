@@ -11766,15 +11766,14 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
   );
   const badPortableDir = path.join(dir, "RandomUserProject");
   await mkdir(badPortableDir, { recursive: true });
-  assert.equal(
-    hotUpdater.validateSafeInstallDir(badPortableDir, {
-      expectedMode: "portable",
-      requireExistingMarkers: true,
-      platform: "win32",
-      homedir: fakeHome,
-    }).ok,
-    false
-  );
+  const badPortableCheck = hotUpdater.validateSafeInstallDir(badPortableDir, {
+    expectedMode: "portable",
+    requireExistingMarkers: true,
+    platform: "win32",
+    homedir: fakeHome,
+  });
+  assert.equal(badPortableCheck.ok, false);
+  assert.equal(badPortableCheck.reason, "missing_portable_markers");
   const goodPortableDir = path.join(dir, "Apps", "LocalMCP-Portable");
   await mkdir(path.join(goodPortableDir, "resources", "app"), { recursive: true });
   await writeFile(path.join(goodPortableDir, "portable.flag"), "portable=1\n");
@@ -11796,8 +11795,19 @@ test("security hardening: path guards, Zip Slip blocking, fail-closed SHA-256, r
     hotUpdater.validateSafeDataDir(path.join(fakeAppData, "local-mcp"), { platform: "win32", homedir: fakeHome }).ok,
     true
   );
+  assert.equal(
+    hotUpdater.validateSafeDataDir(path.join(goodPortableDir, "data"), {
+      requireExistingMarkers: true,
+      platform: "win32",
+      homedir: fakeHome,
+    }).ok,
+    true
+  );
+  const macAppDir = path.join(dir, "Apps", "LocalMCP.app");
+  await mkdir(path.join(macAppDir, "Contents", "MacOS"), { recursive: true });
   assert.equal(hotUpdater.validateSafeMacAppBundle("/Applications", { homedir: "/Users/alice" }).ok, false);
   assert.equal(hotUpdater.validateSafeMacAppBundle("/Applications/LocalMCP.app", { homedir: "/Users/alice" }).ok, true);
+  assert.equal(hotUpdater.validateSafeMacAppBundle(macAppDir, { homedir: fakeHome, requireExisting: true }).ok, true);
 
   assert.throws(
     () =>
