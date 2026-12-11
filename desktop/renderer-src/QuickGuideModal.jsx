@@ -326,7 +326,7 @@ export function QuickGuideModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="hg-accent-chip min-w-[104px] border border-foreground/15 font-semibold hover:opacity-90"
+                        className="hg-accent-btn min-w-[104px] border border-foreground/15 font-semibold"
                         onClick={() => onAckAndClose?.()}
                       >
                         {copy.doneBtn}
@@ -335,7 +335,7 @@ export function QuickGuideModal({
                       <Button
                         type="button"
                         size="sm"
-                        className="hg-accent-chip min-w-[96px] border border-foreground/15 font-semibold hover:opacity-90"
+                        className="hg-accent-btn min-w-[96px] border border-foreground/15 font-semibold"
                         onClick={() =>
                           setActiveIdx((i) => Math.min(TUTORIAL_STEP_IDS.length - 1, i + 1))
                         }
@@ -410,7 +410,7 @@ export function CopySecurityModal({ open, copy, isFixedEndpoint, onCloseOnly, on
               <Button
                 type="button"
                 size="sm"
-                className="hg-accent-chip min-w-[112px] border border-foreground/15 font-semibold hover:opacity-90"
+                className="hg-accent-btn min-w-[112px] border border-foreground/15 font-semibold"
                 onClick={() => onAckAndCopy?.()}
               >
                 {copy.confirmBtn}

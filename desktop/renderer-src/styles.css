@@ -346,9 +346,6 @@
   pointer-events: none;
   z-index: 1;
   opacity: 0;
-  contain: layout style paint;
-  backface-visibility: hidden;
-  will-change: transform, opacity;
 }
 
 .hg-crosshair-x {
@@ -356,7 +353,7 @@
   right: 0;
   top: 0;
   height: 1px;
-  transform: translate3d(0, -100px, 0);
+  transform: translate(0, -100px);
   background: linear-gradient(
     90deg,
     transparent 0%,
@@ -371,7 +368,7 @@
   bottom: 0;
   left: 0;
   width: 1px;
-  transform: translate3d(-100px, 0, 0);
+  transform: translate(-100px, 0);
   background: linear-gradient(
     180deg,
     transparent 0%,
@@ -431,8 +428,6 @@
   border: 1.5px solid rgba(224, 172, 66, 0.45);
   opacity: 0;
   pointer-events: none;
-  backface-visibility: hidden;
-  contain: layout style paint;
 }
 
 .dark .hg-ripple-ring {
@@ -440,7 +435,6 @@
 }
 
 .hg-core-frame.is-connected .hg-ripple-ring {
-  will-change: transform, opacity;
   animation: hg-ripple-out 5.2s cubic-bezier(0.18, 0.78, 0.32, 1) infinite;
 }
 
@@ -450,7 +444,6 @@
 
 .hg-core-frame.is-connecting .hg-ripple-ring {
   border-color: rgba(217, 119, 6, 0.55);
-  will-change: transform, opacity;
   animation: hg-ripple-in 1.8s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
 }
 
@@ -466,11 +459,9 @@
   border: 2px solid var(--hg-signal-color, #dfb053);
   opacity: 0;
   pointer-events: none;
-  contain: layout style paint;
 }
 
 .hg-signal-ring.is-firing {
-  will-change: transform, opacity;
   animation: hg-signal-burst 1.25s cubic-bezier(0.16, 0.84, 0.3, 1) 1;
 }
 
@@ -483,7 +474,6 @@
   opacity: 0;
   color: var(--hg-accent);
   transform-origin: center center;
-  backface-visibility: hidden;
   transition: opacity 200ms ease;
 }
 
@@ -507,7 +497,6 @@
   height: 100%;
   pointer-events: none;
   color: var(--foreground);
-  backface-visibility: hidden;
 }
 
 .hg-ring-gimbal {
@@ -516,69 +505,73 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-  transform: translate3d(0, 0, 0) rotate(-45deg);
+  transform: rotate(-45deg);
   transform-origin: center center;
-  backface-visibility: hidden;
-  will-change: transform;
 }
 
 .hg-ring-vernier {
-  --hg-vernier-base-opacity: 0.5;
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
   color: var(--muted-foreground);
-  opacity: calc(var(--hg-vernier-base-opacity) + var(--hg-vernier-hover, 0) * (0.85 - var(--hg-vernier-base-opacity)));
+  opacity: 0.5;
   transform-origin: center center;
-  backface-visibility: hidden;
-  will-change: transform, opacity;
-  transition: color 220ms ease;
+  transition: color 220ms ease, opacity 200ms ease;
+}
+
+.hg-core-frame.is-dial-hovered .hg-ring-vernier {
+  opacity: 0.85;
 }
 
 .hg-core-frame.is-connected .hg-ring-vernier {
-  --hg-vernier-base-opacity: 0.55;
   color: var(--foreground);
-  opacity: var(--hg-vernier-base-opacity);
+  opacity: 0.55;
   animation: hg-spin-rev 28s linear infinite;
 }
 
 .dark .hg-core-frame.is-connected .hg-ring-vernier {
-  --hg-vernier-base-opacity: 0.5;
   color: var(--hg-accent);
-  opacity: var(--hg-vernier-base-opacity);
+  opacity: 0.5;
+}
+
+.hg-core-frame.is-connected.is-dial-hovered .hg-ring-vernier,
+.dark .hg-core-frame.is-connected.is-dial-hovered .hg-ring-vernier {
+  opacity: 0.85;
 }
 
 .hg-ring-caliper {
-  --hg-caliper-base-opacity: 0.72;
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
   color: var(--foreground);
-  opacity: calc(var(--hg-caliper-base-opacity) + var(--hg-caliper-hover, 0) * (1 - var(--hg-caliper-base-opacity)));
-  transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+  opacity: 0.72;
+  transform: scale(1) rotate(0deg);
   transform-origin: center center;
-  backface-visibility: hidden;
-  will-change: transform, opacity;
-  transition: color 220ms ease;
+  transition: color 220ms ease, opacity 200ms ease;
 }
 
 .hg-core-frame.is-connected .hg-ring-caliper {
   color: var(--foreground);
-  --hg-caliper-base-opacity: 0.9;
+  opacity: 0.9;
 }
 
 .dark .hg-core-frame.is-connected .hg-ring-caliper {
   color: rgba(236, 239, 244, 0.52);
-  --hg-caliper-base-opacity: 0.9;
+  opacity: 0.9;
 }
 
 .hg-core-frame.is-error .hg-ring-caliper {
   color: var(--hg-err);
-  --hg-caliper-base-opacity: 0.95;
+  opacity: 0.95;
+}
+
+.hg-core-frame.is-dial-hovered .hg-ring-caliper,
+.dark .hg-core-frame.is-connected.is-dial-hovered .hg-ring-caliper {
+  opacity: 1;
 }
 
 .hg-core-disc-shell {
@@ -590,10 +583,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  transform: translate3d(0, 0, 0) scale(1);
+  transform: scale(1);
   transform-origin: center center;
-  backface-visibility: hidden;
-  will-change: transform;
 }
 
 .hg-core-disc {
@@ -612,8 +603,6 @@
   cursor: pointer;
   outline: none;
   overflow: hidden;
-  backface-visibility: hidden;
-  will-change: transform;
   box-shadow: 0 8px 20px -12px rgba(17, 18, 20, 0.22), inset 0 0 0 4px var(--stage-bg);
   transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
 }
@@ -625,7 +614,6 @@
 
 .hg-core-clock {
   font-size: var(--hg-core-clock-size);
-  contain: layout style;
 }
 
 .hg-core-title {
@@ -665,9 +653,8 @@
   width: 24px;
   height: 2px;
   background: var(--border-strong);
-  transform: translate3d(0, 0, 0) scaleX(1);
+  transform: scaleX(1);
   transform-origin: center center;
-  will-change: transform;
   transition: background-color 200ms ease;
 }
 
@@ -718,6 +705,19 @@
 .dark .hg-accent-chip {
   background: var(--hg-accent);
   color: var(--hg-accent-ink);
+}
+
+.hg-accent-btn {
+  background: var(--hg-accent);
+  color: var(--hg-accent-ink);
+}
+
+.hg-accent-btn:hover:not(:disabled) {
+  background: #d39d31;
+}
+
+.dark .hg-accent-btn:hover:not(:disabled) {
+  background: #e7be6a;
 }
 
 .hg-fps-hud {
@@ -863,11 +863,11 @@
 @keyframes hg-view-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 3px, 0);
+    transform: translate(0, 3px);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate(0, 0);
   }
 }
 
@@ -883,22 +883,22 @@
 @keyframes hg-modal-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 6px, 0) scale(0.98);
+    transform: translate(0, 6px) scale(0.98);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate(0, 0) scale(1);
   }
 }
 
 @keyframes hg-toast-in {
   from {
     opacity: 0;
-    transform: translate3d(8px, 0, 0);
+    transform: translate(8px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: translate(0, 0);
   }
 }
 

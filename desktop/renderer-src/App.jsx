@@ -1860,9 +1860,6 @@ export default function App() {
       perfPausedRef.current = paused;
       document.documentElement.classList.toggle("perf-paused", paused);
       document.documentElement.classList.toggle("perf-hidden", !visible);
-      if (paused && stageRef.current) {
-        stageRef.current.classList.remove("is-tracking");
-      }
       if (paused !== lastPaused || visible !== lastVisible) {
         lastPaused = paused;
         lastVisible = visible;
@@ -1912,7 +1909,6 @@ export default function App() {
   useEffect(() => {
     const el = stageRef.current;
     const resetStageMotion = () => {
-      el?.classList.remove("is-tracking");
       coreFrameRef.current?.classList.remove("is-dial-hovered");
       if (crosshairXRef.current) {
         crosshairXRef.current.style.opacity = "";
@@ -1927,10 +1923,6 @@ export default function App() {
       }
       if (caliperRef.current) {
         caliperRef.current.style.transform = "";
-        caliperRef.current.style.removeProperty("--hg-caliper-hover");
-      }
-      if (vernierRef.current) {
-        vernierRef.current.style.removeProperty("--hg-vernier-hover");
       }
       if (discShellRef.current) {
         discShellRef.current.style.transform = "";
@@ -2006,32 +1998,40 @@ export default function App() {
 
     const applyVisuals = () => {
       if (crosshairXRef.current) {
-        crosshairXRef.current.style.transform = `translate3d(0,${curY.toFixed(2)}px,0)`;
+        crosshairXRef.current.style.transform = `translate(0,${curY.toFixed(1)}px)`;
         crosshairXRef.current.style.opacity = curTrack.toFixed(3);
       }
       if (crosshairYRef.current) {
-        crosshairYRef.current.style.transform = `translate3d(${curX.toFixed(2)}px,0,0)`;
+        crosshairYRef.current.style.transform = `translate(${curX.toFixed(1)}px,0)`;
         crosshairYRef.current.style.opacity = curTrack.toFixed(3);
       }
       if (gimbalRef.current) {
-        gimbalRef.current.style.transform = `translate3d(0,0,0) rotate(${curDeg.toFixed(2)}deg)`;
+        gimbalRef.current.style.transform = `rotate(${curDeg.toFixed(2)}deg)`;
       }
       if (caliperRef.current) {
-        const cScale = 1 + 0.045 * curFrameHover - 0.08 * curPress;
-        const cRot = 12 * curFrameHover - 12 * curPress;
-        caliperRef.current.style.transform = `translate3d(0,0,0) scale(${cScale.toFixed(4)}) rotate(${cRot.toFixed(2)}deg)`;
-        caliperRef.current.style.setProperty("--hg-caliper-hover", curFrameHover.toFixed(4));
-      }
-      if (vernierRef.current) {
-        vernierRef.current.style.setProperty("--hg-vernier-hover", curFrameHover.toFixed(4));
+        if (curFrameHover === 0 && curPress === 0) {
+          caliperRef.current.style.transform = "";
+        } else {
+          const cScale = 1 + 0.045 * curFrameHover - 0.08 * curPress;
+          const cRot = 12 * curFrameHover - 12 * curPress;
+          caliperRef.current.style.transform = `scale(${cScale.toFixed(4)}) rotate(${cRot.toFixed(2)}deg)`;
+        }
       }
       if (discShellRef.current) {
-        const dScale = 1 + 0.016 * curDiscHover - 0.056 * curPress;
-        discShellRef.current.style.transform = `translate3d(0,0,0) scale(${dScale.toFixed(4)})`;
+        if (curDiscHover === 0 && curPress === 0) {
+          discShellRef.current.style.transform = "";
+        } else {
+          const dScale = 1 + 0.016 * curDiscHover - 0.056 * curPress;
+          discShellRef.current.style.transform = `scale(${dScale.toFixed(4)})`;
+        }
       }
       if (dividerRef.current) {
-        const divScaleX = 1 + 0.5833 * curFrameHover;
-        dividerRef.current.style.transform = `translate3d(0,0,0) scaleX(${divScaleX.toFixed(4)})`;
+        if (curFrameHover === 0) {
+          dividerRef.current.style.transform = "";
+        } else {
+          const divScaleX = 1 + 0.5833 * curFrameHover;
+          dividerRef.current.style.transform = `scaleX(${divScaleX.toFixed(4)})`;
+        }
       }
     };
 
@@ -2155,9 +2155,6 @@ export default function App() {
       targetX = nextX;
       targetY = nextY;
       targetTrack = pointerBlocked ? 0 : 1;
-      if (targetTrack > 0 && !el.classList.contains("is-tracking")) {
-        el.classList.add("is-tracking");
-      }
       updateRadialHover();
       ensureLoop();
     };
@@ -2167,7 +2164,6 @@ export default function App() {
       pointerBlocked = false;
       targetTrack = 0;
       targetPress = 0;
-      el.classList.remove("is-tracking");
       updateRadialHover();
       ensureLoop();
     };
@@ -3239,7 +3235,7 @@ export default function App() {
                             setLogSource("audit");
                             setView("logs");
                           }}
-                          className="hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card/95 px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
+                          className="hg-view-enter inline-flex cursor-pointer items-center gap-2 rounded-[2px] border border-border bg-card px-3 py-1 text-[13px] text-foreground shadow-xs transition-colors hover:border-foreground/40"
                         >
                           <span
                             className={`size-2 shrink-0 rounded-full ${
@@ -3438,7 +3434,7 @@ export default function App() {
                             disabled={state.phase !== "connected"}
                             className={`flex-1 font-semibold ${
                               state.phase === "connected"
-                                ? "hg-accent-chip border border-foreground/15 hover:opacity-90"
+                                ? "hg-accent-btn border border-foreground/15"
                                 : "border border-border bg-muted/40 text-muted-foreground"
                             }`}
                             onClick={async () => {
@@ -3912,7 +3908,7 @@ export default function App() {
                     <Button
                       type="button"
                       size="sm"
-                      className="hg-accent-chip border border-foreground/15 font-semibold hover:opacity-90"
+                      className="hg-accent-btn border border-foreground/15 font-semibold"
                       onClick={async () => {
                         const nextName = deviceNameDraft.trim();
                         if (nextName !== (state.settings.deviceName || "")) {
@@ -5310,7 +5306,7 @@ export default function App() {
                             type="button"
                             size="sm"
                             disabled={Boolean(state.updateInfo?.downloading || state.updateInfo?.verifying)}
-                            className="hg-accent-chip w-[128px] border border-foreground/15 px-2 font-semibold hover:opacity-90"
+                            className="hg-accent-btn w-[128px] border border-foreground/15 px-2 font-semibold"
                             onClick={async () => {
                               try {
                                 const activeCount = Number(
@@ -6027,7 +6023,7 @@ export default function App() {
               )}
           </div>
 
-          <footer className="grid h-6 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
+          <footer className="grid h-6 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-border bg-card px-3.5 font-mono text-[13px] text-muted-foreground">
             <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
             <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
             <span className="inline-flex items-center gap-1.5 justify-self-end whitespace-nowrap">
@@ -6296,7 +6292,7 @@ export default function App() {
                     <Button
                       type="button"
                       size="sm"
-                      className="hg-accent-chip flex-1 font-semibold hover:opacity-90"
+                      className="hg-accent-btn flex-1 font-semibold"
                       onClick={async () => {
                         await api.invoke("copyText", { text: state.webUiUrl });
                         setCopiedUiFlag(true);

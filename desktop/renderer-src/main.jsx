@@ -183,7 +183,7 @@ class DesktopErrorBoundary extends React.Component {
                 <button
                   type="button"
                   disabled={this.state.busy}
-                  className="cursor-pointer rounded-[2px] border border-foreground/20 bg-[#dfb053] px-3.5 py-1.5 text-[13.5px] font-semibold text-[#16130d] hover:opacity-90 disabled:opacity-60"
+                  className="cursor-pointer rounded-[2px] border border-foreground/20 bg-[#dfb053] px-3.5 py-1.5 text-[13.5px] font-semibold text-[#16130d] hover:bg-[#e7be6a] disabled:opacity-60"
                   onClick={() => this.handleRepairUpdate()}
                 >
                   一键拉取最新修复版
