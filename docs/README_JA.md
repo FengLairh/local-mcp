@@ -2,9 +2,9 @@
 
 <h1>LocalMCP</h1>
 
-<p><strong>ローカル PC / Mac をクラウド版 Gemini・ChatGPT にワンクリック接続するオープンソースデスクトップアプリ</strong></p>
+<p><strong>クラウド版 Gemini・ChatGPT、マルチエンジン協調、リモート /ui ワークベンチをひとつにつなぐオープンソースデスクトップ</strong></p>
 
-<p>ログイン不要トンネル · Everything / Spotlight ミリ秒検索 · Cua 背景デスクトップ操作 · スマホ対応リモコン · 内蔵スキルパック</p>
+<p>ログイン不要トンネル · マルチエンジンセッション協調 · 5段階レスポンシブ /ui ワークベンチ · ミリ秒ファイル検索 · Cua 背景デスクトップ操作</p>
 
 <p>
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
@@ -12,6 +12,7 @@
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053" alt="GitHub Stars" /></a>
 </p>
 
 <p>
@@ -19,7 +20,7 @@
 </p>
 
 <p>
-  <a href="#ダウンロード">ダウンロード</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
+  <a href="#ダウンロード">ダウンロード</a> · <a href="#コア機能">コア機能</a> · <a href="#使い方">使い方</a> · <a href="#内蔵ツールとスキル">内蔵ツール</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">リリース一覧</a> · <a href="https://github.com/ssesweb/local-mcp/issues">不具合報告</a>
 </p>
 
 </div>
@@ -109,6 +110,21 @@ https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.md を
 
 <br>
 
+## コア機能
+
+### マルチエンジン・クロスセッション協調
+**Antigravity**、**Codex**、**Claude Code**、**ZCode**、**OpenCode**、**DSH**、**WorkBuddy** などローカルの多様な AI コーディングセッションを単一コントロールプレーンで統合検出・制御します。
+- **セッション間のタスク指示と結果回収**：`agent_dispatch` で別エンジンやワークスペースへ作業を委譲し、`agent_result` / `agent_notify` で構造化された完了結果と通知を受け取れます。
+- **グローバルクォータ＆稼働監視**：各エンジンの利用可否、認証状態、リアルタイムのクォータ残量を一覧で把握できます。
+
+### リモートワークベンチ（`/ui`）
+スマートフォン・タブレット・デスクトップ向けの 5 段階レスポンシブ Web ワークベンチ。ローカル環境からも暗号化トンネル経由でもシームレスに操作できます。
+- **ミリ秒セッション検索＆ファイル編集**：横断的なセッション高速検索に加え、ブラウザ上でファイル閲覧・編集が可能です。
+- **メディアストリーミング＆Web ターミナル**：WebP 画像最適化プレビュー、HTTP `206` レンジ対応の動画・音声ストリーミング、対話型オンラインターミナルを標準搭載。
+- **モバイルワンタップ接続**：デスクトップ版の「スマホリモコン」から QR コードを読み取るだけで、認証済みの `/ui` へ即座にアクセスできます。
+
+<br>
+
 ## 内蔵ツールとスキル
 
 OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルールと多言語ローカルスキル（`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`）を自動同期します。
@@ -172,6 +188,18 @@ OS に応じて必要なツールのみを自動公開し、`GUIDE.md` ルール
   </tr>
 </table>
 </details>
+
+<br>
+
+## Star History
+
+<a href="https://www.star-history.com/#ssesweb/local-mcp&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
+ </picture>
+</a>
 
 <br>
 

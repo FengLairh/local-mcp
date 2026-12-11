@@ -2,9 +2,9 @@
 
 <h1>LocalMCP</h1>
 
-<p><strong>One-Click Open-Source Desktop Bridge Connecting Your PC / Mac to Cloud Gemini & ChatGPT</strong></p>
+<p><strong>One-Click Open-Source Desktop Bridge for Cloud Gemini &amp; ChatGPT, Multi-Engine Agent Orchestration, and Remote /ui Workbench</strong></p>
 
-<p>Zero-Login Tunneling · Millisecond Everything / Spotlight Search · Cua Background Desktop Control · Responsive Mobile Cockpit · Built-in Skill Packs</p>
+<p>Zero-Login Tunneling · Multi-Engine Session Orchestration · 5-Breakpoint /ui Remote Workbench · Millisecond Search · Cua Background Control</p>
 
 <p>
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/version.svg" alt="version" /></a>
@@ -12,6 +12,7 @@
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/badges/license.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053" alt="GitHub Stars" /></a>
 </p>
 
 <p>
@@ -19,7 +20,7 @@
 </p>
 
 <p>
-  <a href="#download">Download</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/ssesweb/local-mcp/issues">Issues</a>
+  <a href="#download">Download</a> · <a href="#core-capabilities">Capabilities</a> · <a href="#quick-start">Quick Start</a> · <a href="#built-in-tools--skills">Tools & Skills</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">Releases</a> · <a href="https://github.com/ssesweb/local-mcp/issues">Issues</a>
 </p>
 
 </div>
@@ -109,6 +110,21 @@ Read https://raw.githubusercontent.com/ssesweb/local-mcp/main/docs/AGENT_SETUP.m
 
 <br>
 
+## Core Capabilities
+
+### Multi-Engine Cross-Session Orchestration
+Unifies discovery, scheduling, and collaboration across local AI coding sessions—including **Antigravity**, **Codex**, **Claude Code**, **ZCode**, **OpenCode**, **DSH**, and **WorkBuddy**—in a single control plane.
+- **Cross-Session Dispatch & Receipts**: Delegate tasks across engines and workspaces (`agent_dispatch`), track progress, and collect structured results (`agent_result` / `agent_notify`) without switching windows.
+- **Global Quota & Readiness**: Observe engine availability, auth status, and live quota usage across connected engines at a glance.
+
+### Remote Workbench (`/ui`)
+A five-breakpoint adaptive web cockpit built for phone, tablet, and desktop browsers—accessible locally or over your encrypted tunnel.
+- **Millisecond Session Search & Workspace**: Filter cross-engine sessions in milliseconds, browse project trees, and preview or edit files directly in the browser.
+- **Media Streaming & Online Terminal**: Adaptive WebP image preview, HTTP `206` range streaming for audio and video, and an interactive web terminal.
+- **One-Tap Mobile Access**: Scan the desktop QR code in `Mobile Remote` to jump straight into `/ui` with session authentication ready.
+
+<br>
+
 ## Built-in Tools & Skills
 
 Auto-pruned per OS on connect, with `GUIDE.md` rules and localized local skills synced (`~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`).
@@ -172,6 +188,18 @@ Auto-pruned per OS on connect, with `GUIDE.md` rules and localized local skills 
   </tr>
 </table>
 </details>
+
+<br>
+
+## Star History
+
+<a href="https://www.star-history.com/#ssesweb/local-mcp&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
+ </picture>
+</a>
 
 <br>
 

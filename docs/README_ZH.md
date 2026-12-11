@@ -2,9 +2,9 @@
 
 <h1>LocalMCP · 本地智控</h1>
 
-<p><strong>一键把本地电脑接进云端 Gemini / ChatGPT 的开源桌面端</strong></p>
+<p><strong>一键连通云端 Gemini / ChatGPT、多引擎智能体编排与远程 /ui 工作台的开源桌面端</strong></p>
 
-<p>免登录穿透 · Everything / Spotlight 毫秒检索 · Cua 无焦点桌面操控 · 手机多端遥控 · 内置跨平台技能包</p>
+<p>免登录加密穿透 · 多引擎跨会话编排 · 五档自适应 /ui 远程工作台 · Everything / Spotlight 毫秒检索 · Cua 无焦点操控</p>
 
 <p>
   <a href="https://github.com/ssesweb/local-mcp/releases/latest"><img src="badges/version.svg" alt="version" /></a>
@@ -12,6 +12,7 @@
   <a href="https://www.npmjs.com/package/localmcp-cli"><img src="https://img.shields.io/npm/v/localmcp-cli?label=npx%20localmcp-cli" alt="npx localmcp-cli" /></a>
   <a href="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml"><img src="https://github.com/ssesweb/local-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="../LICENSE"><img src="badges/license.svg" alt="Apache-2.0 License" /></a>
+  <a href="https://github.com/ssesweb/local-mcp/stargazers"><img src="https://img.shields.io/github/stars/ssesweb/local-mcp?style=flat&color=dfb053" alt="GitHub Stars" /></a>
 </p>
 
 <p>
@@ -19,7 +20,7 @@
 </p>
 
 <p>
-  <a href="#下载">立即下载</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
+  <a href="#下载">立即下载</a> · <a href="#核心能力">核心能力</a> · <a href="#快速使用">快速使用</a> · <a href="#内置工具与技能">内置工具</a> · <a href="https://github.com/ssesweb/local-mcp/releases/latest">版本发布</a> · <a href="https://github.com/ssesweb/local-mcp/issues">问题反馈</a>
 </p>
 
 </div>
@@ -109,6 +110,21 @@
 
 <br>
 
+## 核心能力
+
+### 多引擎跨会话编排
+统一纳管本机 **Antigravity**、**Codex**、**Claude Code**、**ZCode**、**OpenCode**、**DSH**、**WorkBuddy** 等多引擎会话，在同一控制面完成发现、调度与协作。
+- **跨会话派活与结果回执**：通过 `agent_dispatch` 向不同引擎或工作区指派任务，并由 `agent_result` / `agent_notify` 回收结构化结果与状态通知。
+- **全局额度与可用性观测**：集中呈现各引擎的就绪状态、鉴权健康度与实时配额消耗，跨工具协同更从容。
+
+### 远程工作台（`/ui`）
+针对手机、平板与桌面端五档断点自适应设计的网页控制台，本机直连或经加密隧道均可随时接管。
+- **毫秒级会话检索与文件协作**：跨引擎会话毫秒过滤，支持工程目录浏览、在线文件预览与轻量编辑。
+- **多媒体流式预览与在线终端**：内置 WebP 图像自适应转码、音视频 HTTP `206` 分片流式播放，以及可交互在线终端。
+- **移动端一键接入**：在桌面端「手机遥控」扫码即可携带鉴权直达 `/ui`，随时随地查看进度或下发指令。
+
+<br>
+
 ## 内置工具与技能
 
 按运行平台自动精简暴露，同时注入 `GUIDE.md` 规则与本机技能索引（同步 `~/.agents` / `~/.codex` / `~/.claude` / `~/.cursor` / `~/.dsh`，随语言切换中/英/日文档）。
@@ -175,6 +191,18 @@
     </td>
   </tr>
 </table>
+
+<br>
+
+## Star History
+
+<a href="https://www.star-history.com/#ssesweb/local-mcp&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=ssesweb/local-mcp&type=Date" />
+ </picture>
+</a>
 
 <br>
 
