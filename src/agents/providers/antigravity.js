@@ -357,7 +357,7 @@ export function createAntigravityAdapter({
                   cwd: resolvedDir,
                   status: "working",
                   statusMessage: `Antigravity project conversation started (${convId.slice(0, 8)})`,
-                  remoteStopSupported: false,
+                  remoteStopSupported: true,
                   transport: "agentapi_connectrpc",
                   foregroundVisible: true,
                 };
@@ -433,7 +433,7 @@ export function createAntigravityAdapter({
                   cwd: resolvedDir,
                   status: "working",
                   statusMessage: `Antigravity project conversation started (${cascadeId.slice(0, 8)})`,
-                  remoteStopSupported: false,
+                  remoteStopSupported: true,
                   transport: "agentapi_connectrpc",
                   foregroundVisible: true,
                 };
@@ -459,7 +459,7 @@ export function createAntigravityAdapter({
           sessionId,
           status: "working",
           statusMessage: `Antigravity foreground conversation started (${sessionId.slice(0, 8)})`,
-          remoteStopSupported: false,
+          remoteStopSupported: Boolean(findActiveHub()),
           transport: "agentapi",
           foregroundVisible: true,
           initialOutput: combined,
@@ -710,13 +710,35 @@ export function createAntigravityAdapter({
     },
 
     async cancel(task, reason = "") {
-      if (task.pid) {
+      const sessionId = String(task?.sessionId || "").trim();
+      if (task?.pid) {
         const killed = await killProcessTree(task.pid);
-        return { processKilled: killed, remoteStopSupported: true };
+        if (killed || !isUuid(sessionId)) {
+          return { processKilled: killed, remoteStopSupported: true };
+        }
       }
-      if (task.sessionId && reason) {
+      const activeHub = findActiveHub();
+      if (sessionId && isUuid(sessionId) && activeHub) {
+        try {
+          await callConnectRpc(activeHub, "CancelCascadeInvocation", { cascadeId: sessionId }, 10_000);
+          return { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" };
+        } catch {
+          try {
+            await callConnectRpc(
+              activeHub,
+              "CancelCascade",
+              { cascadeId: sessionId, reason: reason || "Stopped from Web UI" },
+              10_000
+            );
+            return { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" };
+          } catch {
+            // Fall through to agentapi message fallback if Connect-RPC cancellation fails.
+          }
+        }
+      }
+      if (sessionId && reason) {
         await runAgentApi(
-          ["send-message", "--title=Task Cancelled", task.sessionId, `[Cancelled] ${reason}`],
+          ["send-message", "--title=Task Cancelled", sessionId, `[Cancelled] ${reason}`],
           10_000
         ).catch(() => {});
       }

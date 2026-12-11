@@ -555,3 +555,161 @@ export function renderSessionCollabBadge(session, { UI_COPY }) {
   const label = cCopy.sidebarReceived || "Cross-session";
   return `<span class="collab-sidebar-badge is-inbound" title="${esc(peerNames || label)}">⇄ ${esc(label)}</span>`;
 }
+
+function shortenRunningToolName(rawName) {
+  const raw = String(rawName || "").trim();
+  if (!raw) return "";
+  let short = raw;
+  if (short.includes("__")) short = short.split("__").pop() || short;
+  else if (short.includes(":")) short = short.split(":").pop() || short;
+  else if (short.includes(".") && !short.includes("/") && !short.includes("\\")) {
+    short = short.split(".").pop() || short;
+  }
+  short = short.trim();
+  return short.length > 28 ? `${short.slice(0, 27)}…` : short;
+}
+
+function classifyRunningToolStep(step, sessCopy) {
+  const variant = String(step?.variant || step?.category || "").toLowerCase();
+  const rawName = String(step?.name || "").trim();
+  const lowName = rawName.toLowerCase();
+  const shortTool = shortenRunningToolName(rawName);
+
+  if (variant === "bash" || /(?:shell|command|cmd|bash|pwsh|powershell|exec|terminal|run_checks|run_code)/i.test(lowName)) {
+    return {
+      phase: "command",
+      label: sessCopy.runningCommand || "执行命令中…",
+      toolName: shortTool,
+    };
+  }
+  if (variant === "read" || variant === "image" || /(?:read|view|list|cat|head|tail|outline|slices|\bls\b)/i.test(lowName)) {
+    return {
+      phase: "read",
+      label: sessCopy.runningRead || "读取文件中…",
+      toolName: shortTool,
+    };
+  }
+  if (variant === "edit" || variant === "write" || /(?:edit|write|patch|replace|delete_file|move_file|create_file)/i.test(lowName)) {
+    return {
+      phase: "edit",
+      label: sessCopy.runningEdit || "编辑文件中…",
+      toolName: shortTool,
+    };
+  }
+  if (variant === "search" || (variant !== "web" && /(?:search|grep|glob|find|ripgrep|\brg\b)/i.test(lowName))) {
+    return {
+      phase: "search",
+      label: sessCopy.runningSearch || "搜索代码中…",
+      toolName: shortTool,
+    };
+  }
+  return {
+    phase: "tool",
+    label: sessCopy.runningTool || "调用工具中…",
+    toolName: shortTool,
+  };
+}
+
+/**
+ * Infer the current live running phase label from the last active timeline item.
+ */
+export function resolveRunningPhaseInfo(detail, { UI_COPY } = {}) {
+  if (!detail || detail.status !== "running") return null;
+  const sessCopy = UI_COPY?.session || {};
+  const items = Array.isArray(detail.timeline) ? detail.timeline : [];
+  if (items.length === 0) {
+    return {
+      phase: "waiting",
+      label: sessCopy.runningWaiting || "等待响应中…",
+      toolName: "",
+    };
+  }
+  const lastItem = items[items.length - 1];
+  if (!lastItem || lastItem.kind === "user") {
+    return {
+      phase: "waiting",
+      label: sessCopy.runningWaiting || "等待响应中…",
+      toolName: "",
+    };
+  }
+  if (lastItem.kind === "assistant") {
+    return {
+      phase: "generating",
+      label: sessCopy.runningGenerating || "生成中…",
+      toolName: "",
+    };
+  }
+  if (lastItem.kind === "thinking" || lastItem.kind === "thought") {
+    return {
+      phase: "thinking",
+      label: sessCopy.runningThinking || "思考中…",
+      toolName: "",
+    };
+  }
+  if (lastItem.kind === "process_group" || lastItem.kind === "tool_group") {
+    const steps = Array.isArray(lastItem.steps) ? lastItem.steps : [];
+    const activeStep =
+      steps.slice().reverse().find((s) => s?.status === "running") ||
+      (steps.length > 0 ? steps[steps.length - 1] : null);
+    if (activeStep) {
+      const sk = String(activeStep.stepKind || "").toLowerCase();
+      if (sk === "thinking" || sk === "thought") {
+        return {
+          phase: "thinking",
+          label: sessCopy.runningThinking || "思考中…",
+          toolName: "",
+        };
+      }
+      if (sk === "commentary") {
+        return {
+          phase: "generating",
+          label: sessCopy.runningGenerating || "生成中…",
+          toolName: "",
+        };
+      }
+      if (sk === "collab") {
+        return {
+          phase: "tool",
+          label: sessCopy.runningTool || "调用工具中…",
+          toolName: shortenRunningToolName(activeStep.collab?.peerTitle || activeStep.name || ""),
+        };
+      }
+      return classifyRunningToolStep(activeStep, sessCopy);
+    }
+    const legacyTools = Array.isArray(lastItem.tools) ? lastItem.tools : [];
+    if (legacyTools.length > 0) {
+      const lastTool = legacyTools[legacyTools.length - 1];
+      return classifyRunningToolStep({ name: lastTool?.name || "" }, sessCopy);
+    }
+    const latestVar = String(lastItem.latestSummary?.variant || "").toLowerCase();
+    if (latestVar === "thinking") {
+      return {
+        phase: "thinking",
+        label: sessCopy.runningThinking || "思考中…",
+        toolName: "",
+      };
+    }
+    if (latestVar === "commentary") {
+      return {
+        phase: "generating",
+        label: sessCopy.runningGenerating || "生成中…",
+        toolName: "",
+      };
+    }
+    if (latestVar) {
+      return classifyRunningToolStep({ variant: latestVar, name: lastItem.latestSummary?.text || "" }, sessCopy);
+    }
+  }
+  return {
+    phase: "waiting",
+    label: sessCopy.runningWaiting || "等待响应中…",
+    toolName: "",
+  };
+}
+
+export function renderTimelineRunningBarMarkup(detail, { UI_COPY } = {}) {
+  const info = resolveRunningPhaseInfo(detail, { UI_COPY });
+  if (!info) return "";
+  const toolHtml = info.toolName ? `<span class="timeline-running-tool">${esc(info.toolName)}</span>` : "";
+  return `<div class="timeline-running-bar" role="status" aria-live="polite" data-phase="${esc(info.phase)}" data-tool="${esc(info.toolName)}"><span class="timeline-running-dot" aria-hidden="true"></span><span class="timeline-running-label">${esc(info.label)}</span>${toolHtml}</div>`;
+}

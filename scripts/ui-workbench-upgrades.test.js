@@ -40,7 +40,9 @@ import {
   resolveToastDuration,
 } from "../src/ui/public/toast-queue.js";
 
-const { isProcessGroupOpen } = await import("../src/ui/public/turn-timeline.js");
+const { isProcessGroupOpen, resolveRunningPhaseInfo, renderTimelineRunningBarMarkup } = await import(
+  "../src/ui/public/turn-timeline.js"
+);
 
 test("turn-folding and isProcessGroupOpen stay open while running or before final reply settles, and preserve manual toggles", () => {
   const runningItems = [
@@ -524,4 +526,191 @@ test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and 
   h.canonicalizeChatBaseUrl();
   assert.equal(replaced.length, 1);
   assert.equal(replaced[0].url, "/remote/chat/win_e3a6qc3wfdi3?foo=1");
+});
+
+test("resolveRunningPhaseInfo infers accurate DSH-style phase labels across tool, thinking, generating, and waiting states", () => {
+  const zhCopy = getUiCopy("zh");
+  const enCopy = getUiCopy("en");
+  const jaCopy = getUiCopy("ja");
+
+  for (const c of [zhCopy, enCopy, jaCopy]) {
+    assert.ok(c.session.runningWaiting);
+    assert.ok(c.session.runningThinking);
+    assert.ok(c.session.runningGenerating);
+    assert.ok(c.session.runningCommand);
+    assert.ok(c.session.runningRead);
+    assert.ok(c.session.runningEdit);
+    assert.ok(c.session.runningSearch);
+    assert.ok(c.session.runningTool);
+    assert.ok(c.session.runningSteerHint);
+    assert.ok(c.session.runningQueueHint);
+  }
+
+  // Non-running returns null
+  assert.equal(resolveRunningPhaseInfo({ status: "ready", timeline: [] }, { UI_COPY: zhCopy }), null);
+
+  // Empty timeline or trailing user message -> waiting
+  assert.equal(
+    resolveRunningPhaseInfo({ status: "running", timeline: [] }, { UI_COPY: zhCopy })?.phase,
+    "waiting"
+  );
+  assert.equal(
+    resolveRunningPhaseInfo({ status: "running", timeline: [] }, { UI_COPY: zhCopy })?.label,
+    "等待响应中…"
+  );
+  assert.equal(
+    resolveRunningPhaseInfo(
+      { status: "running", timeline: [{ kind: "user", text: "hi" }] },
+      { UI_COPY: zhCopy }
+    )?.label,
+    "等待响应中…"
+  );
+
+  // Assistant formal reply -> generating
+  assert.equal(
+    resolveRunningPhaseInfo(
+      { status: "running", timeline: [{ kind: "assistant", text: "Working on it", isStageReply: false }] },
+      { UI_COPY: zhCopy }
+    )?.label,
+    "生成中…"
+  );
+
+  // Thinking step -> thinking
+  assert.equal(
+    resolveRunningPhaseInfo(
+      {
+        status: "running",
+        timeline: [{ kind: "process_group", steps: [{ stepKind: "thinking", text: "hmm" }] }],
+      },
+      { UI_COPY: zhCopy }
+    )?.label,
+    "思考中…"
+  );
+
+  // Command / Read / Edit / Search / Other tools
+  const makeToolDetail = (step) => ({
+    status: "running",
+    timeline: [{ kind: "process_group", steps: [{ stepKind: "tool", ...step }] }],
+  });
+
+  const cmdInfo = resolveRunningPhaseInfo(
+    makeToolDetail({ variant: "bash", name: "run_command" }),
+    { UI_COPY: zhCopy }
+  );
+  assert.equal(cmdInfo.phase, "command");
+  assert.equal(cmdInfo.label, "执行命令中…");
+  assert.equal(cmdInfo.toolName, "run_command");
+
+  const readInfo = resolveRunningPhaseInfo(
+    makeToolDetail({ variant: "read", name: "read_file" }),
+    { UI_COPY: zhCopy }
+  );
+  assert.equal(readInfo.phase, "read");
+  assert.equal(readInfo.label, "读取文件中…");
+
+  const editInfo = resolveRunningPhaseInfo(
+    makeToolDetail({ variant: "edit", name: "apply_patch" }),
+    { UI_COPY: zhCopy }
+  );
+  assert.equal(editInfo.phase, "edit");
+  assert.equal(editInfo.label, "编辑文件中…");
+
+  const searchInfo = resolveRunningPhaseInfo(
+    makeToolDetail({ variant: "search", name: "grep_search" }),
+    { UI_COPY: zhCopy }
+  );
+  assert.equal(searchInfo.phase, "search");
+  assert.equal(searchInfo.label, "搜索代码中…");
+
+  const otherInfo = resolveRunningPhaseInfo(
+    makeToolDetail({ variant: "web", name: "web_search" }),
+    { UI_COPY: zhCopy }
+  );
+  assert.equal(otherInfo.phase, "tool");
+  assert.equal(otherInfo.label, "调用工具中…");
+  assert.equal(otherInfo.toolName, "web_search");
+
+  // Markup rendering includes .timeline-running-bar and breathing dot
+  const barHtml = renderTimelineRunningBarMarkup(
+    makeToolDetail({ variant: "bash", name: "powershell" }),
+    { UI_COPY: zhCopy }
+  );
+  assert.match(barHtml, /class="timeline-running-bar"/);
+  assert.match(barHtml, /timeline-running-dot/);
+  assert.match(barHtml, /执行命令中…/);
+  assert.match(barHtml, /powershell/);
+  assert.equal(renderTimelineRunningBarMarkup({ status: "ready", timeline: [] }, { UI_COPY: zhCopy }), "");
+});
+
+test("UI contract: independent persistent emergency stop button stays visible when running with draft/attachments", () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
+
+  assert.equal(
+    appSrc.includes("if (isRunning && detail?.canStop && !hasPayload)"),
+    false,
+    "Stop button must no longer be suppressed when composer has draft/attachments"
+  );
+  assert.match(cssSrc, /\.timeline-running-bar\s*\{/);
+  assert.match(cssSrc, /\.composer-stop-btn\s*\{/);
+  assert.match(cssSrc, /\.composer-mode-hint\s*\{/);
+
+  const fnMatch = appSrc.match(
+    /function resolveComposerPlaceholder\(detail\)[\s\S]*?function patchComposerSendButton/
+  );
+  assert.ok(fnMatch, "Expected composer action helpers in app.js");
+  const helperCode = fnMatch[0].replace(/function patchComposerSendButton$/, "");
+  const loadComposerHelpers = new Function(
+    "state",
+    "UI_COPY",
+    "ICONS",
+    "esc",
+    `${helperCode}; return { resolveComposerPlaceholder, renderQueueBannerMarkup, renderComposerModeHintMarkup, renderComposerStopButtonMarkup, renderComposerSendButtonMarkup, renderComposerActionButtonsMarkup };`
+  );
+
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const h = loadComposerHelpers(
+    { stopping: false, sending: false },
+    zhCopy,
+    { stop: "<svg>stop</svg>", loader: "<svg>load</svg>", arrowUp: "<svg>up</svg>" },
+    esc
+  );
+
+  // Running Antigravity session with draft in input still renders BOTH emergency stop button and send button
+  const agDetail = { id: "antigravity:1", engine: "antigravity", status: "running", canStop: true, canReply: true };
+  const agActions = h.renderComposerActionButtonsMarkup(agDetail);
+  assert.match(agActions, /data-action="stop-session"/);
+  assert.match(agActions, /class="btn btn-danger composer-stop-btn"/);
+  assert.match(agActions, /type="submit"[^>]*composer-send-btn/);
+  assert.match(h.renderComposerModeHintMarkup(agDetail), /运行中 · 发送将实时追加引导/);
+
+  // Running CLI session (e.g. codex/dsh) renders emergency stop + queue send + queue mode hint + upgraded queue banner
+  const codexDetail = {
+    id: "codex:1",
+    engine: "codex",
+    status: "running",
+    canStop: true,
+    canReply: true,
+    queuedItems: [{ prompt: "First queued prompt" }, { prompt: "Second queued prompt" }],
+  };
+  const codexActions = h.renderComposerActionButtonsMarkup(codexDetail);
+  assert.match(codexActions, /data-action="stop-session"/);
+  assert.match(codexActions, /composer-send-btn is-queue/);
+  assert.match(h.renderComposerModeHintMarkup(codexDetail), /运行中 · 发送将排队等待本轮结束/);
+  const queueHtml = h.renderQueueBannerMarkup(codexDetail);
+  assert.match(queueHtml, /已排队 · 2/);
+  assert.match(queueHtml, /First queued prompt/);
+  assert.match(queueHtml, /data-action="clear-queue"/);
+
+  // Ready session hides emergency stop button and mode hint
+  const readyDetail = { id: "codex:1", engine: "codex", status: "ready", canStop: false, canReply: true };
+  assert.equal(h.renderComposerStopButtonMarkup(readyDetail), "");
+  assert.equal(h.renderComposerModeHintMarkup(readyDetail), "");
 });

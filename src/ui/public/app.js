@@ -36,6 +36,8 @@ import {
   renderInboundCollabMarkup,
   renderProcessGroupMarkup as renderProcessGroupTurnMarkup,
   renderSessionCollabBadge,
+  renderTimelineRunningBarMarkup,
+  resolveRunningPhaseInfo,
 } from "/ui/turn-timeline.js";
 
 let UI_COPY = getUiCopy(localStorage.getItem("lmcp_ui_lang") || "auto");
@@ -3722,8 +3724,11 @@ function computeTurnsSignature(detail) {
   if (!detail) return "";
   const items = Array.isArray(detail.timeline) ? detail.timeline : [];
   const tailItem = items[items.length - 1];
+  const lastStep = Array.isArray(tailItem?.steps) && tailItem.steps.length > 0
+    ? tailItem.steps[tailItem.steps.length - 1]
+    : null;
   const tailHash = tailItem
-    ? `${tailItem.seq ?? ""}:${tailItem.kind || ""}:${(tailItem.text || "").length}:${tailItem.steps?.length || 0}:${tailItem.count || 0}:${tailItem.active ? 1 : 0}:${tailItem.latestSummary?.text || ""}`
+    ? `${tailItem.seq ?? ""}:${tailItem.kind || ""}:${(tailItem.text || "").length}:${tailItem.steps?.length || 0}:${tailItem.count || 0}:${tailItem.active ? 1 : 0}:${tailItem.latestSummary?.text || ""}:${lastStep?.stepKind || ""}:${lastStep?.variant || ""}:${lastStep?.name || ""}:${lastStep?.status || ""}`
     : "";
   return `${detail.id}|${detail.oldestSeq || 0}-${detail.newestSeq || 0}|${items.length}|${detail.hasOlder ? 1 : 0}|${tailHash}`;
 }
@@ -3747,23 +3752,24 @@ function renderTimelineMarkup(detail) {
       engineLabel: engineLabel(detail.engine),
       statusLabel,
     });
-    return `
+    const emptyBlock = `
       <div class="empty-state">
         <div class="empty-hint">${esc(emptyHint)}</div>
       </div>
     `;
+    if (detail.status === "running") {
+      const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
+      return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${emptyBlock}${runningBarHtml}</div>`;
+    }
+    return emptyBlock;
   }
 
   const barInner = renderTimelineHistoryBarContent(detail);
   const barHtml = `<div class="timeline-history-bar" id="timeline-history-bar"${barInner ? "" : " hidden"}>${barInner}</div>`;
   const rowsHtml = items.map((item, idx) => renderSingleTimelineItemMarkup(detail.id, item, idx)).join("");
+  const runningBarHtml = renderTimelineRunningBarMarkup(detail, { UI_COPY });
 
-  const tailRunning =
-    detail.status === "running"
-      ? `<div class="running-tail"><span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span><span>${esc(UI_COPY.status.running)}...</span></div>`
-      : "";
-
-  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${tailRunning}</div>`;
+  return `<div class="timeline-inner" data-session-id="${esc(detail.id)}" data-oldest-seq="${esc(detail.oldestSeq ?? 1)}">${barHtml}${rowsHtml}${runningBarHtml}</div>`;
 }
 
 function renderPermissionBannerMarkup(detail) {
@@ -4142,22 +4148,86 @@ function patchComposerAttachmentTray() {
   }
 }
 
+function resolveComposerPlaceholder(detail) {
+  if (detail?.status === "running") {
+    return detail.engine === "antigravity"
+      ? UI_COPY.session.steerPlaceholder || UI_COPY.session.inputPlaceholder
+      : UI_COPY.session.queuePlaceholder;
+  }
+  return UI_COPY.session.inputPlaceholder;
+}
+
+function renderQueueBannerMarkup(detail) {
+  const queuedItems = Array.isArray(detail?.queuedItems) ? detail.queuedItems : [];
+  if (queuedItems.length === 0) return "";
+  const summaryText = String(UI_COPY.session.queuedSummary || "{count} queued").replace(
+    "{count}",
+    String(queuedItems.length)
+  );
+  const previewLines = queuedItems
+    .slice(0, 2)
+    .map((it, idx) => {
+      const raw = String(it?.prompt || "").replace(/\s+/g, " ").trim();
+      const clipped = raw.length > 72 ? `${raw.slice(0, 71)}…` : raw;
+      return `<span class="queue-banner-item" title="${esc(raw)}">${queuedItems.length > 1 ? `<span class="queue-banner-idx">${idx + 1}.</span>` : ""}${esc(clipped)}</span>`;
+    })
+    .join("");
+  const extraCount = queuedItems.length > 2 ? `<span class="queue-banner-more">+${queuedItems.length - 2}</span>` : "";
+  return `
+    <div class="queue-banner">
+      <div class="queue-banner-main">
+        <span class="queue-banner-badge">${esc(UI_COPY.session.queuedBadge)} · ${queuedItems.length}</span>
+        <span class="queue-banner-meta">${esc(summaryText)}</span>
+        <div class="queue-banner-previews">${previewLines}${extraCount}</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-compact queue-banner-clear" data-action="clear-queue">${esc(UI_COPY.session.clearQueue)}</button>
+    </div>
+  `;
+}
+
+function renderComposerModeHintMarkup(detail) {
+  if (!detail || detail.status !== "running") return "";
+  const isSteer = detail.engine === "antigravity";
+  const text = isSteer
+    ? UI_COPY.session.runningSteerHint || "运行中 · 发送将实时追加引导"
+    : UI_COPY.session.runningQueueHint || "运行中 · 发送将排队等待本轮结束";
+  return `
+    <div class="composer-mode-hint${isSteer ? " is-steer" : " is-queue"}" role="status" aria-live="polite">
+      <span class="composer-mode-dot" aria-hidden="true"></span>
+      <span class="composer-mode-text">${esc(text)}</span>
+    </div>
+  `;
+}
+
+function renderComposerStopButtonMarkup(detail) {
+  const isRunning = detail?.status === "running";
+  if (!isRunning || !detail?.canStop) return "";
+  const label = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort;
+  const title = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stop;
+  return `<button type="button" class="btn btn-danger composer-stop-btn" data-action="stop-session" ${state.stopping ? "disabled" : ""} title="${esc(title)}" aria-label="${esc(title)}">${ICONS.stop}<span>${esc(label)}</span></button>`;
+}
+
 function renderComposerSendButtonMarkup(detail) {
   const isRunning = detail?.status === "running";
   const willQueue = isRunning && detail?.engine !== "antigravity";
-  const hasPayload = hasComposerPayload(detail?.id);
 
   if (state.sending) {
     return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" disabled title="${esc(UI_COPY.session.sending)}" aria-label="${esc(UI_COPY.session.sending)}"><span class="spin-glyph" style="display:inline-flex;">${ICONS.loader}</span></button>`;
   }
-  if (isRunning && detail?.canStop && !hasPayload) {
-    return `<button type="button" class="btn btn-danger btn-icon composer-send-btn is-stop" data-action="stop-session" ${state.stopping ? "disabled" : ""} title="${esc(state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort)}" aria-label="${esc(state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort)}">${ICONS.stop}</button>`;
-  }
   const sendLabel = willQueue ? UI_COPY.session.queueSend : UI_COPY.session.send;
-  return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" title="${esc(sendLabel)}" aria-label="${esc(sendLabel)}">${ICONS.arrowUp}</button>`;
+  return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn${willQueue ? " is-queue" : ""}" title="${esc(sendLabel)}" aria-label="${esc(sendLabel)}">${ICONS.arrowUp}</button>`;
+}
+
+function renderComposerActionButtonsMarkup(detail) {
+  return `${renderComposerStopButtonMarkup(detail)}${renderComposerSendButtonMarkup(detail)}`;
 }
 
 function patchComposerSendButton() {
+  const group = document.getElementById("composer-action-group");
+  if (group && state.activeDetail) {
+    group.innerHTML = renderComposerActionButtonsMarkup(state.activeDetail);
+    return;
+  }
   const btn = document.querySelector("#composer-form .composer-send-btn");
   if (!btn || !state.activeDetail) return;
   btn.outerHTML = renderComposerSendButtonMarkup(state.activeDetail);
@@ -4372,9 +4442,9 @@ function renderDetailPaneMarkup() {
   if (!agentsAllowed) {
     composerHtml = `<div class="readonly-bar">${esc(UI_COPY.session.agentsDisabledHint)}</div>`;
   } else if (!detail.canReply) {
-    composerHtml = `<div class="readonly-bar">${esc(UI_COPY.session.readOnlyHint)}</div>`;
+    composerHtml = `<div class="readonly-bar"><span>${esc(UI_COPY.session.readOnlyHint)}</span>${isRunning && detail.canStop ? renderComposerStopButtonMarkup(detail) : ""}</div>`;
   } else {
-    const placeholder = willQueue ? UI_COPY.session.queuePlaceholder : UI_COPY.session.inputPlaceholder;
+    const placeholder = resolveComposerPlaceholder(detail);
     const chipsHtml = renderComposerChipsMarkup(detail);
     const plusOpen = state.openCombo === "plus" || state.openCombo === "mention" || state.openCombo === "skills";
     const skillsPopoverHtml =
@@ -4395,16 +4465,8 @@ function renderDetailPaneMarkup() {
           </div>`
         : "";
     composerHtml = `
-      ${
-        queuedItems.length > 0
-          ? `
-            <div class="queue-banner">
-              <span class="queue-banner-text">${esc(UI_COPY.session.queuedBadge)} ${queuedItems.length}: ${esc(queuedItems[0].prompt.slice(0, 56))}</span>
-              <button type="button" class="btn btn-ghost" data-action="clear-queue">${esc(UI_COPY.session.clearQueue)}</button>
-            </div>
-          `
-          : ""
-      }
+      <div id="composer-queue-region">${renderQueueBannerMarkup(detail)}</div>
+      <div id="composer-mode-region">${renderComposerModeHintMarkup(detail)}</div>
       <form id="composer-form" class="composer-card">
         <div class="composer-drop-mask" aria-hidden="true">
           ${ICONS.upload}
@@ -4438,7 +4500,7 @@ function renderDetailPaneMarkup() {
           <div class="composer-bar-right">
             ${renderComposerRingWrapMarkup(detail)}
             ${renderComposerModelSelectorsMarkup(detail)}
-            ${renderComposerSendButtonMarkup(detail)}
+            <div class="composer-action-group" id="composer-action-group">${renderComposerActionButtonsMarkup(detail)}</div>
           </div>
         </div>
       </form>
@@ -5283,6 +5345,45 @@ function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
   }
 }
 
+function syncTimelineRunningBar(inner, detail) {
+  if (!inner) return;
+  const curBar = inner.querySelector(":scope > .timeline-running-bar");
+  const info = resolveRunningPhaseInfo(detail, { UI_COPY });
+  if (!info) {
+    if (curBar) curBar.remove();
+    return;
+  }
+  if (!curBar) {
+    inner.insertAdjacentHTML("beforeend", renderTimelineRunningBarMarkup(detail, { UI_COPY }));
+    return;
+  }
+  if (
+    curBar.dataset.phase !== info.phase ||
+    (curBar.dataset.tool || "") !== info.toolName ||
+    curBar.querySelector(".timeline-running-label")?.textContent !== info.label
+  ) {
+    curBar.dataset.phase = info.phase;
+    curBar.dataset.tool = info.toolName;
+    const labelEl = curBar.querySelector(".timeline-running-label");
+    if (labelEl) {
+      labelEl.textContent = info.label;
+    }
+    const toolEl = curBar.querySelector(".timeline-running-tool");
+    if (info.toolName) {
+      if (toolEl) {
+        toolEl.textContent = info.toolName;
+      } else {
+        const span = document.createElement("span");
+        span.className = "timeline-running-tool";
+        span.textContent = info.toolName;
+        curBar.appendChild(span);
+      }
+    } else if (toolEl) {
+      toolEl.remove();
+    }
+  }
+}
+
 function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } = {}) {
   const items = Array.isArray(detail?.timeline) ? detail.timeline : [];
   const inner = timelineEl.querySelector(".timeline-inner");
@@ -5316,7 +5417,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
   const existingBySeq = new Map();
   const validSeqs = new Set(items.map((it) => String(it?.seq ?? "")).filter(Boolean));
   for (const child of Array.from(inner.children)) {
-    if (!child.dataset || child.id === "timeline-history-bar" || child.classList.contains("running-tail")) continue;
+    if (!child.dataset || child.id === "timeline-history-bar" || child.classList.contains("timeline-running-bar")) continue;
     const seq = child.dataset.turnSeq || "";
     if (!seq || !validSeqs.has(seq)) {
       child.remove();
@@ -5330,12 +5431,12 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     if (!item) continue;
     const seqStr = String(item.seq ?? "");
     const existingEl = seqStr ? existingBySeq.get(seqStr) : null;
-    const runningTail = inner.querySelector(":scope > .running-tail");
+    const runningBar = inner.querySelector(":scope > .timeline-running-bar");
 
     if (!existingEl) {
       const created = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
       if (created) {
-        inner.insertBefore(created, runningTail || null);
+        inner.insertBefore(created, runningBar || null);
       }
       continue;
     }
@@ -5380,17 +5481,7 @@ function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } 
     }
   }
 
-  const curTail = inner.querySelector(":scope > .running-tail");
-  if (detail.status === "running") {
-    if (!curTail) {
-      inner.insertAdjacentHTML(
-        "beforeend",
-        `<div class="running-tail"><span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span><span>${esc(UI_COPY.status.running)}...</span></div>`
-      );
-    }
-  } else if (curTail) {
-    curTail.remove();
-  }
+  syncTimelineRunningBar(inner, detail);
 
   timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
   timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
@@ -5444,17 +5535,9 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
       timelineEl.dataset.renderedSig = nextSig;
       const inner = timelineEl.querySelector(".timeline-inner");
       if (inner) {
-        const curTail = inner.querySelector(".running-tail");
-        if (state.activeDetail.status === "running") {
-          if (!curTail) {
-            inner.insertAdjacentHTML(
-              "beforeend",
-              `<div class="running-tail"><span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span><span>${esc(UI_COPY.status.running)}...</span></div>`
-            );
-          }
-        } else if (curTail) {
-          curTail.remove();
-        }
+        syncTimelineRunningBar(inner, state.activeDetail);
+      } else if (state.activeDetail.status === "running" || prevRenderedSig !== nextSig) {
+        patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline: true });
       }
     } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
       patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline });
@@ -5467,6 +5550,14 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
   if (state.activeDetail) {
     patchRingWrapOnly();
   }
+  const queueEl = document.getElementById("composer-queue-region");
+  if (queueEl && state.activeDetail) {
+    queueEl.innerHTML = renderQueueBannerMarkup(state.activeDetail);
+  }
+  const modeEl = document.getElementById("composer-mode-region");
+  if (modeEl && state.activeDetail) {
+    modeEl.innerHTML = renderComposerModeHintMarkup(state.activeDetail);
+  }
   const modelBtnEl = document.querySelector('#composer-form [data-combo="composer-model"]');
   if (modelBtnEl && state.activeDetail && state.openCombo !== "composer-model") {
     const tmpModel = document.createElement("div");
@@ -5475,13 +5566,18 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
     if (nextModelBtn) modelBtnEl.outerHTML = nextModelBtn.outerHTML;
   }
   if (state.activeDetail?.canReply && !state.sending) {
-    const willQueue = state.activeDetail.status === "running" && state.activeDetail.engine !== "antigravity";
     const inp = document.getElementById("composer-input");
     if (inp) {
-      const nextPh = willQueue ? UI_COPY.session.queuePlaceholder : UI_COPY.session.inputPlaceholder;
+      const nextPh = resolveComposerPlaceholder(state.activeDetail);
       if (inp.placeholder !== nextPh) inp.placeholder = nextPh;
     }
     patchComposerSendButton();
+  } else if (state.activeDetail && !state.activeDetail.canReply) {
+    const roEl = document.querySelector("#composer-region .readonly-bar");
+    if (roEl && state.capabilities?.agents) {
+      const isRun = state.activeDetail.status === "running";
+      roEl.innerHTML = `<span>${esc(UI_COPY.session.readOnlyHint)}</span>${isRun && state.activeDetail.canStop ? renderComposerStopButtonMarkup(state.activeDetail) : ""}`;
+    }
   }
   if (headerEl && state.activeDetail) {
     const tmp = document.createElement("div");

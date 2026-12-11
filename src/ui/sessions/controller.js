@@ -296,7 +296,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       title: summarizeTitle(cleanPrompt, session.title),
       prompt: cleanPrompt,
       cwd,
-      remoteStopSupported: session.engine !== "antigravity",
+      remoteStopSupported: true,
     });
 
     const pushRes = await agentHub.pushTask(provider, task, {
@@ -496,6 +496,32 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       const killed = await killProcessTree(session.pid);
       emitChange({ type: "session_stopped", sessionId: id });
       return { ok: true, stopped: killed };
+    }
+
+    const provider = agentHub?.providers?.get?.(session.engine);
+    if (provider && typeof provider.cancel === "function" && session.sessionId) {
+      const cancelTask = {
+        sessionId: session.sessionId,
+        engine: session.engine,
+        ...(session.transport
+          ? { transport: session.transport }
+          : session.engine === "dsh"
+          ? { transport: "dsh_http" }
+          : {}),
+      };
+      const cancelRes = await provider.cancel(cancelTask, "Stopped from Web UI");
+      const stopped = Boolean(cancelRes?.processKilled || cancelRes?.cancelled || cancelRes?.stopped);
+      if (stopped) {
+        emitChange({ type: "session_stopped", sessionId: id });
+      }
+      return {
+        ok: true,
+        stopped,
+        ...(cancelRes?.transport ? { transport: cancelRes.transport } : {}),
+        ...(cancelRes?.remoteStopSupported !== undefined
+          ? { remoteStopSupported: Boolean(cancelRes.remoteStopSupported) }
+          : {}),
+      };
     }
 
     return { ok: true, stopped: false };

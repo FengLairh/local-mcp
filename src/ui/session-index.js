@@ -383,7 +383,7 @@ export function buildFastDshIndexEntries(homeDir, { limit = 800, eagerCacheLimit
       mtimeMs: c.mtimeMs,
       preview: meta.preview || "",
       canReply: false,
-      canStop: false,
+      canStop: status === "running",
       _dshMeta: {
         zstdFile: c.zstdFile,
         size: c.size,

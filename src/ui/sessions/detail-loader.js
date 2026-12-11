@@ -133,7 +133,7 @@ export function createDetailLoader({
         status: existing.status || dbRow.status,
         activeTaskId: existing.activeTaskId || dbRow.activeTaskId,
         pendingPermission: existing.pendingPermission ?? dbRow.pendingPermission ?? null,
-        canStop: Boolean(existing.canStop || dbRow.canStop),
+        canStop: Boolean((existing.status || dbRow.status) === "running" && (existing.canStop || dbRow.canStop)),
         queuedCount: q.length,
         queuedItems: q,
       };
@@ -166,7 +166,7 @@ export function createDetailLoader({
           activeTaskId: existing.activeTaskId || detailed.activeTaskId,
           transport: existing.transport || detailed.transport,
           pendingPermission: existing.pendingPermission ?? detailed.pendingPermission ?? null,
-          canStop: Boolean(existing.canStop || detailed.canStop),
+          canStop: Boolean(detailed.status === "running" && (existing.canStop || detailed.canStop)),
         }
       : detailed || (existing ? { ...existing } : null);
 

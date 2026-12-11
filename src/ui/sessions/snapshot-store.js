@@ -124,14 +124,20 @@ export function createSnapshotStore({
 
     for (const [id, session] of byKey.entries()) {
       session.queuedCount = (followUpQueues.get(id) || []).length;
-      if (!grouped.has(id) && (session.status === "running" || session.status === "waiting")) {
-        const ageMs = nowMs - (Number(session.sourceMtimeMs || session.mtimeMs || 0) || 0);
-        const maxWin = session.engine === "workbuddy" ? 15 * 60_000 : session.status === "waiting" ? DAY_MS : ACTIVE_MTIME_WINDOW_MS;
-        if (ageMs >= maxWin || session._logTerminalDone) {
-          session.status = "ready";
+      if (!grouped.has(id)) {
+        if (session.status === "running" || session.status === "waiting") {
+          const ageMs = nowMs - (Number(session.sourceMtimeMs || session.mtimeMs || 0) || 0);
+          const maxWin = session.engine === "workbuddy" ? 15 * 60_000 : session.status === "waiting" ? DAY_MS : ACTIVE_MTIME_WINDOW_MS;
+          if (ageMs >= maxWin || session._logTerminalDone) {
+            session.status = "ready";
+            session.canStop = false;
+            session.pendingPermission = null;
+            touched.push(session);
+          } else if (session.status === "running" && (session.engine === "antigravity" || session.engine === "dsh")) {
+            session.canStop = true;
+          }
+        } else if (session.canStop) {
           session.canStop = false;
-          session.pendingPermission = null;
-          touched.push(session);
         }
       }
     }

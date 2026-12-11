@@ -185,7 +185,7 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     preview,
     usage,
     canReply: true,
-    canStop: false,
+    canStop: status === "running",
     timeline: needFull
       ? foldTimelineItems(rawItems, {
           maxItems: 0,

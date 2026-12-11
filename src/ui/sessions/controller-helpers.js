@@ -343,13 +343,19 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
     ? authTask.inputRequests?.acp_permission || acpTimeline?.pendingPermission || null
     : null;
 
+  const supportsSessionRemoteStop = Boolean(
+    existing?.canStop || authTask.engine === "antigravity" || authTask.engine === "dsh"
+  );
+
   return {
     authTask,
     effStatus,
     hasAlivePid,
     isLiveAcp,
     pendingPermission,
-    canStop: Boolean(effStatus === "running" && (hasAlivePid || isLiveAcp || authTask.remoteStopSupported)),
+    canStop: Boolean(
+      effStatus === "running" && (hasAlivePid || isLiveAcp || authTask.remoteStopSupported || supportsSessionRemoteStop)
+    ),
     taskUpdatedMs,
   };
 }

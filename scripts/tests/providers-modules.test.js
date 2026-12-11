@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
+import { createAntigravityAdapter } from "../../src/agents/providers/antigravity.js";
 import * as providersEntry from "../../src/agents/providers.js";
 import {
   commonBinDirs,
@@ -505,4 +506,78 @@ test("DSH helpers and per-adapter stream line parsers behave accurately", async 
 
   const ide = createDesktopIdeAdapter({ engine: "cursor", label: "Cursor", dataDir: home, cliNames: [] });
   assert.equal(ide.probe().engine, "cursor");
+});
+
+test("Antigravity cancel calls CancelCascadeInvocation via Connect-RPC, falls back to CancelCascade, and falls back to agentapi when daemon offline", async () => {
+  const cascadeId = "11111111-2222-4333-8444-555555555555";
+  const rpcCalls = [];
+  const agentApiCalls = [];
+  let invocationOk = true;
+  let cancelOk = true;
+  let hubOnline = true;
+
+  const adapter = createAntigravityAdapter({
+    findLsExe: () => "mock_language_server",
+    findActiveHub: () => (hubOnline ? { httpPort: 45678, csrfToken: "csrf-stop" } : null),
+    fetchImpl: async (url, init) => {
+      const method = String(url).split("/").pop();
+      rpcCalls.push({
+        url,
+        method,
+        csrf: init?.headers?.["x-codeium-csrf-token"],
+        body: JSON.parse(init?.body || "{}"),
+      });
+      if (method === "CancelCascadeInvocation" && !invocationOk) {
+        return { ok: false, status: 404, text: async () => "Unimplemented" };
+      }
+      if (method === "CancelCascade" && !cancelOk) {
+        return { ok: false, status: 500, text: async () => "Internal error" };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+    execAgentApi: async (_file, args) => {
+      agentApiCalls.push(args);
+      return { stdout: "", stderr: "" };
+    },
+  });
+
+  // 1. Primary path: CancelCascadeInvocation succeeds
+  const res1 = await adapter.cancel({ sessionId: cascadeId, engine: "antigravity" }, "Stopped from Web UI");
+  assert.deepEqual(res1, { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" });
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].method, "CancelCascadeInvocation");
+  assert.equal(rpcCalls[0].csrf, "csrf-stop");
+  assert.deepEqual(rpcCalls[0].body, { cascadeId });
+
+  // 2. Fallback path: CancelCascadeInvocation fails -> calls CancelCascade with reason
+  rpcCalls.length = 0;
+  invocationOk = false;
+  const res2 = await adapter.cancel({ sessionId: cascadeId, engine: "antigravity" }, "Emergency stop");
+  assert.deepEqual(res2, { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" });
+  assert.deepEqual(
+    rpcCalls.map((c) => c.method),
+    ["CancelCascadeInvocation", "CancelCascade"]
+  );
+  assert.deepEqual(rpcCalls[1].body, { cascadeId, reason: "Emergency stop" });
+
+  // 3. Both Connect-RPC methods fail while daemon online -> falls back to agentapi send-message
+  rpcCalls.length = 0;
+  cancelOk = false;
+  const res3 = await adapter.cancel({ sessionId: cascadeId, engine: "antigravity" }, "Stopped from Web UI");
+  assert.deepEqual(res3, { processKilled: false, remoteStopSupported: false });
+  assert.deepEqual(
+    rpcCalls.map((c) => c.method),
+    ["CancelCascadeInvocation", "CancelCascade"]
+  );
+  assert.equal(agentApiCalls.length, 1);
+  assert.equal(agentApiCalls[0][1], "send-message");
+
+  // 4. Daemon offline -> skips RPC and exits cleanly
+  rpcCalls.length = 0;
+  agentApiCalls.length = 0;
+  hubOnline = false;
+  const res4 = await adapter.cancel({ sessionId: cascadeId, engine: "antigravity" }, "Stopped from Web UI");
+  assert.deepEqual(res4, { processKilled: false, remoteStopSupported: false });
+  assert.equal(rpcCalls.length, 0);
+  assert.equal(agentApiCalls.length, 0);
 });

@@ -240,7 +240,7 @@ export function parseSingleDshZstd(homeDir, candidate, { needFull = false, colla
       preview,
       usage,
       canReply: false,
-      canStop: false,
+      canStop: status === "running",
       timeline: needFull
         ? foldTimelineItems(rawItems, { maxItems: 0, sessionStatus: status, cwd, collabCtx, currentSessionId: fullId })
         : undefined,

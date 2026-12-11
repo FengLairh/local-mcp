@@ -401,3 +401,122 @@ test("createSessionController lists sessions, loads details with version caching
   assert.equal(queued.queuedCount, 1);
   assert.deepEqual(controller.clearQueue("gemini:g1"), { ok: true });
 });
+
+test("controller.stopSession falls back to session-level provider.cancel without activeTaskId and enables canStop for running Antigravity/DSH sessions", async (t) => {
+  clearSummaryCache();
+  const home = await makeTempDir(t);
+  const repoDir = path.join(home, "workspace", "demo");
+  await mkdir(repoDir, { recursive: true });
+
+  // Running Antigravity desktop session with no activeTaskId or pid
+  const agSid = "22222222-3333-4444-8555-666666666666";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  await mkdir(agLogs, { recursive: true });
+  await writeFile(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "Run live task" }),
+      JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        content: "Working...",
+        tool_calls: [{ id: "t1", name: "run_command", args: { CommandLine: "npm test" } }],
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // Running DSH desktop session with no activeTaskId or pid (if zstd supported)
+  const hasZstd = typeof zlib.zstdCompressSync === "function";
+  const dshSid = "session-dsh-live-1";
+  if (hasZstd) {
+    const dshDir = path.join(home, ".dsh", "sessions", "ws1", dshSid);
+    await mkdir(dshDir, { recursive: true });
+    const zstdPayload = [
+      JSON.stringify({ type: "session", cwd: repoDir, time: Date.now() }),
+      JSON.stringify({ type: "turn/start", time: Date.now() }),
+      JSON.stringify({ type: "user/message", data: { content: "Live DSH" }, time: Date.now() }),
+    ].join("\n") + "\n";
+    await writeFile(path.join(dshDir, "session.v4.jsonl.zstd"), zlib.zstdCompressSync(Buffer.from(zstdPayload, "utf8")));
+  }
+
+  const cancelCalls = [];
+  const agentHub = {
+    events: new EventEmitter(),
+    providers: new Map([
+      [
+        "antigravity",
+        {
+          probe: () => ({ engine: "antigravity", available: true, running: true, supportsPush: true, foregroundPush: true }),
+          cancel: async (task, reason) => {
+            cancelCalls.push({ engine: "antigravity", task, reason });
+            return { processKilled: true, remoteStopSupported: true, transport: "connect_rpc" };
+          },
+        },
+      ],
+      [
+        "dsh",
+        {
+          probe: () => ({ engine: "dsh", available: true, running: true, supportsPush: true, foregroundPush: true, transport: "dsh_http" }),
+          cancel: async (task, reason) => {
+            cancelCalls.push({ engine: "dsh", task, reason });
+            return { processKilled: false, remoteStopSupported: true, cancelled: true };
+          },
+        },
+      ],
+    ]),
+    probeEngines: () => [
+      { engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true },
+      { engine: "dsh", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true, transport: "dsh_http" },
+    ],
+    store: {
+      baseDir: path.join(home, ".local-mcp"),
+      listTasks: () => [],
+      listRegistered: () => [],
+      getTask: () => null,
+      readTaskOutput: () => ({ text: "" }),
+    },
+  };
+  const config = {
+    state: { allowAgents: true, allowedRoots: [repoDir], cwd: repoDir, disabledSessionEngines: [] },
+    resolveAllowedPath: async (p) => p,
+  };
+
+  const controller = sessionsEntry.createSessionController({
+    config,
+    agentHub,
+    homeDir: home,
+    dbPath: "",
+  });
+  t.after(() => controller.close());
+
+  const listed = controller.listSessions({ force: true });
+  const agItem = listed.sessions.find((s) => s.id === `antigravity:${agSid}`);
+  assert.ok(agItem, "Running Antigravity session should be listed");
+  assert.equal(agItem.status, "running");
+  assert.equal(agItem.canStop, true, "Running Antigravity session without activeTaskId must allow canStop");
+
+  const agStopRes = await controller.stopSession({ id: `antigravity:${agSid}` });
+  assert.equal(agStopRes.ok, true);
+  assert.equal(agStopRes.stopped, true);
+  assert.equal(agStopRes.transport, "connect_rpc");
+  assert.equal(cancelCalls.length, 1);
+  assert.equal(cancelCalls[0].task.sessionId, agSid);
+  assert.equal(cancelCalls[0].task.engine, "antigravity");
+  assert.equal(cancelCalls[0].reason, "Stopped from Web UI");
+
+  if (hasZstd) {
+    const dshItem = listed.sessions.find((s) => s.id === `dsh:${dshSid}`);
+    assert.ok(dshItem, "Running DSH session should be listed");
+    assert.equal(dshItem.status, "running");
+    assert.equal(dshItem.canStop, true, "Running DSH session without activeTaskId must allow canStop");
+
+    const dshStopRes = await controller.stopSession({ id: `dsh:${dshSid}` });
+    assert.equal(dshStopRes.ok, true);
+    assert.equal(dshStopRes.stopped, true);
+    const dshCancel = cancelCalls.find((c) => c.engine === "dsh");
+    assert.ok(dshCancel);
+    assert.equal(dshCancel.task.sessionId, dshSid);
+    assert.equal(dshCancel.task.transport, "dsh_http");
+  }
+});
