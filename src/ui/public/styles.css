@@ -1906,13 +1906,11 @@ html.dark .sh-bool {
   white-space: nowrap;
 }
 
-.composer-chip.is-goal {
-  font-family: var(--font-display);
+.composer-chip.is-cap {
   background: var(--gold-soft);
   border-color: var(--gold);
   color: var(--fg);
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  font-weight: 500;
 }
 
 .composer-chip-remove {
@@ -1957,7 +1955,7 @@ html.dark .sh-bool {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 8px;
-  padding-top: 5px;
+  padding-top: 6px;
   border-top: 1px solid var(--border);
 }
 
@@ -1965,13 +1963,23 @@ html.dark .sh-bool {
 .composer-bar-right {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
 
+.composer-bar-left {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+}
+
+.composer-bar-right {
+  flex: 0 1 auto;
+  margin-left: auto;
+  flex-wrap: nowrap;
+}
+
 .composer-tool-btn {
-  height: 28px;
+  height: 30px;
   padding: 0 9px;
   border-radius: 2px;
   border: 1px solid var(--border);
@@ -1984,6 +1992,7 @@ html.dark .sh-bool {
   gap: 5px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 110ms linear, border-color 110ms linear, color 110ms linear;
 }
 
@@ -1998,6 +2007,27 @@ html.dark .sh-bool {
   border-color: var(--gold);
   color: var(--fg);
   font-weight: 600;
+}
+
+.composer-model-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 260px;
+  flex-shrink: 1;
+}
+
+.composer-model-btn-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-btn-caret {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex-shrink: 0;
 }
 
 .composer-telemetry {
@@ -2026,20 +2056,192 @@ html.dark .sh-bool {
   flex-shrink: 0;
 }
 
+.composer-popover,
 .skill-popover {
   position: absolute;
   left: 0;
+  top: auto;
   bottom: calc(100% + 6px);
-  width: min(360px, 92vw);
+  width: min(380px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: min(460px, 72dvh);
   background: var(--card);
   border: 1px solid var(--border-strong);
   border-top: 2px solid var(--gold);
-  border-radius: 2px;
+  border-radius: 3px;
   box-shadow: var(--shadow-modal);
   z-index: 48;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.composer-popover-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--rail);
+  flex-shrink: 0;
+}
+
+.composer-popover-head .combo-search-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.composer-popover-close {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--bg);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.composer-popover-close:hover {
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.composer-popover-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  padding: 6px;
+}
+
+.composer-popover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-popover-section + .composer-popover-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.composer-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.composer-section-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.composer-section-badge {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.composer-effort-section {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  background: var(--rail);
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.composer-effort-seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.composer-effort-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 110ms linear, border-color 110ms linear, color 110ms linear;
+}
+
+.composer-effort-btn:hover {
+  background: var(--elevated);
+  border-color: var(--border-strong);
+  color: var(--fg);
+}
+
+.composer-effort-btn.is-active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.composer-cap-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.composer-cap-btn {
+  min-height: 34px;
+  padding: 5px 9px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  background: var(--rail);
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: background-color 110ms linear, border-color 110ms linear;
+}
+
+.composer-cap-btn:hover {
+  background: var(--elevated);
+  border-color: var(--border-strong);
+}
+
+.composer-cap-btn.is-active {
+  background: var(--gold-soft);
+  border-color: var(--gold);
+  font-weight: 600;
+}
+
+.composer-cap-btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skills-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 /* Floating Selection Quote Action Pill */
@@ -2858,11 +3060,12 @@ html.dark .sh-bool {
   }
 
   .combo-popover {
-    max-width: min(320px, calc(100vw - 24px));
+    max-width: min(360px, calc(100vw - 16px));
   }
 
+  .composer-popover,
   .skill-popover {
-    max-width: min(380px, calc(100vw - 32px));
+    max-width: min(396px, calc(100vw - 16px));
   }
 }
 
@@ -3125,39 +3328,47 @@ html.dark .sh-bool {
 
   .composer-bar {
     flex-wrap: wrap;
-    gap: 6px 8px;
+    gap: 6px;
   }
 
   .composer-bar-left {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
+    min-width: 0;
     gap: 5px;
   }
 
   .composer-bar-right {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
+    margin-left: auto;
     justify-content: flex-end;
     gap: 6px;
   }
 
   .composer-tool-btn {
     height: 32px;
-    padding: 0 9px;
+    padding: 0 8px;
   }
 
   .composer-telemetry {
-    max-width: 150px;
+    max-width: 100%;
   }
 
   .composer-send-btn {
-    height: 36px;
-    padding: 0 14px;
+    height: 32px;
+    padding: 0 12px;
   }
 
+  .composer-popover,
   .skill-popover {
     left: 0;
     right: 0;
     width: auto;
-    max-width: 100%;
+    max-width: calc(100vw - 16px);
+  }
+
+  .composer-effort-btn {
+    height: 30px;
+    padding: 0 10px;
   }
 
   .scroll-bottom-btn {
@@ -3251,6 +3462,20 @@ html.dark .sh-bool {
   .composer-textarea {
     min-height: 32px;
     max-height: 88px;
+  }
+
+  .composer-popover-head {
+    padding: 5px 8px;
+  }
+
+  .composer-effort-section {
+    padding: 6px 8px 7px;
+    gap: 4px;
+  }
+
+  .composer-effort-btn {
+    height: 26px;
+    padding: 0 8px;
   }
 
   .modal-card {
@@ -3959,22 +4184,12 @@ html.dark .sh-bool {
   max-width: 100%;
 }
 
-.composer-model-btn {
-  max-width: 200px;
-}
-
-.composer-model-btn > span:first-of-type {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .combo-popover-up {
   top: auto;
   bottom: calc(100% + 6px);
   left: 0;
   min-width: 210px;
-  max-width: min(320px, 86vw);
+  max-width: min(360px, calc(100vw - 16px));
 }
 
 /* Quota Panel & Mobile Drawer */
@@ -4272,7 +4487,7 @@ html.dark .sh-bool {
     grid-template-columns: minmax(0, 1fr);
   }
   .composer-model-btn {
-    max-width: 146px;
+    max-width: min(176px, 52vw);
   }
   .modal-backdrop.is-quota-backdrop {
     align-items: flex-end;

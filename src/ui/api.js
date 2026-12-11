@@ -298,7 +298,15 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
     return out;
   }
 
-  function buildEnhancedPrompt({ prompt, skills, goalMode }) {
+  const QUICK_CAPABILITY_PROMPTS = {
+    web_search: "Web Search: Use built-in web search / online lookup to verify up-to-date information before answering.",
+    image_gen: "Image Generation: Use your built-in image generation / visual creation capability to produce the requested image.",
+    code_review: "Code Review: Perform a thorough review focusing on correctness, edge cases, regressions, and security.",
+    plan_mode: "Deep Plan: Analyze requirements and outline a clear, step-by-step execution plan before making changes.",
+    browser_task: "Browser Automation: Use the browser capability to inspect or interact with the live web page directly.",
+  };
+
+  function buildEnhancedPrompt({ prompt, skills, capabilities, goalMode }) {
     const basePrompt = String(prompt || "").trim();
     if (!basePrompt) return "";
     const parts = [];
@@ -306,6 +314,20 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
       parts.push(
         "[GOAL MODE]\nWork continuously toward the user's goal: plan, implement, verify with real checks, fix blockers on your own, and summarize concrete verified results before stopping."
       );
+    }
+    if (Array.isArray(capabilities) && capabilities.length > 0) {
+      const capLines = [];
+      const seenCap = new Set();
+      for (const rawCap of capabilities.slice(0, 6)) {
+        const key = String(rawCap || "").trim().toLowerCase();
+        if (!key || seenCap.has(key)) continue;
+        seenCap.add(key);
+        const line = QUICK_CAPABILITY_PROMPTS[key];
+        if (line) capLines.push(`- ${line}`);
+      }
+      if (capLines.length > 0) {
+        parts.push(`[QUICK CAPABILITIES]\nPrioritize the following requested platform capabilities:\n${capLines.join("\n")}`);
+      }
     }
     if (Array.isArray(skills) && skills.length > 0) {
       const available = listEnabledSkills();
@@ -617,6 +639,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
         const prompt = buildEnhancedPrompt({
           prompt: body.prompt,
           skills: body.skills,
+          capabilities: body.capabilities,
           goalMode: Boolean(body.goalMode),
         });
         const created = await sessionCtl.createNewSession({
@@ -645,6 +668,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath 
         const prompt = buildEnhancedPrompt({
           prompt: body.prompt,
           skills: body.skills,
+          capabilities: body.capabilities,
           goalMode: Boolean(body.goalMode),
         });
         const result = await sessionCtl.sendToSession({

@@ -51,6 +51,7 @@ const ICONS = {
   gauge: `<svg width="15" height="15" ${ICON_ATTR}><path d="M12 14l4-4"></path><path d="M3.34 19a10 10 0 1 1 17.32 0"></path></svg>`,
   cpu: `<svg width="13" height="13" ${ICON_ATTR}><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M15 2v2M9 2v2M15 20v2M9 20v2M2 9h2M2 15h2M20 9h2M20 15h2"></path></svg>`,
   sliders: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`,
+  image: `<svg width="13" height="13" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
   loader: `<svg width="14" height="14" ${ICON_ATTR}><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg>`,
 };
@@ -249,9 +250,10 @@ const state = {
   skills: [],
   skillsLoaded: false,
   selectedSkillsBySession: new Map(),
-  goalModeBySession: new Map(),
+  selectedCapabilitiesBySession: new Map(),
   modelByEngine: readJsonStorage(MODEL_PREFS_KEY, {}),
   effortByEngine: readJsonStorage(EFFORT_PREFS_KEY, {}),
+  modelsAutoRefreshed: false,
   activeDetail: null,
   stickyBottom: true,
   userToggledGroups: new Map(), // gKey -> { open, forActive }
@@ -439,17 +441,180 @@ function resolveEffortOptionsForEngine(engine, modelId) {
   return Array.isArray(cat.efforts) ? cat.efforts : [];
 }
 
-function effortDisplayLabel(eff) {
+function effortDisplayLabel(eff, { short = false } = {}) {
   const clean = String(eff || "").trim().toLowerCase();
   if (!clean) return UI_COPY.session.effortDefault || "Default";
+  if (short && UI_COPY.session.effortLabelsShort?.[clean]) {
+    return UI_COPY.session.effortLabelsShort[clean];
+  }
   return UI_COPY.session.effortLabels?.[clean] || clean;
+}
+
+function prettifyModelId(rawId) {
+  const clean = String(rawId || "").trim();
+  if (!clean) return "";
+  const placeholderMatch = clean.match(/^MODEL_PLACEHOLDER_([A-Z0-9_]+)$/i);
+  if (placeholderMatch) {
+    const presetLabel = UI_COPY.session.modelPresetLabel || "Preset";
+    return `${presetLabel} · ${placeholderMatch[1].toUpperCase()}`;
+  }
+  if (/^MODEL_[A-Z0-9_]+$/i.test(clean)) {
+    const stripped = clean
+      .replace(/^MODEL_(?:GOOGLE|OPENAI|ANTHROPIC)_/i, "")
+      .replace(/^MODEL_/i, "")
+      .replace(/(\d+)_(\d+)/g, "$1.$2");
+    const words = stripped.split("_").filter(Boolean);
+    const upperTokens = new Set(["GPT", "OSS", "AI", "PRO", "MAX"]);
+    return words
+      .map((w) => {
+        const up = w.toUpperCase();
+        if (upperTokens.has(up)) return up === "PRO" ? "Pro" : up === "MAX" ? "Max" : up;
+        if (/^\d/.test(w)) return w;
+        return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+      })
+      .join(" ");
+  }
+  if (/^[a-z0-9][a-z0-9._-]*$/i.test(clean) && clean.includes("-")) {
+    const normalized = clean.replace(/-tiered-/gi, "-");
+    const tokens = normalized.split("-").filter(Boolean);
+    const levelTokens = new Set(["low", "medium", "high", "xhigh", "max", "minimal", "turbo", "thinking"]);
+    const last = tokens[tokens.length - 1]?.toLowerCase() || "";
+    const hasTailLevel = tokens.length > 2 && levelTokens.has(last);
+    const mainTokens = hasTailLevel ? tokens.slice(0, -1) : tokens;
+    const formatTok = (tok) => {
+      const low = tok.toLowerCase();
+      if (low === "gpt") return "GPT";
+      if (low === "xhigh") return "XHigh";
+      if (low === "cli") return "CLI";
+      if (/^\d+(\.\d+)?$/.test(tok)) return tok;
+      return tok.charAt(0).toUpperCase() + tok.slice(1);
+    };
+    let head = mainTokens.map(formatTok).join(" ");
+    head = head.replace(/^GPT (\d+(?:\.\d+)?)/, "GPT-$1");
+    return hasTailLevel ? `${head} (${formatTok(last)})` : head;
+  }
+  return clean;
 }
 
 function modelDisplayLabel(engine, modelId) {
   const clean = String(modelId || "").trim();
   if (!clean) return UI_COPY.session.modelDefault || "Default";
-  const matched = resolveModelOptionsForEngine(engine).find((m) => m.id === clean);
-  return matched?.label || clean;
+  const models = resolveModelOptionsForEngine(engine);
+  const matched = models.find((m) => m.id === clean);
+  if (matched) {
+    return matched.label && matched.label !== matched.id ? matched.label : prettifyModelId(matched.id);
+  }
+  const deTiered = clean.replace(/-tiered-/gi, "-");
+  if (deTiered !== clean) {
+    const matchedNorm = models.find((m) => m.id === deTiered);
+    if (matchedNorm) {
+      return matchedNorm.label && matchedNorm.label !== matchedNorm.id
+        ? matchedNorm.label
+        : prettifyModelId(matchedNorm.id);
+    }
+  }
+  return prettifyModelId(clean);
+}
+
+function resolveComposerModelState(detail) {
+  const eng = detail?.engine || "";
+  const cat = resolveEngineCatalog(eng);
+  const models = resolveModelOptionsForEngine(eng);
+  const savedModel = getSavedModelPref(eng);
+  const observedModel = String(detail?.usage?.model || "").trim();
+  const catalogDefault = String(cat?.defaultModel || "").trim();
+  const activeModelId = savedModel || observedModel || catalogDefault;
+  const activeModelLabel = activeModelId
+    ? modelDisplayLabel(eng, activeModelId)
+    : UI_COPY.session.modelDefault || "Default";
+  const efforts = resolveEffortOptionsForEngine(eng, savedModel || activeModelId);
+  const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
+  const rawSavedEff = getSavedEffortPref(eng);
+  const curEffort = rawSavedEff && efforts.includes(rawSavedEff) ? rawSavedEff : "";
+  const catalogDefaultEff = cat?.defaultEffort && efforts.includes(cat.defaultEffort) ? cat.defaultEffort : "";
+  const effectiveEffort = showEffort ? curEffort || catalogDefaultEff : "";
+  const effortShort = effectiveEffort ? effortDisplayLabel(effectiveEffort, { short: true }) : "";
+  const triggerText = effortShort ? `${activeModelLabel} · ${effortShort}` : activeModelLabel;
+  const hasModels = models.length > 0 || Boolean(catalogDefault) || Boolean(observedModel);
+  return {
+    eng,
+    cat,
+    models,
+    savedModel,
+    observedModel,
+    catalogDefault,
+    activeModelId,
+    activeModelLabel,
+    efforts,
+    showEffort,
+    curEffort,
+    catalogDefaultEff,
+    effectiveEffort,
+    effortShort,
+    triggerText,
+    hasModels,
+  };
+}
+
+function getEngineQuickCapabilities(engine) {
+  const w = wbCopy();
+  const eng = String(engine || "").toLowerCase();
+  const catalog = {
+    web_search: { id: "web_search", label: w.capWebSearch || "Web Search", icon: ICONS.globe },
+    image_gen: { id: "image_gen", label: w.capImageGen || "Image Gen", icon: ICONS.image },
+    code_review: { id: "code_review", label: w.capCodeReview || "Code Review", icon: ICONS.search },
+    plan_mode: { id: "plan_mode", label: w.capPlanMode || "Deep Plan", icon: ICONS.plan },
+    browser_task: { id: "browser_task", label: w.capBrowserTask || "Browser", icon: ICONS.layers },
+  };
+  const orderByEngine = {
+    codex: ["web_search", "image_gen", "code_review", "plan_mode"],
+    antigravity: ["image_gen", "web_search", "browser_task", "plan_mode"],
+    claude: ["web_search", "code_review", "plan_mode"],
+    dsh: ["web_search", "plan_mode", "code_review"],
+    gemini: ["web_search", "code_review", "plan_mode"],
+  };
+  const keys = orderByEngine[eng] || ["web_search", "plan_mode", "code_review"];
+  return keys.map((k) => catalog[k]).filter(Boolean);
+}
+
+function positionComposerPopovers() {
+  const card = document.getElementById("composer-form");
+  const pop = card?.querySelector('[data-combo-popover="composer-model"], [data-combo-popover="skills"]');
+  if (!card || !pop) return;
+  const vw = document.documentElement.clientWidth || window.innerWidth || 390;
+  const vh = window.visualViewport?.height || window.innerHeight || 844;
+  const SAFE = 8;
+  pop.style.left = "";
+  pop.style.right = "";
+  pop.style.width = "";
+  pop.style.maxWidth = `${Math.max(200, vw - SAFE * 2)}px`;
+  const cardRect = card.getBoundingClientRect();
+  const detailPane = card.closest(".detail-pane");
+  const paneTop = detailPane ? detailPane.getBoundingClientRect().top : 0;
+  const minTop = Math.max(SAFE, Math.ceil(paneTop) + 6);
+  const availTop = Math.max(88, Math.min(460, Math.floor(cardRect.top - 6 - minTop)));
+  pop.style.maxHeight = `${availTop}px`;
+
+  if (vw <= 639) {
+    const leftPad = Math.max(0, Math.ceil(SAFE - cardRect.left));
+    const rightPad = Math.max(0, Math.ceil(cardRect.right - (vw - SAFE)));
+    pop.style.left = `${leftPad}px`;
+    pop.style.right = `${rightPad}px`;
+    pop.style.width = "auto";
+    return;
+  }
+
+  const kind = pop.getAttribute("data-combo-popover") || "";
+  const trigger = card.querySelector(`[data-action="toggle-combo"][data-combo="${kind}"]`);
+  const idealW = kind === "skills" ? 396 : 368;
+  const targetW = Math.min(idealW, Math.max(220, vw - SAFE * 2));
+  pop.style.width = `${targetW}px`;
+  pop.style.right = "auto";
+  const desiredLeft = trigger ? trigger.getBoundingClientRect().left - cardRect.left : 0;
+  const minLeft = SAFE - cardRect.left;
+  const maxLeft = vw - SAFE - targetW - cardRect.left;
+  const clampedLeft = Math.max(minLeft, Math.min(desiredLeft, maxLeft));
+  pop.style.left = `${Math.round(clampedLeft)}px`;
 }
 
 function applyTheme(theme) {
@@ -804,8 +969,12 @@ function bindMobileViewportEngine() {
   const scheduleUpdate = () => {
     updateViewportVars();
     applyEffectivePaneWidths();
+    positionComposerPopovers();
     cancelAnimationFrame(rafId);
-    rafId = requestAnimationFrame(updateViewportVars);
+    rafId = requestAnimationFrame(() => {
+      updateViewportVars();
+      positionComposerPopovers();
+    });
   };
 
   vv?.addEventListener("resize", scheduleUpdate);
@@ -994,11 +1163,19 @@ async function refreshModelsCatalog({ refresh = false } = {}) {
   const res = await apiFetch(`/api/ui/models${refresh ? "?refresh=1" : ""}`);
   if (res.ok && res.data?.modelsByEngine) {
     state.modelsByEngine = res.data.modelsByEngine;
-    if (state.showCreateModal) {
-      syncCreateModelSelection(state.createEngine, { resetFromSaved: false });
+    if (state.showCreateModal || state.openCombo === "composer-model") {
+      if (state.showCreateModal) syncCreateModelSelection(state.createEngine, { resetFromSaved: false });
       render();
     } else if (state.activeDetail) {
       patchLiveRegions();
+      const wrap = document.querySelector(".composer-bar-left");
+      const mBtn = wrap?.querySelector('[data-combo="composer-model"]');
+      if (mBtn) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderComposerModelSelectorsMarkup(state.activeDetail);
+        const nextBtn = tmp.querySelector('[data-combo="composer-model"]');
+        if (nextBtn) mBtn.outerHTML = nextBtn.outerHTML;
+      }
     }
   }
 }
@@ -1099,6 +1276,14 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   state.engines = boot.data.engines || [];
   if (boot.data.modelsByEngine && typeof boot.data.modelsByEngine === "object") {
     state.modelsByEngine = boot.data.modelsByEngine;
+  }
+  if (
+    !state.modelsAutoRefreshed &&
+    state.modelsByEngine?.antigravity &&
+    (!Array.isArray(state.modelsByEngine.antigravity.models) || state.modelsByEngine.antigravity.models.length === 0)
+  ) {
+    state.modelsAutoRefreshed = true;
+    void refreshModelsCatalog({ refresh: false });
   }
   state.projects = boot.data.projects || [];
   state.stats = boot.data.stats || null;
@@ -2050,17 +2235,24 @@ function renderComboListMarkup(kind) {
     const curVal = isCreate ? state.createModel : getSavedModelPref(engine);
     const cat = resolveEngineCatalog(engine);
     const models = resolveModelOptionsForEngine(engine);
+    const defaultRaw = isCreate
+      ? cat?.defaultModel || ""
+      : state.activeDetail?.usage?.model || cat?.defaultModel || "";
+    const defaultSub = defaultRaw ? modelDisplayLabel(engine, defaultRaw) : "";
     const allItems = [
       {
         id: "",
         label: UI_COPY.session.modelDefault || "Default",
-        sub: cat?.defaultModel ? `${cat.defaultModel}` : "",
+        sub: defaultSub && defaultSub !== (UI_COPY.session.modelDefault || "Default") ? defaultSub : "",
       },
-      ...models.map((m) => ({
-        id: m.id,
-        label: m.label || m.id,
-        sub: m.id !== m.label ? m.id : "",
-      })),
+      ...models.map((m) => {
+        const pretty = modelDisplayLabel(engine, m.id);
+        return {
+          id: m.id,
+          label: pretty,
+          sub: m.id !== pretty ? m.id : "",
+        };
+      }),
     ].filter(
       (it) =>
         !q ||
@@ -2078,7 +2270,7 @@ function renderComboListMarkup(kind) {
           <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}" data-action="${actionName}" data-model="${esc(it.id)}">
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
-              ${curVal === it.id ? `<span class="combo-item-meta">ON</span>` : ""}
+              ${curVal === it.id ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
             </div>
             ${it.sub ? `<div class="combo-item-sub">${esc(it.sub)}</div>` : ""}
           </button>
@@ -2087,22 +2279,20 @@ function renderComboListMarkup(kind) {
       .join("");
   }
 
-  if (kind === "create-effort" || kind === "composer-effort") {
-    const isCreate = kind === "create-effort";
-    const engine = isCreate ? state.createEngine : state.activeDetail?.engine || "";
-    const modelId = isCreate ? state.createModel : getSavedModelPref(engine);
-    const curVal = isCreate ? state.createEffort : getSavedEffortPref(engine);
+  if (kind === "create-effort") {
+    const engine = state.createEngine;
+    const modelId = state.createModel;
+    const curVal = state.createEffort;
     const cat = resolveEngineCatalog(engine);
     const efforts = resolveEffortOptionsForEngine(engine, modelId);
     const items = [
       { id: "", label: effortDisplayLabel(""), sub: cat?.defaultEffort ? effortDisplayLabel(cat.defaultEffort) : "" },
       ...efforts.map((eff) => ({ id: eff, label: effortDisplayLabel(eff), sub: eff })),
     ];
-    const actionName = isCreate ? "pick-create-effort" : "pick-composer-effort";
     return items
       .map(
         (it) => `
-          <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}" data-action="${actionName}" data-effort="${esc(it.id)}">
+          <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}" data-action="pick-create-effort" data-effort="${esc(it.id)}">
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
               ${it.sub && it.sub !== it.label ? `<span class="combo-item-meta">${esc(it.sub)}</span>` : curVal === it.id ? `<span class="combo-item-meta">ON</span>` : ""}
@@ -2115,30 +2305,74 @@ function renderComboListMarkup(kind) {
 
   if (kind === "skills") {
     const sid = state.activeDetail?.id || "";
-    const picked = new Set(state.selectedSkillsBySession.get(sid) || []);
-    const items = (state.skills || []).filter(
+    const eng = state.activeDetail?.engine || "";
+    const pickedSkills = new Set(state.selectedSkillsBySession.get(sid) || []);
+    const pickedCaps = new Set(state.selectedCapabilitiesBySession.get(sid) || []);
+    const caps = getEngineQuickCapabilities(eng).filter(
+      (c) => !q || c.label.toLowerCase().includes(q) || c.id.toLowerCase().includes(q)
+    );
+    const skills = (state.skills || []).filter(
       (s) =>
         !q ||
         String(s.name || "").toLowerCase().includes(q) ||
         String(s.description || "").toLowerCase().includes(q)
     );
-    if (items.length === 0) {
-      return `<div class="combo-empty">${esc(wbCopy().skillEmpty || "No local skills")}</div>`;
+    const w = wbCopy();
+    const parts = [];
+    if (caps.length > 0) {
+      parts.push(`
+        <div class="composer-popover-section">
+          <div class="composer-section-head">
+            <span class="composer-section-label">${esc(w.capabilitiesTitle || "Quick Capabilities")}</span>
+            <span class="composer-section-badge">${esc(engineLabel(eng))}</span>
+          </div>
+          <div class="composer-cap-grid">
+            ${caps
+              .map(
+                (c) => `
+                  <button
+                    type="button"
+                    class="composer-cap-btn${pickedCaps.has(c.id) ? " is-active" : ""}"
+                    data-action="toggle-capability-item"
+                    data-cap="${esc(c.id)}"
+                  >
+                    ${c.icon}
+                    <span>${esc(c.label)}</span>
+                  </button>
+                `
+              )
+              .join("")}
+          </div>
+        </div>
+      `);
     }
-    return items
-      .slice(0, 80)
-      .map(
-        (s) => `
-          <button type="button" class="combo-item${picked.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}">
-            <div class="combo-item-top">
-              <span class="combo-item-name">${s.pinned ? "★ " : ""}/${esc(s.name)}</span>
-              ${picked.has(s.name) ? `<span class="combo-item-meta">ON</span>` : ""}
-            </div>
-            ${s.description ? `<div class="combo-item-sub">${esc(s.description)}</div>` : ""}
-          </button>
-        `
-      )
-      .join("");
+    const skillRows =
+      skills.length > 0
+        ? skills
+            .slice(0, 80)
+            .map(
+              (s) => `
+                <button type="button" class="combo-item${pickedSkills.has(s.name) ? " is-active" : ""}" data-action="toggle-skill-item" data-skill="${esc(s.name)}">
+                  <div class="combo-item-top">
+                    <span class="combo-item-name">${s.pinned ? "★ " : ""}/${esc(s.name)}</span>
+                    ${pickedSkills.has(s.name) ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
+                  </div>
+                  ${s.description ? `<div class="combo-item-sub">${esc(s.description)}</div>` : ""}
+                </button>
+              `
+            )
+            .join("")
+        : `<div class="combo-empty">${esc(w.skillEmpty || "No local skills")}</div>`;
+    parts.push(`
+      <div class="composer-popover-section">
+        <div class="composer-section-head">
+          <span class="composer-section-label">${esc(w.skillsSectionTitle || "Local Skills")}</span>
+          ${skills.length > 0 ? `<span class="composer-section-badge">${skills.length}</span>` : ""}
+        </div>
+        <div class="composer-skills-items">${skillRows}</div>
+      </div>
+    `);
+    return parts.join("");
   }
   return "";
 }
@@ -2659,9 +2893,9 @@ function renderPermissionBannerMarkup(detail) {
 function renderTelemetryMarkup(detail) {
   const u = detail?.usage;
   const ctxLbl = wbCopy().contextLabel || "CTX";
-  const prefModel = detail?.engine ? getSavedModelPref(detail.engine) : "";
-  const effModel = prefModel || u?.model || "";
-  if (!u || (!u.contextTokens && !u.quotaLabel && !effModel)) {
+  const ms = resolveComposerModelState(detail);
+  const effModelLabel = ms.activeModelId ? ms.activeModelLabel : "";
+  if (!u || (!u.contextTokens && !u.quotaLabel && !effModelLabel)) {
     return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
   }
   const parts = [];
@@ -2673,83 +2907,91 @@ function renderTelemetryMarkup(detail) {
   if (u.quotaLabel) {
     parts.push(`<span class="composer-telemetry-val">${esc(u.quotaLabel)}</span>`);
   }
-  if (parts.length === 0 && effModel) {
-    parts.push(`<span class="composer-telemetry-val">${esc(effModel)}</span>`);
+  if (parts.length === 0) {
+    return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(ctxLbl)}">${esc(ctxLbl)} ${esc(wbCopy().telemetryEmpty || "—")}</span>`;
   }
   const titleParts = [
-    effModel ? `Model: ${effModel}` : "",
+    effModelLabel ? `${UI_COPY.session.modelLabel || "Model"}: ${effModelLabel}` : "",
     u.contextTokens ? `Context: ${u.contextTokens.toLocaleString()}${u.contextWindow ? ` / ${u.contextWindow.toLocaleString()}` : ""}` : "",
     u.quotaLabel ? `Quota: ${u.quotaLabel}` : "",
   ].filter(Boolean);
   return `<span class="composer-telemetry" id="composer-telemetry-region" title="${esc(titleParts.join(" · "))}">${parts.join(" · ")}</span>`;
 }
 
+function renderComposerEffortSegmentedMarkup(detail) {
+  const ms = resolveComposerModelState(detail);
+  if (!ms.showEffort) return "";
+  const defaultEffLabel = ms.catalogDefaultEff
+    ? `${effortDisplayLabel("")} (${effortDisplayLabel(ms.catalogDefaultEff, { short: true })})`
+    : effortDisplayLabel("");
+  const segItems = [
+    { id: "", label: defaultEffLabel },
+    ...ms.efforts.map((eff) => ({ id: eff, label: effortDisplayLabel(eff, { short: true }) })),
+  ];
+  return `
+    <div class="composer-effort-section">
+      <div class="composer-section-head">
+        <span class="composer-section-label">${esc(UI_COPY.session.effortLabel || "Reasoning")}</span>
+        ${ms.effectiveEffort ? `<span class="composer-section-badge">${esc(effortDisplayLabel(ms.effectiveEffort))}</span>` : ""}
+      </div>
+      <div class="composer-effort-seg" role="group" aria-label="${esc(UI_COPY.session.effortLabel || "Reasoning")}">
+        ${segItems
+          .map(
+            (it) => `
+              <button
+                type="button"
+                class="composer-effort-btn${ms.curEffort === it.id ? " is-active" : ""}"
+                data-action="pick-composer-effort"
+                data-effort="${esc(it.id)}"
+              >${esc(it.label)}</button>
+            `
+          )
+          .join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderComposerModelPopoverMarkup(detail) {
+  if (state.openCombo !== "composer-model" || !detail?.engine) return "";
+  const ms = resolveComposerModelState(detail);
+  if (!ms.hasModels && !ms.showEffort) return "";
+  return `
+    <div class="combo-popover composer-popover" data-combo-popover="composer-model">
+      <div class="composer-popover-head">
+        <div class="combo-search-wrap">
+          <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(UI_COPY.session.modelSearchPlaceholder || "Search model...")}" autocomplete="off" />
+        </div>
+        <button type="button" class="composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+      </div>
+      <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("composer-model")}</div>
+      ${renderComposerEffortSegmentedMarkup(detail)}
+    </div>
+  `;
+}
+
 function renderComposerModelSelectorsMarkup(detail) {
   if (!detail?.engine) return "";
-  const eng = detail.engine;
-  const cat = resolveEngineCatalog(eng);
-  const models = resolveModelOptionsForEngine(eng);
-  const hasModels = models.length > 0 || Boolean(cat?.defaultModel);
-  const savedModel = getSavedModelPref(eng);
-  const efforts = resolveEffortOptionsForEngine(eng, savedModel);
-  const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
-  const rawEff = getSavedEffortPref(eng);
-  const curEffort = rawEff && efforts.includes(rawEff) ? rawEff : "";
-  if (!hasModels && !showEffort) return "";
-
-  const modelText = savedModel ? modelDisplayLabel(eng, savedModel) : UI_COPY.session.modelLabel || "Model";
-  const effText = curEffort ? effortDisplayLabel(curEffort) : UI_COPY.session.effortLabel || "Reasoning";
+  const ms = resolveComposerModelState(detail);
+  if (!ms.hasModels && !ms.showEffort) return "";
+  const isCustom = Boolean(ms.savedModel || ms.curEffort);
+  const titleParts = [
+    `${UI_COPY.session.modelLabel || "Model"}: ${ms.activeModelLabel}`,
+    ms.showEffort && ms.effectiveEffort ? `${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(ms.effectiveEffort)}` : "",
+  ].filter(Boolean);
 
   return `
-    ${
-      hasModels
-        ? `<div class="composer-select-wrap" data-combo-root="composer-model">
-            <button
-              type="button"
-              class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || savedModel ? " is-active" : ""}"
-              data-action="toggle-combo"
-              data-combo="composer-model"
-              title="${esc(`${UI_COPY.session.modelLabel || "Model"}: ${modelDisplayLabel(eng, savedModel)}`)}"
-            >
-              ${ICONS.cpu}
-              <span>${esc(modelText)}</span>
-            </button>
-            ${
-              state.openCombo === "composer-model"
-                ? `<div class="combo-popover combo-popover-up" data-combo-popover="composer-model">
-                    <div class="combo-search-wrap">
-                      <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(UI_COPY.session.modelSearchPlaceholder || "Search model...")}" autocomplete="off" />
-                    </div>
-                    <div class="combo-list" id="combo-list-region">${renderComboListMarkup("composer-model")}</div>
-                  </div>`
-                : ""
-            }
-          </div>`
-        : ""
-    }
-    ${
-      showEffort
-        ? `<div class="composer-select-wrap" data-combo-root="composer-effort">
-            <button
-              type="button"
-              class="composer-tool-btn${state.openCombo === "composer-effort" || curEffort ? " is-active" : ""}"
-              data-action="toggle-combo"
-              data-combo="composer-effort"
-              title="${esc(`${UI_COPY.session.effortLabel || "Reasoning"}: ${effortDisplayLabel(curEffort)}`)}"
-            >
-              ${ICONS.sliders}
-              <span>${esc(effText)}</span>
-            </button>
-            ${
-              state.openCombo === "composer-effort"
-                ? `<div class="combo-popover combo-popover-up" data-combo-popover="composer-effort">
-                    <div class="combo-list" id="combo-list-region">${renderComboListMarkup("composer-effort")}</div>
-                  </div>`
-                : ""
-            }
-          </div>`
-        : ""
-    }
+    <button
+      type="button"
+      class="composer-tool-btn composer-model-btn${state.openCombo === "composer-model" || isCustom ? " is-active" : ""}"
+      data-action="toggle-combo"
+      data-combo="composer-model"
+      title="${esc(titleParts.join(" · "))}"
+    >
+      ${ICONS.cpu}
+      <span class="composer-model-btn-text">${esc(ms.triggerText)}</span>
+      <span class="composer-btn-caret">${ICONS.chevronDown}</span>
+    </button>
   `;
 }
 
@@ -2819,7 +3061,9 @@ function renderDetailPaneMarkup() {
   const agentsAllowed = Boolean(state.capabilities?.agents);
   const queuedItems = detail.queuedItems || [];
   const pickedSkills = state.selectedSkillsBySession.get(detail.id) || [];
-  const goalActive = Boolean(state.goalModeBySession.get(detail.id));
+  const pickedCaps = state.selectedCapabilitiesBySession.get(detail.id) || [];
+  const capDefs = new Map(getEngineQuickCapabilities(detail.engine).map((c) => [c.id, c]));
+  const totalToolsSelected = pickedSkills.length + pickedCaps.length;
 
   let composerHtml = "";
   if (!agentsAllowed) {
@@ -2834,18 +3078,21 @@ function renderDetailPaneMarkup() {
       ? UI_COPY.session.queueSend
       : UI_COPY.session.send;
     const chipsHtml =
-      goalActive || pickedSkills.length > 0
+      totalToolsSelected > 0
         ? `
           <div class="composer-chips">
-            ${
-              goalActive
-                ? `<span class="composer-chip is-goal">
-                    ${ICONS.target}
-                    <span>${esc(wbCopy().goalBtn || "GOAL")}</span>
-                    <button type="button" class="composer-chip-remove" data-action="toggle-goal-mode" aria-label="Remove goal">&times;</button>
-                  </span>`
-                : ""
-            }
+            ${pickedCaps
+              .map((capId) => {
+                const cap = capDefs.get(capId) || { id: capId, label: capId, icon: ICONS.sparkles };
+                return `
+                  <span class="composer-chip is-cap">
+                    ${cap.icon}
+                    <span>${esc(cap.label)}</span>
+                    <button type="button" class="composer-chip-remove" data-action="remove-capability-chip" data-cap="${esc(capId)}" aria-label="Remove capability">&times;</button>
+                  </span>
+                `;
+              })
+              .join("")}
             ${pickedSkills
               .map(
                 (sk) => `
@@ -2859,6 +3106,18 @@ function renderDetailPaneMarkup() {
           </div>
         `
         : "";
+    const skillsPopoverHtml =
+      state.openCombo === "skills"
+        ? `<div class="combo-popover composer-popover skill-popover" data-combo-popover="skills">
+            <div class="composer-popover-head">
+              <div class="combo-search-wrap">
+                <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search capabilities & skills...")}" autocomplete="off" />
+              </div>
+              <button type="button" class="composer-popover-close" data-action="close-composer-popover" aria-label="${esc(wbCopy().closePopover || "Close")}">${ICONS.close}</button>
+            </div>
+            <div class="combo-list composer-popover-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
+          </div>`
+        : "";
     composerHtml = `
       ${
         queuedItems.length > 0
@@ -2871,16 +3130,8 @@ function renderDetailPaneMarkup() {
           : ""
       }
       <form id="composer-form" class="composer-card">
-        ${
-          state.openCombo === "skills"
-            ? `<div class="skill-popover" data-combo-popover="skills">
-                <div class="combo-search-wrap">
-                  <input type="search" id="combo-search-input" class="combo-search-input" value="${esc(state.comboQuery)}" placeholder="${esc(wbCopy().skillSearchPlaceholder || "Search skills...")}" autocomplete="off" />
-                </div>
-                <div class="combo-list" id="combo-list-region">${renderComboListMarkup("skills")}</div>
-              </div>`
-            : ""
-        }
+        ${skillsPopoverHtml}
+        ${renderComposerModelPopoverMarkup(detail)}
         ${chipsHtml}
         <textarea
           id="composer-input"
@@ -2892,22 +3143,13 @@ function renderDetailPaneMarkup() {
           <div class="composer-bar-left">
             <button
               type="button"
-              class="composer-tool-btn${state.openCombo === "skills" || pickedSkills.length > 0 ? " is-active" : ""}"
+              class="composer-tool-btn composer-skill-btn${state.openCombo === "skills" || totalToolsSelected > 0 ? " is-active" : ""}"
               data-action="toggle-combo"
               data-combo="skills"
-              title="${esc(wbCopy().skillPickerTitle || "Local Skills")}"
+              title="${esc(wbCopy().skillPickerTitle || "Capabilities & Skills")}"
             >
               ${ICONS.sparkles}
-              <span>${esc(wbCopy().skillBtn || "Skills")}${pickedSkills.length > 0 ? ` (${pickedSkills.length})` : ""}</span>
-            </button>
-            <button
-              type="button"
-              class="composer-tool-btn${goalActive ? " is-active" : ""}"
-              data-action="toggle-goal-mode"
-              title="${esc(wbCopy().goalTitle || "Standard Goal Mode")}"
-            >
-              ${ICONS.target}
-              <span>${esc(wbCopy().goalBtn || "GOAL")}</span>
+              <span>${esc(wbCopy().skillBtn || "Skills")}${totalToolsSelected > 0 ? ` (${totalToolsSelected})` : ""}</span>
             </button>
             ${renderComposerModelSelectorsMarkup(detail)}
           </div>
@@ -3306,6 +3548,9 @@ function autoResizeComposer(el) {
   if (!el) return;
   el.style.height = "auto";
   el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
+  if (state.openCombo === "composer-model" || state.openCombo === "skills") {
+    positionComposerPopovers();
+  }
 }
 
 function scrollTimelineToBottom() {
@@ -3610,6 +3855,13 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
   const telEl = document.getElementById("composer-telemetry-region");
   if (telEl && state.activeDetail) {
     telEl.outerHTML = renderTelemetryMarkup(state.activeDetail);
+  }
+  const modelBtnEl = document.querySelector('#composer-form [data-combo="composer-model"]');
+  if (modelBtnEl && state.activeDetail && state.openCombo !== "composer-model") {
+    const tmpModel = document.createElement("div");
+    tmpModel.innerHTML = renderComposerModelSelectorsMarkup(state.activeDetail);
+    const nextModelBtn = tmpModel.querySelector('[data-combo="composer-model"]');
+    if (nextModelBtn) modelBtnEl.outerHTML = nextModelBtn.outerHTML;
   }
   if (state.activeDetail?.canReply && !state.sending) {
     const willQueue = state.activeDetail.status === "running" && state.activeDetail.engine !== "antigravity";
@@ -3938,7 +4190,7 @@ function renderQuotaModalMarkup() {
               <span class="quota-usage-v">${u.sessionCount || 0}</span>
               ${
                 u.latestModel
-                  ? `<span class="quota-usage-k">${esc(s.quotaLatestModel || "Latest Model")}</span><span class="quota-usage-v" title="${esc(u.latestModel)}">${esc(u.latestModel)}</span>`
+                  ? `<span class="quota-usage-k">${esc(s.quotaLatestModel || "Latest Model")}</span><span class="quota-usage-v" title="${esc(u.latestModel)}">${esc(modelDisplayLabel(item.engine, u.latestModel))}</span>`
                   : ""
               }
               ${
@@ -4526,7 +4778,10 @@ function render() {
   const shellVp = document.getElementById("shell-output-view");
   if (shellVp) shellVp.scrollTop = shellVp.scrollHeight;
   if (state.openCombo) {
-    document.getElementById("combo-search-input")?.focus();
+    if (!isPhoneViewport()) {
+      document.getElementById("combo-search-input")?.focus();
+    }
+    positionComposerPopovers();
   }
   renderToasts();
 }
@@ -4537,10 +4792,18 @@ function dismissOpenComboInPlace() {
   state.comboQuery = "";
   document.querySelectorAll("[data-combo-popover]").forEach((el) => el.remove());
   document.querySelectorAll(".combo-trigger.is-open").forEach((el) => el.classList.remove("is-open"));
+  const sid = state.activeDetail?.id || "";
   const skillsBtn = document.querySelector('[data-combo="skills"]');
   if (skillsBtn) {
-    const hasPicked = (state.selectedSkillsBySession.get(state.activeDetail?.id || "") || []).length > 0;
+    const hasPicked =
+      (state.selectedSkillsBySession.get(sid) || []).length > 0 ||
+      (state.selectedCapabilitiesBySession.get(sid) || []).length > 0;
     skillsBtn.classList.toggle("is-active", hasPicked);
+  }
+  const modelBtn = document.querySelector('[data-combo="composer-model"]');
+  if (modelBtn && state.activeDetail) {
+    const ms = resolveComposerModelState(state.activeDetail);
+    modelBtn.classList.toggle("is-active", Boolean(ms.savedModel || ms.curEffort));
   }
 }
 
@@ -4679,7 +4942,18 @@ document.addEventListener("click", async (e) => {
     if (combo === "skills" && !state.skillsLoaded) {
       await ensureSkillsLoaded();
     }
+    if (combo === "composer-model" && state.activeDetail?.engine) {
+      const cat = resolveEngineCatalog(state.activeDetail.engine);
+      if (state.activeDetail.engine === "antigravity" && (!cat?.models || cat.models.length === 0)) {
+        void refreshModelsCatalog({ refresh: false });
+      }
+    }
     render();
+    return;
+  }
+
+  if (action === "close-composer-popover") {
+    dismissOpenComboInPlace();
     return;
   }
 
@@ -4913,9 +5187,21 @@ document.addEventListener("click", async (e) => {
     const eng = state.activeDetail.engine;
     const nextEff = actionEl.dataset.effort || "";
     setSavedEffortPref(eng, nextEff);
-    state.openCombo = "";
-    state.comboQuery = "";
-    render();
+    const pop = document.querySelector('[data-combo-popover="composer-model"]');
+    if (pop) {
+      const effWrap = pop.querySelector(".composer-effort-section");
+      if (effWrap) effWrap.outerHTML = renderComposerEffortSegmentedMarkup(state.activeDetail);
+      const modelBtn = document.querySelector('#composer-form [data-combo="composer-model"]');
+      if (modelBtn) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderComposerModelSelectorsMarkup(state.activeDetail);
+        const nextBtn = tmp.querySelector('[data-combo="composer-model"]');
+        if (nextBtn) modelBtn.outerHTML = nextBtn.outerHTML;
+      }
+      positionComposerPopovers();
+    } else {
+      render();
+    }
     return;
   }
 
@@ -4929,7 +5215,26 @@ document.addEventListener("click", async (e) => {
     if (String(state.draftBySession.get(sid) || "").trim() === "/") {
       state.draftBySession.set(sid, "");
     }
+    const listEl = document.getElementById("combo-list-region");
+    const prevTop = listEl ? listEl.scrollTop : 0;
     render();
+    const nextList = document.getElementById("combo-list-region");
+    if (nextList) nextList.scrollTop = prevTop;
+    return;
+  }
+
+  if (action === "toggle-capability-item") {
+    const capId = actionEl.dataset.cap || "";
+    const sid = state.activeDetail?.id || "";
+    if (!capId || !sid) return;
+    const prev = state.selectedCapabilitiesBySession.get(sid) || [];
+    const next = prev.includes(capId) ? prev.filter((x) => x !== capId) : [...prev, capId];
+    state.selectedCapabilitiesBySession.set(sid, next);
+    const listEl = document.getElementById("combo-list-region");
+    const prevTop = listEl ? listEl.scrollTop : 0;
+    render();
+    const nextList = document.getElementById("combo-list-region");
+    if (nextList) nextList.scrollTop = prevTop;
     return;
   }
 
@@ -4943,10 +5248,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  if (action === "toggle-goal-mode") {
+  if (action === "remove-capability-chip") {
+    const capId = actionEl.dataset.cap || "";
     const sid = state.activeDetail?.id || "";
-    if (!sid) return;
-    state.goalModeBySession.set(sid, !state.goalModeBySession.get(sid));
+    if (!capId || !sid) return;
+    const prev = state.selectedCapabilitiesBySession.get(sid) || [];
+    state.selectedCapabilitiesBySession.set(sid, prev.filter((x) => x !== capId));
     render();
     return;
   }
@@ -5507,7 +5814,7 @@ document.addEventListener("submit", async (e) => {
     const prompt = String(state.draftBySession.get(sid) || "").trim();
     if (!prompt || state.sending) return;
     const skills = state.selectedSkillsBySession.get(sid) || [];
-    const goalMode = Boolean(state.goalModeBySession.get(sid));
+    const capabilities = state.selectedCapabilitiesBySession.get(sid) || [];
     const eng = state.activeDetail.engine || "";
     const model = getSavedModelPref(eng);
     const effOpts = resolveEffortOptionsForEngine(eng, model);
@@ -5519,12 +5826,13 @@ document.addEventListener("submit", async (e) => {
     render();
     const res = await apiFetch("/api/ui/sessions/send", {
       method: "POST",
-      body: JSON.stringify({ id: sid, prompt, skills, goalMode, model, effort }),
+      body: JSON.stringify({ id: sid, prompt, skills, capabilities, model, effort }),
     });
     state.sending = false;
     if (res.ok) {
       state.draftBySession.set(sid, "");
       state.selectedSkillsBySession.set(sid, []);
+      state.selectedCapabilitiesBySession.set(sid, []);
       await loadCockpitData({ targetId: sid });
     } else {
       pushToast(res.data?.error || UI_COPY.session.sendFailed, true);

@@ -12315,6 +12315,36 @@ test("UI HTTP router supports /api/ui/quota, /api/ui/models, multi-select engine
   assert.equal(sendRes.status, 200);
   assert.equal(pushCalls[0].model, "sonnet");
   assert.equal(pushCalls[0].effort, "high");
+
+  const capCreateRes = await fetch(`${origin}/api/ui/sessions/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: cookie },
+    body: JSON.stringify({
+      engine: "codex",
+      cwd: repoA,
+      prompt: "Check latest docs",
+      capabilities: ["web_search", "plan_mode"],
+      goalMode: true,
+    }),
+  });
+  assert.equal(capCreateRes.status, 200);
+  assert.match(dispatchCalls[1].prompt, /\[GOAL MODE\]/);
+  assert.match(dispatchCalls[1].prompt, /\[QUICK CAPABILITIES\]/);
+  assert.match(dispatchCalls[1].prompt, /Web Search/);
+  assert.match(dispatchCalls[1].prompt, /Deep Plan/);
+});
+
+test("UI copy locales expose unified composer effortLabelsShort and capability labels across zh/en/ja", async () => {
+  const { getUiCopy, SUPPORTED_UI_LOCALES } = await import("../src/ui/copy.js");
+  for (const loc of SUPPORTED_UI_LOCALES) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.session?.effortLabelsShort?.medium, `missing effortLabelsShort.medium for ${loc}`);
+    assert.ok(copy.session?.modelPresetLabel, `missing modelPresetLabel for ${loc}`);
+    assert.ok(copy.workbench?.capabilitiesTitle, `missing capabilitiesTitle for ${loc}`);
+    assert.ok(copy.workbench?.skillsSectionTitle, `missing skillsSectionTitle for ${loc}`);
+    assert.ok(copy.workbench?.capWebSearch, `missing capWebSearch for ${loc}`);
+    assert.ok(copy.workbench?.capImageGen, `missing capImageGen for ${loc}`);
+  }
 });
 
 test("unified update state machine, compact release digest, emit-once agent notice, active-task restart guard, and justUpdated receipt", async (t) => {
