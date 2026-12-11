@@ -1,5 +1,5 @@
 import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
-import { escHtml as esc, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
+import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
 import {
   disposeWorkspaceMediaState,
   initWorkspaceMediaPreview,
@@ -7,6 +7,13 @@ import {
   renderWorkspaceMediaBody,
   toggleImagePreviewChannel,
 } from "/ui/media-preview.js";
+import {
+  isVisualPreviewRouteKind,
+  parseDelimitedTable,
+  resolveCsvDelimiter,
+  resolvePreviewRouteKind,
+  supportsSourceEditingToggle,
+} from "/ui/preview-routing.js";
 import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
 import {
   renderInboundCollabMarkup,
@@ -276,6 +283,8 @@ const state = {
   filesLoading: false,
   filesError: "",
   openFile: null,
+  fileViewMode: "preview",
+  openFileHighlight: null,
   fileEditing: false,
   fileDraft: "",
   fileSaving: false,
@@ -970,6 +979,8 @@ function bindMobileViewportEngine() {
     document.documentElement.style.setProperty("--app-vtop", `${vv?.offsetTop ?? 0}px`);
     if (state.stickyBottom) {
       scrollTimelineToBottom();
+    } else {
+      updateScrollBottomPill();
     }
   };
 
@@ -1738,22 +1749,108 @@ async function loadWorkspaceFiles(cwd, sub = "") {
   patchRightPane();
 }
 
-async function openWorkspaceFile(filePath, relPath = "") {
+function deriveRelativeWorkspacePath(absPath, baseCwd) {
+  const full = String(absPath || "").trim();
+  const base = String(baseCwd || "").trim().replace(/[\\/]+$/, "");
+  if (!full || !base) return "";
+  const fullNorm = full.replace(/\\/g, "/");
+  const baseNorm = base.replace(/\\/g, "/");
+  if (fullNorm.toLowerCase().startsWith(`${baseNorm.toLowerCase()}/`)) {
+    return fullNorm.slice(baseNorm.length + 1);
+  }
+  return "";
+}
+
+function resolveFriendlyFileError(resData) {
+  const wb = wbCopy();
+  if (resData?.code === "OUTSIDE_ROOTS") {
+    return wb.fileOutsideRoots || wb.filesOutsideRoots || "File is outside allowed workspace roots";
+  }
+  if (resData?.code === "NOT_FOUND") {
+    return wb.fileNotFound || "Target file does not exist or was moved";
+  }
+  return resData?.error || wb.fileOpenFailed || "Failed to open file";
+}
+
+function buildSvgDataUri(rawSvg) {
+  let svg = String(rawSvg || "").trim();
+  if (!svg) return "";
+  if (/<svg\b/i.test(svg) && !/\bxmlns\s*=/i.test(svg)) {
+    svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function annotateHighlightedLines(html, startLine = 0, endLine = 0) {
+  const lines = String(html || "").split("\n");
+  const openTags = [];
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const ln = i + 1;
+    const isTarget = startLine > 0 && ln >= startLine && ln <= (endLine >= startLine ? endLine : startLine);
+    const prefix = openTags.join("");
+    const lineBody = lines[i];
+    const tagRe = /<\/?span\b[^>]*>/gi;
+    let m;
+    while ((m = tagRe.exec(lineBody)) !== null) {
+      if (m[0].startsWith("</")) {
+        openTags.pop();
+      } else {
+        openTags.push(m[0]);
+      }
+    }
+    const suffix = openTags.map(() => "</span>").join("");
+    const cls = isTarget ? "wb-code-line is-target" : "wb-code-line";
+    out.push(`<span class="${cls}" data-line="${ln}">${prefix}${lineBody}${suffix}</span>`);
+  }
+  return out.join("\n");
+}
+
+function scrollHighlightedFileLineIntoView() {
+  const target = document.querySelector(".wb-file-preview-pre .wb-code-line.is-target");
+  if (target) {
+    target.scrollIntoView({ block: "center", inline: "nearest" });
+  }
+}
+
+async function openWorkspaceFile(filePath, relPath = "", { line = 0, endLine = 0, openRightPanel = false } = {}) {
   disposeWorkspaceMediaState(state.openFile);
+  if (openRightPanel) {
+    const wasOpen = state.rightPanelOpen;
+    state.rightTab = "files";
+    localStorage.setItem("lmcp_ui_right_tab", "files");
+    state.rightPanelOpen = true;
+    localStorage.setItem("lmcp_ui_right_open", "1");
+    if (isTabletViewport()) state.tabletDrawerOpen = false;
+    if (!state.filesCwd) state.filesCwd = getActiveWorkspaceCwd();
+    if (!wasOpen) render();
+  }
   state.filesLoading = true;
   state.fileEditing = false;
   state.fileDraft = "";
   patchRightPane();
-  const res = await apiFetch(`/api/ui/workspace/file?path=${encodeURIComponent(filePath)}`);
+
+  const params = new URLSearchParams({ path: String(filePath || "") });
+  const activeCwd = getActiveWorkspaceCwd();
+  if (activeCwd) params.set("cwd", activeCwd);
+  const res = await apiFetch(`/api/ui/workspace/file?${params.toString()}`);
   state.filesLoading = false;
   if (res.ok) {
-    state.openFile = { ...res.data, relPath: relPath || res.data.name };
+    const routeKind = resolvePreviewRouteKind(res.data.name || filePath);
+    const derivedRel = relPath || deriveRelativeWorkspacePath(res.data.path, activeCwd) || res.data.name;
+    state.fileViewMode = isVisualPreviewRouteKind(routeKind) ? "preview" : "source";
+    state.openFileHighlight = line > 0 ? { line, endLine: endLine >= line ? endLine : line } : null;
+    state.openFile = { ...res.data, routeKind, relPath: derivedRel };
     state.fileDraft = res.data.kind === "text" ? String(res.data.content || "") : "";
     initWorkspaceMediaPreview(state.openFile, {
       onUpdate: () => patchRightPane(),
     });
   } else {
-    pushToast(res.data?.error || "Failed to open file", true);
+    pushToast(resolveFriendlyFileError(res.data), true);
+    if (openRightPanel && !state.openFile && state.filesEntries.length === 0 && activeCwd) {
+      void loadWorkspaceFiles(activeCwd, "");
+      return;
+    }
   }
   if (state.openFile?.kind !== "image") {
     patchRightPane();
@@ -3240,6 +3337,48 @@ function renderDetailPaneMarkup() {
   `;
 }
 
+function renderDelimitedTableMarkup(text, fileName, wb) {
+  const delimiter = resolveCsvDelimiter(fileName);
+  const parsed = parseDelimitedTable(text, delimiter);
+  if (!parsed.rows.length || parsed.colCount === 0) {
+    return `<div class="empty-state"><div class="empty-hint">${esc(wb.csvEmpty || "Table is empty")}</div></div>`;
+  }
+  const [headerRow, ...bodyRows] = parsed.rows;
+  const metaText = (wb.csvRowsCols || "{rows} rows · {cols} cols")
+    .replace("{rows}", String(parsed.totalRows))
+    .replace("{cols}", String(parsed.colCount));
+  const truncText = parsed.truncated
+    ? (wb.csvTruncated || "Showing first {shown} of {total} rows")
+        .replace("{shown}", String(parsed.rows.length))
+        .replace("{total}", String(parsed.totalRows))
+    : "";
+  const thead = `<thead><tr>${headerRow
+    .map((cell, cIdx) => `<th class="${parsed.numericCols[cIdx] ? "is-num" : ""}">${esc(cell)}</th>`)
+    .join("")}</tr></thead>`;
+  const tbody = bodyRows.length
+    ? `<tbody>${bodyRows
+        .map(
+          (row) =>
+            `<tr>${row
+              .map(
+                (cell, cIdx) =>
+                  `<td class="${parsed.numericCols[cIdx] ? "is-num" : ""}" title="${esc(cell)}">${esc(cell)}</td>`
+              )
+              .join("")}</tr>`
+        )
+        .join("")}</tbody>`
+    : "";
+  return `
+    <div class="wb-subbar">
+      <span class="wb-file-meta">${esc(metaText)}</span>
+      ${truncText ? `<span class="field-hint">${esc(truncText)}</span>` : ""}
+    </div>
+    <div class="wb-csv-wrap">
+      <table class="wb-csv-table">${thead}${tbody}</table>
+    </div>
+  `;
+}
+
 function renderRightFilesMarkup() {
   const wb = wbCopy();
   if (state.openFile) {
@@ -3247,15 +3386,46 @@ function renderRightFilesMarkup() {
     const canEdit = f.kind === "text" && f.editable;
     const isDirty = state.fileEditing && state.fileDraft !== String(f.content || "");
     const isMediaView = f.kind === "image" || f.kind === "video" || f.kind === "audio";
+    const routeKind = f.routeKind || resolvePreviewRouteKind(f.relPath || f.name || f.path);
+    const visualCapable = f.kind === "text" && isVisualPreviewRouteKind(routeKind);
+    const activeMode = !state.fileEditing && visualCapable && state.fileViewMode === "preview" ? "preview" : "source";
     let bodyHtml = "";
     if (f.kind === "text") {
       if (state.fileEditing) {
         bodyHtml = `<textarea id="file-editor-input" class="wb-file-editor" spellcheck="false">${esc(state.fileDraft)}</textarea>`;
+      } else if (activeMode === "preview") {
+        const text = String(f.content || "");
+        if (routeKind === "markdown") {
+          bodyHtml = `<div class="wb-md-preview">${renderMarkdown(text, { copyCodeLabel: UI_COPY.session.copyCode })}</div>`;
+        } else if (routeKind === "csv") {
+          bodyHtml = renderDelimitedTableMarkup(text, f.relPath || f.name || f.path, wb);
+        } else if (routeKind === "svg") {
+          const hasSvgTag = /<svg\b/i.test(text);
+          const svgUri = hasSvgTag ? buildSvgDataUri(text) : "";
+          bodyHtml = svgUri
+            ? `
+              <div class="wb-subbar"><span class="field-hint">${esc(wb.svgBadge || "SVG Preview (Isolated)")}</span></div>
+              <div class="wb-svg-wrap">
+                <img class="wb-svg-img" src="${esc(svgUri)}" alt="${esc(f.name)}" />
+                <div class="wb-file-meta">${esc(f.name)} · ${esc(formatBytes(f.size))}</div>
+              </div>
+            `
+            : `<div class="empty-state"><div class="empty-hint">${esc(wb.svgError || "Invalid SVG markup")}</div></div>`;
+        } else if (routeKind === "html") {
+          const previewSrc = `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`;
+          bodyHtml = `
+            <div class="wb-subbar"><span class="field-hint">${esc(wb.htmlSandboxBadge || "HTML Sandbox (allow-scripts)")}</span></div>
+            <iframe class="wb-html-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" src="${esc(previewSrc)}" title="${esc(f.name)}"></iframe>
+          `;
+        }
       } else {
         const text = String(f.content || "");
         const lang = resolveLanguageFromPath(f.relPath || f.name || f.path, text);
-        const body = lang ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path }) : esc(text);
-        bodyHtml = `<pre class="wb-file-preview-pre"><code>${body}</code></pre>`;
+        const rawHl = lang ? highlightCode(text, { lang, filePath: f.relPath || f.name || f.path }) : esc(text);
+        const hl = state.openFileHighlight?.line
+          ? annotateHighlightedLines(rawHl, state.openFileHighlight.line, state.openFileHighlight.endLine)
+          : rawHl;
+        bodyHtml = `<pre class="wb-file-preview-pre"><code>${hl}</code></pre>`;
       }
     } else if (isMediaView) {
       bodyHtml = renderWorkspaceMediaBody(f, { wb, icons: ICONS, formatBytes });
@@ -3284,13 +3454,24 @@ function renderRightFilesMarkup() {
       `;
     }
 
+    const modeSwitchHtml =
+      visualCapable && !state.fileEditing && supportsSourceEditingToggle(routeKind)
+        ? `
+          <div class="wb-mode-seg" role="group">
+            <button type="button" class="wb-mode-btn${activeMode === "preview" ? " is-active" : ""}" data-action="file-set-mode" data-mode="preview">${esc(wb.modePreview || "Preview")}</button>
+            <button type="button" class="wb-mode-btn${activeMode === "source" ? " is-active" : ""}" data-action="file-set-mode" data-mode="source">${esc(wb.modeSource || "Source")}</button>
+          </div>
+        `
+        : "";
+
     return `
       <div class="wb-toolbar">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+        <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;">
           <button type="button" class="btn btn-ghost btn-compact" data-action="files-back-list">${ICONS.back}</button>
           <span class="wb-path-crumb" title="${esc(f.path)}">${esc(f.relPath || f.name)}${isDirty ? " *" : ""}</span>
         </div>
         <div class="wb-toolbar-actions">
+          ${modeSwitchHtml}
           ${
             state.activeDetail?.canReply && f.relPath
               ? `<button type="button" class="btn btn-ghost btn-compact" data-action="insert-file-ref" data-ref="${esc(f.relPath)}" title="${esc(wb.filesInsertRef || "Cite")}">@</button>`
@@ -3298,7 +3479,7 @@ function renderRightFilesMarkup() {
           }
           ${
             f.kind === "text" && !state.fileEditing && canEdit
-              ? `<button type="button" class="btn btn-compact" data-action="file-start-edit">${esc(wb.filesEdit || "Edit")}</button>`
+              ? `<button type="button" class="btn btn-compact" data-action="file-start-edit">${esc(wb.modeEdit || wb.filesEdit || "Edit")}</button>`
               : ""
           }
           ${
@@ -3316,7 +3497,7 @@ function renderRightFilesMarkup() {
           }
         </div>
       </div>
-      ${f.kind === "text" && !canEdit ? `<div class="wb-toolbar" style="padding:4px 10px;"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
+      ${f.kind === "text" && !canEdit ? `<div class="wb-subbar"><span class="field-hint">${esc(wb.filesReadOnly || "Read-only")}</span></div>` : ""}
       ${bodyHtml}
     `;
   }
@@ -3545,12 +3726,27 @@ function renderRightPaneMarkup() {
   `;
 }
 
+function bindRightPanePostRender() {
+  const vp = document.getElementById("shell-output-view");
+  if (vp) vp.scrollTop = vp.scrollHeight;
+  const svgImg = document.querySelector(".wb-svg-img");
+  if (svgImg && svgImg.dataset.errBound !== "1") {
+    svgImg.dataset.errBound = "1";
+    svgImg.addEventListener("error", () => {
+      const wrap = svgImg.closest(".wb-svg-wrap");
+      if (wrap) {
+        wrap.innerHTML = `<div class="empty-hint">${esc(wbCopy().svgError || "Invalid SVG markup")}</div>`;
+      }
+    });
+  }
+  scrollHighlightedFileLineIntoView();
+}
+
 function patchRightPane() {
   const pane = document.getElementById("right-pane-region");
   if (!pane) return;
   pane.innerHTML = renderRightPaneMarkup();
-  const vp = document.getElementById("shell-output-view");
-  if (vp) vp.scrollTop = vp.scrollHeight;
+  bindRightPanePostRender();
 }
 
 function patchShellViewportOnly() {
@@ -3571,6 +3767,14 @@ function autoResizeComposer(el) {
   if (state.openCombo === "composer-model" || state.openCombo === "skills") {
     positionComposerPopovers();
   }
+}
+
+function updateScrollBottomPill() {
+  const tl = document.getElementById("timeline-region");
+  const pill = document.getElementById("scroll-bottom-pill");
+  if (!tl || !pill) return;
+  const dist = tl.scrollHeight - tl.scrollTop - tl.clientHeight;
+  pill.hidden = state.stickyBottom || dist < 120;
 }
 
 function scrollTimelineToBottom() {
@@ -3621,8 +3825,7 @@ function bindTimelineScrollTracker() {
       }
       const scrolledUp = curTop < lastTop - 1;
       lastTop = curTop;
-      const pill = document.getElementById("scroll-bottom-pill");
-      if (pill) pill.hidden = state.stickyBottom || dist < 120;
+      updateScrollBottomPill();
       if (state.selectedId && getDetailCache(state.selectedId)) {
         putDetailCache(state.selectedId, { scrollTop: curTop, stickyBottom: state.stickyBottom });
       }
@@ -3866,6 +4069,7 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
         timelineEl.scrollTop = prevTop;
       }
       if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
+      updateScrollBottomPill();
     }
   }
   const permEl = document.getElementById("permission-region");
@@ -4795,8 +4999,7 @@ function render() {
   }
   const composerEl = document.getElementById("composer-input");
   if (composerEl) autoResizeComposer(composerEl);
-  const shellVp = document.getElementById("shell-output-view");
-  if (shellVp) shellVp.scrollTop = shellVp.scrollHeight;
+  bindRightPanePostRender();
   if (state.openCombo) {
     if (!isPhoneViewport()) {
       document.getElementById("combo-search-input")?.focus();
@@ -4873,6 +5076,20 @@ document.addEventListener("focusin", (e) => {
 // Event delegation
 document.addEventListener("click", async (e) => {
   const clickTarget = e.target instanceof Element ? e.target : null;
+  const rawAnchor = clickTarget?.closest?.("a.md-link");
+  if (rawAnchor) {
+    const hrefAttr = rawAnchor.getAttribute("href") || "";
+    const parsedFile = parseFileLink(hrefAttr);
+    if (parsedFile) {
+      e.preventDefault();
+      await openWorkspaceFile(parsedFile.path, "", {
+        line: parsedFile.line || 0,
+        endLine: parsedFile.endLine || 0,
+        openRightPanel: true,
+      });
+      return;
+    }
+  }
   if (
     state.openCombo &&
     !clickTarget?.closest("[data-combo-popover]") &&
@@ -5310,6 +5527,26 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "open-file-link") {
+    const filePath = actionEl.dataset.filePath || "";
+    const line = Number(actionEl.dataset.fileLine || 0) || 0;
+    const endLine = Number(actionEl.dataset.fileEndLine || 0) || 0;
+    if (filePath) {
+      await openWorkspaceFile(filePath, "", { line, endLine, openRightPanel: true });
+    }
+    return;
+  }
+
+  if (action === "file-set-mode") {
+    const mode = actionEl.dataset.mode === "source" ? "source" : "preview";
+    if (state.openFile) {
+      state.fileEditing = false;
+      state.fileViewMode = mode;
+      patchRightPane();
+    }
+    return;
+  }
+
   if (action === "files-open-file") {
     const filePath = actionEl.dataset.path || "";
     const rel = actionEl.dataset.rel || "";
@@ -5320,6 +5557,7 @@ document.addEventListener("click", async (e) => {
   if (action === "files-back-list") {
     disposeWorkspaceMediaState(state.openFile);
     state.openFile = null;
+    state.openFileHighlight = null;
     state.fileEditing = false;
     patchRightPane();
     return;

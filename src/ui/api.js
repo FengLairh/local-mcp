@@ -365,7 +365,7 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
         ...SECURITY_HEADERS,
         "Content-Type": contentType,
         "Content-Security-Policy":
-          "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
+          "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self'",
       });
       res.end(content);
     } catch {
@@ -397,6 +397,14 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
       }
       if (pathname === "/ui/media-preview.js") {
         serveStaticAsset(res, "media-preview.js", "application/javascript; charset=utf-8");
+        return true;
+      }
+      if (pathname === "/ui/markdown-parser.js") {
+        serveStaticAsset(res, "markdown-parser.js", "application/javascript; charset=utf-8");
+        return true;
+      }
+      if (pathname === "/ui/preview-routing.js") {
+        serveStaticAsset(res, "preview-routing.js", "application/javascript; charset=utf-8");
         return true;
       }
       if (pathname === "/ui/syntax-highlight.js") {
@@ -797,18 +805,28 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
     if (req.method === "GET" && pathname === "/api/ui/workspace/file") {
       try {
         const rawPath = String(url.searchParams.get("path") || "").trim();
+        const rawCwd = String(url.searchParams.get("cwd") || "").trim();
         if (!rawPath) {
           sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
           return true;
         }
-        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+        let targetInput = rawPath;
+        if (rawCwd && !path.isAbsolute(rawPath)) {
+          const baseDir = await config.resolveAllowedPath(rawCwd, { mustExist: true, accessMode: "read" });
+          targetInput = path.resolve(baseDir, rawPath);
+        }
+        const realPath = await config.resolveAllowedPath(targetInput, { mustExist: true, accessMode: "read" });
         const st = await stat(realPath);
         if (!st.isFile()) {
           sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);
           return true;
         }
         const name = path.basename(realPath);
-        const mediaDesc = buildWorkspaceMediaDescriptor({ realPath, name, st });
+        const ext = path.extname(realPath).toLowerCase();
+        const mediaDesc =
+          ext === ".svg" && st.size <= MAX_TEXT_PREVIEW_BYTES
+            ? null
+            : buildWorkspaceMediaDescriptor({ realPath, name, st });
         if (mediaDesc) {
           sendJson(res, 200, mediaDesc, SECURITY_HEADERS);
           return true;
@@ -872,7 +890,53 @@ export function createUiRouter({ config, auth, audit, agentHub, homeDir, dbPath,
           SECURITY_HEADERS
         );
       } catch (err) {
-        sendJson(res, 403, { ok: false, error: err.message || "Failed to read file" }, SECURITY_HEADERS);
+        const msg = err?.message || "Failed to read file";
+        if (err?.code === "ENOENT") {
+          sendJson(res, 404, { ok: false, code: "NOT_FOUND", error: msg }, SECURITY_HEADERS);
+        } else if (/outside LOCAL_CONTROL_ROOTS|Private runtime path/i.test(msg)) {
+          sendJson(res, 403, { ok: false, code: "OUTSIDE_ROOTS", error: msg }, SECURITY_HEADERS);
+        } else {
+          sendJson(res, 403, { ok: false, error: msg }, SECURITY_HEADERS);
+        }
+      }
+      return true;
+    }
+
+    if (req.method === "GET" && pathname === "/api/ui/workspace/html-preview") {
+      try {
+        const rawPath = String(url.searchParams.get("path") || "").trim();
+        if (!rawPath) {
+          sendJson(res, 400, { ok: false, error: "Missing path" }, SECURITY_HEADERS);
+          return true;
+        }
+        const realPath = await config.resolveAllowedPath(rawPath, { mustExist: true, accessMode: "read" });
+        const st = await stat(realPath);
+        if (!st.isFile()) {
+          sendJson(res, 400, { ok: false, error: "Target is not a file" }, SECURITY_HEADERS);
+          return true;
+        }
+        const ext = path.extname(realPath).toLowerCase();
+        if (ext !== ".html" && ext !== ".htm") {
+          sendJson(res, 400, { ok: false, error: "Only HTML files are supported" }, SECURITY_HEADERS);
+          return true;
+        }
+        if (st.size > MAX_TEXT_PREVIEW_BYTES) {
+          sendJson(res, 413, { ok: false, error: "HTML file exceeds preview size limit" }, SECURITY_HEADERS);
+          return true;
+        }
+        const htmlContent = readFileSync(realPath, "utf8");
+        res.writeHead(200, {
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "SAMEORIGIN",
+          "Cache-Control": "no-store",
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; img-src data: blob:; font-src data:;",
+        });
+        res.end(htmlContent);
+      } catch (err) {
+        sendJson(res, 403, { ok: false, error: err?.message || "Failed to preview HTML" }, SECURITY_HEADERS);
       }
       return true;
     }

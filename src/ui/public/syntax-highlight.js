@@ -1107,9 +1107,9 @@ function highlightMarkdown(code) {
       if (inFence) return span("sh-str", line);
       if (/^\s*#{1,6}\s+/.test(line)) return span("sh-head", line);
       if (/^\s*>\s?/.test(line)) return span("sh-cmt", line);
-      if (/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) {
-        const m = line.match(/^(\s*(?:[-*+]|\d+\.)\s+)(.*)$/);
-        return span("sh-op", m[1]) + highlightMdInline(m[2]);
+      const listMatch = line.match(/^(\s*(?:[-*+]|\d+\.)\s+)([\s\S]*)$/);
+      if (listMatch) {
+        return span("sh-op", listMatch[1]) + highlightMdInline(listMatch[2]);
       }
       return highlightMdInline(line);
     })
@@ -1239,7 +1239,7 @@ function highlightDiffText(code) {
 }
 
 export function highlightCode(code, { lang = "", filePath = "" } = {}) {
-  const raw = String(code ?? "");
+  const raw = String(code ?? "").replace(/\r\n?/g, "\n");
   if (!raw) return "";
 
   if (raw.length > MAX_HIGHLIGHT_BYTES) {

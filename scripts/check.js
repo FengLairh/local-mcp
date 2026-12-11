@@ -62,6 +62,17 @@ if (existsSync("version.json")) {
   }
 }
 
+const uiMdParserPath = path.join("src", "ui", "public", "markdown-parser.js");
+if (!existsSync(uiMdParserPath)) {
+  console.error(`Missing UI markdown parser bundle: ${uiMdParserPath} (run: npm run ui:markdown)`);
+  process.exit(1);
+}
+const uiPreviewRoutingPath = path.join("src", "ui", "public", "preview-routing.js");
+if (!existsSync(uiPreviewRoutingPath)) {
+  console.error(`Missing UI preview routing module: ${uiPreviewRoutingPath}`);
+  process.exit(1);
+}
+
 const rendererIndex = path.join("desktop", "renderer-dist", "index.html");
 if (existsSync(rendererIndex)) {
   const assetsDir = path.join("desktop", "renderer-dist", "assets");

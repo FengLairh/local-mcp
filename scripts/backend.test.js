@@ -11552,6 +11552,34 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
     headers: { Cookie: cookieHeader },
   });
   assert.equal(outsideRes.status, 403);
+  const outsideJson = await outsideRes.json();
+  assert.equal(outsideJson.code, "OUTSIDE_ROOTS");
+
+  const missingRes = await fetch(`${origin1}/api/ui/workspace/file?path=${encodeURIComponent(path.join(allowedRoot, "does-not-exist.md"))}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(missingRes.status, 404);
+  const missingJson = await missingRes.json();
+  assert.equal(missingJson.code, "NOT_FOUND");
+
+  const sampleHtml = path.join(allowedRoot, "report.html");
+  await writeFile(sampleHtml, "<!doctype html><html><body><h1>Hi</h1><script>window.__ok=1;</script></body></html>", "utf8");
+  const htmlPrevRes = await fetch(`${origin1}/api/ui/workspace/html-preview?path=${encodeURIComponent(sampleHtml)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(htmlPrevRes.status, 200);
+  const htmlPrevCsp = htmlPrevRes.headers.get("content-security-policy") || "";
+  assert.match(htmlPrevCsp, /sandbox allow-scripts/);
+  assert.ok(!htmlPrevCsp.includes("allow-same-origin"));
+  const outsideHtmlRes = await fetch(`${origin1}/api/ui/workspace/html-preview?path=${encodeURIComponent(outsideFile)}`, {
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(outsideHtmlRes.status, 403);
+
+  const parserAssetRes = await fetch(`${origin1}/ui/markdown-parser.js`);
+  assert.equal(parserAssetRes.status, 200);
+  const routingAssetRes = await fetch(`${origin1}/ui/preview-routing.js`);
+  assert.equal(routingAssetRes.status, 200);
 
   // 5. Persistent keep-alive Shell: open, execute, verify output, reconnect replay from since=0, close
   const openShellRes = await fetch(`${origin1}/api/ui/shell/open`, {
