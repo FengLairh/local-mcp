@@ -139,6 +139,7 @@ test("ES module submodule imports and CSS font URLs carry synchronized ?v=<hash>
   assert.ok(appJs.includes(`from "/ui/preview-routing.js?v=${version}"`));
   assert.ok(appJs.includes(`from "/ui/syntax-highlight.js?v=${version}"`));
   assert.ok(appJs.includes(`from "/ui/code-editor-helpers.js?v=${version}"`));
+  assert.ok(appJs.includes(`from "/ui/secret-env-helpers.js?v=${version}"`));
   assert.ok(appJs.includes(`from "/ui/turn-timeline.js?v=${version}"`));
 
   const editorHelpersJs = await (await fetch(`${origin}/ui/code-editor-helpers.js?v=${version}`)).text();
@@ -176,6 +177,7 @@ test("matched ?v=<hash> returns browser + CDN immutable cache, while unversioned
     "/ui/app.js",
     "/ui/styles.css",
     "/ui/markdown.js",
+    "/ui/secret-env-helpers.js",
     "/ui/copy.js",
     "/ui/fonts/chakra-petch-600.woff2",
   ]) {

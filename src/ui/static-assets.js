@@ -16,6 +16,7 @@ export const UI_STATIC_ASSET_DEFS = Object.freeze([
   { routePath: "/ui/preview-routing.js", relFile: "preview-routing.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/ui/syntax-highlight.js", relFile: "syntax-highlight.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/ui/code-editor-helpers.js", relFile: "code-editor-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
+  { routePath: "/ui/secret-env-helpers.js", relFile: "secret-env-helpers.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/ui/turn-timeline.js", relFile: "turn-timeline.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/ui/composer-attachments.js", relFile: "composer-attachments.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },
   { routePath: "/ui/toast-queue.js", relFile: "toast-queue.js", root: "public", contentType: "application/javascript; charset=utf-8", kind: "js" },

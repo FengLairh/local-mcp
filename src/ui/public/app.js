@@ -23,7 +23,8 @@ import {
   resolvePreviewRouteKind,
   supportsSourceEditingToggle,
 } from "/ui/preview-routing.js";
-import { applyEditorTabIndent, buildLineNumbersText, countCodeLines, getGutterDigitWidth, renderCodeEditorMarkup, renderCodePreviewMarkup, renderEditorHighlightHtml, EDITOR_HIGHLIGHT_DEBOUNCE_LINES, EDITOR_HIGHLIGHT_DEBOUNCE_MS } from "/ui/code-editor-helpers.js";
+import { applyEditorEnterIndent, applyEditorShiftTabOutdent, applyEditorTabIndent, buildLineNumbersText, countCodeLines, getGutterDigitWidth, renderCodeEditorMarkup, renderCodePreviewMarkup, renderEditorHighlightHtml, EDITOR_HIGHLIGHT_DEBOUNCE_LINES, EDITOR_HIGHLIGHT_DEBOUNCE_MS } from "/ui/code-editor-helpers.js";
+import { buildEnvSafeReplacement, detectPotentialSecret } from "/ui/secret-env-helpers.js";
 import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
 import {
   enqueueToastItem,
@@ -88,6 +89,8 @@ const ICONS = {
   sliders: `<svg width="13" height="13" ${ICON_ATTR}><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>`,
   image: `<svg width="13" height="13" ${ICON_ATTR}><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
   eyeOff: `<svg width="13" height="13" ${ICON_ATTR}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`,
+  eye: `<svg width="13" height="13" ${ICON_ATTR}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
+  key: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="7.5" cy="15.5" r="5.5"></circle><path d="m21 2-9.6 9.6"></path><path d="m15.5 7.5 3 3L22 7l-3-3"></path></svg>`,
   loader: `<svg width="14" height="14" ${ICON_ATTR}><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg>`,
   upload: `<svg width="14" height="14" ${ICON_ATTR}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>`,
   atSign: `<svg width="14" height="14" ${ICON_ATTR}><circle cx="12" cy="12" r="4"></circle><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"></path></svg>`,
@@ -392,6 +395,13 @@ const state = {
   quotaLoading: false,
   quotaError: "",
   quotaData: null,
+  dismissedSecretHashesBySession: new Map(),
+  showEnvSecretModal: false,
+  envSecretKey: "",
+  envSecretValue: "",
+  envSecretVisible: false,
+  envSecretSaving: false,
+  envSecretDetected: null,
   updateStatus: null,
   uiUpdatePending: false,
   uiUpdateAutoReloading: false,
@@ -4255,6 +4265,78 @@ function renderComposerModeHintMarkup(detail) {
   `;
 }
 
+function resolveComposerSecretBannerState(detail) {
+  if (!detail || !detail.canReply || !state.capabilities?.agents) return null;
+  if (!getActiveWorkspaceCwd()) return null;
+  const draft = String(state.draftBySession.get(detail.id) || "");
+  const sniff = detectPotentialSecret(draft);
+  if (!sniff.detected) return null;
+  const secretHash = hashTextFnv1a(sniff.extractedValue);
+  const dismissed = state.dismissedSecretHashesBySession.get(detail.id);
+  if (dismissed && dismissed.has(secretHash)) return null;
+  return { sniff, secretHash };
+}
+
+function renderComposerSecretBannerMarkup(detail) {
+  const matched = resolveComposerSecretBannerState(detail);
+  if (!matched) return "";
+  const wb = wbCopy();
+  return `
+    <div class="composer-secret-banner" role="region" aria-label="${esc(wb.envSecretModalTitle || "Save Secret to .env")}">
+      <span class="composer-secret-icon" aria-hidden="true">${ICONS.key}</span>
+      <span class="composer-secret-text">${esc(wb.secretSniffPrompt || "Potential secret detected · Save to project .env (keep out of chat)?")}</span>
+      <div class="composer-secret-actions">
+        <button type="button" class="btn btn-gold btn-compact composer-secret-save-btn" data-action="open-env-secret-from-sniff">${esc(wb.secretSniffSaveBtn || "Save to .env")}</button>
+        <button type="button" class="btn btn-ghost btn-compact composer-secret-ignore-btn" data-action="dismiss-env-secret-sniff">${esc(wb.secretSniffIgnoreBtn || "Ignore")}</button>
+      </div>
+    </div>
+  `;
+}
+
+function patchComposerSecretBanner() {
+  const el = document.getElementById("composer-secret-region");
+  if (el && state.activeDetail) {
+    el.innerHTML = renderComposerSecretBannerMarkup(state.activeDetail);
+  }
+}
+
+function closeEnvSecretModalState() {
+  state.showEnvSecretModal = false;
+  state.envSecretKey = "";
+  state.envSecretValue = "";
+  state.envSecretVisible = false;
+  state.envSecretSaving = false;
+  state.envSecretDetected = null;
+}
+
+function openEnvSecretModal() {
+  const sid = state.activeDetail?.id || "";
+  const draft = sid ? String(state.draftBySession.get(sid) || "") : "";
+  const sniff = detectPotentialSecret(draft);
+  state.openCombo = "";
+  state.openComboFromPlus = false;
+  state.comboQuery = "";
+  state.showCreateModal = false;
+  state.showProjectModal = false;
+  state.showPermsModal = false;
+  state.showQuotaModal = false;
+  state.envSecretKey = sniff.detected ? sniff.suggestedKey : "";
+  state.envSecretValue = sniff.detected ? sniff.extractedValue : "";
+  state.envSecretVisible = false;
+  state.envSecretSaving = false;
+  state.envSecretDetected = sniff.detected ? sniff : null;
+  state.showEnvSecretModal = true;
+  render();
+  const keyInp = document.getElementById("env-secret-key-input");
+  const valInp = document.getElementById("env-secret-value-input");
+  if (state.envSecretKey && !state.envSecretValue) {
+    valInp?.focus();
+  } else {
+    keyInp?.focus();
+    keyInp?.select?.();
+  }
+}
+
 function renderComposerStopButtonMarkup(detail) {
   const isRunning = detail?.status === "running";
   if (!isRunning || !detail?.canStop) return "";
@@ -4316,6 +4398,10 @@ function renderComposerPlusPopoverMarkup(detail) {
           <span class="plus-menu-icon">${ICONS.sparkles}</span>
           <span class="plus-menu-label">${esc(wb.plusSkills || "/ Skills & Capabilities")}</span>
           ${toolsCount > 0 ? `<span class="combo-item-meta">${toolsCount}</span>` : ""}
+        </button>
+        <button type="button" class="plus-menu-item" data-action="plus-open-env-secret" ${hasCwd ? "" : "disabled"}>
+          <span class="plus-menu-icon">${ICONS.key}</span>
+          <span class="plus-menu-label">${esc(wb.plusSaveEnvSecret || "Save Secret (.env)")}</span>
         </button>
       </div>
     </div>
@@ -4523,6 +4609,7 @@ function renderDetailPaneMarkup() {
     composerHtml = `
       <div id="composer-queue-region">${renderQueueBannerMarkup(detail)}</div>
       <div id="composer-mode-region">${renderComposerModeHintMarkup(detail)}</div>
+      <div id="composer-secret-region">${renderComposerSecretBannerMarkup(detail)}</div>
       <form id="composer-form" class="composer-card">
         <div class="composer-drop-mask" aria-hidden="true">
           ${ICONS.upload}
@@ -5643,6 +5730,10 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
   if (modeEl && state.activeDetail) {
     modeEl.innerHTML = renderComposerModeHintMarkup(state.activeDetail);
   }
+  const secretEl = document.getElementById("composer-secret-region");
+  if (secretEl && state.activeDetail) {
+    secretEl.innerHTML = renderComposerSecretBannerMarkup(state.activeDetail);
+  }
   const modelBtnEl = document.querySelector('#composer-form [data-combo="composer-model"]');
   if (modelBtnEl && state.activeDetail && state.openCombo !== "composer-model") {
     const tmpModel = document.createElement("div");
@@ -6217,6 +6308,69 @@ function renderModalsMarkup() {
     return renderQuotaModalMarkup();
   }
 
+  if (state.showEnvSecretModal) {
+    const wb = wbCopy();
+    return `
+      <div class="modal-backdrop" data-action="close-modals">
+        <div class="modal-card env-secret-modal-card" data-stop-prop="1">
+          <div class="modal-head hg-hatch">
+            <div class="modal-head-left">
+              <span class="modal-tag">[ ${esc(wb.envSecretModalTag || "ENV // SECRET")} ]</span>
+              <h3 class="modal-title">${esc(wb.envSecretModalTitle || "Save Secret to .env")}</h3>
+            </div>
+            <button type="button" class="btn btn-icon btn-compact" data-action="close-modals" aria-label="${esc(wb.envSecretCancel || "Cancel")}">${ICONS.close}</button>
+          </div>
+          <form id="env-secret-form">
+            <div class="modal-body">
+              <div class="field-group">
+                <label class="field-label" for="env-secret-key-input">${esc(wb.envSecretKeyLabel || "Variable Name")}</label>
+                <input
+                  id="env-secret-key-input"
+                  type="text"
+                  class="field-input env-secret-mono"
+                  required
+                  autocomplete="off"
+                  spellcheck="false"
+                  pattern="[A-Za-z_][A-Za-z0-9_]*"
+                  value="${esc(state.envSecretKey)}"
+                  placeholder="OPENAI_API_KEY"
+                />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="env-secret-value-input">${esc(wb.envSecretValueLabel || "Secret Value")}</label>
+                <div class="env-secret-input-wrap">
+                  <input
+                    id="env-secret-value-input"
+                    type="${state.envSecretVisible ? "text" : "password"}"
+                    class="field-input env-secret-mono"
+                    required
+                    autocomplete="new-password"
+                    spellcheck="false"
+                    value="${esc(state.envSecretValue)}"
+                    placeholder="${esc(wb.envSecretValuePlaceholder || "Enter or paste secret value...")}"
+                  />
+                  <button
+                    type="button"
+                    class="btn btn-icon btn-compact env-secret-eye-btn"
+                    data-action="toggle-env-secret-visibility"
+                    aria-label="${esc(state.envSecretVisible ? (wb.envSecretHide || "Hide secret") : (wb.envSecretShow || "Show secret"))}"
+                    title="${esc(state.envSecretVisible ? (wb.envSecretHide || "Hide secret") : (wb.envSecretShow || "Show secret"))}"
+                  >${state.envSecretVisible ? ICONS.eyeOff : ICONS.eye}</button>
+                </div>
+              </div>
+            </div>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-action="close-modals">${esc(wb.envSecretCancel || "Cancel")}</button>
+              <button type="submit" class="btn btn-gold" ${state.envSecretSaving ? "disabled" : ""}>${esc(
+      state.envSecretSaving ? wb.envSecretSaving || "Saving..." : wb.envSecretSubmit || "Save to .env"
+    )}</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.showPermsModal) {
     const caps = state.capabilities || {};
     const rows = [
@@ -6766,6 +6920,45 @@ document.addEventListener("click", async (e) => {
     state.comboQuery = "";
     if (!state.skillsLoaded) await ensureSkillsLoaded();
     render();
+    return;
+  }
+
+  if (action === "plus-open-env-secret" || action === "open-env-secret-from-sniff") {
+    if (!getActiveWorkspaceCwd()) return;
+    dismissOpenComboInPlace();
+    openEnvSecretModal();
+    return;
+  }
+
+  if (action === "dismiss-env-secret-sniff") {
+    const sid = state.activeDetail?.id;
+    if (sid) {
+      const matched = resolveComposerSecretBannerState(state.activeDetail);
+      if (matched?.secretHash) {
+        let set = state.dismissedSecretHashesBySession.get(sid);
+        if (!set) {
+          set = new Set();
+          state.dismissedSecretHashesBySession.set(sid, set);
+        }
+        set.add(matched.secretHash);
+      }
+      patchComposerSecretBanner();
+    }
+    return;
+  }
+
+  if (action === "toggle-env-secret-visibility") {
+    state.envSecretVisible = !state.envSecretVisible;
+    const inp = document.getElementById("env-secret-value-input");
+    const wb = wbCopy();
+    if (inp) {
+      inp.type = state.envSecretVisible ? "text" : "password";
+      inp.focus();
+    }
+    const label = state.envSecretVisible ? wb.envSecretHide || "Hide secret" : wb.envSecretShow || "Show secret";
+    actionEl.innerHTML = state.envSecretVisible ? ICONS.eyeOff : ICONS.eye;
+    actionEl.setAttribute("aria-label", label);
+    actionEl.title = label;
     return;
   }
 
@@ -7547,6 +7740,7 @@ document.addEventListener("click", async (e) => {
     state.showProjectModal = false;
     state.showPermsModal = false;
     state.showQuotaModal = false;
+    closeEnvSecretModalState();
     state.tabletDrawerOpen = false;
     render();
     void refreshModelsCatalog({ refresh: false });
@@ -7558,6 +7752,7 @@ document.addEventListener("click", async (e) => {
     state.showCreateModal = false;
     state.showPermsModal = false;
     state.showQuotaModal = false;
+    closeEnvSecretModalState();
     state.tabletDrawerOpen = false;
     render();
     return;
@@ -7568,6 +7763,7 @@ document.addEventListener("click", async (e) => {
     state.showCreateModal = false;
     state.showProjectModal = false;
     state.showQuotaModal = false;
+    closeEnvSecretModalState();
     render();
     return;
   }
@@ -7582,6 +7778,7 @@ document.addEventListener("click", async (e) => {
     state.showCreateModal = false;
     state.showProjectModal = false;
     state.showPermsModal = false;
+    closeEnvSecretModalState();
     render();
     void loadQuotaOverview({ refresh: false });
     return;
@@ -7597,6 +7794,7 @@ document.addEventListener("click", async (e) => {
     state.showProjectModal = false;
     state.showPermsModal = false;
     state.showQuotaModal = false;
+    closeEnvSecretModalState();
     render();
   }
 });
@@ -7628,6 +7826,7 @@ document.addEventListener("input", async (e) => {
     state.draftBySession.set(state.activeDetail.id, e.target.value);
     autoResizeComposer(e.target);
     patchComposerSendButton();
+    patchComposerSecretBanner();
     const caret = e.target.selectionStart ?? e.target.value.length;
     const before = e.target.value.slice(0, caret);
     if (e.target.value === "/" && state.openCombo !== "skills") {
@@ -7659,6 +7858,10 @@ document.addEventListener("input", async (e) => {
     state.createPrompt = e.target.value;
   } else if (e.target.id === "project-name-input") {
     state.projectNameInput = e.target.value;
+  } else if (e.target.id === "env-secret-key-input") {
+    state.envSecretKey = e.target.value;
+  } else if (e.target.id === "env-secret-value-input") {
+    state.envSecretValue = e.target.value;
   } else if (e.target.id === "session-search-input") {
     state.searchQuery = e.target.value;
     const clearBtn = document.getElementById("session-search-clear");
@@ -7678,6 +7881,32 @@ document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
       void saveOpenWorkspaceFile();
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      const ta = e.target;
+      const res = applyEditorShiftTabOutdent(ta.value, ta.selectionStart, ta.selectionEnd);
+      if (res.value !== ta.value || res.selectionStart !== ta.selectionStart || res.selectionEnd !== ta.selectionEnd) {
+        ta.value = res.value;
+        ta.selectionStart = res.selectionStart;
+        ta.selectionEnd = res.selectionEnd;
+        state.fileDraft = ta.value;
+        syncCodeEditorPresentation(ta);
+        syncCodeEditorDirtyCrumb();
+      }
+      return;
+    }
+    if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      const ta = e.target;
+      const res = applyEditorEnterIndent(ta.value, ta.selectionStart, ta.selectionEnd);
+      ta.value = res.value;
+      ta.selectionStart = res.selectionStart;
+      ta.selectionEnd = res.selectionEnd;
+      state.fileDraft = ta.value;
+      syncCodeEditorPresentation(ta);
+      syncCodeEditorDirtyCrumb();
       return;
     }
     if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -7742,11 +7971,12 @@ document.addEventListener("keydown", (e) => {
       patchRingWrapOnly();
     } else if (state.openCombo) {
       dismissOpenComboInPlace();
-    } else if (state.showCreateModal || state.showProjectModal || state.showPermsModal || state.showQuotaModal) {
+    } else if (state.showCreateModal || state.showProjectModal || state.showPermsModal || state.showQuotaModal || state.showEnvSecretModal) {
       state.showCreateModal = false;
       state.showProjectModal = false;
       state.showPermsModal = false;
       state.showQuotaModal = false;
+      closeEnvSecretModalState();
       render();
     } else if (state.batchMode) {
       state.batchMode = false;
@@ -7910,6 +8140,93 @@ document.addEventListener("submit", async (e) => {
       pushToast(res.data?.error || UI_COPY.session.createFailed, true);
     }
     render();
+    return;
+  }
+
+  if (e.target.id === "env-secret-form") {
+    e.preventDefault();
+    const wb = wbCopy();
+    const key = String(state.envSecretKey || "").trim();
+    const value = String(state.envSecretValue || "");
+    const cwd = getActiveWorkspaceCwd();
+    if (!cwd || state.envSecretSaving) return;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      pushToast(wb.envSecretInvalidKey || "Invalid environment variable name", true);
+      document.getElementById("env-secret-key-input")?.focus();
+      return;
+    }
+    if (!value) {
+      document.getElementById("env-secret-value-input")?.focus();
+      return;
+    }
+
+    state.envSecretSaving = true;
+    render();
+    const res = await apiFetch("/api/ui/workspace/env-secret", {
+      method: "POST",
+      body: JSON.stringify({ cwd, key, value }),
+    });
+    state.envSecretSaving = false;
+
+    if (res.ok) {
+      const savedKey = res.data?.key || key;
+      const envFile = res.data?.envFile || ".env";
+      const detectedSnap = state.envSecretDetected;
+      const sid = state.activeDetail?.id;
+      const wholeTemplate = String(
+        wb.envSecretWholePrompt || "Please use {key} from project {file} (saved securely to {file})."
+      )
+        .replace(/\{key\}/g, savedKey)
+        .replace(/\{file\}/g, envFile);
+      const inlineTemplate = String(wb.envSecretInlineRef || "{key} (saved to {file})")
+        .replace(/\{key\}/g, savedKey)
+        .replace(/\{file\}/g, envFile);
+
+      if (sid) {
+        const curDraft = String(state.draftBySession.get(sid) || "");
+        let match = detectedSnap;
+        if (!match || !match.detected) {
+          const fresh = detectPotentialSecret(curDraft);
+          if (fresh.detected) {
+            match = fresh;
+          } else if (value && curDraft.includes(value)) {
+            const idx = curDraft.indexOf(value);
+            match = {
+              detected: true,
+              suggestedKey: savedKey,
+              extractedValue: value,
+              matchStart: idx,
+              matchEnd: idx + value.length,
+            };
+          }
+        }
+        const nextDraft = buildEnvSafeReplacement(curDraft, match, savedKey, envFile, {
+          wholeText: wholeTemplate,
+          inlineRef: inlineTemplate,
+        });
+        state.draftBySession.set(sid, nextDraft);
+      }
+
+      closeEnvSecretModalState();
+      render();
+      const inp = document.getElementById("composer-input");
+      if (inp) {
+        autoResizeComposer(inp);
+        inp.focus();
+      }
+      const baseToast = String(
+        res.data?.updated
+          ? wb.envSecretUpdatedToast || "Updated .env ({key})"
+          : wb.envSecretSavedToast || "Saved to .env ({key})"
+      ).replace(/\{key\}/g, savedKey);
+      const toastMsg = res.data?.gitignoreUpdated
+        ? `${baseToast} · ${wb.envSecretGitignoreNote || "added .env to .gitignore"}`
+        : baseToast;
+      pushToast(toastMsg);
+    } else {
+      pushToast(res.data?.error || wb.envSecretSaveFailed || "Failed to save .env", true);
+      render();
+    }
   }
 });
 

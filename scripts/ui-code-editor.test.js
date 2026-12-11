@@ -18,6 +18,8 @@ registerHooks({
 });
 
 const {
+  applyEditorEnterIndent,
+  applyEditorShiftTabOutdent,
   applyEditorTabIndent,
   buildLineNumbersText,
   countCodeLines,
@@ -162,6 +164,91 @@ test("renderCodePreviewMarkup adds gutter, handles plain text and line highlight
   assert.equal(tabReplaced.selectionEnd, 7);
 });
 
+test("applyEditorEnterIndent inherits indent, increases after openers/colon, and splits bracket pairs", () => {
+  const plain = applyEditorEnterIndent("  const x = 1;", 14, 14);
+  assert.equal(plain.value, "  const x = 1;\n  ");
+  assert.equal(plain.selectionStart, 17);
+  assert.equal(plain.selectionEnd, 17);
+
+  const tabIndent = applyEditorEnterIndent("\treturn true;", 13, 13);
+  assert.equal(tabIndent.value, "\treturn true;\n\t");
+  assert.equal(tabIndent.selectionStart, 15);
+
+  const afterBraceWithSpaces = applyEditorEnterIndent("  if (ok) {   ", 14, 14);
+  assert.equal(afterBraceWithSpaces.value, "  if (ok) {   \n    ");
+  assert.equal(afterBraceWithSpaces.selectionStart, 19);
+
+  const afterColon = applyEditorEnterIndent("  def run():", 12, 12);
+  assert.equal(afterColon.value, "  def run():\n    ");
+  assert.equal(afterColon.selectionStart, 17);
+
+  const afterBracket = applyEditorEnterIndent("const list = [", 14, 14);
+  assert.equal(afterBracket.value, "const list = [\n  ");
+  assert.equal(afterBracket.selectionStart, 17);
+
+  const afterParen = applyEditorEnterIndent("call(", 5, 5);
+  assert.equal(afterParen.value, "call(\n  ");
+  assert.equal(afterParen.selectionStart, 8);
+
+  const splitCurly = applyEditorEnterIndent("  const obj = {}", 15, 15);
+  assert.equal(splitCurly.value, "  const obj = {\n    \n  }");
+  assert.equal(splitCurly.selectionStart, 20);
+  assert.equal(splitCurly.selectionEnd, 20);
+
+  const splitSquare = applyEditorEnterIndent("[]", 1, 1);
+  assert.equal(splitSquare.value, "[\n  \n]");
+  assert.equal(splitSquare.selectionStart, 4);
+
+  const splitParen = applyEditorEnterIndent("  fn()", 5, 5);
+  assert.equal(splitParen.value, "  fn(\n    \n  )");
+  assert.equal(splitParen.selectionStart, 10);
+
+  const midLeading = applyEditorEnterIndent("    foo", 2, 2);
+  assert.equal(midLeading.value, "  \n    foo");
+  assert.equal(midLeading.selectionStart, 5);
+
+  const replaceSel = applyEditorEnterIndent("if (a) {xyz", 8, 11);
+  assert.equal(replaceSel.value, "if (a) {\n  ");
+  assert.equal(replaceSel.selectionStart, 11);
+});
+
+test("applyEditorShiftTabOutdent removes up to 2 spaces or 1 tab across single/multi-line selections", () => {
+  const twoSpaces = applyEditorShiftTabOutdent("  const a = 1;", 6, 6);
+  assert.equal(twoSpaces.value, "const a = 1;");
+  assert.equal(twoSpaces.selectionStart, 4);
+  assert.equal(twoSpaces.selectionEnd, 4);
+
+  const oneSpace = applyEditorShiftTabOutdent(" const a = 1;", 1, 1);
+  assert.equal(oneSpace.value, "const a = 1;");
+  assert.equal(oneSpace.selectionStart, 0);
+
+  const insideIndent = applyEditorShiftTabOutdent("    foo", 1, 1);
+  assert.equal(insideIndent.value, "  foo");
+  assert.equal(insideIndent.selectionStart, 0);
+
+  const leadingTab = applyEditorShiftTabOutdent("\t  foo", 4, 4);
+  assert.equal(leadingTab.value, "  foo");
+  assert.equal(leadingTab.selectionStart, 3);
+
+  const noIndent = applyEditorShiftTabOutdent("foo", 2, 2);
+  assert.equal(noIndent.value, "foo");
+  assert.equal(noIndent.selectionStart, 2);
+
+  const multiSrc = "  aaa\n  bbb\n  ccc";
+  // Select "aa\n  bb" (indices 3..10)
+  const multi = applyEditorShiftTabOutdent(multiSrc, 3, 10);
+  assert.equal(multi.value, "aaa\nbbb\n  ccc");
+  assert.equal(multi.selectionStart, 1);
+  assert.equal(multi.selectionEnd, 6);
+  assert.equal(multi.value.slice(multi.selectionStart, multi.selectionEnd), "aa\nbb");
+
+  // Selection ending at column 0 of line 2 ("  aaa\n") must NOT outdent line 2
+  const trailingNewlineSel = applyEditorShiftTabOutdent("  aaa\n  bbb", 0, 6);
+  assert.equal(trailingNewlineSel.value, "aaa\n  bbb");
+  assert.equal(trailingNewlineSel.selectionStart, 0);
+  assert.equal(trailingNewlineSel.selectionEnd, 4);
+});
+
 test("UI & CSS contracts: gutter user-select: none, transparent overlay with caret-color, #file-editor-input, IME & Tab handlers", () => {
   const appSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "app.js"), "utf8");
   const cssSrc = readFileSync(path.join(REPO_ROOT, "src", "ui", "public", "styles.css"), "utf8");
@@ -174,6 +261,10 @@ test("UI & CSS contracts: gutter user-select: none, transparent overlay with car
   assert.ok(appSrc.includes("compositionstart"));
   assert.ok(appSrc.includes("compositionend"));
   assert.ok(appSrc.includes('e.key === "Tab"'));
+  assert.ok(appSrc.includes("applyEditorEnterIndent("));
+  assert.ok(appSrc.includes("applyEditorShiftTabOutdent("));
+  assert.ok(appSrc.includes('e.key === "Enter"'));
+  assert.ok(appSrc.includes("e.shiftKey"));
   assert.ok(appSrc.includes("saveOpenWorkspaceFile()"));
   assert.ok(appSrc.includes("highlightEl.scrollTop = textarea.scrollTop"));
   assert.ok(appSrc.includes("highlightEl.scrollLeft = textarea.scrollLeft"));

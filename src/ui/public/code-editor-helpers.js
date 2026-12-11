@@ -209,3 +209,110 @@ export function applyEditorTabIndent(value, selectionStart, selectionEnd, indent
     selectionEnd: nextPos,
   };
 }
+
+const ENTER_BRACKET_PAIRS = {
+  "{": "}",
+  "[": "]",
+  "(": ")",
+};
+
+export function applyEditorEnterIndent(value, selectionStart, selectionEnd, indent = EDITOR_TAB_SPACES) {
+  const str = String(value ?? "");
+  const start = Math.max(0, Math.min(str.length, Number(selectionStart) || 0));
+  const end = Math.max(start, Math.min(str.length, Number(selectionEnd) || start));
+  const indentUnit = String(indent ?? EDITOR_TAB_SPACES);
+
+  const lineStart = str.lastIndexOf("\n", start - 1) + 1;
+  const lineBefore = str.slice(lineStart, start);
+  const baseIndent = lineBefore.match(/^[ \t]*/)?.[0] || "";
+
+  const prevChar = start > 0 ? str[start - 1] : "";
+  const nextChar = end < str.length ? str[end] : "";
+  if (prevChar && ENTER_BRACKET_PAIRS[prevChar] === nextChar) {
+    const innerIndent = `${baseIndent}${indentUnit}`;
+    const inserted = `\n${innerIndent}\n${baseIndent}`;
+    const nextValue = `${str.slice(0, start)}${inserted}${str.slice(end)}`;
+    const nextPos = start + 1 + innerIndent.length;
+    return {
+      value: nextValue,
+      selectionStart: nextPos,
+      selectionEnd: nextPos,
+    };
+  }
+
+  const trimmedBefore = lineBefore.replace(/[ \t]+$/, "");
+  const lastChar = trimmedBefore.slice(-1);
+  const extraIndent =
+    lastChar === "{" || lastChar === "[" || lastChar === "(" || lastChar === ":"
+      ? indentUnit
+      : "";
+  const nextIndent = `${baseIndent}${extraIndent}`;
+  const inserted = `\n${nextIndent}`;
+  const nextValue = `${str.slice(0, start)}${inserted}${str.slice(end)}`;
+  const nextPos = start + inserted.length;
+  return {
+    value: nextValue,
+    selectionStart: nextPos,
+    selectionEnd: nextPos,
+  };
+}
+
+export function applyEditorShiftTabOutdent(value, selectionStart, selectionEnd, indent = EDITOR_TAB_SPACES) {
+  const str = String(value ?? "");
+  const start = Math.max(0, Math.min(str.length, Number(selectionStart) || 0));
+  const end = Math.max(start, Math.min(str.length, Number(selectionEnd) || start));
+  const unitWidth = Math.max(1, String(indent ?? EDITOR_TAB_SPACES).length);
+
+  const blockStart = str.lastIndexOf("\n", start - 1) + 1;
+  const effectiveEnd = end > start && str[end - 1] === "\n" ? end - 1 : end;
+  const nextNl = str.indexOf("\n", effectiveEnd);
+  const blockEnd = nextNl === -1 ? str.length : nextNl;
+
+  const removals = [];
+  let cursor = blockStart;
+  const outLines = [];
+
+  while (cursor <= blockEnd) {
+    const lineEndIdx = str.indexOf("\n", cursor);
+    const lineEnd = lineEndIdx === -1 || lineEndIdx > blockEnd ? blockEnd : lineEndIdx;
+    const line = str.slice(cursor, lineEnd);
+
+    let removeCount = 0;
+    if (line.startsWith("\t")) {
+      removeCount = 1;
+    } else {
+      while (removeCount < unitWidth && removeCount < line.length && line[removeCount] === " ") {
+        removeCount += 1;
+      }
+    }
+
+    if (removeCount > 0) {
+      removals.push({ start: cursor, end: cursor + removeCount, len: removeCount });
+    }
+    outLines.push(line.slice(removeCount));
+
+    if (lineEnd >= blockEnd) break;
+    cursor = lineEnd + 1;
+  }
+
+  const nextValue = `${str.slice(0, blockStart)}${outLines.join("\n")}${str.slice(blockEnd)}`;
+  const shiftOffset = (pos) => {
+    let delta = 0;
+    for (const r of removals) {
+      if (pos <= r.start) break;
+      if (pos >= r.end) {
+        delta += r.len;
+      } else {
+        delta += pos - r.start;
+        break;
+      }
+    }
+    return Math.max(0, pos - delta);
+  };
+
+  return {
+    value: nextValue,
+    selectionStart: shiftOffset(start),
+    selectionEnd: shiftOffset(end),
+  };
+}
