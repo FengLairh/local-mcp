@@ -276,8 +276,14 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
   let effStatus = existing?.status || "ready";
   let showPendingPermission = false;
 
+  const baselineMtime = Number(authTask.baselineMtimeMs || authTask.baseline?.mtimeMs || 0);
+  const dispatchedAtMs = Number(authTask.dispatchedAtMs || 0) || taskCreatedMs;
+
   if (hasDeadPid) {
-    const doneAfterTask = Boolean(existing?._logTerminalDone && diskMtimeMs >= taskCreatedMs - 1000);
+    const doneAfterTask = Boolean(
+      existing?._logTerminalDone &&
+        (baselineMtime > 0 ? diskMtimeMs > baselineMtime : diskMtimeMs >= taskCreatedMs - 1000)
+    );
     effStatus = doneAfterTask ? "ready" : "error";
     scheduleTaskInspectReconcile(authTask, {
       markDone: doneAfterTask,
@@ -296,9 +302,10 @@ export function resolveSessionTaskCalibration(agentHub, scheduleTaskInspectRecon
       effStatus = rawUiStatus;
       showPendingPermission = authTask.status === "input_required";
     } else {
-      const baselineMtime = Number(authTask.baseline?.mtimeMs || 0);
       const updatedAfterBaseline =
-        baselineMtime > 0 ? diskMtimeMs > baselineMtime : diskMtimeMs >= taskCreatedMs - 2000;
+        baselineMtime > 0
+          ? diskMtimeMs > baselineMtime
+          : dispatchedAtMs > 0 && diskMtimeMs > dispatchedAtMs;
       const completedOnDisk = Boolean(
         existing && existing._logTerminalDone && existing.status === "ready" && updatedAfterBaseline
       );

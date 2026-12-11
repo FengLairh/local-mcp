@@ -556,9 +556,46 @@ function effortDisplayLabel(eff, { short = false } = {}) {
   return UI_COPY.session.effortLabels?.[clean] || clean;
 }
 
+const ANTIGRAVITY_PLACEHOLDER_LABELS = {
+  MODEL_PLACEHOLDER_M532: "Gemini 4 Neon (High)",
+  MODEL_PLACEHOLDER_M535: "Gemini 4 Neon (XHigh)",
+  MODEL_PLACEHOLDER_M533: "Gemini 4 Neon (Medium)",
+  MODEL_PLACEHOLDER_M534: "Gemini 4 Neon (Low)",
+  MODEL_PLACEHOLDER_M427: "Gemini 4 Carbon (High)",
+  MODEL_PLACEHOLDER_M437: "Gemini 4 Carbon (Medium)",
+  MODEL_PLACEHOLDER_M438: "Gemini 4 Carbon (Low)",
+  MODEL_PLACEHOLDER_M525: "Gemini 4 Hydrogen (High)",
+  MODEL_PLACEHOLDER_M528: "Gemini 4 Hydrogen (XHigh)",
+  MODEL_PLACEHOLDER_M526: "Gemini 4 Hydrogen (Medium)",
+  MODEL_PLACEHOLDER_M527: "Gemini 4 Hydrogen (Low)",
+  MODEL_PLACEHOLDER_M537: "Orchestrator (Neon)",
+  MODEL_PLACEHOLDER_M667: "Orchestrator (Carbon)",
+  MODEL_PLACEHOLDER_M681: "Orchestrator (Argon)",
+  MODEL_PLACEHOLDER_M400: "Claude Opus 5.5 (Low)",
+  MODEL_PLACEHOLDER_M401: "Claude Opus 5.5 (Medium)",
+  MODEL_PLACEHOLDER_M402: "Claude Opus 5.5 (High)",
+  MODEL_PLACEHOLDER_M403: "Claude Sonnet 5.5 (Low)",
+  MODEL_PLACEHOLDER_M404: "Claude Sonnet 5.5 (Medium)",
+  MODEL_PLACEHOLDER_M405: "Claude Sonnet 5.5 (High)",
+};
+
+function extractEffortFromModelId(rawId) {
+  const clean = String(rawId || "").trim();
+  if (!clean) return "";
+  const phLabel = ANTIGRAVITY_PLACEHOLDER_LABELS[clean.toUpperCase()];
+  if (phLabel) {
+    const lm = phLabel.match(/\((max|xhigh|high|medium|low|none)\)$/i);
+    return lm ? lm[1].toLowerCase() : "";
+  }
+  const m = clean.match(/-(max|xhigh|high|medium|low|none)$/i);
+  return m ? m[1].toLowerCase() : "";
+}
+
 function prettifyModelId(rawId) {
   const clean = String(rawId || "").trim();
   if (!clean) return "";
+  const phMapped = ANTIGRAVITY_PLACEHOLDER_LABELS[clean.toUpperCase()];
+  if (phMapped) return phMapped;
   const placeholderMatch = clean.match(/^MODEL_PLACEHOLDER_([A-Z0-9_]+)$/i);
   if (placeholderMatch) {
     const presetLabel = UI_COPY.session.modelPresetLabel || "Preset";
@@ -637,8 +674,11 @@ function resolveComposerModelState(detail) {
   const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
   const rawSavedEff = getSavedEffortPref(eng);
   const curEffort = rawSavedEff && efforts.includes(rawSavedEff) ? rawSavedEff : "";
+  const impliedEff = extractEffortFromModelId(activeModelId);
   const catalogDefaultEff = cat?.defaultEffort && efforts.includes(cat.defaultEffort) ? cat.defaultEffort : "";
-  const effectiveEffort = showEffort ? curEffort || catalogDefaultEff : "";
+  const effectiveEffort = showEffort
+    ? curEffort || (impliedEff && efforts.includes(impliedEff) ? impliedEff : "") || catalogDefaultEff
+    : "";
   const effortShort = effectiveEffort ? effortDisplayLabel(effectiveEffort, { short: true }) : "";
   const triggerText = effortShort ? `${activeModelLabel} · ${effortShort}` : activeModelLabel;
   const hasModels = models.length > 0 || Boolean(catalogDefault) || Boolean(observedModel);
@@ -1984,6 +2024,9 @@ async function selectSessionById(id) {
   state.tabletDrawerOpen = false;
   state.openCombo = "";
   state.mobileDetailOpen = true;
+  if (!state.quotaData && !state.quotaLoading) {
+    void loadQuotaOverview({ refresh: false });
+  }
   if (state.authenticated && sseSubscribedSessionId !== id) {
     startSse();
   }
@@ -2771,6 +2814,53 @@ function buildSseStreamUrl() {
   return suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream";
 }
 
+const STOP_SUPPORTED_ENGINES = new Set(["antigravity", "dsh", "codex", "claude", "opencode", "zcode", "gemini"]);
+
+function applyOptimisticSendState(sid, promptText = "", sendData = null) {
+  const cur = state.activeDetail;
+  if (!cur || cur.id !== sid) return;
+  const eng = String(cur.engine || "").toLowerCase();
+  const canStop = Boolean(cur.canStop || sendData?.remoteStopSupported || sendData?.taskId || STOP_SUPPORTED_ENGINES.has(eng));
+  const prevTimeline = Array.isArray(cur.timeline) ? cur.timeline : [];
+  const lastRealSeq = prevTimeline.reduce((acc, it) => (!it?._optimistic && Number(it?.seq) > acc ? Number(it.seq) : acc), 0);
+  const cleanPrompt = String(promptText || "").trim();
+  const nextTimeline = cleanPrompt
+    ? [
+        ...prevTimeline,
+        {
+          kind: "user",
+          text: cleanPrompt,
+          seq: lastRealSeq + 1,
+          time: new Date().toISOString(),
+          _optimistic: true,
+        },
+      ]
+    : prevTimeline;
+
+  const updated = {
+    ...cur,
+    status: "running",
+    canStop,
+    ...(sendData?.taskId ? { activeTaskId: sendData.taskId } : {}),
+    timeline: nextTimeline,
+    totalTurns: Math.max(Number(cur.totalTurns || 0), nextTimeline.length),
+  };
+  state.activeDetail = updated;
+  state.stopping = false;
+  putDetailCache(sid, { session: updated });
+
+  const listIdx = state.sessions.findIndex((s) => s.id === sid);
+  if (listIdx >= 0) {
+    state.sessions[listIdx] = {
+      ...state.sessions[listIdx],
+      status: "running",
+      canStop,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  scheduleAdaptiveBackupPoll();
+}
+
 function applySessionDelta(delta) {
   if (!delta || !delta.sessionId || delta.sessionId !== state.selectedId) return;
   const cur = state.activeDetail;
@@ -2780,7 +2870,7 @@ function applySessionDelta(delta) {
   }
 
   const tailItems = Array.isArray(delta.tailItems) ? delta.tailItems : [];
-  const prevTimeline = Array.isArray(cur.timeline) ? cur.timeline : [];
+  const prevTimeline = (Array.isArray(cur.timeline) ? cur.timeline : []).filter((t) => !t?._optimistic);
   let nextTimeline = prevTimeline;
 
   if (tailItems.length > 0) {
@@ -2805,12 +2895,22 @@ function applySessionDelta(delta) {
   }
 
   const prevStatus = cur.status;
+  const nextStatus = delta.status || cur.status;
+  const nextCanStop =
+    delta.canStop !== undefined
+      ? Boolean(delta.canStop)
+      : nextStatus === "running"
+      ? Boolean(cur.canStop)
+      : false;
+  if (nextStatus !== "running") {
+    state.stopping = false;
+  }
   const updated = {
     ...cur,
-    status: delta.status || cur.status,
+    status: nextStatus,
     version: delta.version || cur.version,
     canReply: delta.canReply !== undefined ? Boolean(delta.canReply) : cur.canReply,
-    canStop: delta.canStop !== undefined ? Boolean(delta.canStop) : cur.canStop,
+    canStop: nextCanStop,
     pendingPermission: delta.pendingPermission ?? null,
     queuedCount: Number(delta.queuedCount ?? cur.queuedCount ?? 0),
     queuedItems: Array.isArray(delta.queuedItems) ? delta.queuedItems : cur.queuedItems || [],
@@ -2829,6 +2929,7 @@ function applySessionDelta(delta) {
     const existingListSess = state.sessions[listIdx];
     if (
       existingListSess.status !== updated.status ||
+      Boolean(existingListSess.canStop) !== Boolean(updated.canStop) ||
       Number(existingListSess.queuedCount || 0) !== Number(updated.queuedCount || 0)
     ) {
       state.sessions[listIdx] = {
@@ -3151,19 +3252,29 @@ function renderComboListMarkup(kind) {
     const defaultRaw = isCreate
       ? cat?.defaultModel || ""
       : state.activeDetail?.usage?.model || cat?.defaultModel || "";
+    const normalizedDefaultId = defaultRaw ? defaultRaw.replace(/-tiered-/gi, "-") : "";
     const defaultSub = defaultRaw ? modelDisplayLabel(engine, defaultRaw) : "";
+    const baseDefaultLabel = UI_COPY.session.modelDefault || "Default";
+    const defaultLabel =
+      defaultSub && defaultSub !== baseDefaultLabel ? `${baseDefaultLabel} · ${defaultSub}` : baseDefaultLabel;
+    const defaultTag = UI_COPY.session.quotaDefaultTag || "默认";
     const allItems = [
       {
         id: "",
-        label: UI_COPY.session.modelDefault || "Default",
-        sub: defaultSub && defaultSub !== (UI_COPY.session.modelDefault || "Default") ? defaultSub : "",
+        label: defaultLabel,
+        sub: defaultRaw && defaultRaw !== defaultSub ? defaultRaw : "",
+        badge: "",
       },
       ...models.map((m) => {
         const pretty = modelDisplayLabel(engine, m.id);
+        const isEngineDefault = Boolean(
+          defaultRaw && (m.id === defaultRaw || (normalizedDefaultId && m.id === normalizedDefaultId))
+        );
         return {
           id: m.id,
           label: pretty,
           sub: m.id !== pretty ? m.id : "",
+          badge: isEngineDefault ? defaultTag : "",
         };
       }),
     ].filter(
@@ -3183,7 +3294,11 @@ function renderComboListMarkup(kind) {
           <button type="button" class="combo-item${curVal === it.id ? " is-active" : ""}" data-action="${actionName}" data-model="${esc(it.id)}">
             <div class="combo-item-top">
               <span class="combo-item-name">${esc(it.label)}</span>
-              ${curVal === it.id ? `<span class="combo-item-meta">${ICONS.check}</span>` : ""}
+              ${
+                it.badge || curVal === it.id
+                  ? `<span class="combo-item-meta">${it.badge ? `<span class="combo-item-badge">${esc(it.badge)}</span>` : ""}${curVal === it.id ? ICONS.check : ""}</span>`
+                  : ""
+              }
             </div>
             ${it.sub ? `<div class="combo-item-sub">${esc(it.sub)}</div>` : ""}
           </button>
@@ -3879,21 +3994,27 @@ function resolveEngineQuotaSummary(engine, detail) {
   let statusText = "";
 
   if (item) {
-    if (eng === "antigravity" && Array.isArray(item.groups) && item.groups.length > 0) {
+    if (Array.isArray(item.groups) && item.groups.length > 0) {
       for (const grp of item.groups) {
-        const grpTitle = grp.name || grp.label || grp.id || "";
+        const grpTitle = String(grp.name || grp.label || grp.id || "").trim();
         for (const b of Array.isArray(grp.buckets) ? grp.buckets : []) {
           const frac = resolveQuotaBucketFraction(b);
           const pct = frac !== null ? Math.round(frac * 100) : null;
           if (pct !== null && (primaryPct === null || pct < primaryPct)) primaryPct = pct;
-          const lbl =
-            b.name && b.name !== grpTitle && b.window
-              ? `${b.name} (${b.window})`
-              : b.window || b.name || grpTitle || b.label || "quota";
+          const bWin = String(b.window || "").trim();
+          const bName = String(b.name || b.label || "").trim();
+          let lbl = "quota";
+          if (grpTitle && bWin) {
+            lbl = `${grpTitle} · ${bWin}`;
+          } else if (grpTitle && bName && bName !== grpTitle) {
+            lbl = `${grpTitle} · ${bName}`;
+          } else {
+            lbl = bWin || bName || grpTitle || String(b.id || "quota");
+          }
           items.push({
             label: lbl,
             pct,
-            resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime),
+            resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime || b.reset_time),
           });
         }
       }
@@ -3905,7 +4026,18 @@ function resolveEngineQuotaSummary(engine, detail) {
         items.push({
           label: b.window || b.label || b.name || b.id || "quota",
           pct,
-          resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime),
+          resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime || b.reset_time),
+        });
+      }
+    } else if (Array.isArray(item.tiers) && item.tiers.length > 0) {
+      for (const t of item.tiers) {
+        const frac = resolveQuotaBucketFraction(t);
+        const pct = frac !== null ? Math.round(frac * 100) : null;
+        if (pct !== null && (primaryPct === null || pct < primaryPct)) primaryPct = pct;
+        items.push({
+          label: t.label || t.window || t.name || "quota",
+          pct,
+          resetText: formatQuotaResetDisplay(t.resetAt || t.resetTime),
         });
       }
     } else if (Array.isArray(item.providers) && item.providers.length > 0) {
@@ -3918,7 +4050,7 @@ function resolveEngineQuotaSummary(engine, detail) {
           items.push({
             label: `${defProv.name || defProv.id} · ${b.window || b.label || "quota"}`,
             pct,
-            resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime),
+            resetText: formatQuotaResetDisplay(b.resetAt || b.resetTime || b.reset_time),
           });
         }
       } else if (defProv?.quotaText) {
@@ -3927,19 +4059,22 @@ function resolveEngineQuotaSummary(engine, detail) {
     }
 
     if (!statusText && items.length === 0) {
-      if (item.quotaStatus === "logged_in_unexposed") {
+      const qStat = item.quotaStatus || item.status || "";
+      if (qStat === "logged_in_unexposed") {
         statusText = s.quotaLoggedInUnexposed || "Signed in · No quota API";
-      } else if (item.quotaStatus === "third_party_only") {
+      } else if (qStat === "third_party_only") {
         statusText = (s.quotaThirdPartyBadge || "3rd-Party ({count})").replace(
           "{count}",
           String((item.providers || []).length)
         );
-      } else if (item.quotaStatus === "unauthenticated") {
+      } else if (qStat === "unauthenticated") {
         statusText = s.quotaUnauthenticated || "Not signed in";
-      } else if (item.quotaStatus === "not_exposed") {
+      } else if (qStat === "not_exposed") {
         statusText = s.quotaNotExposed || "Not exposed";
+      } else if (state.quotaLoading) {
+        statusText = wb.ringQuotaLoading || s.quotaRefreshing || "Loading...";
       } else {
-        statusText = wb.telemetryEmpty || "—";
+        statusText = wb.ringQuotaNoDataHint || s.quotaUnavailable || "No quota data yet — click All Quotas to refresh";
       }
     }
   }
@@ -3954,10 +4089,14 @@ function resolveEngineQuotaSummary(engine, detail) {
     statusText = detail.usage.quotaLabel;
   }
 
+  const fallbackText = state.quotaLoading
+    ? wb.ringQuotaLoading || s.quotaRefreshing || "Loading..."
+    : wb.ringQuotaNoDataHint || s.quotaUnavailable || "No quota data yet — click All Quotas to refresh";
+
   return {
     pct: primaryPct,
-    statusText: statusText || (state.quotaLoading ? s.quotaRefreshing || "Refreshing..." : wb.telemetryEmpty || "—"),
-    items: items.slice(0, 3),
+    statusText: statusText || fallbackText,
+    items: items.slice(0, 4),
   };
 }
 
@@ -4348,16 +4487,21 @@ function renderComposerStopButtonMarkup(detail) {
 function renderComposerSendButtonMarkup(detail) {
   const isRunning = detail?.status === "running";
   const willQueue = isRunning && detail?.engine !== "antigravity";
+  const hasPayload = typeof hasComposerPayload === "function" ? hasComposerPayload(detail?.id) : false;
 
   if (state.sending) {
     return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn" disabled title="${esc(UI_COPY.session.sending)}" aria-label="${esc(UI_COPY.session.sending)}"><span class="spin-glyph" style="display:inline-flex;">${ICONS.loader}</span></button>`;
+  }
+  if (isRunning && detail?.canStop && !hasPayload) {
+    const stopTitle = state.stopping ? UI_COPY.session.stopping : UI_COPY.session.stopShort || UI_COPY.session.stop;
+    return `<button type="button" class="btn btn-danger btn-icon composer-send-btn is-stop" data-action="stop-session" ${state.stopping ? "disabled" : ""} title="${esc(stopTitle)}" aria-label="${esc(stopTitle)}">${ICONS.stop}</button>`;
   }
   const sendLabel = willQueue ? UI_COPY.session.queueSend : UI_COPY.session.send;
   return `<button type="submit" class="btn btn-gold btn-icon composer-send-btn${willQueue ? " is-queue" : ""}" title="${esc(sendLabel)}" aria-label="${esc(sendLabel)}">${ICONS.arrowUp}</button>`;
 }
 
 function renderComposerActionButtonsMarkup(detail) {
-  return `${renderComposerStopButtonMarkup(detail)}${renderComposerSendButtonMarkup(detail)}`;
+  return renderComposerSendButtonMarkup(detail);
 }
 
 function patchComposerSendButton() {
@@ -5394,6 +5538,7 @@ function appendToComposerDraft(snippet) {
     input.focus();
     input.selectionStart = input.selectionEnd = next.length;
   }
+  patchComposerSendButton();
 }
 
 function renderBatchBarMarkup() {
@@ -5772,7 +5917,13 @@ function renderCreateModelFieldsMarkup() {
   const efforts = resolveEffortOptionsForEngine(eng, state.createModel);
   const showEffort = Boolean(cat?.supportsEffort && efforts.length > 0);
   if (!hasModels && !showEffort) return "";
-  const modelLabel = modelDisplayLabel(eng, state.createModel);
+  const baseDefaultLabel = UI_COPY.session.modelDefault || "Default";
+  const defaultModelDisplay = cat?.defaultModel ? modelDisplayLabel(eng, cat.defaultModel) : "";
+  const modelLabel = state.createModel
+    ? modelDisplayLabel(eng, state.createModel)
+    : defaultModelDisplay && defaultModelDisplay !== baseDefaultLabel
+    ? `${baseDefaultLabel} · ${defaultModelDisplay}`
+    : baseDefaultLabel;
   const effLabel = effortDisplayLabel(state.createEffort);
 
   return `
@@ -5842,14 +5993,17 @@ function formatQuotaResetDisplay(rawReset) {
 
 function resolveQuotaBucketFraction(b) {
   if (!b || typeof b !== "object") return null;
-  if (b.remainingFraction !== undefined && b.remainingFraction !== null && Number.isFinite(Number(b.remainingFraction))) {
-    return Math.max(0, Math.min(1, Number(b.remainingFraction)));
+  const rawFrac = b.remainingFraction ?? b.remaining_fraction;
+  if (rawFrac !== undefined && rawFrac !== null && Number.isFinite(Number(rawFrac))) {
+    return Math.max(0, Math.min(1, Number(rawFrac)));
   }
-  if (b.remainingPercent !== undefined && b.remainingPercent !== null && Number.isFinite(Number(b.remainingPercent))) {
-    return Math.max(0, Math.min(1, Number(b.remainingPercent) / 100));
+  const rawRemPct = b.remainingPercent ?? b.remainingPct;
+  if (rawRemPct !== undefined && rawRemPct !== null && Number.isFinite(Number(rawRemPct))) {
+    return Math.max(0, Math.min(1, Number(rawRemPct) / 100));
   }
-  if (b.usedPercent !== undefined && b.usedPercent !== null && Number.isFinite(Number(b.usedPercent))) {
-    return Math.max(0, Math.min(1, 1 - Number(b.usedPercent) / 100));
+  const rawUsedPct = b.usedPercent ?? b.usedPct;
+  if (rawUsedPct !== undefined && rawUsedPct !== null && Number.isFinite(Number(rawUsedPct))) {
+    return Math.max(0, Math.min(1, 1 - Number(rawUsedPct) / 100));
   }
   return null;
 }
@@ -8058,11 +8212,26 @@ document.addEventListener("submit", async (e) => {
       state.selectedSkillsBySession.set(sid, []);
       state.selectedCapabilitiesBySession.set(sid, []);
       clearSessionComposerExtras(sid);
-      await loadCockpitData({ targetId: sid });
+      if (res.data?.queued) {
+        if (state.activeDetail?.id === sid) {
+          state.activeDetail = {
+            ...state.activeDetail,
+            queuedCount: Number(res.data.queuedCount || (state.activeDetail.queuedCount || 0) + 1),
+          };
+        }
+      } else {
+        applyOptimisticSendState(sid, prompt || (atts.length > 0 || snips.length > 0 ? "[附件]" : ""), res.data);
+      }
+      render();
+      void loadCockpitData({ targetId: sid }).then((ok) => {
+        if (ok && state.selectedId === sid) {
+          patchLiveRegions({ timelineChanged: true });
+        }
+      });
     } else {
       pushToast(res.data?.error || UI_COPY.session.sendFailed, true);
+      render();
     }
-    render();
     return;
   }
 

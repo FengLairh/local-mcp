@@ -486,14 +486,14 @@ export function createUiRouter({
     return parts.join("\n\n");
   }
 
-  // Adaptive lightweight pulse: 3.5s while any session is active, ~21s when all sessions are idle
+  // Adaptive lightweight pulse: 1.5s while any session is active, 6s when all sessions are idle
   let idlePulseTicks = 0;
   const pulseTimer = setInterval(() => {
     if (sseClients.size === 0) return;
     const active = Boolean(sessionCtl.hasActiveSessions?.());
     if (!active) {
       idlePulseTicks += 1;
-      if (idlePulseTicks < 6) return;
+      if (idlePulseTicks < 4) return;
     }
     idlePulseTicks = 0;
     broadcastSse({
@@ -502,7 +502,7 @@ export function createUiRouter({
       uiVersion: staticAssets.getVersion(),
       time: new Date().toISOString(),
     });
-  }, 3500);
+  }, 1500);
   pulseTimer.unref?.();
 
   const STATIC_ROUTE_FILES = new Map([
@@ -991,6 +991,9 @@ export function createUiRouter({
           forceQueue: Boolean(body.queue),
         });
         await audit.record({ tool: "ui_session_send", ok: true, queued: Boolean(result.queued), authKind: "ui-session" });
+        sessionStream.refreshSession?.(String(body.id || ""), {
+          reason: result?.queued ? "session_queued" : "session_dispatched",
+        });
         sendJson(res, 200, result, SECURITY_HEADERS);
       } catch (err) {
         sendJson(res, 400, { ok: false, error: err.message || "发送失败" }, SECURITY_HEADERS);

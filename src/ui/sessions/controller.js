@@ -288,6 +288,7 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       throw new Error(probe?.nextStep || "当前工具不支持直接继续对话");
     }
 
+    const initialBaselineMtimeMs = Number(session.sourceMtimeMs || session.mtimeMs || 0);
     const task = agentHub.store.createTask({
       engine: session.engine,
       targetAgent: `${session.engine}:${session.sessionId.slice(0, 8)}`,
@@ -297,6 +298,8 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       prompt: cleanPrompt,
       cwd,
       remoteStopSupported: true,
+      dispatchedAtMs: Date.now(),
+      ...(initialBaselineMtimeMs > 0 ? { baselineMtimeMs: initialBaselineMtimeMs } : {}),
     });
 
     const pushRes = await agentHub.pushTask(provider, task, {

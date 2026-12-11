@@ -44,6 +44,9 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
   const rawItems = [];
   const toolMap = new Map();
 
+  const pendingToolIds = new Set();
+  const isRunningToken = (val) => /^(?:running|pending|in_progress)$/i.test(String(val || "").trim());
+
   const processLine = (line) => {
     if (!line) return;
     let e;
@@ -71,6 +74,30 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
         .replace(/\*\*|__|`/g, "")
         .replace(/^#+\s*/gm, "");
       if (c) preview = c.replace(/\s+/g, " ").trim().slice(0, 140);
+    }
+
+    if (e.type === "PLANNER_RESPONSE") {
+      const lineTools = Array.isArray(e.tool_calls) ? e.tool_calls : [];
+      for (const tc of lineTools) {
+        const tcId = String(tc?.id || "").trim();
+        if (tcId) {
+          const tcStat = String(tc?.status || "").trim().toUpperCase();
+          if (tcStat === "DONE" || tcStat === "COMPLETED" || tcStat === "ERROR") {
+            pendingToolIds.delete(tcId);
+          } else {
+            pendingToolIds.add(tcId);
+          }
+        }
+      }
+    } else if ((e.type === "TOOL_RESPONSE" || e.source === "TOOL") && e.tool_call_id) {
+      const tcId = String(e.tool_call_id).trim();
+      if (tcId) {
+        if (isRunningToken(e.status)) {
+          pendingToolIds.add(tcId);
+        } else {
+          pendingToolIds.delete(tcId);
+        }
+      }
     }
 
     if (!needFull) return;
@@ -143,18 +170,25 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
 
   const ageMs = Date.now() - resolvedMtime;
   const lastToolCalls = Array.isArray(last?.tool_calls) ? last.tool_calls : [];
+  const hasRunningToolStep = Boolean(
+    pendingToolIds.size > 0 ||
+      isRunningToken(last?.status) ||
+      lastToolCalls.some((tc) => isRunningToken(tc?.status))
+  );
   const agTerminalDone = Boolean(
     last &&
-      ((last.type === "PLANNER_RESPONSE" && lastToolCalls.length === 0 && last.status === "DONE") ||
-        last.type === "TASK_COMPLETE" ||
-        last.status === "DONE")
+      (last.type === "TASK_COMPLETE" ||
+        (last.type === "PLANNER_RESPONSE" &&
+          lastToolCalls.length === 0 &&
+          last.status === "DONE" &&
+          !hasRunningToolStep))
   );
   let status = "ready";
   if (last) {
     const hasAsk = lastToolCalls.some((tc) => tc?.name === "ask_question");
     if (hasAsk && ageMs < 86_400_000) {
       status = "waiting";
-    } else if (ageMs < ACTIVE_MTIME_WINDOW_MS && !agTerminalDone) {
+    } else if (ageMs < ACTIVE_MTIME_WINDOW_MS && (!agTerminalDone || hasRunningToolStep)) {
       status = "running";
     }
   }

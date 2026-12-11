@@ -770,6 +770,24 @@ button {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.combo-item-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(223, 176, 83, 0.45);
+  color: var(--gold);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
 }
 
 .combo-item-sub {
@@ -2757,6 +2775,16 @@ html.dark .sh-bool {
   height: var(--btn-h-composer);
   padding: 0;
   flex-shrink: 0;
+}
+
+.composer-send-btn.is-stop {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+
+.composer-send-btn.is-stop:hover:not(:disabled) {
+  filter: brightness(1.06);
 }
 
 .composer-popover,

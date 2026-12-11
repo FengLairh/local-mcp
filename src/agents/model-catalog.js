@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+
+import { isPidAlive } from "./process-utils.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -206,6 +208,142 @@ function discoverClaudeCatalog(homeDir, probe) {
 }
 
 const agyModelsCache = new Map();
+const agyHubConfigsCache = new Map();
+
+export const ANTIGRAVITY_PLACEHOLDER_MODEL_MAP = Object.freeze({
+  MODEL_PLACEHOLDER_M532: { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", effort: "high" },
+  MODEL_PLACEHOLDER_M535: { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", effort: "xhigh" },
+  MODEL_PLACEHOLDER_M533: { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", effort: "medium" },
+  MODEL_PLACEHOLDER_M534: { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", effort: "low" },
+  MODEL_PLACEHOLDER_M427: { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", effort: "high" },
+  MODEL_PLACEHOLDER_M437: { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", effort: "medium" },
+  MODEL_PLACEHOLDER_M438: { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", effort: "low" },
+  MODEL_PLACEHOLDER_M525: { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", effort: "high" },
+  MODEL_PLACEHOLDER_M528: { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen (XHigh)", effort: "xhigh" },
+  MODEL_PLACEHOLDER_M526: { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", effort: "medium" },
+  MODEL_PLACEHOLDER_M527: { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", effort: "low" },
+  MODEL_PLACEHOLDER_M537: { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", effort: "" },
+  MODEL_PLACEHOLDER_M667: { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", effort: "" },
+  MODEL_PLACEHOLDER_M681: { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)", effort: "" },
+  MODEL_PLACEHOLDER_M400: { id: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)", effort: "low" },
+  MODEL_PLACEHOLDER_M401: { id: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)", effort: "medium" },
+  MODEL_PLACEHOLDER_M402: { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)", effort: "high" },
+  MODEL_PLACEHOLDER_M403: { id: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)", effort: "low" },
+  MODEL_PLACEHOLDER_M404: { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)", effort: "medium" },
+  MODEL_PLACEHOLDER_M405: { id: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)", effort: "high" },
+});
+
+const TIER_RANK_DESC = new Map([
+  ["max", 0],
+  ["xhigh", 1],
+  ["high", 2],
+  ["medium", 3],
+  ["low", 4],
+  ["none", 5],
+]);
+
+export function extractTierEffortFromModel(rawModel) {
+  const clean = String(rawModel || "").trim();
+  if (!clean) return "";
+  const mapped = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[clean.toUpperCase()];
+  if (mapped?.effort) return mapped.effort;
+  const m = clean.match(/-(max|xhigh|high|medium|low|none)$/i);
+  return m ? normalizeEffortToken(m[1]) : "";
+}
+
+function splitAntigravityModelFamily(modelId) {
+  const clean = String(modelId || "").trim().toLowerCase().replace(/-tiered-/g, "-");
+  const m = clean.match(/^(.*?)-(max|xhigh|high|medium|low|none)$/);
+  if (!m) return { family: clean, tier: "" };
+  return { family: m[1], tier: m[2] };
+}
+
+function sortAntigravityModels(models) {
+  if (!Array.isArray(models) || models.length <= 1) return models || [];
+  const familyOrder = new Map();
+  return models
+    .map((m, idx) => {
+      const { family, tier } = splitAntigravityModelFamily(m.id);
+      if (!familyOrder.has(family)) familyOrder.set(family, familyOrder.size);
+      const tierRank = TIER_RANK_DESC.has(tier) ? TIER_RANK_DESC.get(tier) : 99;
+      return { m, idx, famRank: familyOrder.get(family), tierRank };
+    })
+    .sort((a, b) => a.famRank - b.famRank || a.tierRank - b.tierRank || a.idx - b.idx)
+    .map((x) => x.m);
+}
+
+function findActiveHubForCatalog(homeDir) {
+  const daemonDir = path.join(homeDir || os.homedir(), ".gemini", "antigravity", "daemon");
+  if (!existsSync(daemonDir)) return null;
+  let files = [];
+  try {
+    files = readdirSync(daemonDir)
+      .filter((name) => /^hub_.*\.json$/i.test(name))
+      .map((name) => {
+        const full = path.join(daemonDir, name);
+        return { full, mtimeMs: statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  } catch {
+    return null;
+  }
+  for (const item of files) {
+    try {
+      const data = JSON.parse(readFileSync(item.full, "utf8"));
+      const pid = Number(data?.pid);
+      const httpPort = Number(data?.httpPort);
+      const csrfToken = String(data?.csrfToken || "");
+      if (isPidAlive(pid) && httpPort > 0 && csrfToken) {
+        return { pid, httpPort, csrfToken };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function fetchAgyHubModelConfigsCached(homeDir, { force = false, timeoutMs = 1500 } = {}) {
+  const cacheKey = String(homeDir || os.homedir());
+  const now = Date.now();
+  const cached = agyHubConfigsCache.get(cacheKey);
+  if (!force && cached && now - cached.at < 120_000) {
+    return cached.data;
+  }
+  const hub = findActiveHubForCatalog(homeDir);
+  if (!hub || typeof fetch !== "function") {
+    return cached?.data || null;
+  }
+  try {
+    const res = await fetch(
+      `http://127.0.0.1:${hub.httpPort}/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          "x-codeium-csrf-token": hub.csrfToken,
+          "connect-protocol-version": "1",
+        },
+        body: "{}",
+      }
+    );
+    if (!res.ok) return cached?.data || null;
+    const raw = await res.json().catch(() => null);
+    if (!raw || !Array.isArray(raw.clientModelConfigs)) return cached?.data || null;
+    const enumToLabel = new Map();
+    for (const cfg of raw.clientModelConfigs) {
+      const enumId = String(cfg?.modelOrAlias?.model || "").trim();
+      const label = String(cfg?.label || "").trim();
+      if (enumId && label) enumToLabel.set(enumId, label);
+    }
+    const defaultModelEnum = String(raw?.defaultOverrideModelConfig?.modelOrAlias?.model || "").trim();
+    const data = { enumToLabel, defaultModelEnum };
+    agyHubConfigsCache.set(cacheKey, { at: now, data });
+    return data;
+  } catch {
+    return cached?.data || null;
+  }
+}
 
 function parseAgyModelsText(raw) {
   const models = [];
@@ -225,7 +363,7 @@ function parseAgyModelsText(raw) {
   return models;
 }
 
-async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000 } = {}) {
+async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000, execFileFn = execFileAsync } = {}) {
   if (!agyBin) return [];
   const now = Date.now();
   const cached = agyModelsCache.get(agyBin);
@@ -233,7 +371,7 @@ async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000 } 
     return cached.models;
   }
   try {
-    const { stdout } = await execFileAsync(agyBin, ["models"], {
+    const { stdout } = await execFileFn(agyBin, ["models"], {
       encoding: "utf8",
       timeout: timeoutMs,
       windowsHide: true,
@@ -247,15 +385,44 @@ async function fetchAgyModelsCached(agyBin, { force = false, timeoutMs = 6000 } 
   return cached?.models || [];
 }
 
-function discoverAntigravityCatalog(homeDir, probe, agyCliModels = []) {
+function discoverAntigravityCatalog(homeDir, probe, agyCliModels = [], hubConfigs = null) {
   const pbtxt = readTextSafe(path.join(homeDir, ".gemini", "antigravity", "antigravity_state.pbtxt"));
   const stateMatch = pbtxt.match(/^\s*last_selected_agent_model\s*:\s*([A-Z0-9_]+)\s*$/m);
-  const defaultModelHint = stateMatch ? stateMatch[1].trim() : "";
+  const rawHint = (stateMatch ? stateMatch[1].trim() : "") || String(hubConfigs?.defaultModelEnum || "").trim();
 
   const models = [];
   const seen = new Set();
   for (const m of agyCliModels) {
     addUniqueModel(models, seen, m);
+  }
+  const sortedModels = sortAntigravityModels(models);
+
+  let defaultModel = "";
+  let defaultEffort = "";
+  if (rawHint) {
+    const hubLabel = hubConfigs?.enumToLabel?.get(rawHint) || "";
+    const staticMapped = ANTIGRAVITY_PLACEHOLDER_MODEL_MAP[rawHint.toUpperCase()] || null;
+    const byHubLabel = hubLabel
+      ? sortedModels.find((m) => m.label && m.label.toLowerCase() === hubLabel.toLowerCase())
+      : null;
+    const byMappedId = staticMapped ? sortedModels.find((m) => m.id === staticMapped.id) : null;
+    const matched = byHubLabel || byMappedId || null;
+    if (matched) {
+      defaultModel = matched.id;
+      defaultEffort = extractTierEffortFromModel(matched.id) || staticMapped?.effort || "";
+    } else if (staticMapped) {
+      defaultModel = staticMapped.id;
+      defaultEffort = staticMapped.effort || extractTierEffortFromModel(staticMapped.id);
+      if (sortedModels.length === 0) {
+        addUniqueModel(sortedModels, seen, { id: staticMapped.id, label: staticMapped.label });
+      }
+    } else {
+      defaultModel = rawHint;
+      defaultEffort = extractTierEffortFromModel(rawHint);
+      if (hubLabel && sortedModels.length === 0) {
+        addUniqueModel(sortedModels, seen, { id: rawHint, label: hubLabel });
+      }
+    }
   }
 
   const agyAvailable = Boolean(probe?.hasAgyCli || probe?.acpSupported || /agy/i.test(probe?.executable || ""));
@@ -263,9 +430,9 @@ function discoverAntigravityCatalog(homeDir, probe, agyCliModels = []) {
 
   return {
     engine: "antigravity",
-    defaultModel: models[0]?.id ? "" : defaultModelHint,
-    defaultEffort: "",
-    models,
+    defaultModel,
+    defaultEffort,
+    models: sortedModels,
     efforts: supportsEffort ? ["none", "low", "medium", "high", "xhigh", "max"] : [],
     supportsEffort,
     effortType: supportsEffort ? "effort" : "none",
@@ -440,16 +607,31 @@ function mergeAcpSessionOptions(catalogByEngine, acpManager) {
   }
 }
 
-export function getEngineModelCatalogSync({ homeDir = os.homedir(), probes = [], acpManager = null } = {}) {
+function resolveLocalAgyBin(homeDir, agyProbe) {
+  if (agyProbe?.hasAgyCli && /agy/i.test(agyProbe?.executable || "")) {
+    return agyProbe.executable;
+  }
+  if (agyProbe?.hasAgyCli) {
+    const localAgy =
+      process.platform === "win32"
+        ? path.join(process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"), "agy", "bin", "agy.exe")
+        : path.join(homeDir, ".local", "bin", "agy");
+    if (existsSync(localAgy)) return localAgy;
+  }
+  return "";
+}
+
+export function getEngineModelCatalogSync({ homeDir = os.homedir(), probes = [], acpManager = null, agyBin: agyBinOverride = "" } = {}) {
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
-  const agyBin = agyProbe?.hasAgyCli && agyProbe?.executable ? agyProbe.executable : "";
+  const agyBin = agyBinOverride || resolveLocalAgyBin(homeDir, agyProbe);
   const cachedAgyModels = agyBin ? agyModelsCache.get(agyBin)?.models || [] : [];
+  const cachedHubConfigs = agyHubConfigsCache.get(String(homeDir || os.homedir()))?.data || null;
 
   const catalog = {
     codex: discoverCodexCatalog(homeDir),
     claude: discoverClaudeCatalog(homeDir, probeMap.get("claude")),
-    antigravity: discoverAntigravityCatalog(homeDir, agyProbe, cachedAgyModels),
+    antigravity: discoverAntigravityCatalog(homeDir, agyProbe, cachedAgyModels, cachedHubConfigs),
     dsh: discoverDshCatalog(homeDir),
     opencode: discoverOpenCodeCatalog(homeDir),
     zcode: discoverZCodeCatalog(homeDir),
@@ -479,24 +661,20 @@ export async function getEngineModelCatalog({
   acpManager = null,
   force = false,
   findAgyBin = null,
+  execFileFn = execFileAsync,
 } = {}) {
   const probeMap = new Map((Array.isArray(probes) ? probes : []).map((p) => [p.engine, p]));
   const agyProbe = probeMap.get("antigravity");
   let agyBin = typeof findAgyBin === "function" ? findAgyBin() : "";
-  if (!agyBin && agyProbe?.hasAgyCli && /agy/i.test(agyProbe?.executable || "")) {
-    agyBin = agyProbe.executable;
-  }
-  if (!agyBin && agyProbe?.hasAgyCli) {
-    const localAgy =
-      process.platform === "win32"
-        ? path.join(process.env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local"), "agy", "bin", "agy.exe")
-        : path.join(homeDir, ".local", "bin", "agy");
-    if (existsSync(localAgy)) agyBin = localAgy;
+  if (!agyBin) {
+    agyBin = resolveLocalAgyBin(homeDir, agyProbe);
   }
 
+  const tasks = [fetchAgyHubModelConfigsCached(homeDir, { force })];
   if (agyBin) {
-    await fetchAgyModelsCached(agyBin, { force });
+    tasks.push(fetchAgyModelsCached(agyBin, { force, execFileFn }));
   }
+  await Promise.all(tasks);
 
-  return getEngineModelCatalogSync({ homeDir, probes, acpManager });
+  return getEngineModelCatalogSync({ homeDir, probes, acpManager, agyBin });
 }

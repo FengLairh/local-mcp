@@ -31,6 +31,8 @@ import { loadGeminiSessionDetail, scanGeminiSessions } from "../../src/ui/sessio
 import { scanWorkBuddySessions } from "../../src/ui/sessions/workbuddy.js";
 import { loadZCodeSessionDetail, scanZCodeSessions } from "../../src/ui/sessions/zcode.js";
 import { loadDshSessionDetail, scanDshSessions } from "../../src/ui/sessions/dsh.js";
+import { parseAntigravityEntries } from "../../src/ui/sessions/antigravity.js";
+import { resolveSessionTaskCalibration } from "../../src/ui/sessions/controller-helpers.js";
 
 async function makeTempDir(t) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "lmcp-sess-test-"));
@@ -519,4 +521,141 @@ test("controller.stopSession falls back to session-level provider.cancel without
     assert.equal(dshCancel.task.sessionId, dshSid);
     assert.equal(dshCancel.task.transport, "dsh_http");
   }
+});
+
+test("parseAntigravityEntries distinguishes running USER_INPUT/tool_calls from terminal DONE", () => {
+  const now = Date.now();
+  const baseOpts = {
+    id: "ag-test-1",
+    logFile: "/tmp/transcript.jsonl",
+    mtimeMs: now - 1000,
+    size: 256,
+    needFull: false,
+  };
+
+  // 1. Fresh USER_INPUT with status DONE must be running + canStop=true
+  const userInputSummary = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Run check" })],
+      tailLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Run check" })],
+    },
+    baseOpts
+  );
+  assert.equal(userInputSummary.status, "running");
+  assert.equal(userInputSummary.canStop, true);
+  assert.equal(userInputSummary._logTerminalDone, undefined);
+
+  // 2. PLANNER_RESPONSE with tool_calls and status DONE must still be running + canStop=true
+  const plannerWithTools = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Inspect" })],
+      tailLines: [
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Running tool",
+          tool_calls: [{ id: "tc-1", name: "run_command", args: { CommandLine: "npm test" } }],
+        }),
+      ],
+    },
+    baseOpts
+  );
+  assert.equal(plannerWithTools.status, "running");
+  assert.equal(plannerWithTools.canStop, true);
+  assert.equal(plannerWithTools._logTerminalDone, undefined);
+
+  // 3. Tool step in RUNNING/PENDING keeps status running + canStop=true even on PLANNER_RESPONSE DONE
+  const runningToolStep = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Wait" })],
+      tailLines: [
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "Running",
+          tool_calls: [{ id: "tc-pending", name: "read_file", status: "RUNNING" }],
+        }),
+      ],
+    },
+    baseOpts
+  );
+  assert.equal(runningToolStep.status, "running");
+  assert.equal(runningToolStep.canStop, true);
+
+  // 4. Terminal PLANNER_RESPONSE without tool_calls and status DONE -> ready + canStop=false
+  const terminalPlanner = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Done?" })],
+      tailLines: [
+        JSON.stringify({
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "All finished.",
+          tool_calls: [],
+        }),
+      ],
+    },
+    baseOpts
+  );
+  assert.equal(terminalPlanner.status, "ready");
+  assert.equal(terminalPlanner.canStop, false);
+  assert.equal(terminalPlanner._logTerminalDone, true);
+
+  // 5. TASK_COMPLETE -> ready + canStop=false
+  const taskComplete = parseAntigravityEntries(
+    {
+      headLines: [JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Complete?" })],
+      tailLines: [JSON.stringify({ type: "TASK_COMPLETE", status: "DONE", content: "Finished" })],
+    },
+    baseOpts
+  );
+  assert.equal(taskComplete.status, "ready");
+  assert.equal(taskComplete.canStop, false);
+  assert.equal(taskComplete._logTerminalDone, true);
+});
+
+test("resolveSessionTaskCalibration ignores stale _logTerminalDone until disk mtime advances past baselineMtimeMs", () => {
+  const nowMs = Date.now();
+  const reconcileCalls = [];
+  const scheduleReconcile = (task, opts) => reconcileCalls.push({ taskId: task.taskId, opts });
+  const mockHub = { acpManager: null };
+  const probe = { engine: "antigravity", available: true, desktopRunning: true };
+
+  // Newly dispatched task at baselineMtimeMs=10_000 while existing still has previous turn _logTerminalDone=true
+  const authTask = {
+    taskId: "t-follow-1",
+    engine: "antigravity",
+    sessionId: "ag-1",
+    status: "working",
+    createdAt: new Date(nowMs - 500).toISOString(),
+    lastUpdatedAt: new Date(nowMs - 500).toISOString(),
+    dispatchedAtMs: nowMs - 500,
+    baselineMtimeMs: 10_000,
+    remoteStopSupported: true,
+  };
+
+  const staleCalibration = resolveSessionTaskCalibration(
+    mockHub,
+    scheduleReconcile,
+    [authTask],
+    probe,
+    { status: "ready", _logTerminalDone: true, sourceMtimeMs: 10_000, canStop: false },
+    nowMs
+  );
+  assert.equal(staleCalibration.effStatus, "running");
+  assert.equal(staleCalibration.canStop, true);
+  assert.equal(reconcileCalls.some((c) => c.opts?.markDone), false);
+
+  // Once disk log advances strictly past baselineMtimeMs with _logTerminalDone and ready -> completedOnDisk
+  const doneCalibration = resolveSessionTaskCalibration(
+    mockHub,
+    scheduleReconcile,
+    [authTask],
+    probe,
+    { status: "ready", _logTerminalDone: true, sourceMtimeMs: 11_500, canStop: false, preview: "Done!" },
+    nowMs
+  );
+  assert.equal(doneCalibration.effStatus, "ready");
+  assert.equal(doneCalibration.canStop, false);
+  assert.equal(reconcileCalls.some((c) => c.opts?.markDone === true), true);
 });

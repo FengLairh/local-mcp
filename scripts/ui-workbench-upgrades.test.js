@@ -19,6 +19,7 @@ registerHooks({
 });
 
 import { createAgentHub } from "../src/agents/hub.js";
+import { getEngineModelCatalog, getEngineModelCatalogSync } from "../src/agents/model-catalog.js";
 import { spawnAsyncCli } from "../src/agents/providers/cli-runner.js";
 import { AgentStore } from "../src/agents/store.js";
 import { createAuditLogger } from "../src/core/audit.js";
@@ -642,18 +643,18 @@ test("resolveRunningPhaseInfo infers accurate DSH-style phase labels across tool
   assert.equal(renderTimelineRunningBarMarkup({ status: "ready", timeline: [] }, { UI_COPY: zhCopy }), "");
 });
 
-test("UI contract: independent persistent emergency stop button stays visible when running with draft/attachments", () => {
+test("UI contract: single-slot mutually-exclusive stop/send button switches on draft/attachments", () => {
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
   const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
   const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
 
   assert.equal(
     appSrc.includes("if (isRunning && detail?.canStop && !hasPayload)"),
-    false,
-    "Stop button must no longer be suppressed when composer has draft/attachments"
+    true,
+    "Single-slot stop button must activate when running, stoppable, and composer has no payload"
   );
   assert.match(cssSrc, /\.timeline-running-bar\s*\{/);
-  assert.match(cssSrc, /\.composer-stop-btn\s*\{/);
+  assert.match(cssSrc, /\.composer-send-btn\.is-stop\s*\{/);
   assert.match(cssSrc, /\.composer-mode-hint\s*\{/);
 
   const fnMatch = appSrc.match(
@@ -666,6 +667,7 @@ test("UI contract: independent persistent emergency stop button stays visible wh
     "UI_COPY",
     "ICONS",
     "esc",
+    "hasComposerPayload",
     `${helperCode}; return { resolveComposerPlaceholder, renderQueueBannerMarkup, renderComposerModeHintMarkup, renderComposerStopButtonMarkup, renderComposerSendButtonMarkup, renderComposerActionButtonsMarkup };`
   );
 
@@ -676,22 +678,47 @@ test("UI contract: independent persistent emergency stop button stays visible wh
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  const state = {
+    stopping: false,
+    sending: false,
+    draftBySession: new Map(),
+    attachmentsBySession: new Map(),
+    pastedSnippetsBySession: new Map(),
+    selectedSkillsBySession: new Map(),
+    selectedCapabilitiesBySession: new Map(),
+  };
+  const hasComposerPayload = (sid) => {
+    if (!sid) return false;
+    const draft = String(state.draftBySession.get(sid) || "").trim();
+    const atts = state.attachmentsBySession.get(sid) || [];
+    const snips = state.pastedSnippetsBySession.get(sid) || [];
+    const skills = state.selectedSkillsBySession.get(sid) || [];
+    const caps = state.selectedCapabilitiesBySession.get(sid) || [];
+    return Boolean(draft || atts.length > 0 || snips.length > 0 || skills.length > 0 || caps.length > 0);
+  };
   const h = loadComposerHelpers(
-    { stopping: false, sending: false },
+    state,
     zhCopy,
     { stop: "<svg>stop</svg>", loader: "<svg>load</svg>", arrowUp: "<svg>up</svg>" },
-    esc
+    esc,
+    hasComposerPayload
   );
 
-  // Running Antigravity session with draft in input still renders BOTH emergency stop button and send button
+  // 1. Running session with empty composer shows ONLY red stop button in single slot
   const agDetail = { id: "antigravity:1", engine: "antigravity", status: "running", canStop: true, canReply: true };
-  const agActions = h.renderComposerActionButtonsMarkup(agDetail);
-  assert.match(agActions, /data-action="stop-session"/);
-  assert.match(agActions, /class="btn btn-danger composer-stop-btn"/);
-  assert.match(agActions, /type="submit"[^>]*composer-send-btn/);
+  const agEmptyActions = h.renderComposerActionButtonsMarkup(agDetail);
+  assert.match(agEmptyActions, /data-action="stop-session"/);
+  assert.match(agEmptyActions, /class="btn btn-danger btn-icon composer-send-btn is-stop"/);
+  assert.doesNotMatch(agEmptyActions, /type="submit"/);
   assert.match(h.renderComposerModeHintMarkup(agDetail), /运行中 · 发送将实时追加引导/);
 
-  // Running CLI session (e.g. codex/dsh) renders emergency stop + queue send + queue mode hint + upgraded queue banner
+  // 2. Typing draft switches single slot back to send button
+  state.draftBySession.set("antigravity:1", "Please check this");
+  const agWithDraft = h.renderComposerActionButtonsMarkup(agDetail);
+  assert.match(agWithDraft, /type="submit"[^>]*composer-send-btn/);
+  assert.doesNotMatch(agWithDraft, /data-action="stop-session"/);
+
+  // 3. Running CLI session (e.g. codex/dsh): empty -> red stop; with attachment -> gold queue send
   const codexDetail = {
     id: "codex:1",
     engine: "codex",
@@ -700,17 +727,327 @@ test("UI contract: independent persistent emergency stop button stays visible wh
     canReply: true,
     queuedItems: [{ prompt: "First queued prompt" }, { prompt: "Second queued prompt" }],
   };
-  const codexActions = h.renderComposerActionButtonsMarkup(codexDetail);
-  assert.match(codexActions, /data-action="stop-session"/);
-  assert.match(codexActions, /composer-send-btn is-queue/);
+  const codexEmpty = h.renderComposerActionButtonsMarkup(codexDetail);
+  assert.match(codexEmpty, /data-action="stop-session"/);
+  assert.doesNotMatch(codexEmpty, /type="submit"/);
+
+  state.attachmentsBySession.set("codex:1", [{ localId: "a1", name: "spec.md" }]);
+  const codexWithAtt = h.renderComposerActionButtonsMarkup(codexDetail);
+  assert.match(codexWithAtt, /composer-send-btn is-queue/);
+  assert.doesNotMatch(codexWithAtt, /data-action="stop-session"/);
   assert.match(h.renderComposerModeHintMarkup(codexDetail), /运行中 · 发送将排队等待本轮结束/);
   const queueHtml = h.renderQueueBannerMarkup(codexDetail);
   assert.match(queueHtml, /已排队 · 2/);
   assert.match(queueHtml, /First queued prompt/);
   assert.match(queueHtml, /data-action="clear-queue"/);
 
-  // Ready session hides emergency stop button and mode hint
+  // 4. Ready session hides emergency stop button and mode hint, shows send button
   const readyDetail = { id: "codex:1", engine: "codex", status: "ready", canStop: false, canReply: true };
   assert.equal(h.renderComposerStopButtonMarkup(readyDetail), "");
   assert.equal(h.renderComposerModeHintMarkup(readyDetail), "");
+  assert.match(h.renderComposerActionButtonsMarkup(readyDetail), /type="submit"[^>]*composer-send-btn/);
+});
+
+test("UI contract: ring popover quota mapping and loading/unavailable hints avoid bare dash", () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const fracMatch = appSrc.match(/function resolveQuotaBucketFraction\(b\)[\s\S]*?\r?\n\}\r?\n/);
+  const quotaMatch = appSrc.match(/function resolveEngineQuotaSummary\(engine, detail\)[\s\S]*?function renderComposerRingWrapMarkup/);
+  assert.ok(fracMatch && quotaMatch, "Expected quota summary and ring popover helpers in app.js");
+  const quotaCode = `${fracMatch[0]}\n${quotaMatch[0].replace(/function renderComposerRingWrapMarkup$/, "")}`;
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const state = { quotaData: null, quotaLoading: true, ringPopoverOpen: true };
+  const loadQuotaHelpers = new Function(
+    "state",
+    "UI_COPY",
+    "wbCopy",
+    "esc",
+    "formatTokensCompact",
+    "formatQuotaResetDisplay",
+    "engineLabel",
+    `${quotaCode}; return { resolveQuotaBucketFraction, resolveEngineQuotaSummary, renderRingPopoverMarkup };`
+  );
+  const h = loadQuotaHelpers(
+    state,
+    zhCopy,
+    () => zhCopy.workbench || {},
+    esc,
+    (n) => `${n}`,
+    (r) => (r ? "2h" : ""),
+    (eng) => eng === "antigravity" ? "Antigravity" : eng
+  );
+
+  // 1. Loading before quotaData arrives shows loading text, never bare "-"
+  const agDetail = { id: "antigravity:1", engine: "antigravity", status: "ready" };
+  const loadingPop = h.renderRingPopoverMarkup(agDetail);
+  assert.match(loadingPop, /加载中/);
+  assert.doesNotMatch(loadingPop, /<div class="ring-pop-status">—<\/div>/);
+
+  // 2. Unavailable / empty groups shows concise actionable hint, never bare "-"
+  state.quotaLoading = false;
+  state.quotaData = { engines: [{ engine: "antigravity", quotaStatus: "unavailable", groups: [] }] };
+  const unavailPop = h.renderRingPopoverMarkup(agDetail);
+  assert.match(unavailPop, /暂无可用额度数据/);
+  assert.doesNotMatch(unavailPop, /<div class="ring-pop-status">—<\/div>/);
+
+  // 3. Populated Antigravity groups render group + window + remaining percent + reset display
+  state.quotaData = {
+    engines: [
+      {
+        engine: "antigravity",
+        quotaStatus: "ok",
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remainingPercent: 32.2, resetAt: "2026-12-14T01:22:04Z" },
+              { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remainingPercent: 98.7, resetAt: "2026-12-11T10:21:13Z" },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [{ id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1 }],
+          },
+        ],
+      },
+    ],
+  };
+  const okPop = h.renderRingPopoverMarkup(agDetail);
+  assert.match(okPop, /Gemini Models · weekly/);
+  assert.match(okPop, /32% 剩余/);
+  assert.match(okPop, /Gemini Models · 5h/);
+  assert.match(okPop, /99% 剩余/);
+  assert.match(okPop, /Claude and GPT models · weekly/);
+  assert.match(okPop, /100% 剩余/);
+});
+
+test("Antigravity M535 default model mapping, tier ordering, and dropdown default label display", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-ag-model-test-"));
+  t.after(() => rmSync(tmpRoot, { recursive: true, force: true }));
+  const agDir = path.join(tmpRoot, ".gemini", "antigravity");
+  mkdirSync(agDir, { recursive: true });
+  writeFileSync(path.join(agDir, "antigravity_state.pbtxt"), "last_selected_agent_model: MODEL_PLACEHOLDER_M535\n", "utf8");
+
+  // Cold sync catalog maps M535 -> gemini-4-neon-xhigh (effort xhigh), not empty or low tier
+  const syncCat = getEngineModelCatalogSync({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", hasAgyCli: true, acpSupported: true }],
+  });
+  assert.equal(syncCat.antigravity.defaultModel, "gemini-4-neon-xhigh");
+  assert.equal(syncCat.antigravity.defaultEffort, "xhigh");
+  assert.equal(syncCat.antigravity.models[0]?.label, "Gemini 4 Neon (XHigh)");
+
+  const fakeAgy = path.join(tmpRoot, "agy-fake");
+  const asyncCat = await getEngineModelCatalog({
+    homeDir: tmpRoot,
+    probes: [{ engine: "antigravity", hasAgyCli: true, acpSupported: true }],
+    findAgyBin: () => fakeAgy,
+    execFileFn: async () => ({
+      stdout: [
+        "gemini-4-neon-low\tGemini 4 Neon (Low)",
+        "gemini-4-neon-high\tGemini 4 Neon (High)",
+        "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+      ].join("\n"),
+      stderr: "",
+    }),
+    force: true,
+  });
+  assert.equal(asyncCat.antigravity.defaultModel, "gemini-4-neon-xhigh");
+  assert.equal(asyncCat.antigravity.defaultEffort, "xhigh");
+  assert.deepEqual(
+    asyncCat.antigravity.models.map((m) => m.id),
+    ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-neon-low"]
+  );
+
+  // Frontend dropdown renders "默认模型 · <real model>" and marks default badge on matching option
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const modelMatch = appSrc.match(/function resolveEngineCatalog\([\s\S]*?function getEngineQuickCapabilities/);
+  const comboMatch = appSrc.match(/function renderComboListMarkup\(kind\)[\s\S]*?if \(kind === "create-effort"\)/);
+  assert.ok(modelMatch && comboMatch, "Expected model helpers and combo renderer in app.js");
+  const zhCopy = getUiCopy("zh");
+  const esc = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  const state = {
+    comboQuery: "",
+    modelByEngine: {},
+    effortByEngine: {},
+    modelsByEngine: { antigravity: asyncCat.antigravity },
+    activeDetail: { id: "antigravity:1", engine: "antigravity" },
+    createEngine: "antigravity",
+    createModel: "",
+  };
+  const combinedCode = `
+    ${modelMatch[0].replace(/function getEngineQuickCapabilities$/, "")}
+    ${comboMatch[0].replace(/if \(kind === "create-effort"\)$/, "return ''; }")}
+  `;
+  const loadModelUi = new Function(
+    "state",
+    "UI_COPY",
+    "ICONS",
+    "wbCopy",
+    "esc",
+    "writeJsonStorage",
+    "MODEL_PREFS_KEY",
+    "EFFORT_PREFS_KEY",
+    "getSavedModelPref",
+    "getSavedEffortPref",
+    "getEngineFilterItems",
+    "isAllEnginesSelected",
+    "isAllProjectsSelected",
+    "shortPath",
+    "getCreateProjectOptions",
+    `${combinedCode}; return { prettifyModelId, modelDisplayLabel, resolveComposerModelState, renderComboListMarkup };`
+  );
+  const mUi = loadModelUi(
+    state,
+    zhCopy,
+    { check: "V" },
+    () => zhCopy.workbench || {},
+    esc,
+    () => {},
+    "m",
+    "e",
+    (eng) => state.modelByEngine[eng] || "",
+    (eng) => state.effortByEngine[eng] || "",
+    () => [],
+    () => true,
+    () => true,
+    (p) => p,
+    () => []
+  );
+
+  assert.equal(mUi.prettifyModelId("MODEL_PLACEHOLDER_M535"), "Gemini 4 Neon (XHigh)");
+  const ms = mUi.resolveComposerModelState(state.activeDetail);
+  assert.equal(ms.activeModelLabel, "Gemini 4 Neon (XHigh)");
+  assert.equal(ms.effectiveEffort, "xhigh");
+
+  const comboHtml = mUi.renderComboListMarkup("composer-model");
+  assert.match(comboHtml, /默认模型 · Gemini 4 Neon \(XHigh\)/);
+  assert.match(comboHtml, /<span class="combo-item-badge">默认<\/span>/);
+});
+
+test("POST /api/ui/sessions/send immediately pushes running session_delta to SSE subscriber", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-send-sse-test-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const agSid = "12345678-1111-4222-8333-444444444444";
+  const agLogs = path.join(home, ".gemini", "antigravity", "brain", agSid, ".system_generated", "logs");
+  mkdirSync(agLogs, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(
+    path.join(agLogs, "transcript.jsonl"),
+    [
+      JSON.stringify({ type: "USER_INPUT", source: "USER", status: "DONE", content: "Initial task" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", status: "DONE", content: "Completed initial turn", tool_calls: [] }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  const agProvider = {
+    probe: () => ({ engine: "antigravity", installed: true, available: true, running: true, supportsPush: true, foregroundPush: true }),
+    pushMessage: async () => ({
+      delivered: true,
+      transport: "agentapi",
+      foregroundVisible: true,
+      baseline: { baselineMtimeMs: Date.now() + 1000, dispatchedAtMs: Date.now() },
+    }),
+  };
+
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: { SECRET_KEY: "send-sse-secret", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: repo },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map([["antigravity", agProvider]]),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const sessionKey = `antigravity:${agSid}`;
+  const sseAbort = new AbortController();
+  t.after(() => sseAbort.abort());
+  const sseRes = await fetch(`${origin}/api/ui/stream?sessionId=${encodeURIComponent(sessionKey)}`, {
+    signal: sseAbort.signal,
+  });
+  assert.equal(sseRes.status, 200);
+
+  const events = [];
+  const reader = sseRes.body.getReader();
+  const pump = (async () => {
+    const dec = new TextDecoder();
+    let buf = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.split("\n").find((l) => l.startsWith("data: "));
+          if (line) {
+            try {
+              events.push(JSON.parse(line.slice(6)));
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+  })();
+
+  for (let i = 0; i < 30 && !events.some((e) => e.type === "connected"); i += 1) {
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.ok(events.some((e) => e.type === "connected" && e.sessionId === sessionKey));
+
+  const sendRes = await fetch(`${origin}/api/ui/sessions/send`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: sessionKey, prompt: "Follow-up task" }),
+  });
+  assert.equal(sendRes.status, 200);
+
+  let runningDelta = null;
+  for (let i = 0; i < 20; i += 1) {
+    runningDelta = events.find((e) => e.type === "session_delta" && e.status === "running");
+    if (runningDelta) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(runningDelta, "Expected immediate running session_delta after /api/ui/sessions/send");
+  assert.equal(runningDelta.canStop, true);
+
+  sseAbort.abort();
+  await pump;
 });

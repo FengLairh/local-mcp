@@ -55,7 +55,7 @@ export function buildSessionDeltaEvent(session, reason = "delta") {
 export function createSessionStreamManager({
   sessionCtl,
   pollIntervalMs = 250,
-  idlePollIntervalMs = 2000,
+  idlePollIntervalMs = 900,
 } = {}) {
   const watchers = new Map();
   const resToSession = new Map();
@@ -316,11 +316,32 @@ export function createSessionStreamManager({
     }
   }
 
+  function refreshSession(rawSessionId, { reason = "immediate", forceBypassCache = true } = {}) {
+    if (closed) return;
+    const cleanId = String(rawSessionId || "").trim();
+    if (!cleanId) return;
+    const w = watchers.get(cleanId);
+    if (!w || w.subscribers.size === 0) return;
+    w.lastActivityAt = Date.now();
+    if (w.debounceTimer) {
+      clearTimeout(w.debounceTimer);
+      w.debounceTimer = null;
+    }
+    w.pendingForceBypass = false;
+    w.pendingReason = "";
+    void evaluateWatcher(w, { forceBypassCache: Boolean(forceBypassCache), reason });
+  }
+
   function notifyEvent(ev) {
     if (closed || watchers.size === 0 || !ev) return;
     const evSid = String(ev.sessionId || "").trim();
     const isTaskChunk = ev.type === "task_output_chunk" || ev.type === "acp_update";
+    const isUrgent = Boolean(ev.immediate || ev.type === "session_dispatched" || ev.type === "session_stopped");
     if (evSid && watchers.has(evSid)) {
+      if (isUrgent) {
+        refreshSession(evSid, { reason: ev.type || "event", forceBypassCache: true });
+        return;
+      }
       const w = watchers.get(evSid);
       w.lastActivityAt = Date.now();
       scheduleImmediateCheck(w, { forceBypassCache: true, reason: ev.type || "event" });
@@ -354,6 +375,7 @@ export function createSessionStreamManager({
     subscribe,
     unsubscribe,
     notifyEvent,
+    refreshSession,
     getWatcherCount,
     close,
   };
