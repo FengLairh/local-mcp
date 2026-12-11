@@ -2778,13 +2778,15 @@ html.dark .sh-bool {
 }
 
 .composer-send-btn.is-stop {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #fff;
+  background: var(--card);
+  border-color: var(--border-strong);
+  color: var(--err);
 }
 
 .composer-send-btn.is-stop:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: var(--err-soft);
+  border-color: var(--err);
+  color: var(--err);
 }
 
 .composer-popover,
