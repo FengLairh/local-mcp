@@ -84,8 +84,23 @@ export function spawnAsyncCli({
   let stdoutBuf = "";
   let stderrBuf = "";
   const state = { sessionId: "", finalMessage: "", abortError: "" };
+  let flushedFinalMessage = "";
   let aborted = false;
   let timeoutTimer = null;
+
+  const flushLiveFinalMessage = ({ trimEnd = false } = {}) => {
+    const rawMsg = sanitizeSensitiveText(state.finalMessage || "").trimStart();
+    const nextMsg = trimEnd ? rawMsg.trimEnd() : rawMsg;
+    if (!nextMsg || nextMsg === flushedFinalMessage) return;
+    if (nextMsg.startsWith(flushedFinalMessage)) {
+      const delta = nextMsg.slice(flushedFinalMessage.length);
+      if (delta) store.appendTaskOutput(taskId, delta);
+    } else {
+      const sep = flushedFinalMessage ? "\n\n" : "";
+      store.appendTaskOutput(taskId, `${sep}${nextMsg}`);
+    }
+    flushedFinalMessage = nextMsg;
+  };
 
   const clearTimer = () => {
     if (timeoutTimer) {
@@ -140,6 +155,7 @@ export function spawnAsyncCli({
         store.updateTask(taskId, { sessionId: state.sessionId });
       }
     }
+    flushLiveFinalMessage();
   };
 
   const handleStderr = (text) => {
@@ -191,8 +207,8 @@ export function spawnAsyncCli({
       return;
     }
     if (code === 0) {
+      flushLiveFinalMessage({ trimEnd: true });
       const message = sanitizeSensitiveText(state.finalMessage || "").trim();
-      if (message) store.appendTaskOutput(taskId, message);
       const summary = message.slice(-2000);
       store.updateTask(taskId, {
         status: "completed",

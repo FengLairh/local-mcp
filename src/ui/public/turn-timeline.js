@@ -17,19 +17,21 @@ export function formatCategorySummary(categories, { UI_COPY }) {
 
 /**
  * Determine whether a turn's process_group should currently render expanded.
- * Automatically collapses when transitioning from active (running) to settled.
+ * Stays expanded while running or before final output settles; remembers manual user toggles.
  */
 export function isProcessGroupOpen(gKey, group, userToggledGroups) {
-  const isActive = Boolean(group?.active);
   if (userToggledGroups && userToggledGroups.has(gKey)) {
     const entry = userToggledGroups.get(gKey);
     if (typeof entry === "boolean") return entry;
-    if (entry && typeof entry === "object" && Boolean(entry.forActive) === isActive) {
+    if (entry && typeof entry === "object" && "open" in entry) {
       return Boolean(entry.open);
     }
   }
-  if (isActive) return true;
-  return Boolean(!group?.hasFinalOutput && group?.unrecoveredError);
+  if (group?.active) return true;
+  if (typeof group?.settled === "boolean") {
+    return !group.settled;
+  }
+  return !group?.hasFinalOutput;
 }
 
 export function buildProcessSummaryHtml(group, { UI_COPY, toolVerbLabel }) {
@@ -259,7 +261,7 @@ export function renderCollabNodeMarkup(detailId, step, stepKey, stateCtx) {
     : "";
 
   return `
-    <div class="collab-node-wrap${open ? " is-open" : ""}${statusKey === "running" ? " is-running" : ""}${statusKey === "error" ? " is-error" : ""}">
+    <div class="collab-node-wrap${open ? " is-open" : ""}${statusKey === "running" ? " is-running" : ""}${statusKey === "error" ? " is-error" : ""}" data-step-key="${esc(stepKey)}">
       <div class="collab-node-row">
         <button
           type="button"
@@ -375,7 +377,7 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
 
   if (canOpenFile) {
     return `
-      <div class="tool-row-wrap${open ? " is-open" : ""}">
+      <div class="tool-row-wrap${open ? " is-open" : ""}" data-step-key="${esc(stepKey)}">
         <div class="tool-row${hasDetail ? " is-expandable" : ""}${stateCls}${variantCls}">
           <button
             type="button"
@@ -395,7 +397,7 @@ export function renderToolStepMarkup(detailId, step, stepKey, stateCtx) {
   }
 
   return `
-    <div class="tool-row-wrap${open ? " is-open" : ""}">
+    <div class="tool-row-wrap${open ? " is-open" : ""}" data-step-key="${esc(stepKey)}">
       <button
         type="button"
         class="tool-row${hasDetail ? " is-expandable" : ""}${stateCls}${variantCls}"
@@ -434,7 +436,7 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
   const toggleWord = open ? sessCopy.capsuleCollapse || "Collapse" : sessCopy.capsuleExpand || "Expand";
 
   return `
-    <section class="process-group${open ? " is-open" : ""}${group.active ? " is-active" : ""}${group.unrecoveredError && !group.hasFinalOutput ? " has-error" : ""}" data-turn-seq="${esc(group.seq ?? "")}">
+    <section class="process-group${open ? " is-open" : ""}${group.active ? " is-active" : ""}${group.unrecoveredError && !group.hasFinalOutput ? " has-error" : ""}" data-turn-seq="${esc(group.seq ?? "")}" data-group-key="${esc(gKey)}" data-settled="${group.settled ? "1" : "0"}">
       <button type="button" class="process-header" data-action="toggle-process" data-key="${esc(gKey)}" data-active="${group.active ? "1" : "0"}">
         <div class="process-header-left">
           <span class="process-icon">${group.active ? `<span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span>` : ICONS.layers}</span>
@@ -460,7 +462,7 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
                     const fullThink = detailEntry?.data?.text || st.text || "";
                     const needsThinkFetch = Boolean(st.hasDetail && !st.text && !detailEntry?.data?.text);
                     return `
-                      <div class="thinking-wrap${tOpen ? " is-open" : ""}">
+                      <div class="thinking-wrap${tOpen ? " is-open" : ""}" data-step-key="${esc(stepKey)}">
                         <button type="button" class="thinking-row" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsThinkFetch ? "1" : "0"}">
                           <span class="tool-icon">${ICONS.think}</span>
                           <span class="tool-verb">${esc(sessCopy.thinkingTitle)}</span>
@@ -480,17 +482,23 @@ export function renderProcessGroupMarkup(detailId, group, idx, stateCtx) {
                   if (st.stepKind === "commentary") {
                     const cacheKey = `${detailId}::${stepId}`;
                     const detailEntry = stepId ? stepDetailCache?.get(cacheKey) : null;
+                    const cOpen = expandedStepDetails.has(stepKey);
+                    const hasFullText = Boolean(st.text || detailEntry?.data?.text);
                     const body = detailEntry?.data?.text || st.text || st.preview || "";
-                    const needsMore = Boolean(st.hasDetail && !st.text && !detailEntry?.data?.text);
+                    const needsFetch = Boolean(st.hasDetail && !hasFullText);
+                    const isFolded = Boolean((st.hasDetail || body.length > 520) && !cOpen);
                     return `
-                      <div class="stage-commentary-row">
-                        <div class="stage-commentary-body">${renderMarkdown(body, { copyCodeLabel: sessCopy.copyCode })}</div>
+                      <div class="stage-commentary-row${isFolded ? " is-folded" : ""}" data-step-key="${esc(stepKey)}">
+                        <div class="stage-commentary-wrap${isFolded ? " is-folded" : ""}">
+                          <div class="stage-commentary-body${isFolded ? " is-folded" : ""}">${renderMarkdown(body, { copyCodeLabel: sessCopy.copyCode })}</div>
+                          ${isFolded ? '<div class="stage-commentary-fade" aria-hidden="true"></div>' : ""}
+                        </div>
                         ${
-                          needsMore
-                            ? `<button type="button" class="tool-code-fold-btn" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="1">${
+                          st.hasDetail || body.length > 520
+                            ? `<button type="button" class="tool-code-fold-btn" data-action="toggle-step" data-key="${esc(stepKey)}" data-session-id="${esc(detailId)}" data-step-id="${esc(stepId)}" data-needs-fetch="${needsFetch ? "1" : "0"}">${
                                 detailEntry?.loading
                                   ? esc(sessCopy.loadingDetail || "Loading...")
-                                  : esc(sessCopy.capsuleExpand || "Expand")
+                                  : esc(cOpen ? sessCopy.collapseLines || "Collapse" : sessCopy.capsuleExpand || "Expand")
                               }</button>`
                             : ""
                         }

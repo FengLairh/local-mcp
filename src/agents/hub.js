@@ -212,6 +212,18 @@ export class AgentHub {
     this.audit = audit || (async () => {});
     this.events = new EventEmitter();
     this.events.setMaxListeners(50);
+    this._unsubStoreOutput = this.store.onOutputChunk(({ taskId, chunk }) => {
+      try {
+        const task = this.store.getTask(taskId);
+        const sessionKey = task?.sessionId ? `${task.engine}:${task.sessionId}` : `task:${taskId}`;
+        this.emitChange({
+          type: "task_output_chunk",
+          taskId,
+          sessionId: sessionKey,
+          deltaLen: String(chunk || "").length,
+        });
+      } catch {}
+    });
     this._probeCache = { at: 0, value: null };
     this._sessionIndex = new Map();
     this.quotaWaitMs = quotaWaitMs;

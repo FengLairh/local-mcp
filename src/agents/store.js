@@ -69,7 +69,14 @@ export class AgentStore {
     this.inboxPath = path.join(this.hubDir, "inbox.json");
     this.tasksDir = path.join(this.hubDir, "tasks");
     this.tasksIndexPath = path.join(this.tasksDir, "index.json");
+    this._outputListeners = new Set();
     mkdirSync(this.tasksDir, { recursive: true });
+  }
+
+  onOutputChunk(listener) {
+    if (typeof listener !== "function") return () => {};
+    this._outputListeners.add(listener);
+    return () => this._outputListeners.delete(listener);
   }
 
   _loadRegistry() {
@@ -351,7 +358,15 @@ export class AgentStore {
     if (!chunk) return;
     const dir = this._taskDir(taskId);
     mkdirSync(dir, { recursive: true });
-    appendFileSync(path.join(dir, "output.log"), sanitizeSensitiveText(chunk), "utf8");
+    const sanitized = sanitizeSensitiveText(chunk);
+    appendFileSync(path.join(dir, "output.log"), sanitized, "utf8");
+    if (this._outputListeners.size > 0) {
+      for (const fn of this._outputListeners) {
+        try {
+          fn({ taskId, chunk: sanitized });
+        } catch {}
+      }
+    }
   }
 
   readTaskOutput(taskId, { cursor = null, maxChars = 4000 } = {}) {

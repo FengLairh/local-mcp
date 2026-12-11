@@ -19,6 +19,19 @@ import {
   withSummaryCache,
 } from "./io-cache.js";
 
+export function extractAntigravitySystemUserMessage(e) {
+  if (!e || e.source !== "SYSTEM" || e.type !== "SYSTEM_MESSAGE") return "";
+  const raw = String(e.content || "");
+  if (!raw) return "";
+  const innerMatch = raw.match(/<SYSTEM_MESSAGE>\s*([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/i);
+  const body = innerMatch ? innerMatch[1] : raw;
+  const msgMatch = body.match(/^\[Message\]\s+timestamp=[^\n]*?\bsender=([^\s\n]+)\s+priority=[^\s\n]+\s+content=([\s\S]*)$/m);
+  if (!msgMatch) return "";
+  const sender = String(msgMatch[1] || "").trim().toLowerCase();
+  if (sender !== "system") return "";
+  return String(msgMatch[2] || "").trim();
+}
+
 export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mtimeMs, size = 0, needFull = false, collabCtx = null } = {}) {
   let title = "";
   let inboundCollabHint = null;
@@ -37,9 +50,13 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     try { e = JSON.parse(line); } catch { return; }
     last = e;
     const time = e.created_at || "";
-    if (!title && (e.source === "USER" || e.type === "USER_INPUT" || (e.type === "GENERIC" && e.source === "USER"))) {
-      if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(e.content);
-      title = summarizeTitle(e.content);
+    const isDirectUser = e.source === "USER" || e.source === "USER_EXPLICIT" || e.type === "USER_INPUT";
+    const systemUserContent = isDirectUser ? "" : extractAntigravitySystemUserMessage(e);
+    const userContent = isDirectUser ? String(e.content || "") : systemUserContent;
+    if (!title && (userContent || (e.type === "GENERIC" && e.source === "USER"))) {
+      const titleSource = userContent || e.content || "";
+      if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(titleSource);
+      title = summarizeTitle(titleSource);
     }
     if (e.model) model = String(e.model);
     const inTok = Number(e.input_tokens || 0) + Number(e.cache_read_tokens || 0);
@@ -49,12 +66,18 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
       outputTokens = outTok;
       totalOutputTokens += outTok;
     }
-    const c = stripInjectedXml(e.content || "");
-    if (c) preview = c.replace(/\s+/g, " ").slice(0, 140);
+    if (userContent || e.type === "PLANNER_RESPONSE") {
+      const c = stripInjectedXml(userContent || e.content || "")
+        .replace(/\*\*|__|`/g, "")
+        .replace(/^#+\s*/gm, "");
+      if (c) preview = c.replace(/\s+/g, " ").trim().slice(0, 140);
+    }
 
     if (!needFull) return;
-    if (e.source === "USER" || e.type === "USER_INPUT") {
-      rawItems.push({ kind: "user", text: e.content || "", time });
+    if (isDirectUser || systemUserContent) {
+      if (userContent) {
+        rawItems.push({ kind: "user", text: userContent, time });
+      }
     } else if (e.type === "PLANNER_RESPONSE") {
       if (e.thought || e.thinking) {
         rawItems.push({ kind: "thinking", text: e.thought || e.thinking, time });
@@ -103,9 +126,12 @@ export function parseAntigravityEntries(linesOrStream, { wsInfo, id, logFile, mt
     for (const line of linesOrStream.headLines || []) {
       try {
         const obj = JSON.parse(line);
-        if (!title && (obj.source === "USER" || obj.type === "USER_INPUT" || (obj.type === "GENERIC" && obj.source === "USER"))) {
-          if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(obj.content);
-          title = summarizeTitle(obj.content);
+        const isDirectUser = obj.source === "USER" || obj.source === "USER_EXPLICIT" || obj.type === "USER_INPUT";
+        const sysUser = isDirectUser ? "" : extractAntigravitySystemUserMessage(obj);
+        if (!title && (isDirectUser || sysUser || (obj.type === "GENERIC" && obj.source === "USER"))) {
+          const srcTxt = sysUser || obj.content || "";
+          if (!inboundCollabHint) inboundCollabHint = parseInboundCollabHeader(srcTxt);
+          title = summarizeTitle(srcTxt);
           if (title) break;
         }
       } catch {}

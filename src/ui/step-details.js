@@ -60,6 +60,13 @@ export function stripTimelineStepPayloads(timeline) {
         const fullText = String(step.text || "");
         const payloadBytes = Buffer.byteLength(fullText, "utf8");
         const isLarge = fullText.length > COMMENTARY_INLINE_LIMIT;
+        let excerpt = fullText.slice(0, 520);
+        if (isLarge) {
+          const lastNl = excerpt.lastIndexOf("\n");
+          if (lastNl > 180) excerpt = excerpt.slice(0, lastNl);
+          const fenceCount = (excerpt.match(/```/g) || []).length;
+          if (fenceCount % 2 === 1) excerpt += "\n```";
+        }
         if (stepId && fullText) {
           detailsByStepId.set(stepId, {
             stepId,
@@ -71,7 +78,7 @@ export function stripTimelineStepPayloads(timeline) {
         return {
           stepKind: "commentary",
           stepId,
-          preview: step.preview || fullText.slice(0, 140),
+          preview: excerpt,
           ...(isLarge ? {} : { text: fullText }),
           hasDetail: Boolean(isLarge),
           payloadBytes,

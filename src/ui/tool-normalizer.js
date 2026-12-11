@@ -33,8 +33,35 @@ function defaultSanitize(s) {
   return String(s || "");
 }
 
+export function cleanToolPathString(rawPath) {
+  let s = String(rawPath || "").trim();
+  if (!s) return "";
+  for (let i = 0; i < 2; i += 1) {
+    if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+      try {
+        const parsed = JSON.parse(s);
+        if (typeof parsed === "string") {
+          s = parsed.trim();
+          continue;
+        }
+      } catch {}
+    }
+    if (
+      (s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
+      (s.startsWith("'") && s.endsWith("'") && s.length >= 2) ||
+      (s.startsWith("`") && s.endsWith("`") && s.length >= 2)
+    ) {
+      s = s.slice(1, -1).trim();
+      continue;
+    }
+    break;
+  }
+  s = s.replace(/^["'`]+|["'`]+$/g, "").trim();
+  return s.replace(/^\\\\\?\\/, "");
+}
+
 function getBaseName(rawPath) {
-  const clean = String(rawPath || "").trim().replace(/^\\\\\?\\/, "").replace(/\\/g, "/").replace(/\/+$/, "");
+  const clean = cleanToolPathString(rawPath).replace(/\\/g, "/").replace(/\/+$/, "");
   if (!clean) return "";
   const idx = clean.lastIndexOf("/");
   return idx >= 0 ? clean.slice(idx + 1) : clean;
@@ -57,7 +84,7 @@ function isImagePath(rawPath) {
 }
 
 export function resolveOpenFilePath(rawPath, cwd = "") {
-  let trimmed = String(rawPath || "").trim().replace(/^\\\\\?\\/, "");
+  let trimmed = cleanToolPathString(rawPath);
   if (!trimmed || /^https?:\/\//i.test(trimmed)) return "";
   if (/^file:\/\//i.test(trimmed)) {
     try {
@@ -379,7 +406,7 @@ export function parseArgsSafe(rawArgs) {
 }
 
 export function formatCompactPath(filePath, cwd = "") {
-  const raw = String(filePath || "").trim().replace(/^\\\\\?\\/, "");
+  const raw = cleanToolPathString(filePath);
   if (!raw) return "";
   const normRaw = raw.replace(/\\/g, "/");
   const normCwd = String(cwd || "")
@@ -1548,7 +1575,7 @@ export function convertDshExtraEvent(obj, { cwd = "", toolMap = null, sanitize =
 }
 
 export function buildPathDisplayLabel(dirPath) {
-  const clean = String(dirPath || "").trim().replace(/^\\\\\?\\/, "");
+  const clean = cleanToolPathString(dirPath);
   if (!clean) return "";
   return path.basename(clean) || clean;
 }

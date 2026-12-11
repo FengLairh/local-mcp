@@ -1,25 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 
 import {
   buildCompressedFileName,
   buildPastedSnippet,
   COMPRESS_THRESHOLD_BYTES,
   computeScaledDimensions,
+  runWithConcurrency,
   shouldCollapsePastedText,
   shouldCompressStaticImage,
+  UPLOAD_CONCURRENCY,
 } from "../src/ui/public/composer-attachments.js";
 import {
   classifyAttachmentKind,
   createAttachmentStore,
+  ensureGitExcludeEntry,
   isSafeInlinePreviewMime,
   MAX_ATTACHMENT_BYTES,
+  resolveGitExcludePath,
   sanitizeAttachmentFileName,
   sanitizeSessionBucket,
+  WORKSPACE_UPLOADS_DIRNAME,
 } from "../src/ui/attachments.js";
 import { createUiRouter } from "../src/ui/api.js";
 
@@ -241,5 +247,202 @@ test("UI router /api/ui/attachments/upload enforces auth, size limit, and inject
     router.close();
     await new Promise((resolve) => server.close(resolve));
     rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("composer-attachments exposes 250KB fast-path threshold and bounded runWithConcurrency", async () => {
+  assert.equal(COMPRESS_THRESHOLD_BYTES, 250 * 1024);
+  assert.equal(UPLOAD_CONCURRENCY, 4);
+  assert.equal(shouldCompressStaticImage({ size: 240 * 1024, type: "image/png", name: "small.png" }), false);
+  assert.equal(shouldCompressStaticImage({ size: 260 * 1024, type: "image/png", name: "big.png" }), true);
+
+  let active = 0;
+  let maxActive = 0;
+  const results = await runWithConcurrency([10, 20, 30, 40, 50, 60], 3, async (val) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((r) => setTimeout(r, 15));
+    active -= 1;
+    return val * 2;
+  });
+  assert.ok(maxActive <= 3 && maxActive >= 2, `Expected concurrency 2..3, got ${maxActive}`);
+  assert.deepEqual(
+    results.map((r) => r.value),
+    [20, 40, 60, 80, 100, 120]
+  );
+});
+
+test("workspace .local-mcp-uploads landing, git exclude idempotency (repo & worktree), streaming write, and cwd ownership validation", async () => {
+  const tmpRoot = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "lmcp-ws-att-")));
+  const repoDir = path.join(tmpRoot, "repo");
+  const wtDir = path.join(tmpRoot, "wt-feature");
+  const outsideDir = path.join(tmpRoot, "outside");
+  const fallbackDir = path.join(tmpRoot, "fallback-att");
+
+  mkdirSync(path.join(repoDir, ".git", "worktrees", "wt-feature"), { recursive: true });
+  mkdirSync(path.join(repoDir, ".git", "info"), { recursive: true });
+  writeFileSync(path.join(repoDir, ".git", "info", "exclude"), "# base\n*.log\n", "utf8");
+  mkdirSync(wtDir, { recursive: true });
+  writeFileSync(
+    path.join(wtDir, ".git"),
+    `gitdir: ${path.join(repoDir, ".git", "worktrees", "wt-feature")}\n`,
+    "utf8"
+  );
+  writeFileSync(path.join(repoDir, ".git", "worktrees", "wt-feature", "commondir"), "../..\n", "utf8");
+  mkdirSync(outsideDir, { recursive: true });
+
+  // Verify git exclude path resolution for repo & worktree
+  assert.equal(await resolveGitExcludePath(repoDir), path.join(repoDir, ".git", "info", "exclude"));
+  assert.equal(await resolveGitExcludePath(wtDir), path.join(repoDir, ".git", "info", "exclude"));
+  assert.equal(await resolveGitExcludePath(outsideDir), "");
+
+  // Verify idempotent concurrent exclude writes
+  await Promise.all([
+    ensureGitExcludeEntry(wtDir),
+    ensureGitExcludeEntry(wtDir),
+    ensureGitExcludeEntry(repoDir),
+  ]);
+  const excludeContent = readFileSync(path.join(repoDir, ".git", "info", "exclude"), "utf8");
+  const matches = excludeContent.match(/\.local-mcp-uploads\//g) || [];
+  assert.equal(matches.length, 1, "Exclude entry must be appended idempotently once");
+
+  // Verify streaming write & size enforcement
+  const store = createAttachmentStore({ attachmentsDir: fallbackDir, maxBytes: 1024 });
+  const streamSaved = await store.saveAttachmentStream({
+    sessionId: "codex:ws-1",
+    workspaceDir: wtDir,
+    name: "diagram.webp",
+    mimeType: "image/webp",
+    stream: Readable.from([Buffer.from("RIFF"), Buffer.from("WEBP")]),
+  });
+  assert.ok(streamSaved.path.startsWith(path.join(wtDir, WORKSPACE_UPLOADS_DIRNAME)));
+  assert.equal(streamSaved.relativePath.startsWith(`${WORKSPACE_UPLOADS_DIRNAME}/`), true);
+  assert.equal(readFileSync(streamSaved.path, "utf8"), "RIFFWEBP");
+
+  await assert.rejects(
+    () =>
+      store.saveAttachmentStream({
+        sessionId: "codex:ws-1",
+        workspaceDir: wtDir,
+        name: "too-big.bin",
+        mimeType: "application/octet-stream",
+        stream: Readable.from([Buffer.alloc(600), Buffer.alloc(600)]),
+      }),
+    (err) => err?.statusCode === 413
+  );
+
+  // Router end-to-end: sessionId resolves cwd -> lands in <cwd>/.local-mcp-uploads, forged cwd outside allowedRoots falls back safely
+  const homeDir = path.join(tmpRoot, "home");
+  mkdirSync(path.join(homeDir, ".codex", "sessions", "2026", "12", "11"), { recursive: true });
+  const sid = "019f2222-3333-7444-8555-666666666666";
+  writeFileSync(
+    path.join(homeDir, ".codex", "sessions", "2026", "12", "11", `rollout-2026-12-11T10-00-00-${sid}.jsonl`),
+    JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: repoDir } }) + "\n",
+    "utf8"
+  );
+
+  const sentPayloads = [];
+  const router = createUiRouter({
+    config: {
+      state: {
+        secretKey: "ws-att-secret",
+        connectionMode: "tunnel",
+        serverName: "test-host",
+        uiLanguage: "zh",
+        allowedRoots: [repoDir, wtDir],
+        allowAgents: true,
+        permissions: { ALLOW_AGENTS: true },
+      },
+      getCapabilities: () => ({ agents: true, writes: true, shell: false }),
+      resolveAllowedPath: async (p) => path.resolve(p),
+    },
+    auth: {
+      isDirectLoopback: () => false,
+      hasValidSecretKey: (req) => req.headers["x-secret-key"] === "ws-att-secret",
+      publicOrigin: () => "http://127.0.0.1:0",
+    },
+    audit: { record: async () => {} },
+    agentHub: {
+      probeEngines: () => [],
+      probeAvailability: async () => [],
+      listSessions: () => [],
+      getSession: () => null,
+      store: { listTasks: () => [], listRegistered: () => [], onOutputChunk: () => () => {} },
+      events: { on: () => {}, off: () => {} },
+      dispatchTask: async (payload) => {
+        sentPayloads.push(payload);
+        return { ok: true, task: { taskId: "t1", engine: "codex", sessionId: sid } };
+      },
+    },
+    homeDir,
+    dbPath: path.join(tmpRoot, "ui.db"),
+    attachmentsDir: fallbackDir,
+  });
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+    const handled = await router.handle(req, res, url);
+    if (!handled) res.writeHead(404).end("Not Found");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    // Session's own cwd wins over forged client cwd
+    const upSession = await fetch(
+      `${baseUrl}/api/ui/attachments/upload?sessionId=${encodeURIComponent(`codex:${sid}`)}&cwd=${encodeURIComponent(outsideDir)}&name=shot.webp&mime=image/webp`,
+      {
+        method: "POST",
+        headers: { "x-secret-key": "ws-att-secret", "Content-Type": "image/webp" },
+        body: Buffer.from("RIFFWS"),
+      }
+    );
+    assert.equal(upSession.status, 200);
+    const upJson = await upSession.json();
+    assert.ok(upJson.attachment.path.startsWith(path.join(repoDir, WORKSPACE_UPLOADS_DIRNAME)));
+    assert.ok(existsSync(upJson.attachment.path));
+
+    // Preview serves workspace attachment with auth
+    const previewUnauth = await fetch(`${baseUrl}${upJson.attachment.previewUrl}`);
+    assert.equal(previewUnauth.status, 401);
+    const previewAuth = await fetch(`${baseUrl}${upJson.attachment.previewUrl}`, {
+      headers: { "x-secret-key": "ws-att-secret" },
+    });
+    assert.equal(previewAuth.status, 200);
+    assert.equal(await previewAuth.text(), "RIFFWS");
+
+    // Outside cwd with unknown session falls back to fallbackDir (never writes to outsideDir)
+    const upFallback = await fetch(
+      `${baseUrl}/api/ui/attachments/upload?sessionId=codex:unknown&cwd=${encodeURIComponent(outsideDir)}&name=note.txt&mime=text/plain`,
+      {
+        method: "POST",
+        headers: { "x-secret-key": "ws-att-secret", "Content-Type": "text/plain" },
+        body: Buffer.from("hello"),
+      }
+    );
+    assert.equal(upFallback.status, 200);
+    const fbJson = await upFallback.json();
+    assert.ok(fbJson.attachment.path.startsWith(fallbackDir));
+    assert.equal(existsSync(path.join(outsideDir, WORKSPACE_UPLOADS_DIRNAME)), false);
+
+    // buildEnhancedPrompt places exact path cleanly without trailing quotes
+    const createRes = await fetch(`${baseUrl}/api/ui/sessions/create`, {
+      method: "POST",
+      headers: { "x-secret-key": "ws-att-secret", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        engine: "codex",
+        cwd: repoDir,
+        prompt: "Read the screenshot",
+        attachments: [{ id: upJson.attachment.id }],
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    assert.equal(sentPayloads.length, 1);
+    const lines = sentPayloads[0].prompt.split(/\r?\n/).map((l) => l.trim());
+    assert.ok(lines.includes(upJson.attachment.path), "Attachment exact path must appear cleanly on its own line");
+  } finally {
+    router.close();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

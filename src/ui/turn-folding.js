@@ -9,15 +9,23 @@ function defaultSanitize(raw) {
   return String(raw || "");
 }
 
+function stripInlineMarkdownForHeadline(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)/gm, "")
+    .trim();
+}
+
 function summarizeThinkingPreview(text, stripXml = defaultStripXml) {
-  const clean = stripXml(text).replace(/\*\*/g, "").trim();
+  const clean = stripInlineMarkdownForHeadline(stripXml(text));
   if (!clean) return "";
   const firstLine = clean.split(/\r?\n/).find((l) => l.trim()) || clean;
   return firstLine.trim().slice(0, 120);
 }
 
 function summarizeCommentaryPreview(text) {
-  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  const clean = stripInlineMarkdownForHeadline(text).replace(/\s+/g, " ").trim();
   if (!clean) return "";
   return clean.length > 140 ? `${clean.slice(0, 137)}...` : clean;
 }
@@ -114,6 +122,7 @@ export function foldTimelineItems(rawItems, opts = {}) {
   for (let tIdx = 0; tIdx < turns.length; tIdx += 1) {
     const turn = turns[tIdx];
     const isLastTurn = tIdx === turns.length - 1;
+    const hasNextUserTurn = !isLastTurn;
     const isTurnActive = Boolean(isLastTurn && (sessionStatus === "running" || sessionStatus === "waiting"));
 
     if (turn.user) {
@@ -214,7 +223,8 @@ export function foldTimelineItems(rawItems, opts = {}) {
           rawSteps.push({
             stepKind: "commentary",
             text: textVal,
-            preview: summarizeCommentaryPreview(textVal),
+            preview: textVal.slice(0, 520),
+            headline: summarizeCommentaryPreview(textVal),
             hasDetail: textVal.length > 220,
             payloadBytes: Buffer.byteLength(textVal, "utf8"),
             time: itemTime,
@@ -282,13 +292,14 @@ export function foldTimelineItems(rawItems, opts = {}) {
         lastStep.stepKind === "tool" || lastStep.stepKind === "collab"
           ? { variant: lastStep.variant || "others", text: lastStep.summary || lastStep.target || "" }
           : lastStep.stepKind === "commentary"
-          ? { variant: "commentary", text: lastStep.preview || "" }
+          ? { variant: "commentary", text: lastStep.headline || summarizeCommentaryPreview(lastStep.text || lastStep.preview || "") }
           : { variant: "thinking", text: lastStep.preview || "" };
 
       const unrecoveredError = opSteps.some((t) => t.status === "error" && !t.recovered);
-      const isLiveGroup = Boolean(isTurnActive && !hasFinalOutput);
+      const isLiveGroup = Boolean(isTurnActive);
+      const settled = Boolean(!isTurnActive && (hasFinalOutput || hasNextUserTurn));
 
-      if (isLiveGroup && lastStep && (lastStep.stepKind === "tool" || lastStep.stepKind === "collab") && !lastStep.outputPreview && lastStep.status === "ok") {
+      if (isLiveGroup && !hasFinalOutput && lastStep && (lastStep.stepKind === "tool" || lastStep.stepKind === "collab") && !lastStep.outputPreview && lastStep.status === "ok") {
         lastStep.status = "running";
       }
 
@@ -304,6 +315,8 @@ export function foldTimelineItems(rawItems, opts = {}) {
         categories,
         durationMs,
         active: isLiveGroup,
+        settled,
+        hasNextUserTurn,
         hasFinalOutput,
         unrecoveredError,
         latestSummary,

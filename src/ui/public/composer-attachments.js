@@ -1,6 +1,7 @@
-export const COMPRESS_THRESHOLD_BYTES = 150 * 1024;
+export const COMPRESS_THRESHOLD_BYTES = 250 * 1024;
 export const COMPRESS_MAX_LONG_EDGE = 1920;
 export const COMPRESS_QUALITY = 0.82;
+export const UPLOAD_CONCURRENCY = 4;
 export const SNIPPET_AUTO_COLLAPSE_CHARS = 3000;
 export const MAX_CLIENT_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
@@ -146,6 +147,60 @@ async function decodeImageElement(file) {
   }
 }
 
+export async function runWithConcurrency(items, concurrency = UPLOAD_CONCURRENCY, worker) {
+  const list = Array.isArray(items) ? items : Array.from(items || []);
+  if (list.length === 0 || typeof worker !== "function") return [];
+  const limit = Math.max(1, Math.min(Number(concurrency) || UPLOAD_CONCURRENCY, list.length));
+  const results = new Array(list.length);
+  let cursor = 0;
+
+  async function runWorker() {
+    while (cursor < list.length) {
+      const index = cursor;
+      cursor += 1;
+      try {
+        results[index] = { status: "fulfilled", value: await worker(list[index], index) };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
+function createRenderSurface(width, height) {
+  if (typeof OffscreenCanvas === "function") {
+    try {
+      const oc = new OffscreenCanvas(width, height);
+      const ctx = oc.getContext("2d", { alpha: true });
+      if (ctx) {
+        return {
+          ctx,
+          encode: (mime, quality) =>
+            typeof oc.convertToBlob === "function"
+              ? oc.convertToBlob({ type: mime, quality }).catch(() => null)
+              : Promise.resolve(null),
+        };
+      }
+    } catch {}
+  }
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      return {
+        ctx,
+        encode: (mime, quality) => canvasToBlob(canvas, mime, quality),
+      };
+    }
+  }
+  return null;
+}
+
 export async function compressImageFileForUpload(
   file,
   {
@@ -154,7 +209,10 @@ export async function compressImageFileForUpload(
   } = {}
 ) {
   const origSize = Number(file?.size || 0);
-  if (!shouldCompressStaticImage(file) || typeof document === "undefined") {
+  if (!shouldCompressStaticImage(file)) {
+    return { file, compressed: false, originalSize: origSize, finalSize: origSize };
+  }
+  if (typeof OffscreenCanvas === "undefined" && typeof document === "undefined") {
     return { file, compressed: false, originalSize: origSize, finalSize: origSize };
   }
   const decoded = await decodeImageElement(file);
@@ -163,18 +221,16 @@ export async function compressImageFileForUpload(
   }
   try {
     const dims = computeScaledDimensions(decoded.width, decoded.height, maxEdge);
-    const canvas = document.createElement("canvas");
-    canvas.width = dims.width;
-    canvas.height = dims.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
+    const surface = createRenderSurface(dims.width, dims.height);
+    if (!surface) {
       return { file, compressed: false, originalSize: origSize, finalSize: origSize };
     }
+    const { ctx } = surface;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     decoded.draw(ctx, dims.width, dims.height);
 
-    let blob = await canvasToBlob(canvas, "image/webp", quality);
+    let blob = await surface.encode("image/webp", quality);
     let outMime = "image/webp";
     if (!blob || blob.type !== "image/webp") {
       ctx.save();
@@ -182,7 +238,7 @@ export async function compressImageFileForUpload(
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, dims.width, dims.height);
       ctx.restore();
-      blob = await canvasToBlob(canvas, "image/jpeg", quality);
+      blob = await surface.encode("image/jpeg", quality);
       outMime = "image/jpeg";
     }
 

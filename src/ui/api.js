@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
-import { open, readdir, stat, writeFile } from "node:fs/promises";
+import { open, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,6 +28,7 @@ import {
   handleWorkspaceMediaRequest,
 } from "./media-preview.js";
 import { renderQrSvg } from "./qr.js";
+import { createSessionStreamManager } from "./session-stream.js";
 import { createSessionController } from "./sessions.js";
 import { createShellManager } from "./shell-manager.js";
 import { createUiStaticAssets } from "./static-assets.js";
@@ -108,27 +109,6 @@ async function readJsonBody(req, maxBytes = 65536) {
   return raw ? JSON.parse(raw) : {};
 }
 
-async function readRawBody(req, maxBytes = MAX_ATTACHMENT_BYTES) {
-  const contentLen = Number(req.headers["content-length"] || 0);
-  if (Number.isFinite(contentLen) && contentLen > maxBytes) {
-    const err = new RangeError("Request payload too large.");
-    err.statusCode = 413;
-    throw err;
-  }
-  const chunks = [];
-  let total = 0;
-  for await (const chunk of req) {
-    total += chunk.length;
-    if (total > maxBytes) {
-      const err = new RangeError("Request payload too large.");
-      err.statusCode = 413;
-      throw err;
-    }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
-
 function clientIp(req) {
   const fwd = String(req.headers["cf-connecting-ip"] || req.headers["x-forwarded-for"] || "").split(",")[0].trim();
   return fwd || String(req.socket?.remoteAddress || "unknown");
@@ -183,10 +163,46 @@ export function createUiRouter({
   const loginFailures = new Map();
   const sseClients = new Map();
   const sessionCtl = createSessionController({ config, agentHub, homeDir, dbPath });
+  const sessionStream = createSessionStreamManager({ sessionCtl });
   const shellMgr = createShellManager({ config });
   const imgCache = createImagePreviewCache({ homeDir, cacheDir: imgCacheDir });
   const staticAssets = createUiStaticAssets({ publicDir, uiDir });
-  const attachmentStore = createAttachmentStore({ homeDir, attachmentsDir });
+  const attachmentStore = createAttachmentStore({
+    homeDir,
+    attachmentsDir,
+    getWorkspaceDirs: () => sessionCtl.getKnownWorkspaces?.() || config.state?.allowedRoots || [],
+  });
+
+  async function resolveUploadWorkspaceDir({ sessionId = "", clientCwd = "" } = {}) {
+    const cleanSessionId = String(sessionId || "").trim();
+    const cleanClientCwd = String(clientCwd || "").trim();
+    let session = null;
+    if (cleanSessionId) {
+      try {
+        session = sessionCtl.resolveSessionTarget?.(cleanSessionId)?.session || null;
+      } catch {
+        session = null;
+      }
+    }
+    const candidate = session?.cwd ? String(session.cwd).trim() : cleanClientCwd;
+    if (!candidate) return "";
+    try {
+      const resolved = await config.resolveAllowedPath(candidate, { mustExist: true, accessMode: "write" });
+      const resolvedReal = await realpath(resolved).catch(() => path.resolve(resolved));
+      const roots = Array.isArray(config.state?.allowedRoots) ? config.state.allowedRoots : [];
+      if (roots.length > 0) {
+        const realRoots = await Promise.all(roots.map((r) => realpath(r).catch(() => path.resolve(r))));
+        if (!realRoots.some((r) => isPathInside(r, resolvedReal))) {
+          return "";
+        }
+      }
+      const st = await stat(resolvedReal).catch(() => null);
+      if (!st || !st.isDirectory()) return "";
+      return resolvedReal;
+    } catch {
+      return "";
+    }
+  }
   let lastSeenSecretKey = String(config.state.secretKey || "");
 
   function syncSecretRotationState() {
@@ -205,6 +221,7 @@ export function createUiRouter({
     for (const [clientRes, meta] of sseClients.entries()) {
       if (meta.secretKey !== activeSecret) {
         sseClients.delete(clientRes);
+        sessionStream.unsubscribe(clientRes);
         try {
           clientRes.write(`data: ${JSON.stringify({ type: "auth_revoked", time: new Date().toISOString() })}\n\n`);
         } catch {}
@@ -272,11 +289,21 @@ export function createUiRouter({
     if (sseClients.size === 0) return;
     const data = `data: ${JSON.stringify(event)}\n\n`;
     for (const [res] of sseClients) {
-      try { res.write(data); } catch { sseClients.delete(res); }
+      try {
+        res.write(data);
+      } catch {
+        sseClients.delete(res);
+        sessionStream.unsubscribe(res);
+      }
     }
   }
 
-  sessionCtl.events.on("change", (ev) => broadcastSse(ev));
+  sessionCtl.events.on("change", (ev) => {
+    if (ev?.type !== "task_output_chunk" && ev?.type !== "acp_update") {
+      broadcastSse(ev);
+    }
+    sessionStream.notifyEvent(ev);
+  });
   shellMgr.events.on("change", (ev) => broadcastSse(ev));
 
   function listEnabledSkills() {
@@ -363,11 +390,15 @@ export function createUiRouter({
     }
     if (cleanAttachments.length > 0) {
       const attLines = cleanAttachments.map((a) => {
+        const cleanPath = String(a.path || "").trim().replace(/^["'`]+|["'`]+$/g, "");
         const kb = a.size ? `${Math.max(0.1, a.size / 1024).toFixed(1)} KB` : "";
         const meta = [a.mimeType || a.kind, kb].filter(Boolean).join(", ");
-        return `- ${a.name}${meta ? ` (${meta})` : ""}: ${a.path}`;
+        const rel = a.relativePath ? ` [${a.relativePath}]` : "";
+        return `- ${a.name}${meta ? ` (${meta})` : ""}${rel}\n  ${cleanPath}`;
       });
-      parts.push(`[ATTACHED FILES]\nInspect or read the following attached files/images saved in the local attachment directory:\n${attLines.join("\n")}`);
+      parts.push(
+        `[ATTACHED FILES]\nInspect or read the following attached files/images using read_file at their exact paths:\n${attLines.join("\n")}`
+      );
     }
     if (cleanSnippets.length > 0) {
       for (const sn of cleanSnippets) {
@@ -410,6 +441,7 @@ export function createUiRouter({
     ["/ui/syntax-highlight.js", "syntax-highlight.js"],
     ["/ui/turn-timeline.js", "turn-timeline.js"],
     ["/ui/composer-attachments.js", "composer-attachments.js"],
+    ["/ui/toast-queue.js", "toast-queue.js"],
     ["/ui/copy.js", "copy.js"],
     ["/ui/manifest.json", "manifest.json"],
     ["/ui/icon.svg", "icon.svg"],
@@ -685,6 +717,14 @@ export function createUiRouter({
         }
         const ctype = String(req.headers["content-type"] || "").toLowerCase();
         let sessionId = String(url.searchParams.get("sessionId") || req.headers["x-session-id"] || "").trim();
+        let clientCwd = String(url.searchParams.get("cwd") || "").trim();
+        if (!clientCwd && req.headers["x-workspace-cwd"]) {
+          try {
+            clientCwd = decodeURIComponent(String(req.headers["x-workspace-cwd"])).trim();
+          } catch {
+            clientCwd = String(req.headers["x-workspace-cwd"]).trim();
+          }
+        }
         let fileName = String(url.searchParams.get("name") || "").trim();
         if (!fileName && req.headers["x-attachment-name"]) {
           try {
@@ -694,10 +734,11 @@ export function createUiRouter({
           }
         }
         let mimeType = String(url.searchParams.get("mime") || ctype || "application/octet-stream").split(";")[0].trim();
-        let buffer = null;
+        let saved;
         if (ctype.includes("application/json")) {
           const body = await readJsonBody(req, Math.ceil(MAX_ATTACHMENT_BYTES * 1.4) + 8192);
           sessionId = String(body.sessionId || sessionId || "").trim();
+          clientCwd = String(body.cwd || clientCwd || "").trim();
           fileName = String(body.name || fileName || "").trim();
           mimeType = String(body.mimeType || mimeType || "application/octet-stream").trim();
           const b64 = String(body.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
@@ -705,26 +746,40 @@ export function createUiRouter({
             sendJson(res, 400, { ok: false, error: "Missing attachment content" }, SECURITY_HEADERS);
             return true;
           }
-          buffer = Buffer.from(b64, "base64");
+          const workspaceDir = await resolveUploadWorkspaceDir({ sessionId, clientCwd });
+          saved = await attachmentStore.saveAttachment({
+            sessionId,
+            workspaceDir,
+            name: fileName,
+            mimeType,
+            buffer: Buffer.from(b64, "base64"),
+          });
         } else {
-          buffer = await readRawBody(req, MAX_ATTACHMENT_BYTES);
+          const workspaceDir = await resolveUploadWorkspaceDir({ sessionId, clientCwd });
+          const contentLength = Number(req.headers["content-length"] || 0);
+          saved = await attachmentStore.saveAttachmentStream({
+            sessionId,
+            workspaceDir,
+            name: fileName,
+            mimeType,
+            stream: req,
+            contentLength,
+          });
         }
-        const saved = await attachmentStore.saveAttachment({
-          sessionId,
-          name: fileName,
-          mimeType,
-          buffer,
-        });
         await audit.record({
           tool: "ui_attachment_upload",
           name: saved.name,
           size: saved.size,
+          workspaceDir: saved.workspaceDir || undefined,
           ok: true,
           authKind: "ui-session",
         });
         sendJson(res, 200, { ok: true, attachment: saved }, SECURITY_HEADERS);
       } catch (err) {
         const status = err?.statusCode === 413 || err instanceof RangeError ? 413 : err?.statusCode === 403 ? 403 : 400;
+        if (status === 413) {
+          try { req.resume(); } catch {}
+        }
         sendJson(res, status, { ok: false, error: err?.message || "Attachment upload failed" }, SECURITY_HEADERS);
       }
       return true;
@@ -1244,6 +1299,8 @@ export function createUiRouter({
     }
 
     if (req.method === "GET" && pathname === "/api/ui/stream") {
+      const subscribedSessionId = String(url.searchParams.get("sessionId") || "").trim();
+      const sinceVersion = String(url.searchParams.get("version") || "").trim();
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         "Content-Type": "text/event-stream",
@@ -1252,6 +1309,7 @@ export function createUiRouter({
       res.write(
         `data: ${JSON.stringify({
           type: "connected",
+          sessionId: subscribedSessionId || undefined,
           uiVersion: staticAssets.getVersion(),
           time: new Date().toISOString(),
         })}\n\n`
@@ -1259,8 +1317,15 @@ export function createUiRouter({
       sseClients.set(res, {
         secretKey: String(config.state.secretKey || ""),
         connectionMode: config.state.connectionMode,
+        sessionId: subscribedSessionId,
       });
-      req.on("close", () => sseClients.delete(res));
+      if (subscribedSessionId) {
+        sessionStream.subscribe(res, subscribedSessionId, { sinceVersion });
+      }
+      req.on("close", () => {
+        sseClients.delete(res);
+        sessionStream.unsubscribe(res);
+      });
       return true;
     }
 
@@ -1270,6 +1335,7 @@ export function createUiRouter({
 
   function close() {
     clearInterval(pulseTimer);
+    sessionStream.close();
     shellMgr.closeAll();
     sessionCtl.close();
     for (const [res] of sseClients) {

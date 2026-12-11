@@ -3,7 +3,9 @@ import {
   compressImageFileForUpload,
   extractClipboardFiles,
   MAX_CLIENT_ATTACHMENT_BYTES,
+  runWithConcurrency,
   shouldCollapsePastedText,
+  UPLOAD_CONCURRENCY,
 } from "/ui/composer-attachments.js";
 import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
@@ -22,6 +24,14 @@ import {
   supportsSourceEditingToggle,
 } from "/ui/preview-routing.js";
 import { highlightCode, resolveLanguageFromPath } from "/ui/syntax-highlight.js";
+import {
+  enqueueToastItem,
+  markToastLeaving,
+  MAX_TOAST_COUNT,
+  removeToastItem,
+  resolveToastDuration,
+  TOAST_EXIT_ANIM_MS,
+} from "/ui/toast-queue.js";
 import {
   renderInboundCollabMarkup,
   renderProcessGroupMarkup as renderProcessGroupTurnMarkup,
@@ -236,6 +246,31 @@ function loadHiddenSessionSet() {
   return new Set(Array.isArray(arr) ? arr.map((x) => String(x || "")).filter(Boolean) : []);
 }
 
+const TOGGLED_GROUPS_STORAGE_KEY = "lmcp_ui_toggled_groups";
+
+function loadUserToggledGroups() {
+  const map = new Map();
+  try {
+    const raw = sessionStorage.getItem(TOGGLED_GROUPS_STORAGE_KEY);
+    if (!raw) return map;
+    const entries = JSON.parse(raw);
+    if (!Array.isArray(entries)) return map;
+    for (const pair of entries.slice(-120)) {
+      if (Array.isArray(pair) && typeof pair[0] === "string" && pair[1] && typeof pair[1] === "object") {
+        map.set(pair[0], { open: Boolean(pair[1].open), updatedAt: Number(pair[1].updatedAt || 0) });
+      }
+    }
+  } catch {}
+  return map;
+}
+
+function saveUserToggledGroups(map) {
+  try {
+    const entries = Array.from(map.entries()).slice(-120);
+    sessionStorage.setItem(TOGGLED_GROUPS_STORAGE_KEY, JSON.stringify(entries));
+  } catch {}
+}
+
 const state = {
   booting: true,
   authenticated: false,
@@ -305,7 +340,7 @@ const state = {
   modelsAutoRefreshed: false,
   activeDetail: null,
   stickyBottom: true,
-  userToggledGroups: new Map(), // gKey -> { open, forActive }
+  userToggledGroups: loadUserToggledGroups(), // gKey -> { open, updatedAt }
   expandedStepDetails: new Set(), // stepKey
   stepDetailCache: new Map(), // `${sessionId}::${stepId}` -> { loading, error, data }
   expandedCodeBlocks: new Set(), // blockKey
@@ -364,6 +399,8 @@ const markdownHtmlCache = new Map();
 const inflightPrefetch = new Set();
 
 let sseSource = null;
+let sseSubscribedSessionId = "";
+let pendingSelectionDeltaDetail = null;
 let loadSeq = 0;
 let detailAbort = null;
 let olderAbort = null;
@@ -858,14 +895,60 @@ function renderLangSegmented() {
   `;
 }
 
-function pushToast(message, isError = false) {
-  const id = `${Date.now()}-${Math.random()}`;
-  state.toasts.push({ id, message, isError });
-  renderToasts();
-  setTimeout(() => {
-    state.toasts = state.toasts.filter((t) => t.id !== id);
+const toastTimers = new Map();
+
+function clearToastTimers(id) {
+  const entry = toastTimers.get(id);
+  if (!entry) return;
+  if (entry.hideTimer) clearTimeout(entry.hideTimer);
+  if (entry.removeTimer) clearTimeout(entry.removeTimer);
+  toastTimers.delete(id);
+}
+
+function dismissToast(id, { immediate = false } = {}) {
+  if (!id) return;
+  clearToastTimers(id);
+  if (immediate) {
+    state.toasts = removeToastItem(state.toasts, id);
     renderToasts();
-  }, 2200);
+    return;
+  }
+  const { queue, changed } = markToastLeaving(state.toasts, id);
+  if (!changed) return;
+  state.toasts = queue;
+  renderToasts();
+  const removeTimer = setTimeout(() => {
+    toastTimers.delete(id);
+    state.toasts = removeToastItem(state.toasts, id);
+    renderToasts();
+  }, TOAST_EXIT_ANIM_MS);
+  toastTimers.set(id, { hideTimer: null, removeTimer });
+}
+
+function pushToast(message, isError = false, opts = {}) {
+  const text = String(message || "").trim();
+  if (!text) return "";
+  const id = `toast_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const maxVisible = Math.max(1, MAX_TOAST_COUNT - (state.uiUpdatePending ? 1 : 0));
+  const durationMs =
+    Number.isFinite(Number(opts?.durationMs)) && Number(opts.durationMs) > 0
+      ? Number(opts.durationMs)
+      : resolveToastDuration(Boolean(isError));
+  const { queue, evictedIds } = enqueueToastItem(
+    state.toasts,
+    { id, message: text, isError: Boolean(isError), leaving: false },
+    maxVisible
+  );
+  for (const oldId of evictedIds) {
+    clearToastTimers(oldId);
+  }
+  state.toasts = queue;
+  renderToasts();
+  const hideTimer = setTimeout(() => {
+    dismissToast(id);
+  }, durationMs);
+  toastTimers.set(id, { hideTimer, removeTimer: null });
+  return id;
 }
 
 async function copyPlainText(text) {
@@ -1851,6 +1934,9 @@ async function selectSessionById(id) {
   state.tabletDrawerOpen = false;
   state.openCombo = "";
   state.mobileDetailOpen = true;
+  if (state.authenticated && sseSubscribedSessionId !== id) {
+    startSse();
+  }
 
   const cached = getDetailCache(id);
   if (cached?.session) {
@@ -2016,8 +2102,41 @@ async function handleComposerFiles(fileList, sid) {
   const batch = files.slice(0, slots);
   if (batch.length === 0) return;
 
-  for (const rawFile of batch) {
-    const localId = `loc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const sessionCwd = state.activeDetail?.id === sid ? String(state.activeDetail.cwd || "").trim() : "";
+  const jobs = batch.map((rawFile, idx) => {
+    const localId = `loc_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const isImg = String(rawFile.type || "").startsWith("image/");
+    const pendingItem = {
+      localId,
+      id: "",
+      name: rawFile.name || "attachment",
+      mimeType: rawFile.type || "application/octet-stream",
+      size: Number(rawFile.size || 0),
+      kind: isImg ? "image" : "file",
+      localPreviewUrl: "",
+      previewUrl: "",
+      compressed: false,
+      originalSize: Number(rawFile.size || 0),
+      uploading: true,
+    };
+    return { localId, rawFile, pendingItem };
+  });
+
+  state.attachmentsBySession.set(sid, [...existing, ...jobs.map((j) => j.pendingItem)]);
+  patchComposerAttachmentTray();
+  patchComposerSendButton();
+
+  const updateJobItem = (localId, updater) => {
+    const listNow = state.attachmentsBySession.get(sid) || [];
+    const next = listNow
+      .map((item) => (item.localId === localId ? updater(item) : item))
+      .filter(Boolean);
+    state.attachmentsBySession.set(sid, next);
+    patchComposerAttachmentTray();
+    patchComposerSendButton();
+  };
+
+  await runWithConcurrency(jobs, UPLOAD_CONCURRENCY, async ({ localId, rawFile }) => {
     let processed;
     try {
       processed = await compressImageFileForUpload(rawFile);
@@ -2026,16 +2145,19 @@ async function handleComposerFiles(fileList, sid) {
     }
     const uploadFile = processed.file;
     if (uploadFile.size > MAX_CLIENT_ATTACHMENT_BYTES) {
+      updateJobItem(localId, () => null);
       pushToast(wbCopy().uploadTooLarge || "File exceeds 10 MB limit", true);
-      continue;
+      return;
     }
     const isImg = String(uploadFile.type || "").startsWith("image/");
     const localPreviewUrl = isImg ? URL.createObjectURL(uploadFile) : "";
-    const pendingItem = {
-      localId,
-      id: "",
-      name: uploadFile.name || rawFile.name || "attachment",
-      mimeType: uploadFile.type || "application/octet-stream",
+    const nextName = uploadFile.name || rawFile.name || "attachment";
+    const nextMime = uploadFile.type || "application/octet-stream";
+
+    updateJobItem(localId, (item) => ({
+      ...item,
+      name: nextName,
+      mimeType: nextMime,
       size: uploadFile.size,
       kind: isImg ? "image" : "file",
       localPreviewUrl,
@@ -2043,55 +2165,46 @@ async function handleComposerFiles(fileList, sid) {
       compressed: Boolean(processed.compressed),
       originalSize: processed.originalSize || rawFile.size,
       uploading: true,
-    };
-    const cur = [...(state.attachmentsBySession.get(sid) || []), pendingItem];
-    state.attachmentsBySession.set(sid, cur);
-    patchComposerAttachmentTray();
-    patchComposerSendButton();
+    }));
 
     try {
       const qs = new URLSearchParams({
         sessionId: sid,
-        name: pendingItem.name,
-        mime: pendingItem.mimeType,
+        name: nextName,
+        mime: nextMime,
       });
+      if (sessionCwd) qs.set("cwd", sessionCwd);
+      const headers = {
+        "Content-Type": nextMime,
+        "X-Session-Id": sid,
+        "X-Attachment-Name": encodeURIComponent(nextName),
+      };
+      if (sessionCwd) headers["X-Workspace-Cwd"] = encodeURIComponent(sessionCwd);
       const resp = await fetch(`/api/ui/attachments/upload?${qs.toString()}`, {
         method: "POST",
         credentials: "same-origin",
-        headers: {
-          "Content-Type": pendingItem.mimeType,
-          "X-Session-Id": sid,
-          "X-Attachment-Name": encodeURIComponent(pendingItem.name),
-        },
+        headers,
         body: uploadFile,
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || !data?.ok || !data?.attachment?.id) {
         throw new Error(data?.error || wbCopy().uploadFailed || "Attachment upload failed");
       }
-      const listNow = (state.attachmentsBySession.get(sid) || []).map((item) =>
-        item.localId === localId
-          ? {
-              ...item,
-              ...data.attachment,
-              localPreviewUrl,
-              previewUrl: localPreviewUrl || data.attachment.previewUrl,
-              uploading: false,
-            }
-          : item
-      );
-      state.attachmentsBySession.set(sid, listNow);
+      updateJobItem(localId, (item) => ({
+        ...item,
+        ...data.attachment,
+        localPreviewUrl,
+        previewUrl: localPreviewUrl || data.attachment.previewUrl,
+        uploading: false,
+      }));
     } catch (err) {
       if (localPreviewUrl) {
         try { URL.revokeObjectURL(localPreviewUrl); } catch {}
       }
-      const filtered = (state.attachmentsBySession.get(sid) || []).filter((item) => item.localId !== localId);
-      state.attachmentsBySession.set(sid, filtered);
+      updateJobItem(localId, () => null);
       pushToast(err?.message || wbCopy().uploadFailed || "Attachment upload failed", true);
     }
-    patchComposerAttachmentTray();
-    patchComposerSendButton();
-  }
+  });
 }
 
 function deriveRelativeWorkspacePath(absPath, baseCwd) {
@@ -2541,11 +2654,101 @@ function bindVisibilitySyncEngine() {
   });
 }
 
+function buildSseStreamUrl() {
+  const qs = new URLSearchParams();
+  if (state.selectedId) {
+    qs.set("sessionId", state.selectedId);
+    const ver =
+      state.activeDetail?.id === state.selectedId ? String(state.activeDetail.version || "") : "";
+    if (ver) qs.set("version", ver);
+  }
+  const suffix = qs.toString();
+  return suffix ? `/api/ui/stream?${suffix}` : "/api/ui/stream";
+}
+
+function applySessionDelta(delta) {
+  if (!delta || !delta.sessionId || delta.sessionId !== state.selectedId) return;
+  const cur = state.activeDetail;
+  if (!cur || cur.id !== delta.sessionId) {
+    void syncVisibleCockpitState({ reason: "delta_init" });
+    return;
+  }
+
+  const tailItems = Array.isArray(delta.tailItems) ? delta.tailItems : [];
+  const prevTimeline = Array.isArray(cur.timeline) ? cur.timeline : [];
+  let nextTimeline = prevTimeline;
+
+  if (tailItems.length > 0) {
+    const firstTailSeq = Number(tailItems[0]?.seq || 0);
+    const prevLastSeq = Number(prevTimeline[prevTimeline.length - 1]?.seq || 0);
+    if (firstTailSeq > 0 && prevLastSeq > 0 && firstTailSeq > prevLastSeq + 1) {
+      void fetchSessionDetail(delta.sessionId, { silent: true }).then((res) => {
+        if (res && !res.unchanged && !res.aborted && state.selectedId === delta.sessionId) {
+          patchLiveRegions({ timelineChanged: true });
+        }
+      });
+      return;
+    }
+    if (firstTailSeq > 0) {
+      const prefix = prevTimeline.filter((t) => Number(t?.seq || 0) < firstTailSeq);
+      nextTimeline = [...prefix, ...tailItems];
+    } else {
+      nextTimeline = tailItems;
+    }
+  } else if (Number(delta.totalTurns || 0) === 0) {
+    nextTimeline = [];
+  }
+
+  const prevStatus = cur.status;
+  const updated = {
+    ...cur,
+    status: delta.status || cur.status,
+    version: delta.version || cur.version,
+    canReply: delta.canReply !== undefined ? Boolean(delta.canReply) : cur.canReply,
+    canStop: delta.canStop !== undefined ? Boolean(delta.canStop) : cur.canStop,
+    pendingPermission: delta.pendingPermission ?? null,
+    queuedCount: Number(delta.queuedCount ?? cur.queuedCount ?? 0),
+    queuedItems: Array.isArray(delta.queuedItems) ? delta.queuedItems : cur.queuedItems || [],
+    totalTurns: Number(delta.totalTurns ?? nextTimeline.length),
+    oldestSeq: Number(delta.oldestSeq || cur.oldestSeq || nextTimeline[0]?.seq || 0),
+    newestSeq: Number(delta.newestSeq || nextTimeline[nextTimeline.length - 1]?.seq || 0),
+    hasOlder: delta.hasOlder !== undefined ? Boolean(delta.hasOlder) : cur.hasOlder,
+    olderCount: Number(delta.olderCount ?? cur.olderCount ?? 0),
+    timeline: nextTimeline,
+  };
+  state.activeDetail = updated;
+  putDetailCache(delta.sessionId, { session: updated });
+
+  const listIdx = state.sessions.findIndex((s) => s.id === delta.sessionId);
+  if (listIdx >= 0) {
+    const existingListSess = state.sessions[listIdx];
+    if (
+      existingListSess.status !== updated.status ||
+      Number(existingListSess.queuedCount || 0) !== Number(updated.queuedCount || 0)
+    ) {
+      state.sessions[listIdx] = {
+        ...existingListSess,
+        status: updated.status,
+        canStop: updated.canStop,
+        queuedCount: updated.queuedCount,
+        pendingPermission: updated.pendingPermission,
+      };
+      patchSessionListOnly();
+    }
+  }
+
+  patchLiveRegions({ timelineChanged: true, incremental: true });
+  if (prevStatus !== updated.status) {
+    scheduleAdaptiveBackupPoll();
+  }
+}
+
 function startSse() {
   stopSse();
   if (document.hidden) return;
   try {
-    sseSource = new EventSource("/api/ui/stream", { withCredentials: true });
+    sseSubscribedSessionId = state.selectedId || "";
+    sseSource = new EventSource(buildSseStreamUrl(), { withCredentials: true });
     sseSource.onmessage = async (ev) => {
       try {
         if (document.hidden) return;
@@ -2561,6 +2764,10 @@ function startSse() {
           state.authenticated = false;
           stopSse();
           window.location.reload();
+          return;
+        }
+        if (msg.type === "session_delta") {
+          applySessionDelta(msg);
           return;
         }
         if (msg.type === "shell_output" || msg.type === "shell_exit" || msg.type === "shell_state") {
@@ -2585,6 +2792,7 @@ function startSse() {
 function stopSse() {
   clearTimeout(backupPollTimer);
   backupPollTimer = null;
+  sseSubscribedSessionId = "";
   if (sseSource) {
     try { sseSource.close(); } catch {}
     sseSource = null;
@@ -3178,7 +3386,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
           ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
           ${renderSessionCollabBadge(s, { UI_COPY })}
         </span>
-        <span>${esc(formatRelativeTime(s.updatedAt))}</span>
+        <span class="session-time">${esc(formatRelativeTime(s.updatedAt))}</span>
       </div>
     </button>
   `;
@@ -3376,8 +3584,17 @@ function renderSingleTimelineItemMarkup(detailId, item, idx = 0) {
   }
   const rel = formatRelativeTime(item.time);
   const mdHtml = renderTurnMarkdownCached(detailId, item);
+  const mdSig = hashTextFnv1a(mdHtml);
+  const itemsLen = state.activeDetail?.id === detailId ? (state.activeDetail.timeline || []).length : 0;
+  const isStreamingTail = Boolean(
+    state.activeDetail?.id === detailId &&
+      state.activeDetail.status === "running" &&
+      !item.isStageReply &&
+      itemsLen > 0 &&
+      idx === itemsLen - 1
+  );
   return `
-    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}" data-turn-seq="${esc(item.seq ?? "")}">
+    <article class="turn-assistant${item.isStageReply ? " is-stage" : ""}${isStreamingTail ? " is-streaming" : ""}" data-turn-seq="${esc(item.seq ?? "")}" data-md-sig="${esc(mdSig)}">
       ${mdHtml}
       ${
         !item.isStageReply
@@ -4052,7 +4269,7 @@ function renderDetailPaneMarkup() {
   const rightBtnHtml = `
     <button
       type="button"
-      class="btn btn-icon-mobile${state.rightPanelOpen ? " btn-gold" : ""}"
+      class="btn btn-icon-mobile edge-action-btn${state.rightPanelOpen ? " btn-gold" : ""}"
       data-action="toggle-right-panel"
       title="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
       aria-label="${esc(state.rightPanelOpen ? wbCopy().toolsClose || "Close" : wbCopy().toolsBtn || "Workspace")}"
@@ -4931,6 +5148,235 @@ function patchSessionListOnly() {
   }
 }
 
+function hasActiveSelectionInside(el) {
+  if (!el) return false;
+  try {
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+    const range = sel.getRangeAt(0);
+    return el.contains(range.commonAncestorContainer);
+  } catch {
+    return false;
+  }
+}
+
+function htmlToElement(html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = String(html || "").trim();
+  return tpl.content.firstElementChild;
+}
+
+function patchProseChildrenIncremental(curProse, nextProse) {
+  const curKids = Array.from(curProse.children);
+  const nextKids = Array.from(nextProse.children);
+  const minLen = Math.min(curKids.length, nextKids.length);
+  for (let i = 0; i < minLen; i += 1) {
+    if (curKids[i].outerHTML !== nextKids[i].outerHTML) {
+      curKids[i].replaceWith(nextKids[i].cloneNode(true));
+    }
+  }
+  for (let i = minLen; i < nextKids.length; i += 1) {
+    curProse.appendChild(nextKids[i].cloneNode(true));
+  }
+  for (let i = curKids.length - 1; i >= nextKids.length; i -= 1) {
+    curKids[i].remove();
+  }
+}
+
+function patchProcessGroupInPlace(existingEl, detailId, item, idx) {
+  const nextEl = htmlToElement(renderProcessGroupMarkup(detailId, item, idx));
+  if (!nextEl) return;
+  existingEl.className = nextEl.className;
+  existingEl.dataset.settled = nextEl.dataset.settled || "0";
+  existingEl.dataset.groupKey = nextEl.dataset.groupKey || "";
+
+  const curHead = existingEl.querySelector(":scope > .process-header");
+  const nextHead = nextEl.querySelector(":scope > .process-header");
+  if (curHead && nextHead && curHead.outerHTML !== nextHead.outerHTML) {
+    curHead.replaceWith(nextHead);
+  }
+
+  const nextSteps = nextEl.querySelector(":scope > .process-steps");
+  const curSteps = existingEl.querySelector(":scope > .process-steps");
+  if (!nextSteps) {
+    if (curSteps) curSteps.remove();
+    return;
+  }
+  if (!curSteps) {
+    existingEl.appendChild(nextSteps);
+    return;
+  }
+
+  const curByKey = new Map();
+  for (const child of Array.from(curSteps.children)) {
+    const sk = child.dataset?.stepKey || "";
+    if (sk) curByKey.set(sk, child);
+  }
+  const nextChildren = Array.from(nextSteps.children);
+  const keepKeys = new Set(nextChildren.map((c) => c.dataset?.stepKey || "").filter(Boolean));
+  for (const child of Array.from(curSteps.children)) {
+    const sk = child.dataset?.stepKey || "";
+    if (!sk || !keepKeys.has(sk)) {
+      child.remove();
+    }
+  }
+
+  for (let i = 0; i < nextChildren.length; i += 1) {
+    const nextStepEl = nextChildren[i];
+    const sk = nextStepEl.dataset?.stepKey || "";
+    const curStepEl = sk ? curByKey.get(sk) : null;
+    if (!curStepEl) {
+      const refNode = curSteps.children[i] || null;
+      curSteps.insertBefore(nextStepEl, refNode);
+    } else if (curStepEl.outerHTML !== nextStepEl.outerHTML && !hasActiveSelectionInside(curStepEl)) {
+      curStepEl.replaceWith(nextStepEl);
+    }
+  }
+}
+
+function patchTimelineIncremental(timelineEl, detail, { forceTimeline = false } = {}) {
+  const items = Array.isArray(detail?.timeline) ? detail.timeline : [];
+  const inner = timelineEl.querySelector(".timeline-inner");
+  if (
+    forceTimeline ||
+    !inner ||
+    inner.dataset.sessionId !== detail.id ||
+    items.length === 0
+  ) {
+    const prevTop = timelineEl.scrollTop;
+    const wasSticky = state.stickyBottom;
+    timelineEl.innerHTML = renderTimelineMarkup(detail);
+    timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
+    timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
+    if (wasSticky) {
+      timelineEl.scrollTop = timelineEl.scrollHeight;
+    } else {
+      timelineEl.scrollTop = prevTop;
+    }
+    if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
+    updateScrollBottomPill();
+    return;
+  }
+
+  const distBefore = timelineEl.scrollHeight - timelineEl.scrollTop - timelineEl.clientHeight;
+  const shouldFollow = state.stickyBottom || distBefore <= 100;
+
+  patchTimelineHistoryBar();
+  inner.dataset.oldestSeq = String(detail.oldestSeq ?? 1);
+
+  const existingBySeq = new Map();
+  const validSeqs = new Set(items.map((it) => String(it?.seq ?? "")).filter(Boolean));
+  for (const child of Array.from(inner.children)) {
+    if (!child.dataset || child.id === "timeline-history-bar" || child.classList.contains("running-tail")) continue;
+    const seq = child.dataset.turnSeq || "";
+    if (!seq || !validSeqs.has(seq)) {
+      child.remove();
+    } else {
+      existingBySeq.set(seq, child);
+    }
+  }
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx];
+    if (!item) continue;
+    const seqStr = String(item.seq ?? "");
+    const existingEl = seqStr ? existingBySeq.get(seqStr) : null;
+    const runningTail = inner.querySelector(":scope > .running-tail");
+
+    if (!existingEl) {
+      const created = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
+      if (created) {
+        inner.insertBefore(created, runningTail || null);
+      }
+      continue;
+    }
+
+    if (item.kind === "assistant") {
+      if (hasActiveSelectionInside(existingEl)) {
+        pendingSelectionDeltaDetail = detail;
+        continue;
+      }
+      const isStreamingTail = Boolean(
+        detail.status === "running" && !item.isStageReply && idx === items.length - 1
+      );
+      existingEl.classList.toggle("is-streaming", isStreamingTail);
+      existingEl.classList.toggle("is-stage", Boolean(item.isStageReply));
+
+      const nextMdHtml = renderTurnMarkdownCached(detail.id, item);
+      const nextSig = String(hashTextFnv1a(nextMdHtml));
+      if (existingEl.dataset.mdSig !== nextSig) {
+        const scratch = document.createElement("div");
+        scratch.innerHTML = nextMdHtml;
+        const nextProse = scratch.querySelector(".md-prose");
+        const curProse = existingEl.querySelector(".md-prose");
+        if (curProse && nextProse) {
+          patchProseChildrenIncremental(curProse, nextProse);
+        } else {
+          const nextArt = htmlToElement(renderSingleTimelineItemMarkup(detail.id, item, idx));
+          if (nextArt) existingEl.replaceWith(nextArt);
+        }
+        const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
+        if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
+        existingEl.dataset.mdSig = nextSig;
+      }
+    } else if (item.kind === "process_group" || item.kind === "tool_group") {
+      patchProcessGroupInPlace(existingEl, detail.id, item, idx);
+    } else if (item.kind === "user") {
+      const bubble = existingEl.querySelector(".turn-user-bubble");
+      if (bubble && bubble.textContent !== String(item.text || "") && !hasActiveSelectionInside(existingEl)) {
+        bubble.textContent = String(item.text || "");
+        const copyBtn = existingEl.querySelector('.turn-foot [data-action="copy-raw"]');
+        if (copyBtn) copyBtn.dataset.copy = String(item.text || "");
+      }
+    }
+  }
+
+  const curTail = inner.querySelector(":scope > .running-tail");
+  if (detail.status === "running") {
+    if (!curTail) {
+      inner.insertAdjacentHTML(
+        "beforeend",
+        `<div class="running-tail"><span class="status-dot" style="background:var(--gold);box-shadow:0 0 0 3px var(--gold-soft)"></span><span>${esc(UI_COPY.status.running)}...</span></div>`
+      );
+    }
+  } else if (curTail) {
+    curTail.remove();
+  }
+
+  timelineEl.dataset.renderedSig = computeTimelineSignature(detail);
+  timelineEl.dataset.turnsSig = computeTurnsSignature(detail);
+
+  if (shouldFollow) {
+    state.stickyBottom = true;
+    const targetTop = timelineEl.scrollHeight;
+    if (Math.abs(targetTop - timelineEl.scrollTop - timelineEl.clientHeight) > 24 && typeof timelineEl.scrollTo === "function") {
+      timelineEl.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else {
+      timelineEl.scrollTop = targetTop;
+    }
+    if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(targetTop);
+    updateScrollBottomPill();
+  } else {
+    updateScrollBottomPill();
+  }
+}
+
+if (typeof document !== "undefined" && !document.documentElement.dataset.selDeltaBound) {
+  document.documentElement.dataset.selDeltaBound = "1";
+  document.addEventListener("selectionchange", () => {
+    if (!pendingSelectionDeltaDetail) return;
+    const sel = window.getSelection?.();
+    if (!sel || sel.isCollapsed) {
+      const tl = document.getElementById("timeline-region");
+      const detail = state.activeDetail;
+      pendingSelectionDeltaDetail = null;
+      if (tl && detail && tl.querySelector(".timeline-inner")?.dataset.sessionId === detail.id) {
+        patchTimelineIncremental(tl, detail);
+      }
+    }
+  });
+}
+
 function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {}) {
   patchSessionListOnly();
   if (!state.openCombo || state.openCombo === "skills") {
@@ -4962,18 +5408,7 @@ function patchLiveRegions({ timelineChanged = false, forceTimeline = false } = {
         }
       }
     } else if (forceTimeline || timelineChanged || prevRenderedSig !== nextSig) {
-      const prevTop = timelineEl.scrollTop;
-      const wasSticky = state.stickyBottom;
-      timelineEl.innerHTML = renderTimelineMarkup(state.activeDetail);
-      timelineEl.dataset.renderedSig = nextSig;
-      timelineEl.dataset.turnsSig = nextTurnsSig;
-      if (wasSticky) {
-        timelineEl.scrollTop = timelineEl.scrollHeight;
-      } else {
-        timelineEl.scrollTop = prevTop;
-      }
-      if (typeof timelineEl.__setLastTop === "function") timelineEl.__setLastTop(timelineEl.scrollTop);
-      updateScrollBottomPill();
+      patchTimelineIncremental(timelineEl, state.activeDetail, { forceTimeline });
     }
   }
   const permEl = document.getElementById("permission-region");
@@ -5623,11 +6058,15 @@ function renderToasts() {
       : (uCopy.ready || "UI update ready");
     const btnLabel = uCopy.reloadNow || "Refresh now";
     items.push(
-      `<div class="toast-item is-update" role="status" aria-live="polite"><span>${esc(text)}</span><button type="button" class="toast-action-btn" data-action="reload-ui-version">${esc(btnLabel)}</button></div>`
+      `<div class="toast-item is-update" role="status" aria-live="polite"><span class="toast-dot"></span><span class="toast-msg">${esc(text)}</span><button type="button" class="toast-action-btn" data-action="reload-ui-version">${esc(btnLabel)}</button></div>`
     );
   }
-  for (const t of state.toasts) {
-    items.push(`<div class="toast-item${t.isError ? " is-error" : ""}">${esc(t.message)}</div>`);
+  const maxRegular = Math.max(0, MAX_TOAST_COUNT - (state.uiUpdatePending ? 1 : 0));
+  const visibleToasts = state.toasts.slice(-maxRegular);
+  for (const t of visibleToasts) {
+    items.push(
+      `<button type="button" class="toast-item${t.isError ? " is-error" : ""}${t.leaving ? " is-leaving" : ""}" data-action="dismiss-toast" data-toast-id="${esc(t.id)}" role="${t.isError ? "alert" : "status"}" aria-live="${t.isError ? "assertive" : "polite"}"><span class="toast-dot" aria-hidden="true"></span><span class="toast-msg">${esc(t.message)}</span><span class="toast-close" aria-hidden="true">${ICONS.close}</span></button>`
+    );
   }
   stack.innerHTML = items.join("");
 }
@@ -5725,7 +6164,7 @@ function render() {
           ${renderThemeToggleButton({ variant: "topbar" })}
           ${
             state.connectionMode !== "local"
-              ? `<button type="button" class="btn btn-icon-mobile" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
+              ? `<button type="button" class="btn btn-icon-mobile edge-action-btn" data-action="logout" title="${esc(UI_COPY.auth.logout)}" aria-label="${esc(UI_COPY.auth.logout)}">
                   ${ICONS.logout}
                   <span class="btn-label-desktop">${esc(UI_COPY.auth.logout)}</span>
                 </button>`
@@ -6684,6 +7123,12 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  if (action === "dismiss-toast") {
+    const tid = actionEl.dataset.toastId || "";
+    if (tid) dismissToast(tid);
+    return;
+  }
+
   if (action === "reload-ui-version") {
     uiVersionReloading = true;
     window.location.reload();
@@ -6769,8 +7214,9 @@ document.addEventListener("click", async (e) => {
     const currentlyOpen = wrap ? wrap.classList.contains("is-open") : false;
     state.userToggledGroups.set(key, {
       open: !currentlyOpen,
-      forActive: actionEl.dataset.active === "1",
+      updatedAt: Date.now(),
     });
+    saveUserToggledGroups(state.userToggledGroups);
     patchLiveRegions({ forceTimeline: true });
     return;
   }

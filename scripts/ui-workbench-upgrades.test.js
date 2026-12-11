@@ -1,0 +1,383 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { registerHooks } from "node:module";
+import os from "node:os";
+import path from "node:path";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "/ui/markdown.js") {
+      return {
+        shortCircuit: true,
+        url: new URL("../src/ui/public/markdown.js", import.meta.url).href,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+import { createAgentHub } from "../src/agents/hub.js";
+import { spawnAsyncCli } from "../src/agents/providers/cli-runner.js";
+import { AgentStore } from "../src/agents/store.js";
+import { createAuditLogger } from "../src/core/audit.js";
+import { createAuthService } from "../src/core/auth.js";
+import { createRuntimeConfig } from "../src/core/config.js";
+import { createUiRouter } from "../src/ui/api.js";
+import { parseAntigravityEntries } from "../src/ui/sessions/antigravity.js";
+import { summarizeTitle, toPreviewText } from "../src/ui/sessions/io-cache.js";
+import { computeSessionDeltaSignature } from "../src/ui/session-stream.js";
+import { stripTimelineStepPayloads } from "../src/ui/step-details.js";
+import { normalizeToolStep } from "../src/ui/tool-normalizer.js";
+import { foldTimelineItems } from "../src/ui/turn-folding.js";
+import {
+  enqueueToastItem,
+  markToastLeaving,
+  MAX_TOAST_COUNT,
+  removeToastItem,
+  resolveToastDuration,
+} from "../src/ui/public/toast-queue.js";
+
+const { isProcessGroupOpen } = await import("../src/ui/public/turn-timeline.js");
+
+test("turn-folding and isProcessGroupOpen stay open while running or before final reply settles, and preserve manual toggles", () => {
+  const runningItems = [
+    { kind: "user", text: "Check logs", time: "2026-12-11T10:00:00Z" },
+    { kind: "thinking", text: "Checking...", time: "2026-12-11T10:00:01Z" },
+    { kind: "tool", name: "read_file", arguments: { path: "src/server.js" }, output: "ok", time: "2026-12-11T10:00:02Z" },
+    { kind: "assistant", text: "Partial streaming final reply...", isStageReply: false, time: "2026-12-11T10:00:03Z" },
+  ];
+
+  // 1. Running with no final reply -> active & open
+  const runningNoReply = foldTimelineItems(runningItems.slice(0, 3), { sessionStatus: "running" });
+  const pgRunning = runningNoReply[1];
+  assert.equal(pgRunning.active, true);
+  assert.equal(pgRunning.settled, false);
+  assert.equal(isProcessGroupOpen("s1:pg:s2", pgRunning, new Map()), true);
+
+  // 2. Running even after streaming final reply begins -> MUST still stay open!
+  const runningStreaming = foldTimelineItems(runningItems, { sessionStatus: "running" });
+  const pgStreaming = runningStreaming[1];
+  assert.equal(pgStreaming.active, true);
+  assert.equal(pgStreaming.hasFinalOutput, true);
+  assert.equal(pgStreaming.settled, false);
+  assert.equal(isProcessGroupOpen("s1:pg:s2", pgStreaming, new Map()), true);
+
+  // 3. Ready/idle without final reply and no next user turn -> stays open!
+  const readyNoReply = foldTimelineItems(runningItems.slice(0, 3), { sessionStatus: "ready" });
+  assert.equal(readyNoReply[1].settled, false);
+  assert.equal(isProcessGroupOpen("s1:pg:s2", readyNoReply[1], new Map()), true);
+
+  // 4. Settled after final reply landed and not running -> auto-collapses!
+  const settledFinal = foldTimelineItems(runningItems, { sessionStatus: "ready" });
+  const pgSettled = settledFinal[1];
+  assert.equal(pgSettled.active, false);
+  assert.equal(pgSettled.settled, true);
+  assert.equal(isProcessGroupOpen("s1:pg:s2", pgSettled, new Map()), false);
+
+  // 5. Earlier turn without final reply settles once next user turn starts -> auto-collapses!
+  const twoTurns = [
+    ...runningItems.slice(0, 3),
+    { kind: "user", text: "Next question", time: "2026-12-11T10:01:00Z" },
+    { kind: "thinking", text: "Next think", time: "2026-12-11T10:01:01Z" },
+  ];
+  const foldedTwo = foldTimelineItems(twoTurns, { sessionStatus: "running" });
+  assert.equal(foldedTwo[1].settled, true);
+  assert.equal(isProcessGroupOpen("s1:pg:s2", foldedTwo[1], new Map()), false);
+  assert.equal(foldedTwo[3].settled, false);
+  assert.equal(isProcessGroupOpen("s1:pg:s4", foldedTwo[3], new Map()), true);
+
+  // 6. Manual user toggle persists across running -> settled & SSE refreshes
+  const toggles = new Map();
+  toggles.set("s1:pg:s2", { open: false, updatedAt: Date.now() });
+  assert.equal(isProcessGroupOpen("s1:pg:s2", pgRunning, toggles), false);
+  toggles.set("s1:pg:s2", { open: true, updatedAt: Date.now() });
+  assert.equal(isProcessGroupOpen("s1:pg:s2", pgSettled, toggles), true);
+});
+
+test("antigravity parser preserves SYSTEM_MESSAGE sender=system follow-ups, hides Created At tool leaks, and cleans tool path quotes", () => {
+  const lines = [
+    JSON.stringify({
+      step_index: 0,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: "2026-12-11T03:17:54Z",
+      content: "<USER_REQUEST>\n**Check** bol-workbench issue\n</USER_REQUEST>",
+    }),
+    JSON.stringify({
+      step_index: 1,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-11T03:17:55Z",
+      content: "### 1. Investigation\n\n* First point\n* Second point\n" + "Detail line\n".repeat(30),
+      tool_calls: [
+        {
+          id: "tc_read_1",
+          name: "read_file",
+          args: {
+            Path: "\"c:\\\\Users\\\\quietphoenix\\\\Documents\\\\KeywordPoolCard.vue\"",
+            StartLine: 420,
+            EndLine: 514,
+          },
+        },
+      ],
+    }),
+    JSON.stringify({
+      step_index: 2,
+      source: "MODEL",
+      type: "GENERIC",
+      created_at: "2026-12-11T03:18:06Z",
+      content: "Created At: 2026-12-11T11:18:06+08:00\nCompleted At: 2026-12-11T11:18:07+08:00\nShowing lines...",
+    }),
+    JSON.stringify({
+      step_index: 3,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      created_at: "2026-12-11T03:18:20Z",
+      content:
+        "The following is a <SYSTEM_MESSAGE>...\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T03:18:20Z sender=c6ce/task-21 priority=MESSAGE_PRIORITY_HIGH content=Task finished\n</SYSTEM_MESSAGE>",
+    }),
+    JSON.stringify({
+      step_index: 4,
+      source: "SYSTEM",
+      type: "SYSTEM_MESSAGE",
+      created_at: "2026-12-11T03:29:03Z",
+      content:
+        "The following is a <SYSTEM_MESSAGE>...\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T03:29:03Z sender=system priority=MESSAGE_PRIORITY_HIGH content=设置里引入代理选择\n</SYSTEM_MESSAGE>",
+    }),
+    JSON.stringify({
+      step_index: 5,
+      source: "MODEL",
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      created_at: "2026-12-11T03:29:10Z",
+      content: "Done configuring proxy.",
+    }),
+  ];
+
+  const parsed = parseAntigravityEntries(
+    (onLine) => {
+      for (const l of lines) onLine(l);
+      return { mtimeMs: Date.now() - 120_000, size: 1000 };
+    },
+    {
+      id: "c6ce21e0-4891-4892-8499-49d9a39073da",
+      logFile: "/tmp/transcript.jsonl",
+      mtimeMs: Date.now() - 120_000,
+      size: 1000,
+      needFull: true,
+    }
+  );
+
+  assert.ok(!parsed.title.includes("**"), "Title must strip markdown bold asterisks");
+  assert.ok(!parsed.preview.includes("Created At:"), "Preview must not leak GENERIC tool Created At metadata");
+
+  const userMessages = parsed.timeline.filter((item) => item.kind === "user");
+  assert.equal(userMessages.length, 2, "Both initial USER_INPUT and SYSTEM_MESSAGE(sender=system) follow-up must appear");
+  assert.equal(userMessages[1].text, "设置里引入代理选择");
+
+  const pg = parsed.timeline.find((item) => item.kind === "process_group");
+  assert.ok(pg);
+  const readStep = pg.steps.find((s) => s.stepKind === "tool");
+  assert.equal(readStep.target, "KeywordPoolCard.vue:420-514");
+  assert.equal(readStep.openFilePath, "c:\\Users\\quietphoenix\\Documents\\KeywordPoolCard.vue");
+
+  // Stage commentary preview preserves newlines for markdown rendering instead of flattening ### / *
+  const { timeline: slim } = stripTimelineStepPayloads(parsed.timeline);
+  const slimPg = slim.find((item) => item.kind === "process_group");
+  const commentary = slimPg.steps.find((s) => s.stepKind === "commentary");
+  assert.ok(commentary.preview.includes("\n"), "Commentary preview must preserve newlines for real Markdown rendering");
+
+  // Direct tool-normalizer quote stripping check
+  const quotedStep = normalizeToolStep({
+    name: "view_file",
+    arguments: { AbsolutePath: "\"C:\\\\repo\\\\src\\\\SettingsView.vue\"", StartLine: 220, EndLine: 450 },
+  });
+  assert.equal(quotedStep.target, "SettingsView.vue:220-450");
+  assert.equal(quotedStep.openFilePath, "C:\\repo\\src\\SettingsView.vue");
+
+  assert.equal(summarizeTitle("### **Heading** title"), "Heading title");
+  assert.equal(toPreviewText("**Bold** `code` line"), "Bold code line");
+});
+
+test("toast-queue caps at 3 items, evicts oldest, supports leaving/remove, and enforces 2.8s/4.5s durations", () => {
+  assert.equal(MAX_TOAST_COUNT, 3);
+  assert.equal(resolveToastDuration(false), 2800);
+  assert.equal(resolveToastDuration(true), 4500);
+
+  let q = [];
+  let evicted = [];
+  for (let i = 1; i <= 5; i += 1) {
+    const res = enqueueToastItem(q, { id: `t${i}`, message: `msg ${i}`, isError: i === 5, leaving: false });
+    q = res.queue;
+    evicted.push(...res.evictedIds);
+  }
+  assert.deepEqual(
+    q.map((x) => x.id),
+    ["t3", "t4", "t5"]
+  );
+  assert.deepEqual(evicted, ["t1", "t2"]);
+
+  const left = markToastLeaving(q, "t4");
+  assert.equal(left.changed, true);
+  assert.equal(left.queue.find((x) => x.id === "t4").leaving, true);
+  const removed = removeToastItem(left.queue, "t4");
+  assert.deepEqual(
+    removed.map((x) => x.id),
+    ["t3", "t5"]
+  );
+});
+
+test("SSE /api/ui/stream?sessionId=... emits deduplicated session_delta on file append and forwards CLI stdout chunks", async (t) => {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), "lmcp-stream-test-"));
+  const home = path.join(tmpRoot, "home");
+  const repo = path.join(tmpRoot, "repo");
+  const sid = "019f3333-4444-7555-8666-777777777777";
+  const sessionKey = `codex:${sid}`;
+  const codexDir = path.join(home, ".codex", "sessions", "2026", "12", "11");
+  mkdirSync(codexDir, { recursive: true });
+  mkdirSync(repo, { recursive: true });
+  const rolloutPath = path.join(codexDir, `rollout-2026-12-11T10-00-00-${sid}.jsonl`);
+  writeFileSync(
+    rolloutPath,
+    [
+      JSON.stringify({ type: "session_meta", payload: { id: sid, cwd: repo } }),
+      JSON.stringify({
+        type: "response_item",
+        timestamp: "2026-12-11T10:00:00.000Z",
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Stream test" }] },
+      }),
+    ].join("\n") + "\n",
+    "utf8"
+  );
+
+  // Verify cli-runner real-time stdout chunk forwarding to AgentStore
+  const chunkStore = new AgentStore(path.join(tmpRoot, "chunk-store"));
+  const observedChunks = [];
+  chunkStore.onOutputChunk((ev) => observedChunks.push(ev));
+  const task = chunkStore.createTask({ engine: "codex", sessionId: "cli-stream-1", prompt: "hi", cwd: repo });
+  await new Promise((resolve) => {
+    spawnAsyncCli({
+      bin: process.execPath,
+      args: [
+        "-e",
+        "console.log(JSON.stringify({text:'First'})); setTimeout(() => { console.log(JSON.stringify({text:'First Second'})); }, 40);",
+      ],
+      cwd: repo,
+      taskId: task.taskId,
+      store: chunkStore,
+      parseLine: (line, st) => {
+        try {
+          const obj = JSON.parse(line);
+          if (obj.text) st.finalMessage = obj.text;
+        } catch {}
+      },
+      onDone: resolve,
+    });
+  });
+  assert.ok(observedChunks.length >= 2, "Expected real-time intermediate stdout chunks before process close");
+  assert.equal(chunkStore.readTaskOutput(task.taskId).text, "First Second");
+
+  // Verify /api/ui/stream?sessionId=... session_delta & dedup
+  const config = createRuntimeConfig({
+    cwd: repo,
+    env: { SECRET_KEY: "stream-secret-123", CONNECTION_MODE: "local", LOCAL_CONTROL_ROOTS: repo },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: repo,
+    getAllowedRoots: () => [repo],
+    resolveAllowedCwd: async (p) => p || repo,
+    audit: async () => {},
+    providers: new Map(),
+  });
+  const router = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home, dbPath: "" });
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url || "/", "http://127.0.0.1");
+    void router.handle(req, res, u);
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+
+  t.after(async () => {
+    router.close();
+    await hub.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  const sseAbort = new AbortController();
+  t.after(() => sseAbort.abort());
+  const sseRes = await fetch(`${origin}/api/ui/stream?sessionId=${encodeURIComponent(sessionKey)}`, {
+    signal: sseAbort.signal,
+  });
+  assert.equal(sseRes.status, 200);
+
+  const events = [];
+  const reader = sseRes.body.getReader();
+  const pump = (async () => {
+    const dec = new TextDecoder();
+    let buf = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n");
+        buf = parts.pop() || "";
+        for (const block of parts) {
+          const line = block.split("\n").find((l) => l.startsWith("data: "));
+          if (line) {
+            try {
+              events.push(JSON.parse(line.slice(6)));
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+  })();
+
+  // Wait for connected event
+  for (let i = 0; i < 30 && !events.some((e) => e.type === "connected"); i += 1) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.ok(events.some((e) => e.type === "connected" && e.sessionId === sessionKey));
+
+  // Append assistant message to rollout jsonl and expect low-latency session_delta
+  appendFileSync(
+    rolloutPath,
+    JSON.stringify({
+      type: "response_item",
+      timestamp: "2026-12-11T10:00:02.000Z",
+      payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Streaming delta hello" }] },
+    }) + "\n",
+    "utf8"
+  );
+
+  let deltaEv = null;
+  for (let i = 0; i < 40; i += 1) {
+    deltaEv = events.find((e) => e.type === "session_delta" && e.tailItems?.some((it) => /Streaming delta hello/.test(it.text || "")));
+    if (deltaEv) break;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.ok(deltaEv, "Should receive session_delta promptly after JSONL file append");
+
+  // Wait another 400ms with no changes -> verify NO duplicate session_delta is sent
+  const deltaCountBefore = events.filter((e) => e.type === "session_delta").length;
+  await new Promise((r) => setTimeout(r, 450));
+  const deltaCountAfter = events.filter((e) => e.type === "session_delta").length;
+  assert.equal(deltaCountAfter, deltaCountBefore, "Identical state must be deduplicated");
+
+  // Signature helper check
+  const sig1 = computeSessionDeltaSignature({ id: sessionKey, status: "running", version: "1", timeline: deltaEv.tailItems });
+  const sig2 = computeSessionDeltaSignature({ id: sessionKey, status: "running", version: "1", timeline: deltaEv.tailItems });
+  assert.equal(sig1, sig2);
+
+  sseAbort.abort();
+  await pump;
+});

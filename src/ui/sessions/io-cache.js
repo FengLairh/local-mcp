@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url);
 export const ACTIVE_MTIME_WINDOW_MS = 85_000;
 export const MAX_SESSIONS_PER_ENGINE = 500;
 export const DAY_MS = 86_400_000;
-export const TURNS_PARSER_VERSION = 3;
+export const TURNS_PARSER_VERSION = 4;
 
 export function cleanToolOutput(rawOutput) {
   return cleanToolOutputBase(rawOutput, sanitizeSensitiveText);
@@ -163,10 +163,18 @@ export function stripInjectedXml(raw) {
   return sanitizeSensitiveText(text).trim();
 }
 
+export function stripMarkdownSummaryTokens(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*|__|~~|`/g, "")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)/gm, "")
+    .trim();
+}
+
 export function summarizeTitle(text, fallback = "") {
-  const clean = stripInjectedXml(text)
-    .replace(/^\[Task [^\]]+\]\s*/i, "")
-    .replace(/^#+\s*/, "")
+  const clean = stripMarkdownSummaryTokens(
+    stripInjectedXml(text).replace(/^\[Task [^\]]+\]\s*/i, "")
+  )
     .replace(/\s+/g, " ")
     .trim();
   if (!clean) return fallback;
@@ -193,7 +201,10 @@ export function extractContentText(content) {
 }
 
 export function toPreviewText(rawText) {
-  return stripInjectedXml(rawText).replace(/\s+/g, " ").slice(0, 140);
+  return stripMarkdownSummaryTokens(stripInjectedXml(rawText))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
 }
 
 export function foldTimelineItems(rawItems, opts = {}) {

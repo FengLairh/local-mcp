@@ -9,7 +9,7 @@ import { createQuotaService } from "../engine-quota.js";
 import { hydrateDshEntryIfNeeded, paginateSessionsIndex } from "../session-index.js";
 import { createStepDetailStore } from "../step-details.js";
 import { openUiDb } from "../ui-db.js";
-import { attachReplyCapabilities, formatEngineViews, stripInternalSession } from "./controller-helpers.js";
+import { attachReplyCapabilities, formatEngineViews, resolveSourceFingerprint, stripInternalSession } from "./controller-helpers.js";
 import { createDetailLoader } from "./detail-loader.js";
 import { summarizeTitle } from "./io-cache.js";
 import { createSnapshotStore } from "./snapshot-store.js";
@@ -636,6 +636,45 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
     uiDb?.close?.();
   }
 
+  function getKnownWorkspaces() {
+    const out = new Set();
+    for (const r of Array.isArray(config.state?.allowedRoots) ? config.state.allowedRoots : []) {
+      const clean = String(r || "").trim();
+      if (clean) out.add(path.resolve(clean));
+    }
+    try {
+      const snap = snapshotStore.getSnapshot();
+      for (const s of snap.sortedList || []) {
+        const c = String(s?.cwd || "").trim();
+        if (c) out.add(path.resolve(c));
+      }
+    } catch {}
+    return Array.from(out);
+  }
+
+  function getSessionSourceInfo(id) {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return null;
+    const snap = snapshotStore.getSnapshot();
+    const existing = snap.byKey.get(cleanId) || uiDb?.getSession(cleanId) || null;
+    if (!existing) return null;
+    const colonIdx = cleanId.indexOf(":");
+    const engine = existing.engine || (colonIdx > 0 ? cleanId.slice(0, colonIdx) : "");
+    const sid = existing.sessionId || (colonIdx > 0 ? cleanId.slice(colonIdx + 1) : cleanId);
+    const fp = resolveSourceFingerprint(homeDir, engine, sid, existing);
+    return {
+      id: cleanId,
+      engine,
+      sessionId: sid,
+      status: existing.status || "ready",
+      activeTaskId: existing.activeTaskId || "",
+      cwd: existing.cwd || "",
+      sourcePath: fp.sourcePath || "",
+      mtimeMs: fp.mtimeMs || 0,
+      size: fp.size || 0,
+    };
+  }
+
   return {
     events,
     uiDb,
@@ -650,6 +689,9 @@ export function createSessionController({ config, agentHub, homeDir = os.homedir
       return { unchanged: false, session: res.session, engines: formatEngineViews(snap.probes) };
     },
     getSessionStepDetail: detailLoader.getSessionStepDetail,
+    resolveSessionTarget,
+    getKnownWorkspaces,
+    getSessionSourceInfo,
     getQuotaOverview,
     getQuotaCached,
     getModelsCatalog,
