@@ -725,7 +725,7 @@ export function renderPortalPageHtml({
       </div>
 
       <section class="portal-grid" aria-label="Services">
-        <a href="/remote/chat" class="portal-card is-primary" id="js-remote-chat-card">
+        <a href="${htmlEscape(deviceId ? `/remote/chat/${encodeURIComponent(deviceId)}` : "/remote/chat")}" class="portal-card is-primary" id="js-remote-chat-card">
           <div class="card-head hg-hatch">
             <span class="kicker">[ ${htmlEscape(t.remoteChatTag)} ]</span>
             <span class="card-badge" id="js-rc-status">${htmlEscape(t.remoteChatStatus)}</span>

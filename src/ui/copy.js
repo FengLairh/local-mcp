@@ -233,6 +233,18 @@ const ZH_COPY = Object.freeze({
     batchCopiedToast: "已复制 {count} 条会话",
     batchHiddenToast: "已隐藏 {count} 条会话（不改动磁盘记录）",
     batchRestoredToast: "已恢复全部隐藏会话",
+    waitingNewTurn: "正在等待 {engine} 开启新轮次…",
+    waitingUserInput: "正在等待输入或确认…",
+    waitingApproval: "正在等待 {engine} 审批或输入…",
+    taskStarted: "{engine} 任务已启动…",
+    taskRunning: "{engine} 正在执行…",
+    taskCompleted: "{engine} 本轮已完成",
+    taskExited: "{engine} 进程已退出",
+    taskQueued: "已排队发送给 {engine}…",
+    taskDelivered: "已投递至 {engine} 会话",
+    acpSessionActive: "ACP 会话已连接",
+    emptyTimelineHint: "暂无对话记录",
+    activeTasksHint: "（{count} 个活动任务）",
     quotaBtn: "额度",
     quotaTag: "SYS // QUOTA",
     quotaTitle: "全局引擎额度与用量",
@@ -1281,6 +1293,18 @@ const EN_COPY = Object.freeze({
     batchCopiedToast: "Copied {count} sessions",
     batchHiddenToast: "Hid {count} sessions locally (disk files kept)",
     batchRestoredToast: "Restored all hidden sessions",
+    waitingNewTurn: "Waiting for {engine} to start new turn…",
+    waitingUserInput: "Waiting for user input…",
+    waitingApproval: "Waiting for {engine} approval or input…",
+    taskStarted: "{engine} task started…",
+    taskRunning: "{engine} is running…",
+    taskCompleted: "{engine} turn completed",
+    taskExited: "{engine} process exited",
+    taskQueued: "Queued for {engine}…",
+    taskDelivered: "Delivered to {engine} session",
+    acpSessionActive: "ACP session active",
+    emptyTimelineHint: "No messages yet",
+    activeTasksHint: "({count} active tasks)",
     quotaBtn: "Quota",
     quotaTag: "SYS // QUOTA",
     quotaTitle: "Global Engine Quota & Usage",
@@ -2329,6 +2353,18 @@ const JA_COPY = Object.freeze({
     batchCopiedToast: "{count} 件のセッションをコピーしました",
     batchHiddenToast: "{count} 件を画面から非表示にしました（ディスク保持）",
     batchRestoredToast: "非表示セッションをすべて復元しました",
+    waitingNewTurn: "{engine} の新しいターンの開始を待機中…",
+    waitingUserInput: "ユーザー入力または確認を待機中…",
+    waitingApproval: "{engine} の承認または入力を待機中…",
+    taskStarted: "{engine} タスクを開始しました…",
+    taskRunning: "{engine} を実行中…",
+    taskCompleted: "{engine} のターンが完了しました",
+    taskExited: "{engine} プロセスが終了しました",
+    taskQueued: "{engine} へ送信予約済み…",
+    taskDelivered: "{engine} セッションへ送信しました",
+    acpSessionActive: "ACP セッション接続中",
+    emptyTimelineHint: "会話履歴はまだありません",
+    activeTasksHint: "（実行中のタスク {count} 件）",
     quotaBtn: "利用枠",
     quotaTag: "SYS // QUOTA",
     quotaTitle: "エンジン別利用枠と使用量",
@@ -3220,4 +3256,109 @@ export function detectSystemLocale() {
 
 export function resolveRuntimeLocale(pref = "auto", explicitSystemLocale = "") {
   return resolveUiLocale(pref, explicitSystemLocale || detectSystemLocale());
+}
+
+function resolveStatusEngineDisplay(activeCopy, engine, matchedName = "") {
+  const cleanEngine = String(engine || "").trim().toLowerCase();
+  if (cleanEngine && activeCopy?.engines?.[cleanEngine]) {
+    return activeCopy.engines[cleanEngine];
+  }
+  const rawName = String(matchedName || "").trim();
+  if (rawName) {
+    const low = rawName.toLowerCase();
+    if (low === "codebuddy") return activeCopy?.engines?.workbuddy || "CodeBuddy";
+    if (activeCopy?.engines?.[low]) return activeCopy.engines[low];
+    return rawName;
+  }
+  if (cleanEngine) return cleanEngine;
+  return activeCopy?.engines?.antigravity || "Agent";
+}
+
+export function localizeRuntimeStatusText(rawText, { copy = null, locale = "", engine = "", engineLabel = "" } = {}) {
+  const text = String(rawText || "").trim();
+  if (!text) return "";
+  const activeCopy = copy || (locale ? getUiCopy(locale) : UI_COPY);
+  const sess = activeCopy?.session || {};
+  const fmtEngine = (matchedName = "") =>
+    String(engineLabel || "").trim() || resolveStatusEngineDisplay(activeCopy, engine, matchedName);
+
+  const waitTurnMatch = text.match(/^Waiting for (.+?) session to start new turn\.?$/i);
+  if (waitTurnMatch) {
+    return String(sess.waitingNewTurn || "Waiting for {engine} to start new turn…").replace(
+      "{engine}",
+      fmtEngine(waitTurnMatch[1])
+    );
+  }
+  if (/^Waiting for .+ start new turn\.?$/i.test(text)) {
+    return String(sess.waitingNewTurn || "Waiting for {engine} to start new turn…").replace("{engine}", fmtEngine());
+  }
+  if (/^Waiting for (?:user )?input(?:\s+via\s+.+)?\.?$/i.test(text) || /^Agent requested user input\.?$/i.test(text)) {
+    return String(sess.waitingUserInput || "Waiting for user input…");
+  }
+  const approvalMatch = text.match(/^(?:(.+?)\s+)?waiting for approval or user answer\.?$/i);
+  if (approvalMatch) {
+    return String(sess.waitingApproval || "Waiting for {engine} approval or input…").replace(
+      "{engine}",
+      fmtEngine(approvalMatch[1] || "")
+    );
+  }
+  const startedMatch =
+    text.match(/^(.+?)\s+(?:project conversation|foreground conversation|foreground session)\s+started(?:\s*\([^)]*\))?\.?$/i) ||
+    text.match(/^(.+?)\s+(?:agy\s+)?(?:CLI|headless)\s+task started\.?$/i);
+  if (startedMatch) {
+    return String(sess.taskStarted || "{engine} task started…").replace("{engine}", fmtEngine(startedMatch[1]));
+  }
+  const runningMatch = text.match(/^(.+?)\s+(?:agy\s+CLI|conversation)\s+is running\.?$/i);
+  if (runningMatch) {
+    return String(sess.taskRunning || "{engine} is running…").replace("{engine}", fmtEngine(runningMatch[1]));
+  }
+  const completedMatch = text.match(
+    /^(?:(.+?)\s+(?:CLI\s+|foreground\s+)?turn completed|CLI agent completed|Completed by target agent|Completed from session log)\.?$/i
+  );
+  if (completedMatch) {
+    return String(sess.taskCompleted || "{engine} turn completed").replace("{engine}", fmtEngine(completedMatch[1] || ""));
+  }
+  const exitedMatch = text.match(
+    /^(?:(.+?)\s+(?:CLI\s+)?process exited(?: before completion| unexpectedly)?|Background process exited|Task process no longer running after server restart|ACP session no longer active)\.?$/i
+  );
+  if (exitedMatch) {
+    return String(sess.taskExited || "{engine} process exited").replace("{engine}", fmtEngine(exitedMatch[1] || ""));
+  }
+  const queuedMatch = text.match(/^Queued (?:message (?:to|for) (.+?)(?: thread| foreground session)?|in inbox for .+)\.?$/i);
+  if (queuedMatch) {
+    return String(sess.taskQueued || "Queued for {engine}…").replace("{engine}", fmtEngine(queuedMatch[1] || ""));
+  }
+  const deliveredMatch = text.match(/^Delivered to (?:active )?(.+?)(?: server| live)? session(?:\s*\([^)]*\))?\.?$/i);
+  if (deliveredMatch) {
+    return String(sess.taskDelivered || "Delivered to {engine} session").replace(
+      "{engine}",
+      fmtEngine(deliveredMatch[1] || "")
+    );
+  }
+  if (/^ACP session active(?:\s*\([^)]*\))?\.?$/i.test(text)) {
+    return String(sess.acpSessionActive || "ACP session active");
+  }
+  return text;
+}
+
+export function resolveTimelineEmptyHint(detail, { copy = null, locale = "", engineLabel = "", statusLabel = null } = {}) {
+  const activeCopy = copy || (locale ? getUiCopy(locale) : UI_COPY);
+  const sess = activeCopy?.session || {};
+  const eng = String(engineLabel || "").trim() || resolveStatusEngineDisplay(activeCopy, detail?.engine || "");
+  const localizedPreview = localizeRuntimeStatusText(detail?.preview || "", {
+    copy: activeCopy,
+    engine: detail?.engine || "",
+    engineLabel: eng,
+  });
+  if (localizedPreview) return localizedPreview;
+  if (detail?.status === "running") {
+    return String(sess.waitingNewTurn || "Waiting for {engine} to start new turn…").replace("{engine}", eng);
+  }
+  if (detail?.status === "waiting") {
+    return String(sess.waitingUserInput || "Waiting for user input…");
+  }
+  if (typeof statusLabel === "function") {
+    return statusLabel(detail?.status) || String(sess.emptyTimelineHint || "No messages yet");
+  }
+  return activeCopy?.status?.[detail?.status] || String(sess.emptyTimelineHint || "No messages yet");
 }

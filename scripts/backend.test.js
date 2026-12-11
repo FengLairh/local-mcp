@@ -13519,8 +13519,15 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
   const rpcJson = await rpcRes.json();
   assert.equal(rpcJson.result.structuredContent.deviceId, health.deviceId);
 
-  // 4. Unauthenticated browser GET / and /remote/chat/* return 200 auth page (zero redirect) with deviceId
-  for (const routePath of ["/", "/remote/chat", "/remote/chat/antigravity/session/demo-123"]) {
+  // 4. Unauthenticated browser GET / and /remote/chat/* (with and without deviceId) return 200 auth page (zero redirect) with deviceId
+  const encodedDevId = encodeURIComponent(health.deviceId);
+  for (const routePath of [
+    "/",
+    "/remote/chat",
+    `/remote/chat/${encodedDevId}`,
+    "/remote/chat/antigravity/session/demo-123",
+    `/remote/chat/${encodedDevId}/antigravity/session/demo-123`,
+  ]) {
     const res = await fetch(`${origin}${routePath}`, {
       headers: { Accept: "text/html,application/xhtml+xml" },
       redirect: "manual",
@@ -13552,7 +13559,7 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
   const qrRes = await fetch(`${origin}/api/ui/qr`, { headers: { Cookie: cookiePair } });
   assert.equal(qrRes.status, 200);
   const qrJson = await qrRes.json();
-  assert.ok(qrJson.url.includes("/remote/chat#k="));
+  assert.ok(qrJson.url.includes(`/remote/chat/${encodedDevId}#k=`));
 
   const portalRes = await fetch(`${origin}/`, {
     headers: { Accept: "text/html,application/xhtml+xml", Cookie: cookiePair },
@@ -13561,14 +13568,19 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
   assert.equal(portalRes.status, 200);
   assert.equal(portalRes.headers.get("location"), null);
   const portalHtml = await portalRes.text();
-  assert.ok(portalHtml.includes('href="/remote/chat"'));
+  assert.ok(portalHtml.includes(`href="/remote/chat/${encodedDevId}"`));
   assert.ok(portalHtml.includes("Remote Chat"));
   assert.ok(portalHtml.includes(health.deviceId));
   assert.ok(portalHtml.includes("ZENITH"));
   assert.ok(portalHtml.includes("ECLIPSE"));
   assert.ok(portalHtml.includes('id="js-logout-btn"'));
 
-  for (const chatPath of ["/remote/chat", "/remote/chat/antigravity/session/demo-123"]) {
+  for (const chatPath of [
+    "/remote/chat",
+    `/remote/chat/${encodedDevId}`,
+    "/remote/chat/antigravity/session/demo-123",
+    `/remote/chat/${encodedDevId}/antigravity/session/demo-123`,
+  ]) {
     const chatRes = await fetch(`${origin}${chatPath}`, {
       headers: { Accept: "text/html,application/xhtml+xml", Cookie: cookiePair },
       redirect: "manual",
@@ -13582,7 +13594,9 @@ test("root portal (/), /remote/chat zero-redirect routing, and full deviceId pas
 
   // 6. Frontend app.js routes and brand portal link
   const appSrc = await readFile(path.join(root, "src", "ui", "public", "app.js"), "utf8");
-  assert.ok(appSrc.includes('return `/remote/chat/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;'));
+  assert.ok(appSrc.includes("function buildChatBasePath()"));
+  assert.ok(appSrc.includes('return `${base}/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;'));
+  assert.ok(appSrc.includes("canonicalizeChatBaseUrl()"));
   assert.ok(appSrc.includes('class="brand-home-link" href="/"'));
 });
 

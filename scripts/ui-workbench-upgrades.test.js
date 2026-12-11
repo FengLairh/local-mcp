@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { registerHooks } from "node:module";
 import os from "node:os";
@@ -25,6 +25,7 @@ import { createAuditLogger } from "../src/core/audit.js";
 import { createAuthService } from "../src/core/auth.js";
 import { createRuntimeConfig } from "../src/core/config.js";
 import { createUiRouter } from "../src/ui/api.js";
+import { getUiCopy, localizeRuntimeStatusText, resolveTimelineEmptyHint } from "../src/ui/copy.js";
 import { parseAntigravityEntries } from "../src/ui/sessions/antigravity.js";
 import { summarizeTitle, toPreviewText } from "../src/ui/sessions/io-cache.js";
 import { computeSessionDeltaSignature } from "../src/ui/session-stream.js";
@@ -380,4 +381,147 @@ test("SSE /api/ui/stream?sessionId=... emits deduplicated session_delta on file 
 
   sseAbort.abort();
   await pump;
+});
+
+test("trilingual runtime waiting/empty-state localization prevents English leaks in zh/ja UI", () => {
+  for (const loc of ["zh", "en", "ja"]) {
+    const copy = getUiCopy(loc);
+    assert.ok(copy.session.waitingNewTurn.includes("{engine}"));
+    assert.ok(copy.session.waitingUserInput);
+    assert.ok(copy.session.emptyTimelineHint);
+    assert.ok(copy.session.activeTasksHint.includes("{count}"));
+  }
+
+  assert.equal(
+    localizeRuntimeStatusText("Waiting for Antigravity session to start new turn", {
+      locale: "zh",
+      engine: "antigravity",
+    }),
+    "正在等待 Antigravity 开启新轮次…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("Waiting for Antigravity session to start new turn", {
+      locale: "en",
+      engine: "antigravity",
+    }),
+    "Waiting for Antigravity to start new turn…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("Waiting for Antigravity session to start new turn", {
+      locale: "ja",
+      engine: "antigravity",
+    }),
+    "Antigravity の新しいターンの開始を待機中…"
+  );
+
+  assert.equal(
+    localizeRuntimeStatusText("Waiting for user input via ask_question.", { locale: "zh" }),
+    "正在等待输入或确认…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("DSH waiting for approval or user answer", { locale: "zh", engine: "dsh" }),
+    "正在等待 DSH 审批或输入…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("Codex CLI task started", { locale: "zh", engine: "codex" }),
+    "Codex 任务已启动…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("Antigravity agy CLI is running", { locale: "ja", engine: "antigravity" }),
+    "Antigravity を実行中…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("Queued message to Codex thread", { locale: "zh", engine: "codex" }),
+    "已排队发送给 Codex…"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("Delivered to active OpenCode server session", { locale: "zh", engine: "opencode" }),
+    "已投递至 OpenCode 会话"
+  );
+  assert.equal(
+    localizeRuntimeStatusText("ACP session active (protocol v1)", { locale: "zh" }),
+    "ACP 会话已连接"
+  );
+  // Real user/assistant preview text passes through unmodified
+  assert.equal(
+    localizeRuntimeStatusText("Please refactor the topbar layout", { locale: "zh", engine: "codex" }),
+    "Please refactor the topbar layout"
+  );
+
+  assert.equal(
+    resolveTimelineEmptyHint(
+      { engine: "antigravity", status: "running", preview: "Waiting for Antigravity session to start new turn" },
+      { locale: "zh" }
+    ),
+    "正在等待 Antigravity 开启新轮次…"
+  );
+  assert.equal(
+    resolveTimelineEmptyHint({ engine: "codex", status: "running", preview: "" }, { locale: "zh" }),
+    "正在等待 Codex 开启新轮次…"
+  );
+  assert.equal(
+    resolveTimelineEmptyHint({ engine: "dsh", status: "waiting", preview: "" }, { locale: "zh" }),
+    "正在等待输入或确认…"
+  );
+  assert.equal(
+    resolveTimelineEmptyHint({ engine: "codex", status: "ready", preview: "" }, { locale: "zh" }),
+    "已就绪"
+  );
+});
+
+test("frontend Remote Chat URL helpers include deviceId, keep topbar clean, and parse legacy/canonical routes", () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
+  const appSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "app.js"), "utf8");
+  const cssSrc = readFileSync(path.join(repoRoot, "src", "ui", "public", "styles.css"), "utf8");
+
+  assert.equal(appSrc.includes("device-id-badge"), false);
+  assert.equal(appSrc.includes("copy-device-id"), false);
+  assert.equal(cssSrc.includes(".device-id-badge"), false);
+  assert.match(appSrc, /resolveTimelineEmptyHint\(/);
+  assert.match(appSrc, /localizeRuntimeStatusText\(/);
+
+  // Extract pure routing helpers from app.js to execute real parse/build assertions
+  const fnMatch = appSrc.match(/function buildChatBasePath\(\)[\s\S]*?function syncSessionUrl/);
+  assert.ok(fnMatch, "Expected routing helpers in app.js");
+  const helperCode = fnMatch[0].replace(/function syncSessionUrl$/, "");
+  const loadHelpers = new Function(
+    "state",
+    "window",
+    `${helperCode}; return { buildChatBasePath, canonicalizeChatBaseUrl, parseRouteFromPathname, buildSessionUrl };`
+  );
+  const replaced = [];
+  const mockWin = {
+    location: { pathname: "/remote/chat", search: "?foo=1" },
+    history: {
+      state: null,
+      replaceState(st, title, url) {
+        replaced.push({ st, title, url });
+        mockWin.location.pathname = String(url).split("?")[0];
+      },
+    },
+  };
+  const h = loadHelpers({ deviceId: "win_e3a6qc3wfdi3" }, mockWin);
+  assert.equal(h.buildChatBasePath(), "/remote/chat/win_e3a6qc3wfdi3");
+  assert.equal(
+    h.buildSessionUrl({ id: "antigravity:2cc38b4a", engine: "antigravity", sessionId: "2cc38b4a" }),
+    "/remote/chat/win_e3a6qc3wfdi3/antigravity/session/2cc38b4a"
+  );
+  assert.deepEqual(h.parseRouteFromPathname("/remote/chat/win_e3a6qc3wfdi3"), null);
+  assert.deepEqual(h.parseRouteFromPathname("/remote/chat/win_e3a6qc3wfdi3/antigravity/session/2cc38b4a"), {
+    deviceId: "win_e3a6qc3wfdi3",
+    engine: "antigravity",
+    sessionId: "2cc38b4a",
+  });
+  assert.deepEqual(h.parseRouteFromPathname("/remote/chat/antigravity/session/2cc38b4a"), {
+    engine: "antigravity",
+    sessionId: "2cc38b4a",
+  });
+  assert.deepEqual(h.parseRouteFromPathname("/ui/codex/session/abc-1"), {
+    engine: "codex",
+    sessionId: "abc-1",
+  });
+
+  h.canonicalizeChatBaseUrl();
+  assert.equal(replaced.length, 1);
+  assert.equal(replaced[0].url, "/remote/chat/win_e3a6qc3wfdi3?foo=1");
 });

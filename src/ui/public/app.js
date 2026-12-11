@@ -7,7 +7,7 @@ import {
   shouldCollapsePastedText,
   UPLOAD_CONCURRENCY,
 } from "/ui/composer-attachments.js";
-import { getUiCopy, resolveUiLocale } from "/ui/copy.js";
+import { getUiCopy, localizeRuntimeStatusText, resolveTimelineEmptyHint, resolveUiLocale } from "/ui/copy.js";
 import { escHtml as esc, parseFileLink, renderDiffLines, renderMarkdown } from "/ui/markdown.js";
 import {
   disposeWorkspaceMediaState,
@@ -1092,9 +1092,37 @@ function formatTokensCompact(n) {
   return String(num);
 }
 
+function buildChatBasePath() {
+  const devId = String(state.deviceId || "").trim();
+  return devId ? `/remote/chat/${encodeURIComponent(devId)}` : "/remote/chat";
+}
+
+function canonicalizeChatBaseUrl() {
+  const targetBase = buildChatBasePath();
+  if (!state.deviceId || parseRouteFromPathname(window.location.pathname)) return;
+  if (window.location.pathname === targetBase) return;
+  try {
+    const curState = window.history.state;
+    const nextState = curState && typeof curState === "object" ? curState : { lmcpList: true };
+    window.history.replaceState(nextState, "", targetBase + window.location.search);
+  } catch {}
+}
+
 function parseRouteFromPathname(pathname) {
   const clean = String(pathname || "").replace(/\/+$/, "");
-  let m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session\/([^/]+)$/i);
+  let m = clean.match(/^\/remote\/chat\/([^/]+)\/([^/]+)\/session\/([^/]+)$/i);
+  if (m) {
+    try {
+      return {
+        deviceId: decodeURIComponent(m[1]),
+        engine: decodeURIComponent(m[2]).toLowerCase(),
+        sessionId: decodeURIComponent(m[3]),
+      };
+    } catch {
+      return { deviceId: m[1], engine: m[2].toLowerCase(), sessionId: m[3] };
+    }
+  }
+  m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session\/([^/]+)$/i);
   if (!m) {
     m = clean.match(/^\/(?:remote\/chat|ui)\/([^/]+)\/session([^/]+)$/i);
   }
@@ -1110,12 +1138,13 @@ function parseRouteFromPathname(pathname) {
 }
 
 function buildSessionUrl(session) {
-  if (!session?.id) return "/remote/chat";
+  const base = buildChatBasePath();
+  if (!session?.id) return base;
   const engine = String(session.engine || "").trim() || "session";
   let rawId = String(session.sessionId || session.id || "").trim();
   const prefix = `${engine}:`;
   if (rawId.startsWith(prefix)) rawId = rawId.slice(prefix.length);
-  return `/remote/chat/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;
+  return `${base}/${encodeURIComponent(engine)}/session/${encodeURIComponent(rawId)}`;
 }
 
 function syncSessionUrl(session, { replace = false } = {}) {
@@ -1373,6 +1402,7 @@ async function bootstrap() {
   }
 
   state.authenticated = true;
+  canonicalizeChatBaseUrl();
   await loadCockpitData({ initial: true });
   state.booting = false;
   render();
@@ -1556,6 +1586,7 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
   if (!boot.ok || seq !== loadSeq) return false;
 
   state.serverName = boot.data.serverName || "";
+  if (boot.data.deviceId !== undefined) state.deviceId = boot.data.deviceId || "";
   state.connectionMode = boot.data.connectionMode || "tunnel";
   if (boot.data.language) {
     state.serverLanguage = boot.data.language;
@@ -1607,6 +1638,10 @@ async function loadCockpitData({ initial = false, targetId = state.selectedId, k
       effectiveTargetId = `${routeRef.engine}:${routeRef.sessionId}`;
       state.selectedId = effectiveTargetId;
       state.mobileDetailOpen = true;
+      syncSessionUrl(
+        { id: effectiveTargetId, engine: routeRef.engine, sessionId: routeRef.sessionId },
+        { replace: true }
+      );
     }
   }
 
@@ -3368,6 +3403,11 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
     : s.projectName
     ? s.projectName
     : shortPath(s.cwd);
+  const previewText = localizeRuntimeStatusText(s.preview, {
+    copy: UI_COPY,
+    engine: s.engine,
+    engineLabel: engineLabel(s.engine),
+  });
   return `
     <button type="button" class="session-item${selected ? " is-selected" : ""}${checked ? " is-batch-checked" : ""}${inProjectGroup ? " is-in-group" : ""}" data-action="select-session" data-id="${esc(s.id)}">
       <div class="session-item-top">
@@ -3382,7 +3422,7 @@ function renderSessionItemMarkup(s, { inProjectGroup = false } = {}) {
         </span>
       </div>
       <div class="session-title">${esc(s.title || UI_COPY.session.untitled)}</div>
-      ${s.preview ? `<div class="session-preview">${esc(s.preview)}</div>` : ""}
+      ${previewText ? `<div class="session-preview">${esc(previewText)}</div>` : ""}
       <div class="session-meta-row">
         <span class="session-meta-left">
           ${metaLeft ? `<span class="session-cwd">${esc(metaLeft)}</span>` : ""}
@@ -3702,9 +3742,14 @@ function renderTimelineMarkup(detail) {
     if (state.loadingDetailFor === detail.id) {
       return "";
     }
+    const emptyHint = resolveTimelineEmptyHint(detail, {
+      copy: UI_COPY,
+      engineLabel: engineLabel(detail.engine),
+      statusLabel,
+    });
     return `
       <div class="empty-state">
-        <div class="empty-hint">${esc(detail.preview || statusLabel(detail.status))}</div>
+        <div class="empty-hint">${esc(emptyHint)}</div>
       </div>
     `;
   }
@@ -6142,7 +6187,12 @@ function render() {
               `v${info?.latestVersion || ""}`,
               info?.summary || "",
               ...(Array.isArray(info?.highlights) ? info.highlights.slice(0, 3) : []),
-              upd.activeTaskCount > 0 ? `(${upd.activeTaskCount} active tasks)` : "",
+              upd.activeTaskCount > 0
+                ? (UI_COPY.session?.activeTasksHint || "({count} active tasks)").replace(
+                    "{count}",
+                    String(upd.activeTaskCount)
+                  )
+                : "",
             ].filter(Boolean);
             return `<a class="brand-code" href="${esc(info?.releaseUrl || "https://github.com/ssesweb/local-mcp/releases/latest")}" target="_blank" rel="noopener noreferrer" title="${esc(tipParts.join("\n"))}" style="color:var(--gold,#dfb053);text-decoration:none;">· v${esc(info?.latestVersion || "")} (${esc(stLabel)})</a>`;
           })()}
@@ -7203,10 +7253,11 @@ document.addEventListener("click", async (e) => {
 
   if (action === "back-list") {
     state.mobileDetailOpen = false;
+    const basePath = buildChatBasePath();
     if (window.history.state?.lmcpFromList) {
       try { window.history.back(); } catch {}
-    } else if (window.location.pathname !== "/remote/chat") {
-      try { window.history.replaceState({ lmcpList: true }, "", "/remote/chat"); } catch {}
+    } else if (window.location.pathname !== basePath) {
+      try { window.history.replaceState({ lmcpList: true }, "", basePath); } catch {}
     }
     render();
     return;

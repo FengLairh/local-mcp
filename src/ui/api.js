@@ -1334,9 +1334,11 @@ export function createUiRouter({
     if (req.method === "GET" && pathname === "/api/ui/qr") {
       const origin = auth.publicOrigin(req);
       const isLocal = config.state.connectionMode === "local";
+      const devId = String(config.state.deviceId || "").trim();
+      const chatBase = devId ? `${origin}/remote/chat/${encodeURIComponent(devId)}` : `${origin}/remote/chat`;
       const uiUrl = isLocal
-        ? `${origin}/remote/chat`
-        : `${origin}/remote/chat#k=${encodeURIComponent(config.state.secretKey)}`;
+        ? chatBase
+        : `${chatBase}#k=${encodeURIComponent(config.state.secretKey)}`;
       const svg = renderQrSvg(uiUrl, { size: 220 });
       sendJson(res, 200, { ok: true, url: uiUrl, isLocal, svg }, SECURITY_HEADERS);
       return true;
