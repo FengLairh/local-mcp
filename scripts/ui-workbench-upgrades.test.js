@@ -708,7 +708,7 @@ test("UI contract: single-slot mutually-exclusive stop/send button switches on d
   const agDetail = { id: "antigravity:1", engine: "antigravity", status: "running", canStop: true, canReply: true };
   const agEmptyActions = h.renderComposerActionButtonsMarkup(agDetail);
   assert.match(agEmptyActions, /data-action="stop-session"/);
-  assert.match(agEmptyActions, /class="btn btn-danger btn-icon composer-send-btn is-stop"/);
+  assert.match(agEmptyActions, /class="btn btn-icon composer-send-btn is-stop"/);
   assert.doesNotMatch(agEmptyActions, /type="submit"/);
   assert.match(h.renderComposerModeHintMarkup(agDetail), /运行中 · 发送将实时追加引导/);
 
