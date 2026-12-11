@@ -1195,64 +1195,62 @@ function LibraryPage({
                         </span>
                       </div>
 
-                      <div className="flex items-center gap-4">
+                      <div
+                        className={cn(
+                          "flex items-center gap-4",
+                          visibleTiers.length === 0 &&
+                            visibleProviders.length === 0 &&
+                            !m.error &&
+                            "justify-center"
+                        )}
+                      >
                         <QuotaRing model={m} size={116} />
 
-                        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                          {visibleTiers.length > 0 ? (
-                            <div className="flex flex-col gap-1">
-                              {visibleTiers.map((tier) => (
-                                <div
-                                  key={tier.id}
-                                  className="flex items-center justify-between gap-2 text-[13px]"
-                                >
-                                  <div className="flex min-w-0 items-center gap-1.5">
-                                    <span
-                                      className="size-2 shrink-0 rounded-[1px]"
-                                      style={{ backgroundColor: tier.colorVar }}
-                                      aria-hidden="true"
-                                    />
-                                    <span className="truncate text-foreground" title={tier.label}>
-                                      {tier.label}
-                                    </span>
-                                  </div>
-                                  <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-                                    {tier.resetAt ? (
-                                      <span className="text-[13px] text-muted-foreground">
-                                        {formatResetCompact(tier.resetAt)}
+                        {(visibleTiers.length > 0 || visibleProviders.length > 0 || m.error) && (
+                          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                            {visibleTiers.length > 0 ? (
+                              <div className="flex flex-col gap-1">
+                                {visibleTiers.map((tier) => (
+                                  <div
+                                    key={tier.id}
+                                    className="flex items-center justify-between gap-2 text-[13px]"
+                                  >
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span
+                                        className="size-2 shrink-0 rounded-[1px]"
+                                        style={{ backgroundColor: tier.colorVar }}
+                                        aria-hidden="true"
+                                      />
+                                      <span className="truncate text-foreground" title={tier.label}>
+                                        {tier.label}
                                       </span>
-                                    ) : null}
-                                    <span className="text-[13.5px] font-semibold text-foreground">
-                                      {`${Math.round(tier.remainingPct)}%`}
-                                    </span>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+                                      {tier.resetAt ? (
+                                        <span className="text-[13px] text-muted-foreground">
+                                          {formatResetCompact(tier.resetAt)}
+                                        </span>
+                                      ) : null}
+                                      <span className="text-[13.5px] font-semibold text-foreground">
+                                        {`${Math.round(tier.remainingPct)}%`}
+                                      </span>
+                                    </div>
                                   </div>
-                                </div>
-                              ))}
-                              {hiddenTierCount > 0 ? (
-                                <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
-                                  {(libCopy.quotaMoreTiers || "+{n} 项").replace(
-                                    "{n}",
-                                    String(hiddenTierCount)
-                                  )}
-                                </span>
-                              ) : null}
-                            </div>
-                          ) : (
-                            <p className="text-[13px] leading-snug text-muted-foreground">
-                              {m.quotaStatus === "unauthenticated"
-                                ? sessionCopy.quotaUnauthenticatedHint || "未检测到官方账号或第三方 Provider 配置"
-                                : m.quotaStatus === "logged_in_unexposed"
-                                ? (
-                                    sessionCopy.quotaLoggedInUnexposedHint ||
-                                    "{provider} 已登录，官方暂未暴露全局额度接口"
-                                  ).replace("{provider}", m.officialProvider || m.displayName)
-                                : m.quotaStatus === "third_party_only" && visibleProviders.length > 0
-                                ? null
-                                : m.error
-                                ? m.error
-                                : sessionCopy.quotaNotExposed || "暂未暴露全局额度"}
-                            </p>
-                          )}
+                                ))}
+                                {hiddenTierCount > 0 ? (
+                                  <span className="font-mono text-[13px] text-muted-foreground tabular-nums">
+                                    {(libCopy.quotaMoreTiers || "+{n} 项").replace(
+                                      "{n}",
+                                      String(hiddenTierCount)
+                                    )}
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : m.error ? (
+                              <p className="text-[13px] leading-snug text-muted-foreground">
+                                {m.error}
+                              </p>
+                            ) : null}
 
                           {visibleProviders.length > 0 ? (
                             <div className="flex flex-col gap-1 pt-0.5">
@@ -1319,6 +1317,7 @@ function LibraryPage({
                             </div>
                           ) : null}
                         </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2 font-mono text-[13px] text-muted-foreground tabular-nums">

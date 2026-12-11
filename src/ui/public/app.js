@@ -2813,7 +2813,6 @@ function renderSessionListMarkup() {
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.emptyTitle)}</div>
-        <div class="empty-hint">${esc(UI_COPY.session.emptyHint)}</div>
       </div>
     `;
   }
@@ -2844,7 +2843,6 @@ function renderSessionListMarkup() {
       return `
         <div class="empty-state">
           <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
-          <div class="empty-hint">${esc(UI_COPY.session.noMatchHint)}</div>
         </div>
       `;
     }
@@ -2916,7 +2914,6 @@ function renderSessionListMarkup() {
     return `
       <div class="empty-state">
         <div class="empty-title">${esc(UI_COPY.session.noMatchTitle)}</div>
-        <div class="empty-hint">${esc(UI_COPY.session.noMatchHint)}</div>
       </div>
     `;
   }
@@ -3538,7 +3535,6 @@ function renderRightFilesMarkup() {
           const svgUri = hasSvgTag ? buildSvgDataUri(text) : "";
           bodyHtml = svgUri
             ? `
-              <div class="wb-subbar"><span class="field-hint">${esc(wb.svgBadge || "SVG Preview (Isolated)")}</span></div>
               <div class="wb-svg-wrap">
                 <img class="wb-svg-img" src="${esc(svgUri)}" alt="${esc(f.name)}" />
                 <div class="wb-file-meta">${esc(f.name)} · ${esc(formatBytes(f.size))}</div>
@@ -3548,7 +3544,6 @@ function renderRightFilesMarkup() {
         } else if (routeKind === "html") {
           const previewSrc = `/api/ui/workspace/html-preview?path=${encodeURIComponent(f.path)}&v=${encodeURIComponent(String(f.mtimeMs || 0))}`;
           bodyHtml = `
-            <div class="wb-subbar"><span class="field-hint">${esc(wb.htmlSandboxBadge || "HTML Sandbox (allow-scripts)")}</span></div>
             <iframe class="wb-html-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" src="${esc(previewSrc)}" title="${esc(f.name)}"></iframe>
           `;
         }
@@ -3789,8 +3784,7 @@ function renderRightShellMarkup() {
         </button>
       </div>
       <div class="empty-state">
-        <div class="empty-hint">${esc(wb.shellEmpty || "Start a persistent shell")}</div>
-        <button type="button" class="btn btn-gold" style="margin-top:8px" data-action="shell-new" ${state.shellLoading ? "disabled" : ""}>
+        <button type="button" class="btn btn-gold" data-action="shell-new" ${state.shellLoading ? "disabled" : ""}>
           ${ICONS.terminal}
           <span>${esc(wb.shellNew || "New Shell")}</span>
         </button>
@@ -4133,7 +4127,6 @@ function renderBatchBarMarkup() {
     <div class="batch-action-bar" id="batch-bar-region">
       <div class="batch-bar-head">
         <span>${esc(cntText)}</span>
-        <span>${esc(UI_COPY.session.batchTip || "")}</span>
       </div>
       <div class="batch-bar-actions">
         <button type="button" class="btn btn-compact" data-action="batch-select-all">${esc(UI_COPY.session.batchSelectAll || "Select visible")}</button>
@@ -4498,18 +4491,6 @@ function renderQuotaModalMarkup() {
               )
               .join("")}
           `;
-        } else if (item.quotaStatus === "unauthenticated") {
-          quotaBody = `<div class="field-hint">${esc(
-            s.quotaUnauthenticatedHint || "No official account or third-party providers configured"
-          )}</div>`;
-        } else if (item.quotaStatus === "logged_in_unexposed") {
-          const provName = item.officialAuth?.provider || engineLabel(item.engine);
-          quotaBody = `<div class="field-hint">${esc(
-            (s.quotaLoggedInUnexposedHint || "{provider} is signed in; official global quota API is not exposed").replace(
-              "{provider}",
-              provName
-            )
-          )}</div>`;
         } else if (item.error) {
           quotaBody = `<div class="field-hint">${esc(item.error)}</div>`;
         }
@@ -4567,10 +4548,7 @@ function renderQuotaModalMarkup() {
       })
       .join("");
 
-    contentHtml = `
-      <div class="quota-hint-banner">${esc(s.quotaHint || "")}</div>
-      <div class="quota-grid">${cardsHtml}</div>
-    `;
+    contentHtml = `<div class="quota-grid">${cardsHtml}</div>`;
   }
 
   return `
@@ -4785,7 +4763,6 @@ function renderModalsMarkup() {
                 <input type="checkbox" id="project-git-init" ${state.projectGitInit ? "checked" : ""} />
                 <span>${esc(pm.gitInitLabel || "git init")}</span>
               </label>
-              <div class="field-hint">${esc(pm.syncHint || "")}</div>
             </div>
             <div class="modal-foot">
               <button type="button" class="btn" data-action="close-modals">${esc(pm.cancel || "Cancel")}</button>
@@ -4912,7 +4889,6 @@ function render() {
               <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
             </div>
             <h1 class="auth-title">${esc(UI_COPY.auth.title)}</h1>
-            <p class="auth-hint">${esc(UI_COPY.auth.hint)}</p>
             <input
               id="login-key-input"
               type="password"
