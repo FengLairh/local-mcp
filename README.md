@@ -32,14 +32,6 @@
 </p>
 <p align="center"><sub>Step 01 · One-Click Smart Tunnel Connect &amp; Copy URL (Secret Key Masked by Default)</sub></p>
 
-<details>
-<summary>View macOS Apple Silicon native desktop &amp; menu bar screenshot</summary>
-<br>
-<p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS Desktop & Menu Bar" />
-</p>
-<p align="center"><sub>macOS · Native Apple Silicon Desktop &amp; Menu Bar App</sub></p>
-</details>
 
 <br>
 

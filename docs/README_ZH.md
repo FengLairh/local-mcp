@@ -32,14 +32,6 @@
 </p>
 <p align="center"><sub>Step 01 · 一键建立加密隧道并复制连接地址（连接密钥默认掩码保护）</sub></p>
 
-<details>
-<summary>查看 macOS Apple Silicon 原生界面与菜单栏常驻截图</summary>
-<br>
-<p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS 桌面端与菜单栏常驻" />
-</p>
-<p align="center"><sub>macOS · 原生 Apple Silicon 桌面端与菜单栏常驻</sub></p>
-</details>
 
 <br>
 

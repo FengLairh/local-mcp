@@ -32,14 +32,6 @@
 </p>
 <p align="center"><sub>Step 01 · ワンクリックでスマートトンネル接続＆URL コピー（シークレットキーは標準でマスク保護）</sub></p>
 
-<details>
-<summary>macOS Apple Silicon ネイティブ画面＆メニューバー常駐のスクリーンショットを見る</summary>
-<br>
-<p align="center">
-  <img src="https://raw.githubusercontent.com/ssesweb/local-mcp/assets/screenshots/desktop-mac-standby.jpg" width="820" alt="macOS デスクトップ＆メニューバー" />
-</p>
-<p align="center"><sub>macOS · Apple Silicon ネイティブ対応＆メニューバー常駐</sub></p>
-</details>
 
 <br>
 
