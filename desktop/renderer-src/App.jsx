@@ -193,6 +193,14 @@ const SessionClock = React.memo(function SessionClock({ connectedAt }) {
   );
 });
 
+const StageCoord = React.memo(function StageCoord({ coordRef, liteEffective }) {
+  return (
+    <span ref={coordRef} className="truncate">
+      {liteEffective ? "LITE // MCP.LOCAL" : "X:000 Y:000 // MCP.LOCAL"}
+    </span>
+  );
+});
+
 const PerfHud = React.memo(function PerfHud({ resetHint }) {
   const dotRef = useRef(null);
   const textRef = useRef(null);
@@ -1808,6 +1816,10 @@ export default function App() {
   const crosshairYRef = useRef(null);
   const coreFrameRef = useRef(null);
   const gimbalRef = useRef(null);
+  const caliperRef = useRef(null);
+  const vernierRef = useRef(null);
+  const discShellRef = useRef(null);
+  const dividerRef = useRef(null);
   const coordRef = useRef(null);
   const signalRingRef = useRef(null);
   const perfPausedRef = useRef(false);
@@ -1899,21 +1911,78 @@ export default function App() {
 
   useEffect(() => {
     const el = stageRef.current;
-    if (!el || view !== "connect" || liteEffective) {
+    const resetStageMotion = () => {
       el?.classList.remove("is-tracking");
+      coreFrameRef.current?.classList.remove("is-dial-hovered");
+      if (crosshairXRef.current) {
+        crosshairXRef.current.style.opacity = "";
+        crosshairXRef.current.style.transform = "";
+      }
+      if (crosshairYRef.current) {
+        crosshairYRef.current.style.opacity = "";
+        crosshairYRef.current.style.transform = "";
+      }
+      if (gimbalRef.current) {
+        gimbalRef.current.style.transform = "";
+      }
+      if (caliperRef.current) {
+        caliperRef.current.style.transform = "";
+        caliperRef.current.style.removeProperty("--hg-caliper-hover");
+      }
+      if (vernierRef.current) {
+        vernierRef.current.style.removeProperty("--hg-vernier-hover");
+      }
+      if (discShellRef.current) {
+        discShellRef.current.style.transform = "";
+      }
+      if (dividerRef.current) {
+        dividerRef.current.style.transform = "";
+      }
+    };
+
+    if (!el || view !== "connect" || liteEffective) {
+      resetStageMotion();
       return undefined;
     }
 
     let rect = el.getBoundingClientRect();
     let coreCenterX = 0;
     let coreCenterY = 0;
+    let coreRadius = 0;
+    let discRadius = 0;
     let hasCoreCenter = false;
+
     let rafId = 0;
+    let lastFrameTs = 0;
+    let lastCoordMs = 0;
+
+    let pointerInside = false;
+    let pointerBlocked = false;
     let pendingClientX = 0;
     let pendingClientY = 0;
-    let pendingX = 0;
-    let pendingY = 0;
-    let lastCoordMs = 0;
+    let targetX = 0;
+    let targetY = 0;
+    let curX = 0;
+    let curY = 0;
+
+    let curDeg = -45;
+    let targetDeg = -45;
+
+    let frameHovered = false;
+    let discHovered = false;
+    let curFrameHover = 0;
+    let curDiscHover = 0;
+    let targetTrack = 0;
+    let curTrack = 0;
+    let targetPress = 0;
+    let curPress = 0;
+
+    const shortestAngleDelta = (nextDeg, prevDeg) => {
+      let diff = (nextDeg - prevDeg) % 360;
+      if (diff > 180) diff -= 360;
+      if (diff <= -180) diff += 360;
+      return diff;
+    };
 
     const syncRect = () => {
       rect = el.getBoundingClientRect();
@@ -1923,6 +1992,9 @@ export default function App() {
         if (cRect.width > 0) {
           coreCenterX = cRect.left + cRect.width / 2;
           coreCenterY = cRect.top + cRect.height / 2;
+          coreRadius = cRect.width / 2;
+          const discEl = discShellRef.current;
+          discRadius = discEl && discEl.offsetWidth > 0 ? discEl.offsetWidth / 2 : coreRadius * 0.679;
           hasCoreCenter = true;
         }
       }
@@ -1932,52 +2004,229 @@ export default function App() {
     ro.observe(el);
     if (coreFrameRef.current) ro.observe(coreFrameRef.current);
 
-    const flush = () => {
-      rafId = 0;
-      if (perfPausedRef.current || perfLiteRef.current) return;
+    const applyVisuals = () => {
       if (crosshairXRef.current) {
-        crosshairXRef.current.style.transform = `translate3d(0,${pendingY}px,0)`;
+        crosshairXRef.current.style.transform = `translate3d(0,${curY.toFixed(2)}px,0)`;
+        crosshairXRef.current.style.opacity = curTrack.toFixed(3);
       }
       if (crosshairYRef.current) {
-        crosshairYRef.current.style.transform = `translate3d(${pendingX}px,0,0)`;
+        crosshairYRef.current.style.transform = `translate3d(${curX.toFixed(2)}px,0,0)`;
+        crosshairYRef.current.style.opacity = curTrack.toFixed(3);
       }
-      if (!el.classList.contains("is-tracking")) {
-        el.classList.add("is-tracking");
+      if (gimbalRef.current) {
+        gimbalRef.current.style.transform = `translate3d(0,0,0) rotate(${curDeg.toFixed(2)}deg)`;
       }
-      if (hasCoreCenter && gimbalRef.current) {
-        const deg = (Math.atan2(pendingClientY - coreCenterY, pendingClientX - coreCenterX) * 180) / Math.PI + 90;
-        gimbalRef.current.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+      if (caliperRef.current) {
+        const cScale = 1 + 0.045 * curFrameHover - 0.08 * curPress;
+        const cRot = 12 * curFrameHover - 12 * curPress;
+        caliperRef.current.style.transform = `translate3d(0,0,0) scale(${cScale.toFixed(4)}) rotate(${cRot.toFixed(2)}deg)`;
+        caliperRef.current.style.setProperty("--hg-caliper-hover", curFrameHover.toFixed(4));
       }
-      const now = performance.now();
-      if (coordRef.current && now - lastCoordMs >= 120) {
+      if (vernierRef.current) {
+        vernierRef.current.style.setProperty("--hg-vernier-hover", curFrameHover.toFixed(4));
+      }
+      if (discShellRef.current) {
+        const dScale = 1 + 0.016 * curDiscHover - 0.056 * curPress;
+        discShellRef.current.style.transform = `translate3d(0,0,0) scale(${dScale.toFixed(4)})`;
+      }
+      if (dividerRef.current) {
+        const divScaleX = 1 + 0.5833 * curFrameHover;
+        dividerRef.current.style.transform = `translate3d(0,0,0) scaleX(${divScaleX.toFixed(4)})`;
+      }
+    };
+
+    const step = (now) => {
+      rafId = 0;
+      if (perfPausedRef.current || perfLiteRef.current) {
+        lastFrameTs = 0;
+        return;
+      }
+
+      const dt = lastFrameTs > 0 ? Math.min(0.05, Math.max(0.001, (now - lastFrameTs) / 1000)) : 1 / 60;
+      lastFrameTs = now;
+
+      const alphaPos = 1 - Math.exp(-28 * dt);
+      const alphaAngle = 1 - Math.exp(-16 * dt);
+      const alphaHover = 1 - Math.exp(-14 * dt);
+      const alphaTrack = 1 - Math.exp(-18 * dt);
+      const alphaPress = 1 - Math.exp(-26 * dt);
+
+      curX += (targetX - curX) * alphaPos;
+      curY += (targetY - curY) * alphaPos;
+      curDeg += (targetDeg - curDeg) * alphaAngle;
+      const targetFrame = frameHovered ? 1 : 0;
+      const targetDisc = discHovered ? 1 : 0;
+      curFrameHover += (targetFrame - curFrameHover) * alphaHover;
+      curDiscHover += (targetDisc - curDiscHover) * alphaHover;
+      curTrack += (targetTrack - curTrack) * alphaTrack;
+      curPress += (targetPress - curPress) * alphaPress;
+
+      const settled =
+        Math.abs(targetX - curX) < 0.05 &&
+        Math.abs(targetY - curY) < 0.05 &&
+        Math.abs(targetDeg - curDeg) < 0.02 &&
+        Math.abs(targetFrame - curFrameHover) < 0.002 &&
+        Math.abs(targetDisc - curDiscHover) < 0.002 &&
+        Math.abs(targetTrack - curTrack) < 0.003 &&
+        Math.abs(targetPress - curPress) < 0.003;
+
+      if (settled) {
+        curX = targetX;
+        curY = targetY;
+        curDeg = targetDeg;
+        curFrameHover = targetFrame;
+        curDiscHover = targetDisc;
+        curTrack = targetTrack;
+        curPress = targetPress;
+        lastFrameTs = 0;
+      }
+
+      applyVisuals();
+
+      if (coordRef.current && pointerInside && now - lastCoordMs >= 120) {
         lastCoordMs = now;
-        coordRef.current.textContent = `X:${String(pendingX).padStart(3, "0")} Y:${String(pendingY).padStart(3, "0")} // MCP.LOCAL`;
+        coordRef.current.textContent = `X:${String(Math.round(targetX)).padStart(3, "0")} Y:${String(Math.round(targetY)).padStart(3, "0")} // MCP.LOCAL`;
+      }
+
+      if (!settled) {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+
+    const ensureLoop = () => {
+      if (!rafId && !perfPausedRef.current && !perfLiteRef.current) {
+        rafId = requestAnimationFrame(step);
+      }
+    };
+
+    const updateRadialHover = () => {
+      if (!pointerInside || pointerBlocked || !hasCoreCenter || coreRadius <= 0) {
+        if (frameHovered) {
+          frameHovered = false;
+          coreFrameRef.current?.classList.remove("is-dial-hovered");
+        }
+        discHovered = false;
+        return;
+      }
+      const dx = pendingClientX - coreCenterX;
+      const dy = pendingClientY - coreCenterY;
+      const dist = Math.hypot(dx, dy);
+
+      const frameEnterR = coreRadius * 0.96;
+      const frameExitR = coreRadius * 1.03;
+      if (!frameHovered && dist <= frameEnterR) {
+        frameHovered = true;
+        coreFrameRef.current?.classList.add("is-dial-hovered");
+      } else if (frameHovered && dist > frameExitR) {
+        frameHovered = false;
+        coreFrameRef.current?.classList.remove("is-dial-hovered");
+      }
+
+      const discEnterR = Math.max(12, discRadius - 2);
+      const discExitR = discRadius + 3;
+      if (!discHovered && dist <= discEnterR) {
+        discHovered = true;
+      } else if (discHovered && dist > discExitR) {
+        discHovered = false;
+      }
+
+      if (dist >= 8) {
+        const rawDeg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+        targetDeg = curDeg + shortestAngleDelta(rawDeg, curDeg);
       }
     };
 
     const onMove = (e) => {
       if (perfPausedRef.current || perfLiteRef.current) return;
+      const targetEl = e.target instanceof Element ? e.target : null;
+      pointerBlocked = Boolean(
+        targetEl?.closest('[role="dialog"], [data-radix-popper-content-wrapper]')
+      );
       pendingClientX = e.clientX;
       pendingClientY = e.clientY;
-      pendingX = Math.max(0, Math.round(e.clientX - rect.left));
-      pendingY = Math.max(0, Math.round(e.clientY - rect.top));
-      if (!rafId) {
-        rafId = requestAnimationFrame(flush);
+      const nextX = Math.max(0, Math.round(e.clientX - rect.left));
+      const nextY = Math.max(0, Math.round(e.clientY - rect.top));
+
+      if (!pointerInside && curTrack < 0.02) {
+        curX = nextX;
+        curY = nextY;
       }
+      pointerInside = true;
+      targetX = nextX;
+      targetY = nextY;
+      targetTrack = pointerBlocked ? 0 : 1;
+      if (targetTrack > 0 && !el.classList.contains("is-tracking")) {
+        el.classList.add("is-tracking");
+      }
+      updateRadialHover();
+      ensureLoop();
     };
 
     const onLeave = () => {
+      pointerInside = false;
+      pointerBlocked = false;
+      targetTrack = 0;
+      targetPress = 0;
       el.classList.remove("is-tracking");
+      updateRadialHover();
+      ensureLoop();
+    };
+
+    const onPointerDown = (e) => {
+      if (e.button !== 0 || perfPausedRef.current || perfLiteRef.current) return;
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (targetEl?.closest(".hg-core-disc")) {
+        targetPress = 1;
+        ensureLoop();
+      }
+    };
+
+    const onPointerUp = () => {
+      if (targetPress !== 0) {
+        targetPress = 0;
+        ensureLoop();
+      }
+    };
+
+    const onPerfPause = (e) => {
+      if (e?.detail?.paused) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        lastFrameTs = 0;
+        pointerInside = false;
+        frameHovered = false;
+        discHovered = false;
+        targetTrack = 0;
+        targetPress = 0;
+        curTrack = 0;
+        curFrameHover = 0;
+        curDiscHover = 0;
+        curPress = 0;
+        coreFrameRef.current?.classList.remove("is-dial-hovered");
+        applyVisuals();
+      }
     };
 
     el.addEventListener("mousemove", onMove, { passive: true });
     el.addEventListener("mouseleave", onLeave, { passive: true });
+    el.addEventListener("pointerdown", onPointerDown, { passive: true });
+    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    window.addEventListener("pointercancel", onPointerUp, { passive: true });
+    window.addEventListener("blur", onLeave);
+    window.addEventListener("localmcp:perf-pause", onPerfPause);
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       el.removeEventListener("mousemove", onMove);
       el.removeEventListener("mouseleave", onLeave);
-      el.classList.remove("is-tracking");
+      el.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onLeave);
+      window.removeEventListener("localmcp:perf-pause", onPerfPause);
+      resetStageMotion();
     };
   }, [hasState, view, liteEffective]);
 
@@ -2879,7 +3128,7 @@ export default function App() {
                         ))}
                       </svg>
 
-                      <svg className="hg-ring-vernier" viewBox="0 0 268 268" aria-hidden="true">
+                      <svg ref={vernierRef} className="hg-ring-vernier" viewBox="0 0 268 268" aria-hidden="true">
                         {VERNIER_TICKS.map((i) => {
                           const major = i % 5 === 0;
                           return (
@@ -2898,7 +3147,7 @@ export default function App() {
                         })}
                       </svg>
 
-                      <svg className="hg-ring-caliper" viewBox="0 0 268 268" aria-hidden="true">
+                      <svg ref={caliperRef} className="hg-ring-caliper" viewBox="0 0 268 268" aria-hidden="true">
                         {[0, 90, 180, 270].map((deg) => (
                           <path
                             key={deg}
@@ -2916,7 +3165,6 @@ export default function App() {
                         ref={gimbalRef}
                         className="hg-ring-gimbal"
                         viewBox="0 0 268 268"
-                        style={{ transform: "rotate(-45deg)" }}
                         aria-hidden="true"
                       >
                         <polygon
@@ -2934,50 +3182,52 @@ export default function App() {
                         />
                       </svg>
 
-                      <button
-                        type="button"
-                        className="hg-core-disc"
-                        onClick={handleCoreClick}
-                      >
-                        <span className="relative z-10">
-                          <Power
-                            size={ICON_SIZE.hero}
-                            strokeWidth={ICON_STROKE}
-                            className={`hg-core-icon ${
-                              isSyncingState
-                                ? "text-[var(--hg-warn)]"
-                                : state.phase === "connected"
-                                ? "text-[#e0ac42] dark:text-[#dfb053]"
-                                : state.phase === "error"
-                                ? "text-[var(--hg-err)]"
-                                : "text-foreground/85"
-                            }`}
-                          />
-                        </span>
-                        {state.phase === "connected" ? (
-                          <SessionClock connectedAt={state.connectedAt} />
-                        ) : (
-                          <span className="hg-core-title relative z-10 font-semibold tracking-[0.06em]">
-                            {coreTitle}
+                      <div ref={discShellRef} className="hg-core-disc-shell">
+                        <button
+                          type="button"
+                          className="hg-core-disc"
+                          onClick={handleCoreClick}
+                        >
+                          <span className="relative z-10">
+                            <Power
+                              size={ICON_SIZE.hero}
+                              strokeWidth={ICON_STROKE}
+                              className={`hg-core-icon ${
+                                isSyncingState
+                                  ? "text-[var(--hg-warn)]"
+                                  : state.phase === "connected"
+                                  ? "text-[#e0ac42] dark:text-[#dfb053]"
+                                  : state.phase === "error"
+                                  ? "text-[var(--hg-err)]"
+                                  : "text-foreground/85"
+                              }`}
+                            />
                           </span>
-                        )}
+                          {state.phase === "connected" ? (
+                            <SessionClock connectedAt={state.connectedAt} />
+                          ) : (
+                            <span className="hg-core-title relative z-10 font-semibold tracking-[0.06em]">
+                              {coreTitle}
+                            </span>
+                          )}
 
-                        {state.phase === "connected" ? (
-                          <span className={`hg-eq relative z-10${recentSignal ? " is-active" : ""}`} aria-hidden="true">
-                            <span className="hg-eq-bar" />
-                            <span className="hg-eq-bar" />
-                            <span className="hg-eq-bar" />
-                            <span className="hg-eq-bar" />
-                            <span className="hg-eq-bar" />
+                          {state.phase === "connected" ? (
+                            <span className={`hg-eq relative z-10${recentSignal ? " is-active" : ""}`} aria-hidden="true">
+                              <span className="hg-eq-bar" />
+                              <span className="hg-eq-bar" />
+                              <span className="hg-eq-bar" />
+                              <span className="hg-eq-bar" />
+                              <span className="hg-eq-bar" />
+                            </span>
+                          ) : (
+                            <span ref={dividerRef} className="hg-core-divider relative z-10" aria-hidden="true" />
+                          )}
+
+                          <span className="hg-core-hint relative z-10 max-w-[78%] truncate opacity-75">
+                            {coreHint}
                           </span>
-                        ) : (
-                          <span className="hg-core-divider relative z-10" aria-hidden="true" />
-                        )}
-
-                        <span className="hg-core-hint relative z-10 max-w-[78%] truncate opacity-75">
-                          {coreHint}
-                        </span>
-                      </button>
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-3 flex h-7 items-center justify-center">
                       {recentSignal && (
@@ -5755,9 +6005,7 @@ export default function App() {
           </div>
 
           <footer className="grid h-6 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-3 border-t border-border bg-card/65 px-3.5 font-mono text-[13px] text-muted-foreground">
-            <span ref={coordRef} className="truncate">
-              {liteEffective ? "LITE // MCP.LOCAL" : "X:000 Y:000 // MCP.LOCAL"}
-            </span>
+            <StageCoord coordRef={coordRef} liteEffective={liteEffective} />
             <PerfHud resetHint={resolvedLang === "zh" ? "点击重置 1% Low 统计" : resolvedLang === "ja" ? "クリックで 1% Low をリセット" : "Click to reset 1% Low"} />
             <span className="inline-flex items-center gap-1.5 justify-self-end whitespace-nowrap">
               <button
