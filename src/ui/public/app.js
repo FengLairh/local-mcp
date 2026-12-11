@@ -5559,6 +5559,13 @@ document.addEventListener("click", async (e) => {
     state.openFile = null;
     state.openFileHighlight = null;
     state.fileEditing = false;
+    if (state.filesEntries.length === 0 && !state.filesLoading) {
+      const targetCwd = state.filesCwd || getActiveWorkspaceCwd();
+      if (targetCwd) {
+        await loadWorkspaceFiles(targetCwd, state.filesSub || "");
+        return;
+      }
+    }
     patchRightPane();
     return;
   }
