@@ -6,6 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  detectAuthPageLanguage,
+  extractCredentialFromInput,
+  renderAuthPageHtml,
+} from "../core/auth-page.js";
 import { discoverLocalSkills } from "../core/context-discovery.js";
 import { isPathInside } from "../core/config.js";
 import { sendJson } from "../core/protocol.js";
@@ -36,39 +41,6 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_FAILURES = 8;
 const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
 const MAX_DIFF_CHARS = 160 * 1024;
-
-function extractSecretFromInput(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
-  try {
-    if (/^https?:\/\//i.test(trimmed)) {
-      const parsed = new URL(trimmed);
-      const fromQuery =
-        parsed.searchParams.get("secret-key") ||
-        parsed.searchParams.get("secret_key") ||
-        parsed.searchParams.get("key");
-      if (fromQuery) return fromQuery.trim();
-      const hashBody = parsed.hash.replace(/^#/, "");
-      if (hashBody) {
-        const hashParams = new URLSearchParams(hashBody);
-        const fromHash =
-          hashParams.get("k") ||
-          hashParams.get("secret-key") ||
-          hashParams.get("key");
-        if (fromHash) return fromHash.trim();
-      }
-    }
-  } catch {}
-  const qMatch = trimmed.match(/(?:^|[?&#])(?:secret-key|secret_key|key|k)=([^&#\s]+)/i);
-  if (qMatch?.[1]) {
-    try {
-      return decodeURIComponent(qMatch[1]).trim();
-    } catch {
-      return qMatch[1].trim();
-    }
-  }
-  return trimmed;
-}
 
 function runGitReadOnly(cwd, args) {
   return new Promise((resolve) => {
@@ -457,11 +429,53 @@ export function createUiRouter({
         return true;
       }
       const mappedRelFile = STATIC_ROUTE_FILES.get(pathname);
-      if (mappedRelFile) {
+      if (mappedRelFile && mappedRelFile !== "index.html") {
         staticAssets.serveAsset(req, res, url, mappedRelFile, { securityHeaders: SECURITY_HEADERS });
         return true;
       }
-      if (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname)) {
+      const isUiHtmlRoute =
+        mappedRelFile === "index.html" ||
+        pathname === "/ui/index.html" ||
+        (pathname.startsWith("/ui/") && !/\.(?:js|css|map|svg|png|ico|json|woff2)$/i.test(pathname));
+      if (isUiHtmlRoute) {
+        if (!isUiAuthenticated(req, url)) {
+          const explicitLang = url?.searchParams?.get("lang") || "";
+          const { lang, hasExplicit } = detectAuthPageLanguage(
+            req,
+            explicitLang,
+            config.state.uiLanguage || "auto"
+          );
+          let hostDisplay = "";
+          try {
+            hostDisplay = new URL(auth.publicOrigin(req)).host;
+          } catch {}
+          const html = renderAuthPageHtml({
+            mode: "ui",
+            lang,
+            langPref: hasExplicit ? lang : config.state.uiLanguage || "auto",
+            hasExplicitLang: hasExplicit,
+            usePin: false,
+            hasError: false,
+            serverName: config.state.serverName || "LocalMCP",
+            hostDisplay: config.state.serverName || hostDisplay || "LocalMCP",
+          });
+          const buf = Buffer.from(html, "utf8");
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": String(buf.length),
+            "Cache-Control": "no-store",
+            Pragma: "no-cache",
+            "CDN-Cache-Control": "no-store",
+            "Cloudflare-CDN-Cache-Control": "no-store",
+          });
+          if (req.method === "HEAD") {
+            res.end();
+            return true;
+          }
+          res.end(buf);
+          return true;
+        }
         staticAssets.serveAsset(req, res, url, "index.html", { securityHeaders: SECURITY_HEADERS });
         return true;
       }
@@ -498,7 +512,7 @@ export function createUiRouter({
         return true;
       }
 
-      const providedKey = extractSecretFromInput(body.key || body.url || "");
+      const providedKey = extractCredentialFromInput(body.key || body.url || "");
       const valid =
         (config.state.connectionMode === "local" && auth.isDirectLoopback(req)) ||
         (Boolean(providedKey) && Boolean(config.state.secretKey) && safeEqualStr(providedKey, config.state.secretKey));

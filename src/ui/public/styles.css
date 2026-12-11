@@ -57,6 +57,7 @@
   --font-mono: "Cascadia Mono", "Cascadia Code", "SFMono-Regular", ui-monospace, "JetBrains Mono", "Menlo", "Monaco", "Consolas", "Liberation Mono", "PingFang SC", "Microsoft YaHei UI", "Noto Sans Mono CJK SC", monospace;
   --topbar-h: calc(50px + env(safe-area-inset-top, 0px));
   --pane-head-h: 50px;
+  --edge-x: 16px;
   --chat-col-max: 820px;
   --btn-radius: 2px;
   --btn-h: 34px;
@@ -224,7 +225,7 @@ button {
 /* Top bar */
 .topbar {
   min-height: var(--topbar-h);
-  padding: env(safe-area-inset-top, 0px) 16px 0;
+  padding: env(safe-area-inset-top, 0px) var(--edge-x) 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -382,57 +383,6 @@ button {
   }
 }
 
-/* Auth Screen */
-.auth-screen {
-  min-height: 100dvh;
-  max-height: 100dvh;
-  overflow-y: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
-}
-
-.auth-panel {
-  width: 100%;
-  max-width: 420px;
-  background: var(--card);
-  border: 1px solid var(--border-strong);
-  border-top: 2px solid var(--gold);
-  box-shadow: var(--shadow-modal);
-}
-
-.auth-panel-head {
-  padding: 11px 20px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.auth-panel-body {
-  padding: 22px 20px;
-}
-
-.auth-title {
-  font-family: var(--font-display);
-  margin: 0 0 14px;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
-}
-
-#login-key-input:not(:placeholder-shown) {
-  letter-spacing: 0.08em;
-}
-
 .field-input,
 .field-select,
 .field-textarea {
@@ -451,12 +401,6 @@ button {
 .field-select:focus,
 .field-textarea:focus {
   border-color: var(--gold);
-}
-
-.auth-error {
-  margin-top: 12px;
-  font-size: 13.5px;
-  color: var(--err);
 }
 
 /* Main Body Grid (PC >= 1080px: resizable left sidebar + fluid center + optional resizable right tool pane) */
@@ -540,7 +484,7 @@ button {
 .pane-kicker {
   height: var(--pane-head-h);
   min-height: var(--pane-head-h);
-  padding: 0 14px;
+  padding: 0 var(--edge-x);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -1046,7 +990,7 @@ button {
 .detail-header {
   height: var(--pane-head-h);
   min-height: var(--pane-head-h);
-  padding: 0 18px;
+  padding: 0 var(--edge-x);
   background: var(--rail);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -2759,7 +2703,7 @@ html.dark .sh-bool {
 .right-pane-head {
   height: var(--pane-head-h);
   min-height: var(--pane-head-h);
-  padding: 0 10px;
+  padding: 0 var(--edge-x);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -3609,15 +3553,8 @@ html:not(.dark) .wb-image-checker {
    ========================================================================= */
 @media (min-width: 1920px) {
   :root {
+    --edge-x: 24px;
     --chat-col-max: 920px;
-  }
-
-  .topbar {
-    padding: env(safe-area-inset-top, 0px) 24px 0;
-  }
-
-  .detail-header {
-    padding: 0 28px;
   }
 
   .timeline-scroll {
@@ -3650,6 +3587,10 @@ html:not(.dark) .wb-image-checker {
    2-column base (Left Sidebar + Center Chat) + Overlay Right Workspace Drawer
    ========================================================================= */
 @media (min-width: 960px) and (max-width: 1279px) {
+  :root {
+    --edge-x: 14px;
+  }
+
   .cockpit-body,
   .cockpit-body.right-panel-open {
     grid-template-columns: var(--left-w, 300px) 5px minmax(0, 1fr);
@@ -3712,10 +3653,6 @@ html:not(.dark) .wb-image-checker {
     padding: 0;
   }
 
-  .detail-header {
-    padding: 0 14px;
-  }
-
   .detail-sub-cwd {
     max-width: clamp(100px, 18vw, 240px);
   }
@@ -3744,6 +3681,10 @@ html:not(.dark) .wb-image-checker {
    Full-width Chat + Mutually Exclusive Slide-over Left & Right Drawers
    ========================================================================= */
 @media (min-width: 640px) and (max-width: 959px) {
+  :root {
+    --edge-x: 12px;
+  }
+
   .brand-code,
   .server-name,
   .pc-collapse-btn {
@@ -3817,10 +3758,6 @@ html:not(.dark) .wb-image-checker {
     background: rgba(0, 0, 0, 0.44);
   }
 
-  .detail-header {
-    padding: 0 14px;
-  }
-
   .detail-sub-cwd {
     max-width: clamp(90px, 22vw, 220px);
   }
@@ -3848,10 +3785,6 @@ html:not(.dark) .wb-image-checker {
 }
 
 @media (min-width: 640px) and (max-width: 759px) {
-  .topbar {
-    padding: env(safe-area-inset-top, 0px) 12px 0;
-  }
-
   .topbar .btn-icon-mobile .btn-label-desktop {
     display: none;
   }
@@ -3866,6 +3799,10 @@ html:not(.dark) .wb-image-checker {
    TIER 1: PHONE NARROW (<= 639px): Single-Column Master-Detail + VisualViewport
    ========================================================================= */
 @media (max-width: 639px) {
+  :root {
+    --edge-x: 10px;
+  }
+
   .cockpit-shell {
     position: fixed;
     top: var(--app-vtop, 0px);
@@ -3874,9 +3811,13 @@ html:not(.dark) .wb-image-checker {
     height: var(--app-vh, 100dvh);
   }
 
+  .session-pane {
+    border-right: 0;
+  }
+
   .topbar {
     min-height: calc(48px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) 10px 0;
+    padding: env(safe-area-inset-top, 0px) var(--edge-x) 0;
     gap: 8px;
   }
 
@@ -3938,7 +3879,7 @@ html:not(.dark) .wb-image-checker {
   .right-pane-head {
     min-height: calc(var(--pane-head-h) + env(safe-area-inset-top, 0px));
     height: auto;
-    padding: calc(4px + env(safe-area-inset-top, 0px)) 10px 4px;
+    padding: calc(4px + env(safe-area-inset-top, 0px)) var(--edge-x) 4px;
   }
 
   .right-tab-btn {
@@ -3988,7 +3929,7 @@ html:not(.dark) .wb-image-checker {
   .detail-header {
     min-height: calc(var(--pane-head-h) + env(safe-area-inset-top, 0px));
     height: auto;
-    padding: calc(4px + env(safe-area-inset-top, 0px)) 10px 4px;
+    padding: calc(4px + env(safe-area-inset-top, 0px)) var(--edge-x) 4px;
     gap: 6px;
   }
 
@@ -4165,14 +4106,6 @@ html:not(.dark) .wb-image-checker {
     padding: 10px 12px;
   }
 
-  .auth-panel-head {
-    padding: 10px 16px;
-  }
-
-  .auth-panel-body {
-    padding: 18px 16px;
-  }
-
   /* Bottom-sheet modals on Phone for thumb reach */
   .modal-backdrop {
     align-items: flex-end;
@@ -4276,15 +4209,6 @@ html:not(.dark) .wb-image-checker {
   .modal-body {
     padding: 12px 14px;
     gap: 10px;
-  }
-
-  .auth-screen {
-    align-items: flex-start;
-    padding: calc(12px + env(safe-area-inset-top, 0px)) 14px calc(12px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .auth-panel-body {
-    padding: 14px 16px;
   }
 }
 
@@ -4783,7 +4707,7 @@ html:not(.dark) .wb-image-checker {
 
 .skel-boot-top {
   height: var(--topbar-h);
-  padding: env(safe-area-inset-top, 0px) 16px 0;
+  padding: env(safe-area-inset-top, 0px) var(--edge-x) 0;
   background: var(--rail);
   border-bottom: 1px solid var(--border);
   display: flex;

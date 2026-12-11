@@ -239,8 +239,6 @@ function loadHiddenSessionSet() {
 const state = {
   booting: true,
   authenticated: false,
-  authError: "",
-  authSubmitting: false,
   theme: readStoredTheme(),
   langPref: localStorage.getItem("lmcp_ui_lang") || "",
   serverLanguage: "auto",
@@ -985,9 +983,8 @@ async function apiFetch(url, options = {}) {
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && state.authenticated) {
     state.authenticated = false;
-    state.authError = UI_COPY.auth.sessionExpired;
     stopSse();
-    render();
+    window.location.reload();
   }
   return { status: res.status, ok: res.ok, data };
 }
@@ -1271,10 +1268,8 @@ async function bootstrap() {
       body: JSON.stringify({ key: urlSecret }),
     });
     if (!loginRes.ok) {
-      state.booting = false;
       state.authenticated = false;
-      state.authError = loginRes.data?.error || UI_COPY.auth.invalidKey;
-      render();
+      window.location.reload();
       return;
     }
   }
@@ -1287,9 +1282,8 @@ async function bootstrap() {
     syncLanguage();
   }
   if (!check.data?.authenticated) {
-    state.booting = false;
     state.authenticated = false;
-    render();
+    window.location.reload();
     return;
   }
 
@@ -2565,9 +2559,8 @@ function startSse() {
         }
         if (msg.type === "auth_revoked") {
           state.authenticated = false;
-          state.authError = UI_COPY.auth.sessionExpired;
           stopSse();
-          render();
+          window.location.reload();
           return;
         }
         if (msg.type === "shell_output" || msg.type === "shell_exit" || msg.type === "shell_state") {
@@ -5666,42 +5659,7 @@ function render() {
   }
 
   if (!state.authenticated) {
-    const modeCode = isDarkTheme() ? UI_COPY.brand.darkCode : UI_COPY.brand.lightCode;
-    root.innerHTML = `
-      <div class="auth-screen hg-stage">
-        <form id="login-form" class="auth-panel">
-          <div class="auth-panel-head hg-hatch">
-            <span>[ ${esc(UI_COPY.auth.tag)} ]</span>
-            <span>// ${esc(modeCode)}</span>
-          </div>
-          <div class="auth-panel-body">
-            <div style="display:flex; align-items:center; gap:10px; margin-bottom:14px;">
-              <span class="brand-mark">${ICONS.terminal}</span>
-              <span class="brand-title">${esc(UI_COPY.brand.name)}<span class="brand-title-suffix"> · ${esc(UI_COPY.brand.cockpitTitle)}</span></span>
-            </div>
-            <h1 class="auth-title">${esc(UI_COPY.auth.title)}</h1>
-            <input
-              id="login-key-input"
-              type="password"
-              class="field-input"
-              autocomplete="current-password"
-              placeholder="${esc(UI_COPY.auth.placeholder)}"
-              required
-            />
-            ${state.authError ? `<div class="auth-error">${esc(state.authError)}</div>` : ""}
-            <div style="margin-top: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-              ${renderLangSegmented()}
-              ${renderThemeToggleButton({ variant: "auth" })}
-            </div>
-            <div style="margin-top: 14px; display: flex; justify-content: flex-end;">
-              <button type="submit" class="btn btn-gold" style="width: 100%;" ${state.authSubmitting ? "disabled" : ""}>
-                ${esc(state.authSubmitting ? UI_COPY.auth.submitting : UI_COPY.auth.submit)}
-              </button>
-            </div>
-          </div>
-        </form>
-      </div>
-    `;
+    root.innerHTML = "";
     return;
   }
 
@@ -6749,7 +6707,7 @@ document.addEventListener("click", async (e) => {
     state.selectedBatchIds.clear();
     state.authenticated = false;
     state.activeDetail = null;
-    render();
+    window.location.reload();
     return;
   }
 
@@ -7097,32 +7055,6 @@ document.addEventListener("keydown", (e) => {
 });
 
 document.addEventListener("submit", async (e) => {
-  if (e.target.id === "login-form") {
-    e.preventDefault();
-    const input = document.getElementById("login-key-input");
-    const key = String(input?.value || "").trim();
-    if (!key) return;
-    state.authSubmitting = true;
-    state.authError = "";
-    render();
-    const res = await apiFetch("/api/ui/login", {
-      method: "POST",
-      body: JSON.stringify({ key }),
-    });
-    state.authSubmitting = false;
-    if (!res.ok) {
-      state.authError = res.data?.error || UI_COPY.auth.invalidKey;
-      render();
-      return;
-    }
-    state.authenticated = true;
-    await loadCockpitData({ initial: true });
-    render();
-    if (state.rightPanelOpen) void syncRightPanelForSession({ force: true });
-    startSse();
-    return;
-  }
-
   if (e.target.id === "shell-input-form" && state.activeShellId) {
     e.preventDefault();
     const cmd = String(state.shellCmdDraft || "").trim();

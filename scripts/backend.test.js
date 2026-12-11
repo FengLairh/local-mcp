@@ -11660,17 +11660,17 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   });
   const origin1 = `http://127.0.0.1:${srv1.address().port}`;
 
-  // 1. SPA deep-link routes serve index.html while static assets still serve JS
+  // 1. Unauthenticated /ui deep-link routes serve unified SSR auth page, while static assets still serve JS
   for (const deepPath of ["/ui/codex/session/abc-123", "/ui/codex/sessionabc-123"]) {
     const deepRes = await fetch(`${origin1}${deepPath}`);
     assert.equal(deepRes.status, 200);
     const html = await deepRes.text();
     assert.match(html, /<!doctype html>/i);
-    assert.ok(!/<html[^>]*\bclass="dark"/i.test(html), "index.html should not hardcode dark class");
-    const themeInitIdx = html.indexOf("/ui/theme-init.js");
-    const stylesIdx = html.indexOf("/ui/styles.css");
-    assert.ok(themeInitIdx > 0 && stylesIdx > themeInitIdx, "theme-init.js must load synchronously before styles.css");
-    assert.match(html, /\/ui\/app\.js/);
+    assert.ok(html.includes('id="js-auth-form"'));
+    assert.ok(html.includes('id="js-paste-btn"'));
+    assert.ok(html.includes('id="js-reveal-btn"'));
+    assert.ok(html.includes('id="js-theme-btn"'));
+    assert.ok(!html.includes("/ui/app.js"));
   }
   const themeInitRes = await fetch(`${origin1}/ui/theme-init.js`);
   assert.equal(themeInitRes.status, 200);
@@ -11723,6 +11723,19 @@ test("Web Workbench upgrade: persistent URL login + IP unlock on secret rotation
   assert.match(setCookie, /lmcp_ui_sess=/);
   assert.match(setCookie, /Max-Age=2592000/);
   const cookieHeader = setCookie.split(";")[0];
+
+  // Authenticated SPA deep-link routes serve index.html with theme-init.js before styles.css
+  for (const deepPath of ["/ui/codex/session/abc-123", "/ui/codex/sessionabc-123"]) {
+    const deepAuthed = await fetch(`${origin1}${deepPath}`, { headers: { Cookie: cookieHeader } });
+    assert.equal(deepAuthed.status, 200);
+    const html = await deepAuthed.text();
+    assert.match(html, /<!doctype html>/i);
+    assert.ok(!/<html[^>]*\bclass="dark"/i.test(html), "index.html should not hardcode dark class");
+    const themeInitIdx = html.indexOf("/ui/theme-init.js");
+    const stylesIdx = html.indexOf("/ui/styles.css");
+    assert.ok(themeInitIdx > 0 && stylesIdx > themeInitIdx, "theme-init.js must load synchronously before styles.css");
+    assert.match(html, /\/ui\/app\.js/);
+  }
 
   // Cookie survives a fresh router restart with the same SECRET_KEY
   const uiRouter2 = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home });
@@ -13301,6 +13314,146 @@ test("Windows multi-shell execution (auto/pwsh/powershell/cmd/gitbash), PS 5.1 U
   } finally {
     await manager.dispose();
   }
+});
+
+test("Unified auth-page renders paste, eye toggle, extractKey in oauth/ui modes and gates unauthenticated /ui deep-links", async (t) => {
+  const http = await import("node:http");
+  const { extractCredentialFromInput, renderAuthPageHtml } = await import("../src/core/auth-page.js");
+  const { createUiRouter } = await import("../src/ui/api.js");
+
+  // 1. Shared extractCredentialFromInput covers raw keys, ?secret-key=, and #k= links
+  assert.equal(extractCredentialFromInput("plain-secret-123"), "plain-secret-123");
+  assert.equal(
+    extractCredentialFromInput("https://host.example/mcp?secret-key=url-key-456"),
+    "url-key-456"
+  );
+  assert.equal(
+    extractCredentialFromInput("https://host.example/ui#k=hash-key-789"),
+    "hash-key-789"
+  );
+
+  // 2. renderAuthPageHtml renders shared paste/reveal/extractKey in both oauth and ui modes
+  const oauthHtml = renderAuthPageHtml({
+    mode: "oauth",
+    lang: "zh",
+    clientName: "Codex",
+    serverName: "DevBox-01",
+    hostDisplay: "devbox.example.com",
+    hiddenFields: { client_id: "c1", approve: "1" },
+  });
+  assert.ok(oauthHtml.includes('id="js-paste-btn"'));
+  assert.ok(oauthHtml.includes('id="js-reveal-btn"'));
+  assert.ok(oauthHtml.includes("function extractKey("));
+  assert.ok(oauthHtml.includes('action="/oauth/authorize"'));
+  assert.ok(oauthHtml.includes('name="client_id" value="c1"'));
+
+  const uiHtml = renderAuthPageHtml({
+    mode: "ui",
+    lang: "zh",
+    langPref: "auto",
+    serverName: "DevBox-01",
+    hostDisplay: "DevBox-01",
+  });
+  assert.ok(uiHtml.includes('id="js-paste-btn"'));
+  assert.ok(uiHtml.includes('id="js-reveal-btn"'));
+  assert.ok(uiHtml.includes("function extractKey("));
+  assert.ok(uiHtml.includes('id="js-theme-btn"'));
+  assert.ok(uiHtml.includes('data-lang="auto"'));
+  assert.ok(uiHtml.includes("DevBox-01"));
+  assert.ok(uiHtml.includes("/api/ui/login"));
+  assert.ok(uiHtml.includes("ZENITH"));
+  assert.ok(uiHtml.includes("ECLIPSE"));
+
+  // 3. Unauthenticated /ui and /ui/antigravity/session/xxx return unified SSR auth page, and cookie/secret-key unlocks /ui
+  const dir = await temporary(t);
+  const home = path.join(dir, "home");
+  const workspace = path.join(dir, "workspace");
+  await mkdir(home, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  const secret = "unified-auth-gate-secret-99";
+  const config = createRuntimeConfig({
+    cwd: workspace,
+    env: {
+      SECRET_KEY: secret,
+      CONNECTION_MODE: "tunnel",
+      MCP_SERVER_NAME: "UnitTest-Host",
+      LOCAL_CONTROL_ROOTS: workspace,
+    },
+  });
+  const auth = createAuthService({ config });
+  const audit = createAuditLogger({ auditDir: config.state.auditDir });
+  const hub = createAgentHub({
+    baseDir: config.state.artifactDir,
+    homeDir: home,
+    defaultCwd: workspace,
+    getAllowedRoots: () => config.state.allowedRoots,
+    resolveAllowedCwd: async (c, opts = {}) =>
+      config.resolveAllowedPath(c || workspace, { mustExist: opts.mustExist !== false }),
+    audit: (entry) => audit.record(entry),
+    providers: new Map(),
+  });
+  const uiRouter = createUiRouter({ config, auth, audit, agentHub: hub, homeDir: home });
+  t.after(() => uiRouter.close());
+
+  const srv = http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const handled = await uiRouter.handle(req, res, url);
+    if (!handled) res.writeHead(404).end("Not Found");
+  });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    return new Promise((resolve) => srv.close(resolve));
+  });
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+
+  for (const p of ["/ui", "/ui/antigravity/session/xxx"]) {
+    const unauthRes = await fetch(`${origin}${p}`);
+    assert.equal(unauthRes.status, 200);
+    assert.equal(unauthRes.headers.get("cache-control"), "no-store");
+    const body = await unauthRes.text();
+    assert.ok(body.includes('id="js-auth-form"'));
+    assert.ok(body.includes('id="js-paste-btn"'));
+    assert.ok(body.includes('id="js-reveal-btn"'));
+    assert.ok(body.includes("UnitTest-Host"));
+    assert.ok(!body.includes("/ui/app.js"));
+  }
+
+  // Direct ?secret-key= passes gate and enters /ui shell
+  const directRes = await fetch(`${origin}/ui/antigravity/session/xxx?secret-key=${encodeURIComponent(secret)}`);
+  assert.equal(directRes.status, 200);
+  const directHtml = await directRes.text();
+  assert.ok(directHtml.includes("/ui/app.js"));
+
+  // Cookie login via /api/ui/login enters /ui and deep-links cleanly
+  const loginRes = await fetch(`${origin}/api/ui/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: `https://example.trycloudflare.com/mcp?secret-key=${secret}` }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookiePair = (loginRes.headers.get("set-cookie") || "").split(";")[0];
+  assert.ok(cookiePair.startsWith("lmcp_ui_sess="));
+
+  for (const p of ["/ui", "/ui/antigravity/session/xxx"]) {
+    const authedRes = await fetch(`${origin}${p}`, { headers: { Cookie: cookiePair } });
+    assert.equal(authedRes.status, 200);
+    const authedHtml = await authedRes.text();
+    assert.ok(authedHtml.includes("/ui/app.js"));
+    assert.ok(!authedHtml.includes('id="js-auth-form"'));
+  }
+
+  // 4. styles.css unifies horizontal edge padding via --edge-x across all 5 tiers
+  const cssSrc = await readFile(path.join(root, "src", "ui", "public", "styles.css"), "utf8");
+  assert.match(cssSrc, /--edge-x:\s*16px;/);
+  assert.match(cssSrc, /--edge-x:\s*24px;/);
+  assert.match(cssSrc, /--edge-x:\s*14px;/);
+  assert.match(cssSrc, /--edge-x:\s*12px;/);
+  assert.match(cssSrc, /--edge-x:\s*10px;/);
+  assert.match(cssSrc, /\.topbar\s*\{[^}]*var\(--edge-x\)/s);
+  assert.match(cssSrc, /\.detail-header\s*\{[^}]*var\(--edge-x\)/s);
+  assert.match(cssSrc, /\.pane-kicker\s*\{[^}]*var\(--edge-x\)/s);
+  assert.match(cssSrc, /\.right-pane-head\s*\{[^}]*var\(--edge-x\)/s);
 });
 
 
